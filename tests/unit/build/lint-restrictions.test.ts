@@ -38,6 +38,7 @@ describe('A8 and A5 syntax bans (lint/restrictions.ts)', () => {
     ['dexieDelete', 'void db.delete()'],
     ['dexieDelete', "void db['delete']()"],
     ['dexieStaticDelete', "void Dexie.delete('x')"],
+    ['dexieStaticDelete', "void Dexie['delete']('x')"],
     ['reload', 'location.reload()'],
     ['reload', "window.location['reload']()"],
     ['newDexie', "new Dexie('x')"],

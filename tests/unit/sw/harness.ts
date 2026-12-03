@@ -75,7 +75,7 @@ export function workerHarness(
       activeCache: createActiveCacheResolver(caches, buildId, ORIGIN),
       reinstall: async () => {
         reinstalls += 1
-        await installBuild(installOptions(harness, 50_000 + reinstalls))
+        await installBuild({ ...installOptions(harness, 50_000 + reinstalls), reason: 'repair' })
       },
     },
   }

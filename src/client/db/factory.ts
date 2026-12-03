@@ -70,12 +70,22 @@ export interface GuardedFactory {
   readonly hasActivePermit: boolean
   /** Native opens that reached the real factory (for tests and diagnostics). */
   readonly nativeOpenCount: number
+  /**
+   * Settles when the issued native open request finishes (success or error), at once
+   * if none was issued. Dexie's promise can reject earlier (a close cancels it), while
+   * the browser still holds the request in its queue (PR Council Round 2).
+   */
+  readonly settled: Promise<void>
+  /** The issued native open is waiting on another connection to close. */
+  readonly blocked: boolean
 }
 
 export function createGuardedFactory(real: IDBFactory, expectedVersion: number): GuardedFactory {
   let current: { active: boolean } | null = null
   let issued: IDBOpenDBRequest | null = null
   let nativeOpens = 0
+  let settled: Promise<void> = Promise.resolve()
+  let blocked = false
 
   const factory: IDBFactory = {
     open(name: string, version?: number): IDBOpenDBRequest {
@@ -92,6 +102,17 @@ export function createGuardedFactory(real: IDBFactory, expectedVersion: number):
       nativeOpens += 1
       const request = real.open(name, version)
       issued = request
+      settled = new Promise((resolve) => {
+        const done = (): void => {
+          blocked = false
+          resolve()
+        }
+        request.addEventListener('success', done)
+        request.addEventListener('error', done)
+        request.addEventListener('blocked', () => {
+          blocked = true
+        })
+      })
       return request
     },
     deleteDatabase(name: string): IDBOpenDBRequest {
@@ -155,6 +176,12 @@ export function createGuardedFactory(real: IDBFactory, expectedVersion: number):
     get nativeOpenCount(): number {
       return nativeOpens
     },
+    get settled(): Promise<void> {
+      return settled
+    },
+    get blocked(): boolean {
+      return blocked
+    },
   }
 }
 
@@ -206,6 +233,9 @@ export function createDexie(
     autoOpen: false,
   })
   declareSchema(db, schema)
+  // Taken before any open: Dexie adapts its runtime schema to the native one while
+  // opening (for example, an index's name), so the check compares against this.
+  const declared = declaredTables(db)
 
   if (mode === 'open-existing') {
     db.on('populate', () => {
@@ -225,7 +255,7 @@ export function createDexie(
           `"${name}" opened at native version ${installed}; expected ${nativeVersion}.`,
         )
       }
-      verifyNativeSchema(vipDb)
+      verifyNativeSchema(vipDb, declared)
     },
     true,
   )
@@ -249,25 +279,71 @@ function sameKeyPath(
   return native === expected
 }
 
-/** Every declared store, primary key and index must exist natively, exactly as declared. */
-function verifyNativeSchema(db: Dexie): void {
+/**
+ * The native schema must be exactly the declared one: the same stores, primary keys
+ * and indexes, and nothing more. An undeclared store or index (for example, an extra
+ * unique index) would add a constraint this build does not know about (PR Council
+ * Round 2). A future additive version has a higher native version, and the probe
+ * reports it as `newer-version` before any open.
+ */
+interface DeclaredIndex {
+  readonly name: string
+  readonly keyPath: string | readonly string[] | undefined
+  readonly unique: boolean
+  readonly multi: boolean
+}
+
+interface DeclaredTable {
+  readonly name: string
+  readonly keyPath: string | readonly string[] | undefined
+  readonly auto: boolean
+  readonly indexes: readonly DeclaredIndex[]
+}
+
+function copyKeyPath(
+  keyPath: string | string[] | undefined,
+): string | readonly string[] | undefined {
+  return Array.isArray(keyPath) ? [...keyPath] : keyPath
+}
+
+/** A copy of the declared stores, keys and indexes, immune to Dexie's later changes. */
+function declaredTables(db: Dexie): readonly DeclaredTable[] {
+  return db.tables.map((table) => ({
+    name: table.name,
+    keyPath: copyKeyPath(table.schema.primKey.keyPath),
+    auto: Boolean(table.schema.primKey.auto),
+    indexes: table.schema.indexes.map((index) => ({
+      name: index.name,
+      keyPath: copyKeyPath(index.keyPath),
+      unique: Boolean(index.unique),
+      multi: Boolean(index.multi),
+    })),
+  }))
+}
+
+function verifyNativeSchema(db: Dexie, declared: readonly DeclaredTable[]): void {
   const native = db.backendDB()
-  const names = db.tables.map((table) => table.name)
+  const names = declared.map((table) => table.name)
   for (const name of names) {
     if (!native.objectStoreNames.contains(name)) {
       throw new SchemaMismatch(`"${db.name}" has no "${name}" store.`)
     }
   }
+  if (native.objectStoreNames.length !== names.length) {
+    throw new SchemaMismatch(`"${db.name}" has stores this build does not declare.`)
+  }
   if (names.length === 0) return
   const tx = native.transaction(names, 'readonly')
-  for (const table of db.tables) {
+  for (const table of declared) {
     const store = tx.objectStore(table.name)
-    const { primKey, indexes } = table.schema
-    if (
-      !sameKeyPath(store.keyPath, primKey.keyPath) ||
-      store.autoIncrement !== Boolean(primKey.auto)
-    ) {
+    const { indexes } = table
+    if (!sameKeyPath(store.keyPath, table.keyPath) || store.autoIncrement !== table.auto) {
       throw new SchemaMismatch(`"${db.name}.${table.name}" has a different primary key.`)
+    }
+    if (store.indexNames.length !== indexes.length) {
+      throw new SchemaMismatch(
+        `"${db.name}.${table.name}" has indexes this build does not declare.`,
+      )
     }
     for (const index of indexes) {
       if (!store.indexNames.contains(index.name)) {
@@ -276,8 +352,8 @@ function verifyNativeSchema(db: Dexie): void {
       const nativeIndex = store.index(index.name)
       if (
         !sameKeyPath(nativeIndex.keyPath, index.keyPath) ||
-        nativeIndex.unique !== Boolean(index.unique) ||
-        nativeIndex.multiEntry !== Boolean(index.multi)
+        nativeIndex.unique !== index.unique ||
+        nativeIndex.multiEntry !== index.multi
       ) {
         throw new SchemaMismatch(`"${db.name}.${table.name}" index "${index.name}" differs.`)
       }

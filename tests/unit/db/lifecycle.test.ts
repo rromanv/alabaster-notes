@@ -1,5 +1,5 @@
 import { Dexie } from 'dexie'
-import { forceCloseDatabase } from 'fake-indexeddb'
+import { forceCloseDatabase, IDBKeyRange } from 'fake-indexeddb'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createDeviceRegistry, readLibraryStatus } from '@/db/device-db'
@@ -15,6 +15,7 @@ import {
   eventually,
   freshIndexedDb,
   manualTimers,
+  nativeSnapshot,
   rawOpen,
   type TestIndexedDb,
 } from '../../support/idb'
@@ -270,7 +271,7 @@ describe('permits and error mapping (A4)', () => {
       expect(db.activePermitCount).toBe(0)
     }
   })
-  it('revokes an unused permit when the attempt settles', async () => {
+  it('leaves no live permit when the native open throws (the guard consumes it first)', async () => {
     idb = freshIndexedDb(() => ({
       open: () => {
         throw new DOMException('no', 'UnknownError')
@@ -281,7 +282,7 @@ describe('permits and error mapping (A4)', () => {
     expect(db.activePermitCount).toBe(0)
   })
 
-  it('revokes the permit after a successful open, so no later retry can use it', async () => {
+  it('leaves no live permit after a successful open (the guard consumes it first)', async () => {
     idb = freshIndexedDb()
     const timers = manualTimers()
     const { db } = track(createDeviceRegistry(idb.deps, { timers }))
@@ -361,5 +362,111 @@ describe('library creation is test-only (A5)', () => {
     expect(() =>
       createDexie(DEVICE_DB_NAME, DEVICE_SCHEMA, 'create-or-open', idb.deps),
     ).not.toThrow()
+  })
+})
+
+/** The registry exactly as DEVICE_SCHEMA declares it, at native 10. */
+function declaredRegistry(database: IDBDatabase): void {
+  const profiles = database.createObjectStore('profiles', { keyPath: 'userId' })
+  profiles.createIndex('libraryId', 'libraryId', { unique: true })
+  profiles.createIndex('lastActiveAt', 'lastActiveAt')
+  database.createObjectStore('deviceState', { keyPath: 'key' })
+}
+
+describe('PR Council Round 2: the opening protocol', () => {
+  it('a resumed attempt waits for the abandoned blocked open, says blocked, and opens once it finishes', async () => {
+    idb = freshIndexedDb()
+    const holder = await rawOpen(idb.raw, DEVICE_DB_NAME, 1, (database) => {
+      database.createObjectStore('deviceState', { keyPath: 'key' })
+    })
+    const { db, states } = track(createDeviceRegistry(idb.deps))
+    void db.open()
+    await eventually(
+      () => db.state,
+      (state) => state === 'blocked',
+    )
+    db.suspend()
+    db.resume()
+    await tick(50)
+    // The first native request is still queued in the browser: no second one yet,
+    // and the window explains what it is waiting for.
+    expect(idb.openCalls).toHaveLength(1)
+    expect(db.state).toBe('blocked')
+    expect(states.slice(-2)).toEqual(['suspended', 'blocked'])
+
+    holder.close()
+    await eventually(
+      () => db.state,
+      (state) => state === 'open',
+    )
+    expect(idb.openCalls).toHaveLength(2)
+  })
+
+  it('open() while suspended does nothing until resume', async () => {
+    idb = freshIndexedDb()
+    const { db } = track(createDeviceRegistry(idb.deps))
+    db.suspend()
+    expect(await db.open()).toBe('suspended')
+    await tick()
+    expect(idb.openCalls).toEqual([])
+    expect(await databaseNames(idb.raw)).toEqual([])
+    db.resume()
+    await eventually(
+      () => db.state,
+      (state) => state === 'open',
+    )
+  })
+
+  it('a browser without IndexedDB reports unavailable instead of throwing', async () => {
+    const deps = { indexedDB: undefined as unknown as IDBFactory, IDBKeyRange }
+    const db = createDeviceRegistry(deps)
+    managed.push(db)
+    idb = freshIndexedDb() // for the afterEach deleteCalls check
+    expect(await db.open()).toBe('unavailable')
+  })
+
+  it('refuses a v10 registry with an undeclared unique index, without patching it', async () => {
+    idb = freshIndexedDb()
+    const extra = await rawOpen(idb.raw, DEVICE_DB_NAME, 10, (database, tx) => {
+      declaredRegistry(database)
+      tx.objectStore('deviceState').createIndex('userId', 'userId', { unique: true })
+    })
+    extra.close()
+    const { db } = track(createDeviceRegistry(idb.deps))
+    expect(await db.open()).toBe('unavailable')
+    const after = await nativeSnapshot(idb.raw, DEVICE_DB_NAME)
+    expect(after.stores.deviceState?.indexes).toEqual(['userId'])
+  })
+
+  it('refuses a v10 registry with an undeclared store', async () => {
+    idb = freshIndexedDb()
+    const extra = await rawOpen(idb.raw, DEVICE_DB_NAME, 10, (database) => {
+      declaredRegistry(database)
+      database.createObjectStore('stray', { keyPath: 'id' })
+    })
+    extra.close()
+    const { db } = track(createDeviceRegistry(idb.deps))
+    expect(await db.open()).toBe('unavailable')
+  })
+
+  it('refuses a v10 registry whose index has another name, though its key path matches (PR Council R3)', async () => {
+    idb = freshIndexedDb()
+    const renamed = await rawOpen(idb.raw, DEVICE_DB_NAME, 10, (database) => {
+      const profiles = database.createObjectStore('profiles', { keyPath: 'userId' })
+      profiles.createIndex('byLibrary', 'libraryId', { unique: true })
+      profiles.createIndex('lastActiveAt', 'lastActiveAt')
+      database.createObjectStore('deviceState', { keyPath: 'key' })
+    })
+    renamed.close()
+    const { db } = track(createDeviceRegistry(idb.deps))
+    expect(await db.open()).toBe('unavailable')
+  })
+
+  it('still opens a v10 registry that matches the declaration exactly', async () => {
+    idb = freshIndexedDb()
+    const exact = await rawOpen(idb.raw, DEVICE_DB_NAME, 10, declaredRegistry)
+    exact.close()
+    const { db } = track(createDeviceRegistry(idb.deps))
+    expect(await db.open()).toBe('open')
   })
 })

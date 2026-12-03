@@ -57,10 +57,13 @@ export function scanTags(html: string): HtmlTag[] {
   return tags
 }
 
-/** A URL that names a scheme or an authority (`https:`, `data:`, `//host`) leaves the origin. */
+/**
+ * A URL that names a scheme (`https:`, `data:`) or resolves to another origin
+ * (`//host`, `/\host`) leaves the origin. It is the manifest check's own test, so
+ * index.html, CSS and the manifest agree exactly (PR Council Rounds 2–3).
+ */
 export function isForeignUrl(value: string): boolean {
-  const trimmed = value.trim()
-  return /^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith('//')
+  return !isSameOriginUrl(value)
 }
 
 const URL_ATTRIBUTES = ['src', 'href', 'srcset', 'poster', 'data', 'action', 'formaction']
@@ -153,20 +156,27 @@ export function checkIndexHtml(html: string, contentSecurityPolicy: string): Ind
   return { failures, entryScript }
 }
 
-/** A placeholder origin: the manifest's URLs are resolved against it, never fetched. */
-const PLACEHOLDER_ORIGIN = 'https://alabaster.invalid'
+/** Two placeholder origins: URLs are resolved against them, never fetched. */
+const PLACEHOLDER_ORIGINS = ['https://alabaster-a.invalid', 'https://alabaster-b.invalid'] as const
 
 /**
  * True only for a URL that stays on the app's own origin once resolved, so
  * protocol-relative (`//other.example/x`), absolute and scheme URLs all fail
- * (PR Council Round 1). `/`-relative paths and plain relative paths pass.
+ * (PR Council Round 1). The URL is resolved by the WHATWG parser against two
+ * different placeholder origins and must stay on each: a URL that names any host or
+ * scheme, even one of the placeholders, leaves at least one of them. The parser
+ * applies the browser's own preprocessing (leading C0 controls and spaces, tabs and
+ * newlines anywhere, backslashes), so no hand-written prefix check is needed (PR
+ * Council Rounds 2–3). `/`-relative paths and plain relative paths pass.
  */
 export function isSameOriginUrl(value: string): boolean {
-  try {
-    return new URL(value, `${PLACEHOLDER_ORIGIN}/`).origin === PLACEHOLDER_ORIGIN
-  } catch {
-    return false
-  }
+  return PLACEHOLDER_ORIGINS.every((origin) => {
+    try {
+      return new URL(value, `${origin}/`).origin === origin
+    } catch {
+      return false
+    }
+  })
 }
 
 /** Every URL in the web manifest is same-origin, and each icon exists in dist. */
@@ -198,7 +208,7 @@ export function checkWebManifest(
     const src = typeof icon.src === 'string' ? icon.src : ''
     if (!src.startsWith('/') || !isSameOriginUrl(src)) {
       failures.push(`Icon ${src} must be a same-origin path.`)
-    } else if (!files.includes(new URL(src, `${PLACEHOLDER_ORIGIN}/`).pathname.slice(1))) {
+    } else if (!files.includes(new URL(src, `${PLACEHOLDER_ORIGINS[0]}/`).pathname.slice(1))) {
       failures.push(`Icon ${src} does not exist in dist.`)
     }
   }

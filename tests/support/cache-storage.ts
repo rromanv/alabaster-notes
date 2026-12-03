@@ -84,8 +84,17 @@ export class FakeCacheStorage {
     return Promise.resolve([...this.caches.keys()])
   }
 
-  match(): Promise<Response | undefined> {
-    return Promise.reject(new Error('The worker never matches across all caches.'))
+  /** Only the named form is supported: it never creates a cache, like the real one. */
+  match(
+    request: RequestInfo | URL,
+    options: MultiCacheQueryOptions = {},
+  ): Promise<Response | undefined> {
+    const { cacheName } = options
+    if (cacheName === undefined) {
+      return Promise.reject(new Error('The worker never matches across all caches.'))
+    }
+    const cache = this.caches.get(cacheName)
+    return cache === undefined ? Promise.resolve(undefined) : cache.match(request, options)
   }
 
   /** The shape the worker code expects. */

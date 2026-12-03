@@ -70,6 +70,9 @@ export const appLineCopy = {
     offline: { body: 'readiness.appConnectOffline' },
   },
   outdated: same({ body: 'readiness.appOutdated', action: 'reload' }),
+  // Missing files, and another version already saved and waiting: Try Again cannot
+  // help and Reload would stay on this version. Closing its windows is the next step.
+  superseded: same({ body: 'readiness.appSuperseded' }),
   // Same build, but this window was loaded outside the saved app (for example, a hard
   // refresh): its next screens are not available offline until it reloads.
   detached: same({ body: 'readiness.appDetached', action: 'reload' }),

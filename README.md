@@ -45,7 +45,7 @@ pnpm preview
 | `pnpm format:check` | Verify Prettier formatting |
 | `pnpm test` | Unit and component tests (Vitest) |
 | `pnpm build` | Production build followed by `scripts/verify-build.ts` |
-| `pnpm test:e2e` | Builds two distinct production releases (A and B) and runs the Playwright offline suite in Chromium |
+| `pnpm test:e2e` | Builds three distinct production releases (A, B, and C) and runs the Playwright offline suite in Chromium |
 | `pnpm verify` | Runs typecheck, lint, format check, unit/component tests, build, and E2E tests in order |
 
 Before the first E2E run, install Chromium for Playwright:

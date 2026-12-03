@@ -38,7 +38,7 @@ export const ban = {
     message: 'Deleting a database is forbidden (PLAN.md §5.3).',
   },
   dexieStaticDelete: {
-    selector: "CallExpression[callee.object.name='Dexie'][callee.property.name='delete']",
+    selector: memberCall('delete', "[callee.object.name='Dexie']"),
     message: 'Deleting a database is forbidden (PLAN.md §5.3).',
   },
   deleteDatabase: {
