@@ -37,7 +37,12 @@ export function acceptMessage(
   return { request, port }
 }
 
-/** Counts manifest entries absent from the published cache or stored with a non-200 status. */
+/**
+ * Counts manifest entries absent from the published cache or stored with a non-200
+ * status. A held Cache object keeps answering after its name is deleted, so a scan
+ * that found everything re-resolves the published cache before saying so (PR
+ * Council Round 2): a cache removed mid-scan reports every entry missing.
+ */
 export async function precacheStatus(
   nonce: string,
   ctx: WorkerContext,
@@ -49,6 +54,7 @@ export async function precacheStatus(
     const response = cache === null ? undefined : await lookup(cache, cacheKey)
     if (response?.status !== 200) missing += 1
   }
+  if (missing === 0 && (await ctx.activeCache()) === null) missing = entries.length
   return { type: PRECACHE_STATUS, nonce, buildId: ctx.buildId, total: entries.length, missing }
 }
 

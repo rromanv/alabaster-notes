@@ -1,12 +1,12 @@
 /**
  * Shell cache naming (PLAN.md §17 A2). Every install attempt stages into its own
  * cache, `alabaster-shell-<BUILD_ID>--<attemptId>`, and writes a completion marker
- * last. Build IDs start with a UTC timestamp, so string order is build order.
+ * last. Names never carry order: activation uses CacheStorage creation order
+ * (install.ts), never BUILD_ID or the attempt timestamp (PR Council Rounds 1–2).
  */
 export const SHELL_CACHE_PREFIX = 'alabaster-shell-'
 export const COMPLETE_MARKER_PATH = '/__alabaster/complete'
 
-const BUILD_ID = /^\d{14}-[0-9a-f]{8}$/
 const SHELL_CACHE_NAME = /^alabaster-shell-(\d{14}-[0-9a-f]{8})--(\d{15}-[0-9a-f]{8})$/
 
 export interface ShellCacheName {
@@ -15,11 +15,7 @@ export interface ShellCacheName {
   readonly attemptId: string
 }
 
-export function isBuildId(value: string): boolean {
-  return BUILD_ID.test(value)
-}
-
-/** Attempt IDs sort by creation time: a zero-padded epoch-ms prefix plus random hex. */
+/** A unique attempt ID: a zero-padded epoch-ms prefix plus random hex. Not an order. */
 export function attemptId(nowMs: number, randomHex: string): string {
   return `${String(Math.trunc(nowMs)).padStart(15, '0')}-${randomHex}`
 }

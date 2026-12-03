@@ -524,3 +524,121 @@ describe('shell tracking', () => {
     expect(posts).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('PR Council Round 2: workers that change underneath a request', () => {
+  it('Try Again that gets the same installing worker back still sees it go redundant', async () => {
+    const registration = new FakeRegistration()
+    const worker = new FakeWorker('installing')
+    registration.installing = worker
+    const container = new FakeContainer(registration)
+    const { shell } = tracker(container)
+    await shell.start()
+    expect(shell.state).toBe('installing')
+
+    await shell.retry() // registers again: same registration, same installing worker
+    expect(container.registrations).toBe(2)
+    expect(shell.state).toBe('installing')
+    registration.installing = null
+    worker.become('redundant')
+    expect(shell.state).toBe('error')
+  })
+
+  it('a repair reply from the old worker never applies after a new worker takes the page', async () => {
+    const old = new DeferredWorker()
+    const registration = new FakeRegistration()
+    registration.active = old as unknown as FakeWorker
+    const container = new FakeContainer(registration)
+    const { shell, states } = tracker(container)
+    void shell.start()
+    await vi.waitFor(() => {
+      expect(old.pending).toHaveLength(1)
+    })
+    expect(old.answer(CHECK_PRECACHE, 2)).toBe(true)
+    await settled(shell, 'incomplete')
+
+    const repair = shell.retry()
+    await vi.waitFor(() => {
+      expect(old.pending.map((entry) => entry.type)).toEqual([REPAIR_PRECACHE])
+    })
+    // B claims the page while A's repair is still running; B is missing a file.
+    const next = new FakeWorker('activated', { kind: 'status', missing: 1 })
+    registration.active = next
+    container.controller = next
+    container.dispatchEvent(new Event('controllerchange'))
+    await vi.waitFor(() => {
+      expect(next.received).toHaveLength(1)
+    })
+    // A's repair now reports everything saved, about A, for a page A no longer serves.
+    expect(old.answer(REPAIR_PRECACHE, 0)).toBe(true)
+    await repair
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(shell.state).toBe('incomplete')
+    expect(states).not.toContain('detached')
+    expect(states).not.toContain('verified')
+  })
+
+  it('a reply is re-checked when the page became controlled while it was pending', async () => {
+    const worker = new DeferredWorker()
+    const registration = new FakeRegistration()
+    registration.active = worker as unknown as FakeWorker
+    const container = new FakeContainer(registration)
+    const { shell, states } = tracker(container)
+    void shell.start()
+    await vi.waitFor(() => {
+      expect(worker.pending).toHaveLength(1)
+    })
+    // The same worker claims the page before its uncontrolled-page reply arrives.
+    container.controller = worker as unknown as FakeWorker
+    expect(worker.answer(CHECK_PRECACHE, 0)).toBe(true)
+    await vi.waitFor(() => {
+      expect(worker.pending).toHaveLength(1)
+    })
+    expect(worker.answer(CHECK_PRECACHE, 0, 'newest')).toBe(true)
+    await settled(shell, 'verified')
+    expect(states).not.toContain('detached')
+  })
+})
+
+describe('PR Council Round 2: a newer version waits while this one is missing files', () => {
+  it('is superseded, not incomplete, when the waiting worker has finished saving', async () => {
+    const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
+    const container = controlledBy(worker)
+    container.registration.waiting = new FakeWorker('installed')
+    const { shell } = tracker(container)
+    await shell.start()
+    await settled(shell, 'superseded')
+  })
+
+  it('moves from incomplete to superseded when an update finishes saving', async () => {
+    const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
+    const container = controlledBy(worker)
+    const { registration } = container
+    const { shell, states } = tracker(container)
+    await shell.start()
+    await settled(shell, 'incomplete')
+
+    const update = new FakeWorker('installing')
+    registration.installing = update
+    registration.dispatchEvent(new Event('updatefound'))
+    registration.installing = null
+    registration.waiting = update
+    update.become('installed')
+    await settled(shell, 'superseded')
+    expect(states).toEqual(['incomplete', 'superseded'])
+  })
+
+  it('stays incomplete while the update is still installing, and when nothing is missing reports as before', async () => {
+    const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
+    const container = controlledBy(worker)
+    container.registration.waiting = new FakeWorker('installing')
+    const { shell } = tracker(container)
+    await shell.start()
+    await settled(shell, 'incomplete')
+
+    const complete = controlledBy(new FakeWorker('activated'))
+    complete.registration.waiting = new FakeWorker('installed')
+    const other = tracker(complete)
+    await other.shell.start()
+    await settled(other.shell, 'verified')
+  })
+})

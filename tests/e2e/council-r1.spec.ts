@@ -175,7 +175,15 @@ test('11. mid-deploy with the saved page evicted: Try Again, never a Reload loop
     .getByRole('button', { name: t('action.tryAgain') })
     .click()
   await expect(page.getByTestId('app-shell')).not.toHaveAttribute('data-shell', 'checking')
-  await expect(page.getByTestId('app-shell')).toHaveAttribute('data-shell', /^(verified|outdated)$/)
+  // Repaired, but this window still runs B's page under A's worker: only `outdated`
+  // is honest here (PR Council R2), and Reload lands on the saved build A.
+  await waitForShell(page, 'outdated')
+  await page
+    .getByTestId('app-line')
+    .getByRole('button', { name: t('action.reload') })
+    .click()
+  await waitForShell(page, 'verified')
+  await expect(page.getByTestId('app-version')).toContainText(BUILD_A.id)
   expect(await session.violations()).toEqual([])
   await session.close()
 })

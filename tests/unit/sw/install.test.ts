@@ -169,7 +169,7 @@ describe('activate', () => {
     expect(storage.deleted).toEqual([first])
   })
 
-  it('never deletes a newer build, and deletes nothing without a published cache', async () => {
+  it('deletes nothing when this build has no published cache (for example after a rollback)', async () => {
     const storage = new FakeCacheStorage()
     const b = workerHarness(BUILD_B, 'b', storage)
     const cacheB = await installBuild(installOptions(b))
@@ -250,6 +250,75 @@ describe('activation order uses this device’s install order, not BUILD_ID (PR 
       caches: storage.asCacheStorage(),
     })
     expect(shellNames(storage)).toEqual([cacheA])
+  })
+})
+
+describe('activation order ignores this device’s clock (PR Council R2)', () => {
+  it('keeps a later install whose attempt time is earlier (the clock moved backwards)', async () => {
+    const storage = new FakeCacheStorage()
+    const caches = storage.asCacheStorage()
+    const a = workerHarness(BUILD_A, 'a', storage)
+    const cacheA = await installBuild(installOptions(a, 1_000))
+    await activateBuild({ buildId: BUILD_A, origin: a.ctx.origin, caches })
+    const b = workerHarness(BUILD_B, 'b', storage)
+    const cacheB = await installBuild(installOptions(b, 2_000))
+    // C installs after B, but the device clock was set back before it started.
+    const c = workerHarness(BUILD_C, 'c', storage)
+    const cOptions = installOptions(c, 1_999)
+    let activated: string | null = null
+    const cacheC = await installBuild({
+      ...cOptions,
+      fetch: async (request: Request) => {
+        // B's activation runs while C is still staging.
+        activated ??= await activateBuild({ buildId: BUILD_B, origin: b.ctx.origin, caches })
+        return cOptions.fetch(request)
+      },
+    })
+
+    expect(activated).toBe(cacheB)
+    expect(shellNames(storage)).toEqual([cacheB, cacheC].sort())
+    expect(storage.deleted).toEqual([cacheA])
+    expect(await findPublishedCache(caches, BUILD_C, c.ctx.origin)).toBe(cacheC)
+  })
+
+  it('keeps a later install that shares the same attempt time and sorts lower', async () => {
+    const storage = new FakeCacheStorage()
+    const caches = storage.asCacheStorage()
+    const b = workerHarness(BUILD_B, 'b', storage)
+    const cacheB = await installBuild(installOptions(b, 2_000))
+    const c = workerHarness(BUILD_C, 'c', storage)
+    const stagingC = `alabaster-shell-${BUILD_C}--000000000002000-00000000`
+    await (await storage.open(stagingC)).put(url('/'), new Response(c.files['/']))
+
+    expect(await activateBuild({ buildId: BUILD_B, origin: b.ctx.origin, caches })).toBe(cacheB)
+    expect(shellNames(storage)).toEqual([cacheB, stagingC].sort())
+    expect(storage.deleted).toEqual([])
+  })
+
+  it('publishes the most recently created complete attempt, whatever its attempt time', async () => {
+    const storage = new FakeCacheStorage()
+    const a = workerHarness(BUILD_A, 'a', storage)
+    const first = await installBuild(installOptions(a, 5_000))
+    const second = await installBuild({ ...installOptions(a, 1_000), randomHex: () => '12345678' })
+    const caches = storage.asCacheStorage()
+    expect(await activateBuild({ buildId: BUILD_A, origin: a.ctx.origin, caches })).toBe(second)
+    expect(shellNames(storage)).toEqual([second])
+    expect(storage.deleted).toEqual([first])
+  })
+
+  it('never recreates a cache deleted while attempts are being checked', async () => {
+    const storage = new FakeCacheStorage()
+    const a = workerHarness(BUILD_A, 'a', storage)
+    const published = await installBuild(installOptions(a, 1_000))
+    const gone = `alabaster-shell-${BUILD_A}--000000000009000-deadbeef`
+    const listing = Object.assign(Object.create(storage) as FakeCacheStorage, {
+      // The listing still names a newer attempt that was deleted just after it was taken.
+      keys: async () => [...(await storage.keys()), gone],
+    })
+    expect(await findPublishedCache(listing.asCacheStorage(), BUILD_A, a.ctx.origin)).toBe(
+      published,
+    )
+    expect(storage.caches.has(gone)).toBe(false)
   })
 })
 

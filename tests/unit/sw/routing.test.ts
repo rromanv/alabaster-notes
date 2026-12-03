@@ -343,8 +343,10 @@ describe('recovering from a removed cache', () => {
   it('treats a cache whose completion marker disappeared as unpublished, and re-stages it', async () => {
     const a = await installed()
     const [stale = ''] = shellNames(a)
+    // The resolver remembers this cache first…
+    expect(await a.ctx.activeCache()).not.toBeNull()
     await a.storage.caches.get(stale)?.delete(url('/__alabaster/complete'))
-    // The resolver re-verifies the marker even though it had remembered this cache.
+    // …and still re-verifies the marker on the next use.
     expect(await a.ctx.activeCache()).toBeNull()
 
     expect((await respond({ type: REPAIR_PRECACHE, nonce: 'r5' }, a.ctx)).missing).toBe(0)
@@ -376,6 +378,28 @@ describe('recovering from a removed cache', () => {
     expect((await respond({ type: REPAIR_PRECACHE, nonce: 'r6' }, a.ctx)).missing).toBe(4)
     expect(a.reinstalls).toBe(1)
     expect(shellNames(a)).toEqual([])
+  })
+
+  it('never reports nothing missing for a cache deleted during the scan (PR Council R2)', async () => {
+    const a = await installed()
+    const [published = ''] = shellNames(a)
+    const cache = await a.ctx.activeCache()
+    if (cache === null) throw new Error('not installed')
+    const deleting = Object.assign(Object.create(cache) as Cache, {
+      // The held Cache object keeps answering after its name is deleted (eviction).
+      match: async (request: RequestInfo | URL, options?: CacheQueryOptions) => {
+        await a.storage.delete(published)
+        return cache.match(request, options)
+      },
+    })
+    const resolver = a.ctx.activeCache
+    let calls = 0
+    const status = await precacheStatus('n', {
+      ...a.ctx,
+      // The scan gets the held object; any later lookup resolves afresh.
+      activeCache: async () => (calls++ === 0 ? deleting : resolver()),
+    })
+    expect(status).toMatchObject({ total: 4, missing: 4 })
   })
 })
 

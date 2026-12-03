@@ -70,12 +70,22 @@ export interface GuardedFactory {
   readonly hasActivePermit: boolean
   /** Native opens that reached the real factory (for tests and diagnostics). */
   readonly nativeOpenCount: number
+  /**
+   * Settles when the issued native open request finishes (success or error), at once
+   * if none was issued. Dexie's promise can reject earlier (a close cancels it), while
+   * the browser still holds the request in its queue (PR Council Round 2).
+   */
+  readonly settled: Promise<void>
+  /** The issued native open is waiting on another connection to close. */
+  readonly blocked: boolean
 }
 
 export function createGuardedFactory(real: IDBFactory, expectedVersion: number): GuardedFactory {
   let current: { active: boolean } | null = null
   let issued: IDBOpenDBRequest | null = null
   let nativeOpens = 0
+  let settled: Promise<void> = Promise.resolve()
+  let blocked = false
 
   const factory: IDBFactory = {
     open(name: string, version?: number): IDBOpenDBRequest {
@@ -92,6 +102,17 @@ export function createGuardedFactory(real: IDBFactory, expectedVersion: number):
       nativeOpens += 1
       const request = real.open(name, version)
       issued = request
+      settled = new Promise((resolve) => {
+        const done = (): void => {
+          blocked = false
+          resolve()
+        }
+        request.addEventListener('success', done)
+        request.addEventListener('error', done)
+        request.addEventListener('blocked', () => {
+          blocked = true
+        })
+      })
       return request
     },
     deleteDatabase(name: string): IDBOpenDBRequest {
@@ -154,6 +175,12 @@ export function createGuardedFactory(real: IDBFactory, expectedVersion: number):
     },
     get nativeOpenCount(): number {
       return nativeOpens
+    },
+    get settled(): Promise<void> {
+      return settled
+    },
+    get blocked(): boolean {
+      return blocked
     },
   }
 }
@@ -249,7 +276,13 @@ function sameKeyPath(
   return native === expected
 }
 
-/** Every declared store, primary key and index must exist natively, exactly as declared. */
+/**
+ * The native schema must be exactly the declared one: the same stores, primary keys
+ * and indexes, and nothing more. An undeclared store or index (for example, an extra
+ * unique index) would add a constraint this build does not know about (PR Council
+ * Round 2). A future additive version has a higher native version, and the probe
+ * reports it as `newer-version` before any open.
+ */
 function verifyNativeSchema(db: Dexie): void {
   const native = db.backendDB()
   const names = db.tables.map((table) => table.name)
@@ -257,6 +290,9 @@ function verifyNativeSchema(db: Dexie): void {
     if (!native.objectStoreNames.contains(name)) {
       throw new SchemaMismatch(`"${db.name}" has no "${name}" store.`)
     }
+  }
+  if (native.objectStoreNames.length !== names.length) {
+    throw new SchemaMismatch(`"${db.name}" has stores this build does not declare.`)
   }
   if (names.length === 0) return
   const tx = native.transaction(names, 'readonly')
@@ -268,6 +304,11 @@ function verifyNativeSchema(db: Dexie): void {
       store.autoIncrement !== Boolean(primKey.auto)
     ) {
       throw new SchemaMismatch(`"${db.name}.${table.name}" has a different primary key.`)
+    }
+    if (store.indexNames.length !== indexes.length) {
+      throw new SchemaMismatch(
+        `"${db.name}.${table.name}" has indexes this build does not declare.`,
+      )
     }
     for (const index of indexes) {
       if (!store.indexNames.contains(index.name)) {

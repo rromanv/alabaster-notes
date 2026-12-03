@@ -190,4 +190,21 @@ describe('web manifest URLs (PR Council Round 1)', () => {
     expect(isSameOriginUrl('//example.invalid/library')).toBe(false)
     expect(isSameOriginUrl('/\\example.invalid')).toBe(false)
   })
+
+  it('rejects an authority that names the placeholder host itself (PR Council R2)', () => {
+    expect(isSameOriginUrl('//alabaster.invalid/library')).toBe(false)
+    expect(isSameOriginUrl('/\t/alabaster.invalid/library')).toBe(false)
+    expect(checkWebManifest({ ...good, start_url: '//alabaster.invalid/library' }, files)).toEqual([
+      '"start_url" must be a same-origin path: //alabaster.invalid/library.',
+    ])
+  })
+})
+
+describe('index.html and CSS URLs use the same resolution (PR Council R2)', () => {
+  it.each(['/\\evil.example/a.js', '\\\\evil.example/a.js', '/\t/evil.example/a.js'])(
+    'treats %s as foreign',
+    (value) => {
+      expect(isForeignUrl(value)).toBe(true)
+    },
+  )
 })

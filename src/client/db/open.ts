@@ -61,11 +61,14 @@ interface HandleFlags {
 
 /**
  * Attempts for one database name on one IndexedDB factory run strictly one at a
- * time, across every manager (PR Council Round 1): two probes can never race.
+ * time, across every manager (PR Council Round 1): two probes can never race. A
+ * browser without IndexedDB has no factory to queue on; its probe reports
+ * `unavailable` at once (PR Council Round 2).
  */
 const attemptQueues = new WeakMap<IDBFactory, Map<string, Promise<unknown>>>()
 
 function serialized<T>(factory: IDBFactory, name: string, run: () => Promise<T>): Promise<T> {
+  if (typeof factory !== 'object' || (factory as IDBFactory | null) === null) return run()
   let byName = attemptQueues.get(factory)
   if (byName === undefined) {
     byName = new Map()
@@ -133,6 +136,8 @@ export class ManagedDatabase {
   readonly #flags = new WeakMap<DexieHandle, HandleFlags>()
   readonly #listeners = new Set<(state: DatabaseState) => void>()
   readonly #handles: DexieHandle[] = []
+  /** Abandoned handles whose native open request has not finished yet. */
+  readonly #abandoned = new Set<DexieHandle>()
 
   constructor(options: ManagedDatabaseOptions) {
     // Library databases are never created at runtime in A1 (PLAN.md §17 A5).
@@ -173,7 +178,8 @@ export class ManagedDatabase {
 
   /** Runs the protocol (launch, Try again). Concurrent and re-entrant calls share one attempt. */
   open(): Promise<DatabaseState> {
-    if (this.#disposed) return Promise.resolve(this.#state)
+    // Suspended pages stay closed until `resume()` (PR Council Round 2).
+    if (this.#disposed || this.#suspended) return Promise.resolve(this.#state)
     if (this.#attempt !== null) return this.#attempt
     if (this.#state === 'open' && this.#handle !== null) return Promise.resolve(this.#state)
     this.#cancelRerun()
@@ -225,8 +231,26 @@ export class ManagedDatabase {
     if (inFlight !== null) {
       inFlight.guard.abandon()
       this.#closeOnPurpose(inFlight)
+      this.#holdUntilSettled(inFlight)
     }
     this.#discardPublished()
+  }
+
+  /**
+   * An abandoned native open stays in the browser's queue until it finishes. While it
+   * waits on another connection, a newer attempt (queued behind it) reports `blocked`
+   * rather than `opening` (PR Council Round 2).
+   */
+  #holdUntilSettled(handle: DexieHandle): void {
+    this.#abandoned.add(handle)
+    void handle.guard.settled.then(() => {
+      this.#abandoned.delete(handle)
+    })
+  }
+
+  #waitingOnBlockedOpen(): boolean {
+    for (const handle of this.#abandoned) if (handle.guard.blocked) return true
+    return false
   }
 
   #run(origin: AttemptOrigin): Promise<DatabaseState> {
@@ -237,6 +261,7 @@ export class ManagedDatabase {
       if (this.#attempt === attempt) this.#attempt = null
     })
     this.#attempt = attempt
+    if (this.#waitingOnBlockedOpen()) this.#setState('blocked')
     return attempt
   }
 
@@ -276,9 +301,11 @@ export class ManagedDatabase {
     }
 
     if (epoch !== this.#epoch) {
-      // Suspended, disposed or superseded while opening: never publish late results.
+      // Suspended, disposed or superseded while opening: never publish late results,
+      // and keep this database's queue until the browser has finished the request.
       handle.guard.abandon()
       this.#closeOnPurpose(handle)
+      await handle.guard.settled
       return this.#state
     }
     if (failure === null && flags.lost) failure = { error: new Error('closed before publication') }
@@ -317,7 +344,11 @@ export class ManagedDatabase {
     const current = (): boolean => epoch === this.#epoch && !this.#disposed
 
     db.on('blocked', () => {
-      if (current() && this.#openInFlight === handle) this.#setState('blocked')
+      if (this.#disposed || this.#suspended) return
+      const ownAttempt = current() && this.#openInFlight === handle
+      // An abandoned open that blocks a newer, queued attempt (PR Council Round 2).
+      const blocksNewer = this.#abandoned.has(handle) && this.#attempt !== null
+      if (ownAttempt || blocksNewer) this.#setState('blocked')
     })
 
     db.on('versionchange', (event: IDBVersionChangeEvent) => {

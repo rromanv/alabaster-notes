@@ -17,8 +17,11 @@ import type { ShellState } from './derive'
  *   registers again) and `stop()` invalidate a pending registration; a
  *   `controllerchange` never strands it.
  * - Every CHECK/REPAIR request gets a sequence number, and only the newest request's
- *   reply sets the state, so an older reply can never overwrite newer evidence.
- * - While a repair runs, worker lifecycle events wait; one re-check follows it.
+ *   reply sets the state, so an older reply can never overwrite newer evidence. A
+ *   reply also counts only if the same worker still serves the page, with the same
+ *   control, as when it was asked (PR Council Round 2).
+ * - While a repair runs, lifecycle events from its own worker wait, and one re-check
+ *   follows it. A different worker taking over voids the repair's reply at once.
  */
 export interface ShellTimers {
   setTimeout(callback: () => void, ms: number): unknown
@@ -62,6 +65,8 @@ export class ShellTracker {
   #requestSequence = 0
   #retrying: Promise<void> | null = null
   #repairing = false
+  /** The worker a running repair asked; a different one serving the page voids it. */
+  #repairTarget: ServiceWorker | null = null
   #recheckAfterRepair = false
   #stopped = false
   /** This page watched the first install, so the worker will claim it shortly. */
@@ -134,13 +139,24 @@ export class ShellTracker {
     this.#listeners.clear()
   }
 
-  /** controllerchange, or a tracked worker reaching `activated`. */
+  /** controllerchange, a tracked worker reaching `activated`, or an update waiting. */
   #onLifecycleEvent(): void {
     if (this.#repairing) {
-      this.#recheckAfterRepair = true
-      return
+      if (this.#currentTarget() === this.#repairTarget) {
+        this.#recheckAfterRepair = true
+        return
+      }
+      // A different worker serves this page now: the repair's reply describes the old
+      // one, so it is discarded and the new worker is checked at once (PR Council R2).
+      this.#requestSequence += 1
+      this.#recheckAfterRepair = false
     }
     void this.#evaluate()
+  }
+
+  /** The worker that answers for this page: its controller, else the active worker. */
+  #currentTarget(): ServiceWorker | null {
+    return this.#options.container?.controller ?? this.#registration?.active ?? null
   }
 
   async #track(generation: number): Promise<void> {
@@ -190,19 +206,26 @@ export class ShellTracker {
     this.#set('error')
   }
 
+  /**
+   * One listener per worker, valid for as long as its registration is the tracked
+   * one: Try Again may register again and get the same registration and installing
+   * worker back, whose `redundant` must still count (PR Council R2).
+   */
   #watch(worker: ServiceWorker, registration: ServiceWorkerRegistration): void {
     if (this.#watched.has(worker)) return
     this.#watched.add(worker)
-    const generation = this.#registrationGeneration
     const onStateChange = (): void => {
-      if (worker.state !== 'activated' && worker.state !== 'redundant') return
-      worker.removeEventListener('statechange', onStateChange)
-      if (generation !== this.#registrationGeneration || this.#stopped) return
-      if (worker.state === 'activated') {
+      const terminal = worker.state === 'activated' || worker.state === 'redundant'
+      if (terminal) worker.removeEventListener('statechange', onStateChange)
+      if (registration !== this.#registration || this.#stopped) return
+      if (worker.state === 'installed') {
+        // An update finished saving and waits for this build's windows to close.
+        if (registration.active !== null) this.#onLifecycleEvent()
+      } else if (worker.state === 'activated') {
         // A controlled page already re-checked on controllerchange; this event is a
         // late echo of the same activation and must not trigger a second check.
         if ((this.#options.container?.controller ?? null) === null) this.#onLifecycleEvent()
-      } else if (registration.active === null && !this.#repairing) {
+      } else if (worker.state === 'redundant' && registration.active === null && !this.#repairing) {
         this.#requestSequence += 1
         this.#set('error')
       }
@@ -219,10 +242,12 @@ export class ShellTracker {
     }
     this.#set('checking')
     this.#repairing = true
+    this.#repairTarget = target
     try {
       await this.#request(target, repairPrecacheMessage, this.#repairTimeoutMs, controller !== null)
     } finally {
       this.#repairing = false
+      this.#repairTarget = null
     }
     if (this.#recheckAfterRepair) {
       this.#recheckAfterRepair = false
@@ -258,6 +283,12 @@ export class ShellTracker {
     channel.port1.close()
     // A newer request (or stop) owns the state now.
     if (sequence !== this.#requestSequence || this.#stopped) return
+    const controller = this.#options.container?.controller ?? null
+    if (this.#currentTarget() !== target || (controller !== null) !== controlled) {
+      // The worker serving this page changed while the request ran (PR Council R2).
+      await this.#evaluate()
+      return
+    }
     this.#set(this.#classify(reply, controlled))
   }
 
@@ -266,10 +297,17 @@ export class ShellTracker {
    * complete, so `outdated` and `detached` (which offer Reload) require nothing
    * missing. A page the worker does not control cannot use the saved files for its
    * next screen, so it is never `verified` (PLAN.md §17 A9).
+   *
+   * `superseded`: files are missing and a newer build already finished saving and
+   * waits. Repairing the old build cannot work once the server serves the new one,
+   * and only closing this build's windows lets the browser switch (PR Council R2).
    */
   #classify(reply: PrecacheStatusMessage | null, controlled: boolean): ShellState {
     if (reply === null || reply.total === 0) return 'error'
-    if (reply.missing > 0) return 'incomplete'
+    if (reply.missing > 0) {
+      const waiting = this.#registration?.waiting ?? null
+      return waiting?.state === 'installed' ? 'superseded' : 'incomplete'
+    }
     if (reply.buildId !== this.#options.buildId) return 'outdated'
     if (!controlled) return this.#sawFirstInstall ? 'installing' : 'detached'
     return 'verified'

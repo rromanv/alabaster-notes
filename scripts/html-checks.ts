@@ -57,10 +57,15 @@ export function scanTags(html: string): HtmlTag[] {
   return tags
 }
 
-/** A URL that names a scheme or an authority (`https:`, `data:`, `//host`) leaves the origin. */
+/**
+ * A URL that names a scheme (`https:`, `data:`) or resolves to another origin
+ * (`//host`, `/\host`) leaves the origin. Resolution matches the browser's, so a
+ * backslash authority is caught here exactly as in the manifest check (PR Council
+ * Round 2).
+ */
 export function isForeignUrl(value: string): boolean {
   const trimmed = value.trim()
-  return /^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith('//')
+  return /^[a-z][a-z0-9+.-]*:/i.test(trimmed) || !isSameOriginUrl(trimmed)
 }
 
 const URL_ATTRIBUTES = ['src', 'href', 'srcset', 'poster', 'data', 'action', 'formaction']
@@ -159,9 +164,14 @@ const PLACEHOLDER_ORIGIN = 'https://alabaster.invalid'
 /**
  * True only for a URL that stays on the app's own origin once resolved, so
  * protocol-relative (`//other.example/x`), absolute and scheme URLs all fail
- * (PR Council Round 1). `/`-relative paths and plain relative paths pass.
+ * (PR Council Round 1). A URL that carries an authority fails whatever host it
+ * names, including the placeholder's own (Round 2). `/`-relative paths and plain
+ * relative paths pass.
  */
 export function isSameOriginUrl(value: string): boolean {
+  // Two leading slashes or backslashes (after the tabs and newlines URL parsing drops)
+  // start an authority.
+  if (/^[\\/]{2}/.test(value.trim().replace(/[\t\n\r]/g, ''))) return false
   try {
     return new URL(value, `${PLACEHOLDER_ORIGIN}/`).origin === PLACEHOLDER_ORIGIN
   } catch {

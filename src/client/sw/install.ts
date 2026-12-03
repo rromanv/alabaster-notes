@@ -31,19 +31,18 @@ function markerUrl(origin: string): string {
 }
 
 async function isComplete(caches: CacheStorage, name: string, origin: string): Promise<boolean> {
-  const cache = await caches.open(name)
-  return (await cache.match(markerUrl(origin))) !== undefined
+  return (await openPublished(caches, name, origin)) !== null
 }
 
+/**
+ * Shell caches in creation order. `CacheStorage.keys()` returns names in the order
+ * their caches were created, which is this device's install-attempt order whatever
+ * its clock says (PR Council Round 2): the attempt ID only makes names unique.
+ */
 async function shellCaches(caches: CacheStorage): Promise<ShellCacheName[]> {
   return (await caches.keys())
     .map(parseShellCacheName)
     .filter((entry): entry is ShellCacheName => entry !== null)
-}
-
-function newestFirst(a: ShellCacheName, b: ShellCacheName): number {
-  if (a.attemptId === b.attemptId) return 0
-  return a.attemptId < b.attemptId ? 1 : -1
 }
 
 /** The newest complete attempt for a build, or null when none is complete. */
@@ -53,7 +52,7 @@ export async function findPublishedCache(
   origin: string,
 ): Promise<string | null> {
   const own = (await shellCaches(caches)).filter((entry) => entry.buildId === buildId)
-  for (const entry of own.sort(newestFirst)) {
+  for (const entry of own.reverse()) {
     if (await isComplete(caches, entry.name, origin)) return entry.name
   }
   return null
@@ -119,24 +118,26 @@ export interface ActivateOptions {
 
 /**
  * Publishes the newest complete attempt of this build, then deletes every shell cache
- * whose install attempt started before it, of any build: the previous build, earlier
- * attempts of this build, and abandoned attempts. Attempt IDs come from this device's
- * clock, and a registration installs one worker at a time, so a cache whose attempt
- * started later belongs to an install that began after this one (for example, a
- * newer deployment still installing) and is kept. BUILD_ID order is never used:
- * builds from the same second, or from a build machine with a skewed clock, would
- * mis-order (PR Council Round 1). Nothing is deleted without a published cache.
+ * created before it, of any build: the previous build, earlier attempts of this
+ * build, and abandoned attempts. A cache created later belongs to an install that
+ * began after this one (for example, a newer deployment still installing) and is
+ * kept. Order comes from one `CacheStorage.keys()` snapshot (creation order), never
+ * from BUILD_ID (same-second or skewed build clocks, PR Council Round 1) nor from
+ * this device's clock, which can move backwards (Round 2). Nothing is deleted
+ * without a published cache.
+ *
+ * A Try Again reinstall (messages.ts) runs outside the registration's install queue.
+ * If it starts after a waiting worker installed, its cache outlives that worker's
+ * activation until the next one. That keeps a spare copy; it never deletes one.
  */
 export async function activateBuild(options: ActivateOptions): Promise<string | null> {
   const { buildId, origin, caches } = options
   const published = await findPublishedCache(caches, buildId, origin)
   if (published === null) return null
-  const own = parseShellCacheName(published)
-  if (own === null) return null
-  for (const entry of await shellCaches(caches)) {
-    if (entry.name !== published && entry.attemptId < own.attemptId) {
-      await caches.delete(entry.name)
-    }
+  const snapshot = await shellCaches(caches)
+  const position = snapshot.findIndex((entry) => entry.name === published)
+  for (const entry of snapshot.slice(0, Math.max(position, 0))) {
+    await caches.delete(entry.name)
   }
   return published
 }
