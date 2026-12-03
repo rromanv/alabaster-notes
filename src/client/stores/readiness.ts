@@ -1,0 +1,68 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+
+import {
+  deriveLibraryGate,
+  deriveReadiness,
+  type DeviceDatabaseState,
+  type LibraryState,
+  type ShellState,
+} from '@/readiness/derive'
+
+/** Actions the runtime provides; components only call the store. */
+export interface ReadinessServices {
+  retryShell(): Promise<void>
+  retryStorage(): Promise<void>
+  reload(): void
+}
+
+export type RecoveryState = 'chunk-failed' | null
+
+/** Transient readiness state (PLAN.md §4 stores/). Nothing here is persisted. */
+export const useReadinessStore = defineStore('readiness', () => {
+  const shell = ref<ShellState>('checking')
+  const database = ref<DeviceDatabaseState>('opening')
+  const library = ref<LibraryState>('unknown')
+  const online = ref(true)
+  const recovery = ref<RecoveryState>(null)
+  const persisted = ref<boolean | null>(null)
+  let services: ReadinessServices | null = null
+
+  const readiness = computed(() =>
+    deriveReadiness({ shell: shell.value, database: database.value, library: library.value }),
+  )
+  const gate = computed(() => deriveLibraryGate(database.value, library.value))
+
+  function connect(next: ReadinessServices): void {
+    services = next
+  }
+
+  async function retryShell(): Promise<void> {
+    await services?.retryShell()
+  }
+
+  async function retryStorage(): Promise<void> {
+    await services?.retryStorage()
+  }
+
+  function reload(): void {
+    services?.reload()
+  }
+
+  return {
+    shell,
+    database,
+    library,
+    online,
+    recovery,
+    persisted,
+    readiness,
+    gate,
+    connect,
+    retryShell,
+    retryStorage,
+    reload,
+  }
+})
+
+export type ReadinessStore = ReturnType<typeof useReadinessStore>

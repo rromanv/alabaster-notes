@@ -1,0 +1,9 @@
+# Owner documents (PRD.md, AGENTS.md, COPY.md) and other Markdown stay exactly as written.
+**/*.md
+pnpm-lock.yaml
+dist
+.e2e
+coverage
+playwright-report
+test-results
+public

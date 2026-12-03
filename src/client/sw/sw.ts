@@ -1,0 +1,65 @@
+import { PrecacheController } from 'workbox-precaching'
+
+import { precacheIndexFrom, type WorkerContext } from './context'
+import { activateBuild, createActiveCacheResolver, installBuild } from './install'
+import { checkManifest } from './manifest-check'
+import { acceptMessage, respond } from './messages'
+import { routeFetch } from './routing'
+
+declare const self: ServiceWorkerGlobalScope & { readonly __WB_MANIFEST: unknown }
+
+// Throws on a malformed manifest, which fails installation and keeps the old worker.
+const manifest = checkManifest(self.__WB_MANIFEST)
+
+// Bookkeeping only: cache keys and integrity values. Its install/activate never run.
+const bookkeeping = new PrecacheController({ cacheName: 'alabaster-precache-bookkeeping' })
+bookkeeping.addToCacheList(
+  manifest.map(({ url, revision, integrity }) => ({ url, revision, integrity })),
+)
+
+const origin = self.location.origin
+const buildId = __BUILD_ID__
+
+const ctx: WorkerContext = {
+  origin,
+  buildId,
+  index: precacheIndexFrom(bookkeeping),
+  fetch: (request) => self.fetch(request),
+  activeCache: createActiveCacheResolver(self.caches, buildId, origin),
+}
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    installBuild({
+      buildId,
+      origin,
+      index: ctx.index,
+      caches: self.caches,
+      fetch: ctx.fetch,
+      now: () => Date.now(),
+      randomHex: () => crypto.randomUUID().replaceAll('-', '').slice(0, 8),
+    }),
+  )
+})
+
+// Browser-default activation only: once no window is controlled by the old worker.
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    activateBuild({ buildId, origin, caches: self.caches }).then(() => self.clients.claim()),
+  )
+})
+
+self.addEventListener('fetch', (event) => {
+  const response = routeFetch(event.request, ctx)
+  if (response !== undefined) event.respondWith(response)
+})
+
+self.addEventListener('message', (event) => {
+  const accepted = acceptMessage(event, origin, (source) => source instanceof WindowClient)
+  if (accepted === null) return
+  event.waitUntil(
+    respond(accepted.request, ctx).then((reply) => {
+      accepted.port.postMessage(reply)
+    }),
+  )
+})

@@ -1,0 +1,193 @@
+import {
+  checkPrecacheMessage,
+  parsePrecacheStatus,
+  type PrecacheStatusMessage,
+} from '@/pwa/protocol'
+
+import type { ShellState } from './derive'
+
+/**
+ * Tracks the shell signal from the registration (PLAN.md §6.1). It never changes
+ * the worker lifecycle: no skipWaiting, no reloads, no update scheduling.
+ */
+export interface ShellTimers {
+  setTimeout(callback: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+}
+
+export interface ShellTrackerOptions {
+  /** `undefined` when the browser has no Service Worker API. */
+  readonly container: ServiceWorkerContainer | undefined
+  /** False in dev builds, where no worker is built. */
+  readonly enabled: boolean
+  /** This page's BUILD_ID. */
+  readonly buildId: string
+  readonly register: (container: ServiceWorkerContainer) => Promise<ServiceWorkerRegistration>
+  readonly timeoutMs?: number
+  readonly createChannel?: () => MessageChannel
+  readonly createNonce?: () => string
+  readonly timers?: ShellTimers
+}
+
+const defaultTimers: ShellTimers = {
+  setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
+  clearTimeout: (handle) => {
+    globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>)
+  },
+}
+
+export class ShellTracker {
+  readonly #options: ShellTrackerOptions
+  readonly #timers: ShellTimers
+  readonly #timeoutMs: number
+  readonly #listeners = new Set<(state: ShellState) => void>()
+  #state: ShellState = 'checking'
+  #registration: ServiceWorkerRegistration | null = null
+  /** Bumped by Try again and by controllerchange; older work is discarded. */
+  #generation = 0
+  #retrying: Promise<void> | null = null
+  #controllerListener: (() => void) | null = null
+
+  constructor(options: ShellTrackerOptions) {
+    this.#options = options
+    this.#timers = options.timers ?? defaultTimers
+    this.#timeoutMs = options.timeoutMs ?? 5_000
+  }
+
+  get state(): ShellState {
+    return this.#state
+  }
+
+  subscribe(listener: (state: ShellState) => void): () => void {
+    this.#listeners.add(listener)
+    return () => this.#listeners.delete(listener)
+  }
+
+  start(): Promise<void> {
+    const { container } = this.#options
+    if (container !== undefined && this.#controllerListener === null) {
+      this.#controllerListener = () => {
+        void this.#evaluate(++this.#generation)
+      }
+      container.addEventListener('controllerchange', this.#controllerListener)
+    }
+    return this.#track(this.#generation)
+  }
+
+  /** Try again: register again and reset tracking. Repeated taps share one run. */
+  retry(): Promise<void> {
+    if (this.#retrying !== null) return this.#retrying
+    const run = this.#track(++this.#generation).finally(() => {
+      this.#retrying = null
+    })
+    this.#retrying = run
+    return run
+  }
+
+  stop(): void {
+    this.#generation += 1
+    if (this.#controllerListener !== null) {
+      this.#options.container?.removeEventListener('controllerchange', this.#controllerListener)
+      this.#controllerListener = null
+    }
+    this.#listeners.clear()
+  }
+
+  async #track(generation: number): Promise<void> {
+    const { container, enabled } = this.#options
+    if (!enabled || container === undefined) {
+      this.#set('unsupported', generation)
+      return
+    }
+    this.#set('checking', generation)
+    let registration: ServiceWorkerRegistration
+    try {
+      registration = await this.#options.register(container)
+    } catch {
+      this.#set('error', generation)
+      return
+    }
+    if (generation !== this.#generation) return
+    if (this.#registration !== registration) {
+      this.#registration = registration
+      registration.addEventListener('updatefound', () => {
+        const installing = registration.installing
+        if (installing !== null) this.#watch(installing, registration)
+      })
+    }
+    await this.#evaluate(generation)
+  }
+
+  async #evaluate(generation: number): Promise<void> {
+    const registration = this.#registration
+    if (registration === null || generation !== this.#generation) return
+    const target = this.#options.container?.controller ?? registration.active
+    if (target !== null) {
+      await this.#check(target, generation)
+      return
+    }
+    const pending = registration.installing ?? registration.waiting
+    if (pending !== null) {
+      this.#set('installing', generation)
+      this.#watch(pending, registration)
+      return
+    }
+    // Resolved with no worker at all: an install failed before listeners attached.
+    this.#set('error', generation)
+  }
+
+  #watch(worker: ServiceWorker, registration: ServiceWorkerRegistration): void {
+    const onStateChange = (): void => {
+      if (worker.state === 'activated') {
+        worker.removeEventListener('statechange', onStateChange)
+        void this.#evaluate(this.#generation)
+      } else if (worker.state === 'redundant') {
+        worker.removeEventListener('statechange', onStateChange)
+        if (registration.active === null) this.#set('error', this.#generation)
+      }
+    }
+    worker.addEventListener('statechange', onStateChange)
+  }
+
+  async #check(target: ServiceWorker, generation: number): Promise<void> {
+    const nonce = this.#options.createNonce?.() ?? crypto.randomUUID()
+    const channel = this.#options.createChannel?.() ?? new MessageChannel()
+    const reply = await new Promise<PrecacheStatusMessage | null>((resolve) => {
+      const timer = this.#timers.setTimeout(() => {
+        resolve(null)
+      }, this.#timeoutMs)
+      channel.port1.onmessage = (event: MessageEvent<unknown>) => {
+        this.#timers.clearTimeout(timer)
+        resolve(parsePrecacheStatus(event.data, nonce))
+      }
+      try {
+        target.postMessage(checkPrecacheMessage(nonce), [channel.port2])
+      } catch {
+        this.#timers.clearTimeout(timer)
+        resolve(null)
+      }
+    })
+    channel.port1.onmessage = null
+    channel.port1.close()
+    if (generation !== this.#generation) return // stale: a newer target or a retry
+
+    if (reply === null) {
+      this.#set('error', generation)
+    } else if (reply.buildId !== this.#options.buildId) {
+      // This page is a different build from the worker holding the cache.
+      this.#set('outdated', generation)
+    } else if (reply.total > 0 && reply.missing === 0) {
+      this.#set('verified', generation)
+    } else if (reply.missing > 0) {
+      this.#set('incomplete', generation)
+    } else {
+      this.#set('error', generation)
+    }
+  }
+
+  #set(state: ShellState, generation: number): void {
+    if (generation !== this.#generation || this.#state === state) return
+    this.#state = state
+    for (const listener of this.#listeners) listener(state)
+  }
+}

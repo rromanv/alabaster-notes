@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "stores": {
+    "profiles": "userId, &libraryId, lastActiveAt",
+    "deviceState": "key"
+  }
+}

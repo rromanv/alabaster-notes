@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.app.json",
+  "include": [
+    "src/client/**/*.ts",
+    "src/client/**/*.vue",
+    "tests/unit/**/*.ts",
+    "tests/component/**/*.ts",
+    "tests/support/**/*.ts"
+  ],
+  "exclude": ["src/client/sw/sw.ts"],
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo",
+    "types": ["node"]
+  }
+}

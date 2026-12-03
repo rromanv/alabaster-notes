@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "stores": {
+    "songs": "id, updatedAt, titleSort, isFavorite, isDraft, isArchived, language",
+    "arrangements": "id, songId, updatedAt",
+    "setlists": "id, updatedAt",
+    "setlistEntries": "id, setlistId, [setlistId+position], arrangementId",
+    "tags": "id, normalizedLabel",
+    "songTags": "id, [songId+tagId], tagId",
+    "preferences": "key",
+    "outbox": "++seq, &opId, [entityType+entityId], status",
+    "conflicts": "id, [entityType+entityId], status",
+    "meta": "key"
+  }
+}

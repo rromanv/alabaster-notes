@@ -1,0 +1,160 @@
+import type { Dexie, Table } from 'dexie'
+import { z } from 'zod'
+
+// The CSP forbids eval (PLAN.md §9). Without `jitless`, Zod probes `new Function`,
+// which the browser reports as a CSP violation even though Zod catches it.
+z.config({ jitless: true })
+
+/**
+ * Local record shapes (PLAN.md §5.1). They include local-only sync metadata; A2's
+ * shared domain schemas will become their source once `src/shared/` exists.
+ */
+
+/** IndexedDB cannot index booleans, so indexed flags are 0 | 1. */
+export type Flag = 0 | 1
+
+interface SyncedRecord {
+  /** Stable UUID; Dexie cannot change a primary key after release. */
+  readonly id: string
+  readonly libraryId: string
+  /** `null` until the record has been synced once. */
+  revision: number | null
+  updatedAt: number
+  /** Tombstone timestamp; `null` while the record is live. */
+  deletedAt: number | null
+}
+
+export interface SongRecord extends SyncedRecord {
+  title: string
+  titleSort: string
+  language: string | null
+  isFavorite: Flag
+  isDraft: Flag
+  isArchived: Flag
+}
+
+export interface ArrangementRecord extends SyncedRecord {
+  songId: string
+  name: string
+  source: string
+}
+
+export interface SetlistRecord extends SyncedRecord {
+  name: string
+}
+
+export interface SetlistEntryRecord extends SyncedRecord {
+  setlistId: string
+  position: number
+  arrangementId: string
+  keyOverride: string | null
+  capoOverride: number | null
+}
+
+export interface TagRecord extends SyncedRecord {
+  label: string
+  normalizedLabel: string
+}
+
+export interface SongTagRecord extends SyncedRecord {
+  songId: string
+  tagId: string
+}
+
+export interface PreferenceRecord {
+  readonly key: string
+  readonly libraryId: string
+  value: unknown
+  updatedAt: number
+}
+
+export type OutboxStatus = 'pending' | 'in-flight' | 'failed'
+
+export interface OutboxEntry {
+  /** Auto-incremented; keeps FIFO order. */
+  readonly seq?: number
+  readonly opId: string
+  readonly userId: string
+  readonly libraryId: string
+  readonly entityType: string
+  /** Always the entity's stable `id`. */
+  readonly entityId: string
+  readonly baseRevision: number | null
+  readonly mutation: unknown
+  status: OutboxStatus
+  attempts: number
+  readonly createdAt: number
+  /** Retry bookkeeping for C3; not indexed. */
+  lastAttemptAt?: number
+  nextAttemptAt?: number
+  lastErrorCode?: string
+}
+
+export interface ConflictRecord {
+  readonly id: string
+  readonly libraryId: string
+  readonly entityType: string
+  readonly entityId: string
+  status: 'open' | 'resolved'
+  readonly baseRevision: number | null
+  /** Both versions are kept until the musician chooses. */
+  readonly local: unknown
+  readonly remote: unknown
+  readonly createdAt: number
+}
+
+export interface MetaRecord {
+  readonly key: string
+  readonly libraryId: string
+  value: unknown
+}
+
+/** Typed table accessors for a library database handle. */
+export function libraryTables(db: Dexie): {
+  songs: Table<SongRecord, string>
+  arrangements: Table<ArrangementRecord, string>
+  setlists: Table<SetlistRecord, string>
+  setlistEntries: Table<SetlistEntryRecord, string>
+  tags: Table<TagRecord, string>
+  songTags: Table<SongTagRecord, string>
+  preferences: Table<PreferenceRecord, string>
+  outbox: Table<OutboxEntry, number>
+  conflicts: Table<ConflictRecord, string>
+  meta: Table<MetaRecord, string>
+} {
+  return {
+    songs: db.table('songs'),
+    arrangements: db.table('arrangements'),
+    setlists: db.table('setlists'),
+    setlistEntries: db.table('setlistEntries'),
+    tags: db.table('tags'),
+    songTags: db.table('songTags'),
+    preferences: db.table('preferences'),
+    outbox: db.table('outbox'),
+    conflicts: db.table('conflicts'),
+    meta: db.table('meta'),
+  }
+}
+
+// Device registry records -------------------------------------------------------
+
+export interface ProfileRecord {
+  readonly userId: string
+  readonly libraryId: string
+  lastActiveAt: number
+}
+
+/** Stored state is validated when read back; anything invalid counts as absent. */
+export const activeUserIdRecord = z.object({
+  key: z.literal('activeUserId'),
+  userId: z.string().min(1).nullable(),
+})
+
+export type ActiveUserIdRecord = z.infer<typeof activeUserIdRecord>
+
+export function deviceTables(db: Dexie): {
+  profiles: Table<ProfileRecord, string>
+  deviceState: Table<{ key: string }, string>
+} {
+  return { profiles: db.table('profiles'), deviceState: db.table('deviceState') }
+}
