@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest'
 
 import { COMPLETE_MARKER_PATH, parseShellCacheName } from '@/sw/cache-names'
 import {
+  activateAndClaim,
   activateBuild,
   createActiveCacheResolver,
   findPublishedCache,
@@ -322,6 +323,93 @@ describe('activation order ignores this device’s clock (PR Council R2)', () =>
   })
 })
 
+describe('a Try Again repair never moves the activation cutoff (PR Council R3)', () => {
+  it('a rollback worker activating keeps an install that started before a later repair', async () => {
+    const storage = new FakeCacheStorage()
+    const caches = storage.asCacheStorage()
+    const a = workerHarness(BUILD_A, 'a', storage)
+    const b = workerHarness(BUILD_B, 'b', storage)
+    const c = workerHarness(BUILD_C, 'c', storage)
+    const original = await installBuild(installOptions(a, 1_000)) // A, active
+    await activateBuild({ buildId: BUILD_A, origin: a.ctx.origin, caches })
+    const cacheB = await installBuild(installOptions(b, 2_000)) // B, waiting
+    // A rollback: A's script again installs (replacing B as the waiting worker).
+    const rollback = await installBuild({
+      ...installOptions(a, 3_000),
+      randomHex: () => '0000000b',
+    })
+    // C starts installing, then the active A stages a fresh copy through Try Again.
+    const cOptions = installOptions(c, 4_000)
+    const during: { repair?: string; activated?: string | null } = {}
+    const cacheC = await installBuild({
+      ...cOptions,
+      fetch: async (request: Request) => {
+        if (during.repair === undefined) {
+          during.repair = await installBuild({
+            ...installOptions(a, 5_000),
+            randomHex: () => '0000000c',
+            reason: 'repair',
+          })
+          // The rollback worker activates while C is still staging.
+          during.activated = await activateBuild({ buildId: BUILD_A, origin: a.ctx.origin, caches })
+        }
+        return cOptions.fetch(request)
+      },
+    })
+
+    const { repair = '', activated } = during
+    expect(activated).toBe(repair) // the newest complete attempt serves
+    expect(storage.deleted).toEqual([original, cacheB])
+    expect(shellNames(storage)).toEqual([rollback, cacheC, repair].sort())
+    expect(await findPublishedCache(caches, BUILD_C, c.ctx.origin)).toBe(cacheC)
+  })
+
+  it('with only a repair attempt of this build left, activation deletes nothing', async () => {
+    const storage = new FakeCacheStorage()
+    const caches = storage.asCacheStorage()
+    const b = workerHarness(BUILD_B, 'b', storage)
+    const cacheB = await installBuild(installOptions(b, 1_000))
+    const a = workerHarness(BUILD_A, 'a', storage)
+    const repaired = await installBuild({ ...installOptions(a, 2_000), reason: 'repair' })
+    expect(await activateBuild({ buildId: BUILD_A, origin: a.ctx.origin, caches })).toBe(repaired)
+    expect(storage.deleted).toEqual([])
+    expect(shellNames(storage)).toEqual([cacheB, repaired].sort())
+  })
+
+  it('records why each attempt was staged in its completion marker', async () => {
+    const a = workerHarness(BUILD_A, 'a')
+    const installed = await installBuild(installOptions(a, 1_000))
+    const repaired = await installBuild({ ...installOptions(a, 2_000), reason: 'repair' })
+    const marker = async (name: string): Promise<unknown> =>
+      (await a.storage.caches.get(name)?.match(url(COMPLETE_MARKER_PATH)))?.json()
+    expect(await marker(installed)).toMatchObject({ buildId: BUILD_A, reason: 'install' })
+    expect(await marker(repaired)).toMatchObject({ buildId: BUILD_A, reason: 'repair' })
+  })
+
+  it('a completeness check never recreates a cache deleted between its checks', async () => {
+    const storage = new FakeCacheStorage()
+    const a = workerHarness(BUILD_A, 'a', storage)
+    const published = await installBuild(installOptions(a, 1_000))
+    const gone = `alabaster-shell-${BUILD_A}--000000000009000-deadbeef`
+    await storage.open(gone)
+    const racing = Object.assign(Object.create(storage) as FakeCacheStorage, {
+      // The cache is deleted right after whichever lookup reaches it first.
+      has: async (name: string) => {
+        const present = storage.caches.has(name)
+        if (name === gone) await storage.delete(gone)
+        return present
+      },
+      match: async (request: RequestInfo | URL, options: MultiCacheQueryOptions = {}) => {
+        const found = await storage.match(request, options)
+        if (options.cacheName === gone) await storage.delete(gone)
+        return found
+      },
+    })
+    expect(await findPublishedCache(racing.asCacheStorage(), BUILD_A, a.ctx.origin)).toBe(published)
+    expect(storage.caches.has(gone)).toBe(false)
+  })
+})
+
 describe('an install proves its own cache is still published', () => {
   it('fails, and reports no success, when its staging cache was deleted mid-install', async () => {
     const storage = new FakeCacheStorage()
@@ -353,5 +441,23 @@ describe('CacheStorage errors never block the worker', () => {
       activateBuild({ buildId: BUILD_A, origin: a.ctx.origin, caches: failing.asCacheStorage() }),
     ).rejects.toBeDefined()
     expect(shellNames(storage)).toEqual(before)
+  })
+
+  it('the activate step still claims windows when clean-up fails (R7)', async () => {
+    const storage = new FakeCacheStorage()
+    const a = workerHarness(BUILD_A, 'a', storage)
+    await installBuild(installOptions(a))
+    const failing = Object.assign(Object.create(storage) as FakeCacheStorage, {
+      keys: () => Promise.reject(new DOMException('busy', 'UnknownError')),
+    })
+    let claims = 0
+    await activateAndClaim(
+      { buildId: BUILD_A, origin: a.ctx.origin, caches: failing.asCacheStorage() },
+      () => {
+        claims += 1
+        return Promise.resolve()
+      },
+    )
+    expect(claims).toBe(1)
   })
 })

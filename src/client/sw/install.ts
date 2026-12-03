@@ -16,6 +16,13 @@ export class PrecacheRejected extends Error {
   override readonly name = 'PrecacheRejected'
 }
 
+/**
+ * Why an attempt was staged, recorded in its completion marker. `install` is the
+ * registration's install step (one at a time, in the browser's job queue); `repair`
+ * is a Try Again reinstall by the active worker, which runs outside that queue.
+ */
+export type AttemptReason = 'install' | 'repair'
+
 export interface InstallOptions {
   readonly buildId: string
   readonly origin: string
@@ -24,14 +31,37 @@ export interface InstallOptions {
   readonly fetch: (request: Request) => Promise<Response>
   readonly now: () => number
   readonly randomHex: () => string
+  /** Defaults to `install`. */
+  readonly reason?: AttemptReason
 }
 
 function markerUrl(origin: string): string {
   return new URL(COMPLETE_MARKER_PATH, origin).href
 }
 
+/**
+ * Reads an attempt's completion marker without opening its cache: a named
+ * `CacheStorage.match` never creates a cache, so a cache deleted at any moment is
+ * never recreated empty (PR Council Round 3). Null when the cache or marker is gone.
+ * A marker without a reason (written before Round 4) counts as an install.
+ */
+async function readMarker(
+  caches: CacheStorage,
+  name: string,
+  origin: string,
+): Promise<{ readonly reason: AttemptReason } | null> {
+  const marker = await caches.match(markerUrl(origin), { cacheName: name })
+  if (marker === undefined) return null
+  try {
+    const body = (await marker.json()) as { reason?: unknown }
+    return { reason: body.reason === 'repair' ? 'repair' : 'install' }
+  } catch {
+    return { reason: 'install' }
+  }
+}
+
 async function isComplete(caches: CacheStorage, name: string, origin: string): Promise<boolean> {
-  return (await openPublished(caches, name, origin)) !== null
+  return (await readMarker(caches, name, origin)) !== null
 }
 
 /**
@@ -94,7 +124,7 @@ export async function installBuild(options: InstallOptions): Promise<string> {
     }
     await cache.put(
       markerUrl(origin),
-      new Response(JSON.stringify({ buildId, attempt }), {
+      new Response(JSON.stringify({ buildId, attempt, reason: options.reason ?? 'install' }), {
         headers: { 'content-type': 'application/json' },
       }),
     )
@@ -117,29 +147,53 @@ export interface ActivateOptions {
 }
 
 /**
- * Publishes the newest complete attempt of this build, then deletes every shell cache
- * created before it, of any build: the previous build, earlier attempts of this
- * build, and abandoned attempts. A cache created later belongs to an install that
- * began after this one (for example, a newer deployment still installing) and is
- * kept. Order comes from one `CacheStorage.keys()` snapshot (creation order), never
- * from BUILD_ID (same-second or skewed build clocks, PR Council Round 1) nor from
- * this device's clock, which can move backwards (Round 2). Nothing is deleted
- * without a published cache.
+ * Publishes the newest complete attempt of this build, then deletes the shell caches
+ * created before this build's newest complete *install* attempt, of any build: the
+ * previous build, earlier attempts of this build, and abandoned attempts.
  *
- * A Try Again reinstall (messages.ts) runs outside the registration's install queue.
- * If it starts after a waiting worker installed, its cache outlives that worker's
- * activation until the next one. That keeps a spare copy; it never deletes one.
+ * - Order comes from one `CacheStorage.keys()` snapshot (creation order), never from
+ *   BUILD_ID (same-second or skewed build clocks, PR Council Round 1) nor from this
+ *   device's clock, which can move backwards (Round 2).
+ * - The cutoff is an install attempt, never a `repair`: installs run one at a time
+ *   in the registration's queue, so every cache created after this worker's install
+ *   began later and is kept (for example, a newer deployment still installing). A
+ *   repair runs outside that queue and can be created after such a cache, so it never
+ *   moves the cutoff (PR Council Round 3). Its cache is kept as a spare copy.
+ * - With no install attempt of this build left (it was evicted), nothing is deleted.
+ *   Nothing is deleted without a published cache either.
  */
 export async function activateBuild(options: ActivateOptions): Promise<string | null> {
   const { buildId, origin, caches } = options
   const published = await findPublishedCache(caches, buildId, origin)
   if (published === null) return null
   const snapshot = await shellCaches(caches)
-  const position = snapshot.findIndex((entry) => entry.name === published)
-  for (const entry of snapshot.slice(0, Math.max(position, 0))) {
+  let cutoff = 0
+  for (let position = snapshot.length - 1; position >= 0; position--) {
+    const entry = snapshot[position]
+    if (entry?.buildId !== buildId) continue
+    if ((await readMarker(caches, entry.name, origin))?.reason === 'install') {
+      cutoff = position
+      break
+    }
+  }
+  for (const entry of snapshot.slice(0, cutoff)) {
     await caches.delete(entry.name)
   }
   return published
+}
+
+/**
+ * The activate step: clean up, then claim open windows. A CacheStorage error during
+ * clean-up never stops the claim; the next activation cleans up instead (PLAN.md
+ * §18 R7). Without the claim, a first-install page would stay on "Saving…".
+ */
+export function activateAndClaim(
+  options: ActivateOptions,
+  claim: () => Promise<void>,
+): Promise<void> {
+  return activateBuild(options)
+    .catch(() => null)
+    .then(() => claim())
 }
 
 /**
@@ -155,18 +209,32 @@ export function createActiveCacheResolver(
   let pending: Promise<string | null> | null = null
   return async () => {
     try {
-      pending ??= findPublishedCache(caches, buildId, origin)
-      const name = await pending
-      // Re-verified on every use: the cache or its completion marker may have been
-      // removed while this worker stayed alive (PLAN.md §17 A2).
-      const cache = name === null ? null : await openPublished(caches, name, origin)
-      if (cache === null) pending = null
-      return cache
+      // A remembered cache that is no longer published is forgotten, and the
+      // published cache is looked up afresh at once (PR Council Round 3).
+      for (;;) {
+        const fresh = pending === null
+        pending ??= findPublishedCache(caches, buildId, origin)
+        const name = await pending
+        // Re-verified on every use: the cache or its completion marker may have been
+        // removed while this worker stayed alive (PLAN.md §17 A2).
+        const cache = name === null ? null : await openPublished(caches, name, origin)
+        if (cache !== null) return cache
+        pending = null
+        if (fresh) return null
+      }
     } catch {
       pending = null
       return null
     }
   }
+}
+
+/** The published cache name behind each Cache object the resolver handed out. */
+const publishedNames = new WeakMap<Cache, string>()
+
+/** The name a published Cache object was opened under, if the resolver opened it. */
+export function publishedCacheName(cache: Cache): string | undefined {
+  return publishedNames.get(cache)
 }
 
 /** Opens a cache only if it still exists and still carries its completion marker. */
@@ -175,8 +243,11 @@ async function openPublished(
   name: string,
   origin: string,
 ): Promise<Cache | null> {
-  // `has` first: `open` would otherwise recreate a deleted cache as an empty one.
-  if (!(await caches.has(name))) return null
+  // The marker is checked without opening first: `open` would recreate a deleted cache.
+  if ((await readMarker(caches, name, origin)) === null) return null
   const cache = await caches.open(name)
-  return (await cache.match(markerUrl(origin))) === undefined ? null : cache
+  // Deleted in between: `open` made an empty cache, which has no marker and is unused.
+  if ((await cache.match(markerUrl(origin))) === undefined) return null
+  publishedNames.set(cache, name)
+  return cache
 }

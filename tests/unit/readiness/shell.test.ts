@@ -599,14 +599,23 @@ describe('PR Council Round 2: workers that change underneath a request', () => {
   })
 })
 
-describe('PR Council Round 2: another version waits while this one is missing files', () => {
-  it('is superseded, not incomplete, when the waiting worker has finished saving', async () => {
+const OTHER_BUILD = '20260101000001-bbbbbbbb'
+
+/** A waiting worker that finished installing a complete copy of another build. */
+function waitingOther(): FakeWorker {
+  return new FakeWorker('installed', { kind: 'status', buildId: OTHER_BUILD })
+}
+
+describe('PR Council Rounds 2–3: another version waits while this one is missing files', () => {
+  it('is superseded when the waiting worker confirms a complete copy of another build', async () => {
     const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
     const container = controlledBy(worker)
-    container.registration.waiting = new FakeWorker('installed')
+    const waiting = waitingOther()
+    container.registration.waiting = waiting
     const { shell } = tracker(container)
     await shell.start()
     await settled(shell, 'superseded')
+    expect(waiting.received).toMatchObject([{ type: CHECK_PRECACHE }])
   })
 
   it('moves from incomplete to superseded when an update finishes saving', async () => {
@@ -617,7 +626,7 @@ describe('PR Council Round 2: another version waits while this one is missing fi
     await shell.start()
     await settled(shell, 'incomplete')
 
-    const update = new FakeWorker('installing')
+    const update = new FakeWorker('installing', { kind: 'status', buildId: OTHER_BUILD })
     registration.installing = update
     registration.dispatchEvent(new Event('updatefound'))
     registration.installing = null
@@ -627,7 +636,44 @@ describe('PR Council Round 2: another version waits while this one is missing fi
     expect(states).toEqual(['incomplete', 'superseded'])
   })
 
-  it('stays incomplete while the update is still installing, and when nothing is missing reports as before', async () => {
+  it('watches an update that was already installing when tracking started (no updatefound)', async () => {
+    const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
+    const container = controlledBy(worker)
+    const { registration } = container
+    const update = new FakeWorker('installing', { kind: 'status', buildId: OTHER_BUILD })
+    registration.installing = update
+    const { shell } = tracker(container)
+    await shell.start()
+    await settled(shell, 'incomplete')
+
+    registration.installing = null
+    registration.waiting = update
+    update.become('installed')
+    await settled(shell, 'superseded')
+  })
+
+  it.each<[string, Reply]>([
+    ['is missing files too', { kind: 'status', buildId: OTHER_BUILD, missing: 2 }],
+    ['holds the same build (a rollback to the serving version)', { kind: 'status' }],
+    ['does not answer', { kind: 'silent' }],
+  ])('stays incomplete, with Try Again, when the waiting worker %s', async (_label, reply) => {
+    const timers = manualTimers()
+    const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
+    const container = controlledBy(worker)
+    container.registration.waiting = new FakeWorker('installed', reply)
+    const { shell } = tracker(container, { timers })
+    const started = shell.start()
+    if (reply.kind === 'silent') {
+      await vi.waitFor(() => {
+        expect(timers.pending).toHaveLength(1)
+      })
+      timers.runNext()
+    }
+    await started
+    expect(shell.state).toBe('incomplete')
+  })
+
+  it('stays incomplete while the update is still installing, and verifies when nothing is missing', async () => {
     const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
     const container = controlledBy(worker)
     container.registration.waiting = new FakeWorker('installing')
@@ -636,9 +682,43 @@ describe('PR Council Round 2: another version waits while this one is missing fi
     await settled(shell, 'incomplete')
 
     const complete = controlledBy(new FakeWorker('activated'))
-    complete.registration.waiting = new FakeWorker('installed')
+    complete.registration.waiting = waitingOther()
     const other = tracker(complete)
     await other.shell.start()
     await settled(other.shell, 'verified')
+  })
+})
+
+describe('PR Council Round 3: Try Again after another worker takes the page', () => {
+  it('ends the voided repair at once, and the next Try Again repairs the new worker', async () => {
+    const old = new DeferredWorker() // never answers its repair
+    const registration = new FakeRegistration()
+    registration.active = old as unknown as FakeWorker
+    const container = new FakeContainer(registration)
+    const { shell } = tracker(container)
+    void shell.start()
+    await vi.waitFor(() => {
+      expect(old.pending).toHaveLength(1)
+    })
+    expect(old.answer(CHECK_PRECACHE, 2)).toBe(true)
+    await settled(shell, 'incomplete')
+
+    const voided = shell.retry()
+    await vi.waitFor(() => {
+      expect(old.pending.map((entry) => entry.type)).toEqual([REPAIR_PRECACHE])
+    })
+    const next = new FakeWorker('activated', { kind: 'status', missing: 1 })
+    registration.active = next
+    container.controller = next
+    container.dispatchEvent(new Event('controllerchange'))
+    await settled(shell, 'incomplete')
+    // The voided repair settles now, not after the 60-second repair timeout.
+    await voided
+
+    await shell.retry()
+    expect(next.received.map((message) => (message as { type: string }).type)).toContain(
+      REPAIR_PRECACHE,
+    )
+    await settled(shell, 'verified')
   })
 })

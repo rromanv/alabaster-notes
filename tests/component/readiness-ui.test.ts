@@ -99,7 +99,14 @@ describe('LibraryGate', () => {
 
   it('ignores the shell state', async () => {
     const texts: string[] = []
-    for (const shell of ['checking', 'error', 'verified', 'outdated', 'detached'] as const) {
+    for (const shell of [
+      'checking',
+      'error',
+      'verified',
+      'outdated',
+      'detached',
+      'superseded',
+    ] as const) {
       const view = await gate('open', 'absent', true, shell)
       texts.push(view.wrapper.text())
       view.wrapper.unmount()
@@ -173,6 +180,21 @@ describe('Settings readiness', () => {
     await view.wrapper.get('[data-testid="app-line"] button').trigger('click')
     expect(view.services.calls).toEqual(['reload'])
   })
+
+  it.each([true, false])(
+    'a superseded app line says to close and reopen, with no button (online: %s)',
+    async (online) => {
+      const view = await settings((store) => {
+        store.database = 'open'
+        store.library = 'absent'
+        store.shell = 'superseded'
+        store.online = online
+      })
+      const line = view.wrapper.get('[data-testid="app-line"]')
+      expect(line.text()).toBe(t('readiness.appSuperseded'))
+      expect(line.findAll('button')).toHaveLength(0)
+    },
+  )
 
   it('shows the offline wording when offline, naming the app rather than the songbook', async () => {
     const { wrapper } = await settings((store) => {

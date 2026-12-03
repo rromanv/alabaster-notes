@@ -194,6 +194,8 @@ describe('web manifest URLs (PR Council Round 1)', () => {
   it('rejects an authority that names the placeholder host itself (PR Council R2)', () => {
     expect(isSameOriginUrl('//alabaster.invalid/library')).toBe(false)
     expect(isSameOriginUrl('/\t/alabaster.invalid/library')).toBe(false)
+    expect(isSameOriginUrl('https://alabaster-a.invalid/library')).toBe(false)
+    expect(isSameOriginUrl('https://alabaster-b.invalid/library')).toBe(false)
     expect(checkWebManifest({ ...good, start_url: '//alabaster.invalid/library' }, files)).toEqual([
       '"start_url" must be a same-origin path: //alabaster.invalid/library.',
     ])
@@ -201,10 +203,31 @@ describe('web manifest URLs (PR Council Round 1)', () => {
 })
 
 describe('index.html and CSS URLs use the same resolution (PR Council R2)', () => {
-  it.each(['/\\evil.example/a.js', '\\\\evil.example/a.js', '/\t/evil.example/a.js'])(
-    'treats %s as foreign',
-    (value) => {
-      expect(isForeignUrl(value)).toBe(true)
-    },
-  )
+  it.each([
+    '/a.js',
+    'assets/a.js',
+    './a.js',
+    '../fonts/x.woff2',
+    '#main',
+    '?x=1',
+    '/a/b:c',
+    'a/b:c',
+    '',
+  ])('keeps %s on the origin', (value) => {
+    expect(isForeignUrl(value)).toBe(false)
+  })
+
+  it.each([
+    '/\\evil.example/a.js',
+    '\\\\evil.example/a.js',
+    '/\t/evil.example/a.js',
+    // PR Council R3: browser preprocessing before the scheme or authority.
+    'ht\ttps://alabaster.invalid/x',
+    '\u0000//alabaster.invalid/x',
+    ' https://alabaster-a.invalid/x',
+    'https://alabaster-a.invalid/x',
+    'java\tscript:alert(1)',
+  ])('treats %s as foreign', (value) => {
+    expect(isForeignUrl(value)).toBe(true)
+  })
 })

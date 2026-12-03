@@ -449,6 +449,19 @@ describe('PR Council Round 2: the opening protocol', () => {
     expect(await db.open()).toBe('unavailable')
   })
 
+  it('refuses a v10 registry whose index has another name, though its key path matches (PR Council R3)', async () => {
+    idb = freshIndexedDb()
+    const renamed = await rawOpen(idb.raw, DEVICE_DB_NAME, 10, (database) => {
+      const profiles = database.createObjectStore('profiles', { keyPath: 'userId' })
+      profiles.createIndex('byLibrary', 'libraryId', { unique: true })
+      profiles.createIndex('lastActiveAt', 'lastActiveAt')
+      database.createObjectStore('deviceState', { keyPath: 'key' })
+    })
+    renamed.close()
+    const { db } = track(createDeviceRegistry(idb.deps))
+    expect(await db.open()).toBe('unavailable')
+  })
+
   it('still opens a v10 registry that matches the declaration exactly', async () => {
     idb = freshIndexedDb()
     const exact = await rawOpen(idb.raw, DEVICE_DB_NAME, 10, declaredRegistry)

@@ -24,6 +24,7 @@ const SHELLS: readonly ShellState[] = [
   'installing',
   'verified',
   'incomplete',
+  'superseded',
   'outdated',
   'detached',
   'error',

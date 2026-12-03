@@ -1,7 +1,12 @@
 import { PrecacheController } from 'workbox-precaching'
 
 import { precacheIndexFrom, type WorkerContext } from './context'
-import { activateBuild, createActiveCacheResolver, installBuild } from './install'
+import {
+  activateAndClaim,
+  createActiveCacheResolver,
+  installBuild,
+  type AttemptReason,
+} from './install'
 import { checkManifest } from './manifest-check'
 import { acceptMessage, respond } from './messages'
 import { routeFetch } from './routing'
@@ -22,8 +27,9 @@ const buildId = __BUILD_ID__
 const index = precacheIndexFrom(bookkeeping)
 const fetchFromNetwork = (request: Request): Promise<Response> => self.fetch(request)
 
-const install = (): Promise<string> =>
+const install = (reason: AttemptReason = 'install'): Promise<string> =>
   installBuild({
+    reason,
     buildId,
     origin,
     index,
@@ -40,22 +46,18 @@ const ctx: WorkerContext = {
   fetch: fetchFromNetwork,
   activeCache: createActiveCacheResolver(self.caches, buildId, origin),
   reinstall: async () => {
-    await install()
+    await install('repair')
   },
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(install())
+  event.waitUntil(install('install'))
 })
 
 // Browser-default activation only: once no window is controlled by the old worker.
-// A CacheStorage error during clean-up never stops the claim (the next activation
-// cleans up instead).
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    activateBuild({ buildId, origin, caches: self.caches })
-      .catch(() => null)
-      .then(() => self.clients.claim()),
+    activateAndClaim({ buildId, origin, caches: self.caches }, () => self.clients.claim()),
   )
 })
 

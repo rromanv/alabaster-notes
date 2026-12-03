@@ -401,6 +401,38 @@ describe('recovering from a removed cache', () => {
     })
     expect(status).toMatchObject({ total: 4, missing: 4 })
   })
+
+  it('rescans when the published attempt changed during the scan, and reports what that one lacks (PR Council R3)', async () => {
+    const a = await installed()
+    // An older complete attempt of the same build, missing one file.
+    const older = `alabaster-shell-${BUILD_A}--000000000000001-01d01d00`
+    const olderCache = await a.storage.open(older)
+    const newest = shellNames(a).find((name) => name !== older) ?? ''
+    for (const request of await (a.storage.caches.get(newest)?.keys() ?? Promise.resolve([]))) {
+      if (new URL(request.url).pathname === '/') continue
+      const response = await a.storage.caches.get(newest)?.match(request, { ignoreVary: true })
+      if (response !== undefined) await olderCache.put(request.url, response)
+    }
+    // Keep creation order honest: the older attempt must come first.
+    const rest = [...a.storage.caches].filter(([name]) => name !== older)
+    a.storage.caches.clear()
+    a.storage.caches.set(older, olderCache)
+    for (const [name, cache] of rest) a.storage.caches.set(name, cache)
+
+    const held = await a.ctx.activeCache()
+    if (held === null) throw new Error('not installed')
+    const match = held.match.bind(held)
+    // The same, named Cache object: the newest attempt goes away mid-scan, so the
+    // resolver falls back to `older`, which lacks `/`.
+    held.match = async (request: RequestInfo | URL, options?: CacheQueryOptions) => {
+      // Only the scan's own lookups (never the resolver's marker check) trigger it.
+      const target = typeof request === 'string' ? request : 'url' in request ? request.url : ''
+      if (!target.endsWith('/__alabaster/complete')) await a.storage.delete(newest)
+      return match(request, options)
+    }
+    const status = await precacheStatus('n', a.ctx)
+    expect(status).toMatchObject({ total: 4, missing: 1 })
+  })
 })
 
 describe('CacheStorage errors are misses, never failed requests (PR Council R1)', () => {

@@ -7,6 +7,7 @@ import {
 } from '@/pwa/protocol'
 
 import type { WorkerContext } from './context'
+import { publishedCacheName } from './install'
 import { cachedOrRepaired, lookup } from './routing'
 
 /**
@@ -41,21 +42,37 @@ export function acceptMessage(
  * Counts manifest entries absent from the published cache or stored with a non-200
  * status. A held Cache object keeps answering after its name is deleted, so a scan
  * that found everything re-resolves the published cache before saying so (PR
- * Council Round 2): a cache removed mid-scan reports every entry missing.
+ * Council Round 2), and it must be the same attempt, by name (Round 3). If another
+ * attempt is published now, that one is scanned once more; if it changes again, or
+ * none is left, every entry counts as missing.
  */
 export async function precacheStatus(
   nonce: string,
   ctx: WorkerContext,
 ): Promise<PrecacheStatusMessage> {
   const entries = ctx.index.entries()
-  const cache = await ctx.activeCache()
-  let missing = 0
-  for (const [, cacheKey] of entries) {
-    const response = cache === null ? undefined : await lookup(cache, cacheKey)
-    if (response?.status !== 200) missing += 1
+  const reply = (missing: number): PrecacheStatusMessage => ({
+    type: PRECACHE_STATUS,
+    nonce,
+    buildId: ctx.buildId,
+    total: entries.length,
+    missing,
+  })
+  let cache = await ctx.activeCache()
+  for (let scans = 0; scans < 2 && cache !== null; scans++) {
+    let missing = 0
+    for (const [, cacheKey] of entries) {
+      if ((await lookup(cache, cacheKey))?.status !== 200) missing += 1
+    }
+    if (missing > 0) return reply(missing)
+    const scanned = publishedCacheName(cache)
+    const now = await ctx.activeCache()
+    if (now !== null && scanned !== undefined && publishedCacheName(now) === scanned) {
+      return reply(0)
+    }
+    cache = now
   }
-  if (missing === 0 && (await ctx.activeCache()) === null) missing = entries.length
-  return { type: PRECACHE_STATUS, nonce, buildId: ctx.buildId, total: entries.length, missing }
+  return reply(entries.length)
 }
 
 /**
