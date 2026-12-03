@@ -51,7 +51,7 @@ export const proposed = {
   'readiness.appDetached':
     'Alabaster Notes is saved on this device, but this window isn’t using it yet. Reload to use it offline.',
   'readiness.appSuperseded':
-    'A newer version of Alabaster Notes is saved on this device. Close every Alabaster Notes window, then open it again to use it.',
+    'Another version of Alabaster Notes is saved on this device. Close every Alabaster Notes window, then open it again to use it.',
   'readiness.appError': 'Alabaster Notes couldn’t be saved for offline use. Try again in a moment.',
   'readiness.appConnectOffline':
     'Connect to the internet to finish saving Alabaster Notes on this device.',

@@ -599,7 +599,7 @@ describe('PR Council Round 2: workers that change underneath a request', () => {
   })
 })
 
-describe('PR Council Round 2: a newer version waits while this one is missing files', () => {
+describe('PR Council Round 2: another version waits while this one is missing files', () => {
   it('is superseded, not incomplete, when the waiting worker has finished saving', async () => {
     const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
     const container = controlledBy(worker)

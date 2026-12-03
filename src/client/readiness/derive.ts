@@ -7,9 +7,10 @@ import type { DatabaseState } from '@/db/open'
  * outside it (for example, a hard refresh), so the window is not offline-capable
  * until it reloads (PLAN.md §17 A9, PR Council Round 1).
  *
- * `superseded`: the saved app is missing files, and a newer version has finished
- * saving and waits for this version's windows to close. The browser switches when
- * they close; nothing here forces it (no skipWaiting; PR Council Round 2).
+ * `superseded`: the saved app is missing files, and another version (usually newer;
+ * older after a rollback) has finished saving and waits for this version's windows
+ * to close. The browser switches when they close; nothing here forces it (no
+ * skipWaiting; PR Council Round 2).
  */
 export type ShellState =
   | 'checking'

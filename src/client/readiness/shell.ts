@@ -298,8 +298,8 @@ export class ShellTracker {
    * missing. A page the worker does not control cannot use the saved files for its
    * next screen, so it is never `verified` (PLAN.md §17 A9).
    *
-   * `superseded`: files are missing and a newer build already finished saving and
-   * waits. Repairing the old build cannot work once the server serves the new one,
+   * `superseded`: files are missing and another build already finished saving and
+   * waits. Repairing this build cannot work once the server serves another one,
    * and only closing this build's windows lets the browser switch (PR Council R2).
    */
   #classify(reply: PrecacheStatusMessage | null, controlled: boolean): ShellState {
