@@ -800,3 +800,28 @@ On 2026-12-02 the owner approved revision 4 together with the amendments below, 
 - **Copy:** the Voice & Copy pass may add `notFound.body` and a route-title template.
 - **Retry:** Try again calls are coalesced.
 - **Install cleanup:** a stale incomplete attempt of the same build is removed at the next install.
+
+## 18. Build-time decisions and Voice & Copy outcomes (recorded for the PR Council)
+
+The build follows revision 4 plus §17. These are the places where the code goes beyond, or settles, the plan text. Each is covered by the tests named.
+
+| # | Decision | Why | Evidence |
+| --- | --- | --- | --- |
+| B1 | The worker dispatches fetches itself (navigation first, then exact manifest URLs). Workbox's `Router` is not used, and `workbox-routing`/`workbox-core` are not direct dependencies; `PrecacheController` (bookkeeping only) brings its own `workbox-core`. | §17 A3 removed `PrecacheRoute`/`PrecacheStrategy`, and A8 bans `registerRoute`/`addRoute`, which the dedicated `Router` would need. | `sw/routing.ts`; `routing.test.ts` |
+| B2 | `@vueuse/core` is not installed. | §3 made it conditional on the generated components needing it; the button does not. | `package.json` |
+| B3 | `jiti` is installed. | ESLint 10 loads `eslint.config.ts` through jiti unless an `unstable_` flag is set. | `node_modules/eslint/lib/config/config-loader.js` |
+| B4 | Zod runs with `z.config({ jitless: true })`. | Zod's JIT probe calls `new Function`, which the CSP reports as a `script-src` violation even though Zod catches it (found by E2E 1). | `db/records.ts`; E2E 1, 10 |
+| B5 | The shadcn-vue CLI also installed an unrelated npm package named `cn`; it was removed, and the generated button imports the local `@/lib/utils` helper and uses 44 px sizes and the shared focus outline. | Supply chain and PLAN.md §10. | `components/ui/button/` |
+| B6 | Try Again on an incomplete app line sends a new `REPAIR_PRECACHE` message. The worker re-fetches each missing entry through the same integrity-checked repair as the fetch handler, stores only verified bytes, and replies like `CHECK_PRECACHE`. Try Again in any other state still re-registers. | Navigations repair only `/`; lazy chunks were otherwise repaired only when that screen opened, so "reload to finish" was not true. | `sw/messages.ts`, `readiness/shell.ts`; `routing.test.ts`, `shell.test.ts`; E2E 7(b), 7(c) |
+| B7 | The app line is re-checked (no network, no `checking` flash) when Settings opens and after a lazy chunk fails to load, in addition to launch and `controllerchange` (§6.1). | E2E 7(c): after a file failed to load, Settings still said the app was saved. | `shell.recheck()`; `shell.test.ts`, `readiness-ui.test.ts`; E2E 7(c) |
+| B8 | A cached entry with a non-200 status is a miss for serving too, matching how `CHECK_PRECACHE` counts it. | One definition of "stored" for serving, checking and repair. | `sw/routing.ts`; `routing.test.ts` |
+| B9 | The E2E static server sends `Vary: Accept` on every file. E2E 7(c) (a tampered asset on a miss) is added. | Proves the `ignoreVary` lookup and the asset fail-closed path in a real browser (§17 A3). | `tests/e2e/` |
+| B10 | `public/icon.svg` redraws the placeholder "AN" as geometric outlines with the same layout. | No font-to-path tooling is available offline; the icon is a placeholder identity (§9). | `public/icon.svg` |
+| B11 | In light mode the `stone` `--ring` and `--muted-foreground` tokens are darkened; in dark mode only `--ring` is lightened. | WCAG 2.2 AA: 3:1 for focus indicators and 4.5:1 for muted text (§10). | `styles/main.css`; E2E 10 (axe) |
+
+**Voice & Copy pass (Gemini 4 Neon, on `a488786`).** Applied:
+- Final wording for every proposed string, Title Case "Try Again", and a new `notFound.body` line under the not-found title.
+- The app line offline now uses a new `readiness.appConnectOffline` ("Connect to the internet to finish saving Alabaster Notes on this device."). COPY.md's Incomplete Setup names the songbook, so it stays on the songbook line only. This changes the §6.3 App line offline column for `installing`, `incomplete` and `error`, and Settings can no longer show the same sentence twice.
+- `readiness.appIncomplete` reads "…Try again to save what's missing." and pairs with Try Again (B6); Neon's suggested "Reload to save what's missing" would not have been true for lazy chunks.
+- `documentTitle('app.name')` no longer repeats the app name.
+- README.md is Neon's text.

@@ -12,6 +12,8 @@ import {
 /** Actions the runtime provides; components only call the store. */
 export interface ReadinessServices {
   retryShell(): Promise<void>
+  /** Re-checks the app line without registering again (no network). */
+  recheckShell(): Promise<void>
   retryStorage(): Promise<void>
   reload(): void
 }
@@ -41,6 +43,10 @@ export const useReadinessStore = defineStore('readiness', () => {
     await services?.retryShell()
   }
 
+  async function recheckShell(): Promise<void> {
+    await services?.recheckShell()
+  }
+
   async function retryStorage(): Promise<void> {
     await services?.retryStorage()
   }
@@ -60,6 +66,7 @@ export const useReadinessStore = defineStore('readiness', () => {
     gate,
     connect,
     retryShell,
+    recheckShell,
     retryStorage,
     reload,
   }

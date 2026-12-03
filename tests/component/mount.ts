@@ -10,25 +10,33 @@ export interface Mounted {
   readonly wrapper: VueWrapper
   readonly store: ReadinessStore
   readonly router: Router
-  readonly services: ReadinessServices & { calls: string[] }
+  readonly services: FakeServices
 }
 
-export function fakeServices(): ReadinessServices & { calls: string[] } {
-  const calls: string[] = []
-  return {
-    calls,
+export type FakeServices = ReadinessServices & { calls: string[]; rechecks: number }
+
+/** Records user-triggered actions in `calls`; passive re-checks are only counted. */
+export function fakeServices(): FakeServices {
+  const services: FakeServices = {
+    calls: [],
+    rechecks: 0,
     retryShell: () => {
-      calls.push('retryShell')
+      services.calls.push('retryShell')
+      return Promise.resolve()
+    },
+    recheckShell: () => {
+      services.rechecks += 1
       return Promise.resolve()
     },
     retryStorage: () => {
-      calls.push('retryStorage')
+      services.calls.push('retryStorage')
       return Promise.resolve()
     },
     reload: () => {
-      calls.push('reload')
+      services.calls.push('reload')
     },
   }
+  return services
 }
 
 export function freshStore(): { pinia: Pinia; store: ReadinessStore } {

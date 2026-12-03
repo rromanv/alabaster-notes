@@ -79,6 +79,7 @@ export function startReadiness(store: ReadinessStore, env: ReadinessEnvironment)
 
   store.connect({
     retryShell: () => shell.retry(),
+    recheckShell: () => shell.recheck(),
     retryStorage: async () => {
       await registry.open()
     },

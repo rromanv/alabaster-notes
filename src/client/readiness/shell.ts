@@ -1,7 +1,9 @@
 import {
   checkPrecacheMessage,
   parsePrecacheStatus,
+  repairPrecacheMessage,
   type PrecacheStatusMessage,
+  type WorkerRequest,
 } from '@/pwa/protocol'
 
 import type { ShellState } from './derive'
@@ -24,6 +26,8 @@ export interface ShellTrackerOptions {
   readonly buildId: string
   readonly register: (container: ServiceWorkerContainer) => Promise<ServiceWorkerRegistration>
   readonly timeoutMs?: number
+  /** A repair re-fetches missing files, so it may take longer than a check. */
+  readonly repairTimeoutMs?: number
   readonly createChannel?: () => MessageChannel
   readonly createNonce?: () => string
   readonly timers?: ShellTimers
@@ -40,6 +44,7 @@ export class ShellTracker {
   readonly #options: ShellTrackerOptions
   readonly #timers: ShellTimers
   readonly #timeoutMs: number
+  readonly #repairTimeoutMs: number
   readonly #listeners = new Set<(state: ShellState) => void>()
   #state: ShellState = 'checking'
   #registration: ServiceWorkerRegistration | null = null
@@ -47,11 +52,14 @@ export class ShellTracker {
   #generation = 0
   #retrying: Promise<void> | null = null
   #controllerListener: (() => void) | null = null
+  /** Workers whose statechange is already tracked, so re-checks never add listeners. */
+  readonly #watched = new WeakSet<ServiceWorker>()
 
   constructor(options: ShellTrackerOptions) {
     this.#options = options
     this.#timers = options.timers ?? defaultTimers
     this.#timeoutMs = options.timeoutMs ?? 5_000
+    this.#repairTimeoutMs = options.repairTimeoutMs ?? 60_000
   }
 
   get state(): ShellState {
@@ -74,14 +82,31 @@ export class ShellTracker {
     return this.#track(this.#generation)
   }
 
-  /** Try again: register again and reset tracking. Repeated taps share one run. */
+  /**
+   * Try Again. When the app is incomplete, the worker repairs each missing file
+   * (integrity-checked) and reports again; otherwise the page registers again and
+   * tracking resets. Repeated taps share one run.
+   */
   retry(): Promise<void> {
     if (this.#retrying !== null) return this.#retrying
-    const run = this.#track(++this.#generation).finally(() => {
+    const generation = ++this.#generation
+    const work = this.#state === 'incomplete' ? this.#repair(generation) : this.#track(generation)
+    const run = work.finally(() => {
       this.#retrying = null
     })
     this.#retrying = run
     return run
+  }
+
+  /**
+   * Re-runs the check without registering again: when Settings opens, and after a
+   * screen file failed to load, so the app line never outlives the evidence. It
+   * yields to a Try Again in progress, whose reply must not be discarded.
+   */
+  recheck(): Promise<void> {
+    if (this.#retrying !== null) return this.#retrying
+    if (this.#registration === null) return Promise.resolve()
+    return this.#evaluate(++this.#generation)
   }
 
   stop(): void {
@@ -137,6 +162,8 @@ export class ShellTracker {
   }
 
   #watch(worker: ServiceWorker, registration: ServiceWorkerRegistration): void {
+    if (this.#watched.has(worker)) return
+    this.#watched.add(worker)
     const onStateChange = (): void => {
       if (worker.state === 'activated') {
         worker.removeEventListener('statechange', onStateChange)
@@ -149,19 +176,35 @@ export class ShellTracker {
     worker.addEventListener('statechange', onStateChange)
   }
 
-  async #check(target: ServiceWorker, generation: number): Promise<void> {
+  async #repair(generation: number): Promise<void> {
+    const registration = this.#registration
+    const target = this.#options.container?.controller ?? registration?.active ?? null
+    if (target === null) {
+      await this.#track(generation)
+      return
+    }
+    this.#set('checking', generation)
+    await this.#check(target, generation, repairPrecacheMessage, this.#repairTimeoutMs)
+  }
+
+  async #check(
+    target: ServiceWorker,
+    generation: number,
+    request: (nonce: string) => WorkerRequest = checkPrecacheMessage,
+    timeoutMs = this.#timeoutMs,
+  ): Promise<void> {
     const nonce = this.#options.createNonce?.() ?? crypto.randomUUID()
     const channel = this.#options.createChannel?.() ?? new MessageChannel()
     const reply = await new Promise<PrecacheStatusMessage | null>((resolve) => {
       const timer = this.#timers.setTimeout(() => {
         resolve(null)
-      }, this.#timeoutMs)
+      }, timeoutMs)
       channel.port1.onmessage = (event: MessageEvent<unknown>) => {
         this.#timers.clearTimeout(timer)
         resolve(parsePrecacheStatus(event.data, nonce))
       }
       try {
-        target.postMessage(checkPrecacheMessage(nonce), [channel.port2])
+        target.postMessage(request(nonce), [channel.port2])
       } catch {
         this.#timers.clearTimeout(timer)
         resolve(null)

@@ -14,12 +14,15 @@ const app = createApp(App).use(pinia).use(router)
 const readiness = useReadinessStore(pinia)
 
 // A failed lazy chunk shows a Reload action; it never claims an update exists (PLAN.md §8).
-router.onError((error: unknown) => {
-  if (isChunkLoadError(error)) readiness.recovery = 'chunk-failed'
-})
-window.addEventListener('vite:preloadError', () => {
+// A missing file also means the app line must be re-checked rather than trusted.
+function onChunkFailure(): void {
   readiness.recovery = 'chunk-failed'
+  void readiness.recheckShell()
+}
+router.onError((error: unknown) => {
+  if (isChunkLoadError(error)) onChunkFailure()
 })
+window.addEventListener('vite:preloadError', onChunkFailure)
 
 startReadiness(readiness, {
   window,

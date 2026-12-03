@@ -4,16 +4,22 @@
 
 *Every note, a fragrant offering.*
 
-A private songbook for worship musicians: write, arrange and carry your charts, and keep playing even without a signal.
+A private, offline-first songbook for worship musicians. Write, arrange, and carry your chord charts across phone, tablet, and desktop without subscriptions or needing a signal.
 
-## Status
+## What works today (Slice A1)
 
-This is the first foundation slice (A1). The app opens offline, keeps itself saved on your device, and shows honestly what is and isn’t ready yet. Songs, setlists and sign-in arrive in later slices.
+Slice A1 builds the offline-ready application foundation:
+
+- **Responsive shell:** Move between **Library**, **Drafts**, **Setlists**, and **Settings** on phone, tablet, or desktop, with keyboard navigation, a skip link, and light/dark appearance.
+- **Offline launch without disruption:** Once the app files are verified on your device, Alabaster Notes opens offline—even after closing the browser—and stages updates quietly until every window is closed.
+- **Honest readiness status:** **Settings** and library screens show plainly what is and isn’t saved on the device, never claiming **Ready offline** before both the app and your songbook are verified.
+
+Sign-in, cloud storage, songs, chord charts, setlists, backups, and sync arrive in upcoming slices (A2–C3).
 
 ## Requirements
 
-- Node.js 26 (see `.node-version`)
-- pnpm 12.16.1 (pinned in `package.json`; `corepack enable` picks it up)
+- **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
+- **pnpm 12.16.1** (pinned via `packageManager` in `package.json`; `corepack enable` picks it up automatically)
 
 ## Getting started
 
@@ -22,7 +28,7 @@ pnpm install
 pnpm dev
 ```
 
-`pnpm dev` runs without a service worker, so offline behavior needs a production build:
+`pnpm dev` runs without a service worker. To test offline launch and readiness locally, run a production build and preview it:
 
 ```sh
 pnpm build
@@ -33,19 +39,24 @@ pnpm preview
 
 | Command | What it does |
 | --- | --- |
-| `pnpm typecheck` | TypeScript across the app, worker, tests and config |
-| `pnpm lint` | ESLint, with no warnings allowed |
-| `pnpm format:check` | Prettier (Markdown is left as written) |
+| `pnpm typecheck` | Strict TypeScript across the app, service worker, tests, and config |
+| `pnpm lint` | ESLint with zero warnings allowed |
+| `pnpm format` | Format code with Prettier (Markdown stays as written) |
+| `pnpm format:check` | Verify Prettier formatting |
 | `pnpm test` | Unit and component tests (Vitest) |
-| `pnpm build` | Production build, then `scripts/verify-build.ts` |
-| `pnpm test:e2e` | Builds A and B, then the Playwright offline suite (Chromium) |
-| `pnpm verify` | Everything above, in order |
+| `pnpm build` | Production build followed by `scripts/verify-build.ts` |
+| `pnpm test:e2e` | Builds two distinct production releases (A and B) and runs the Playwright offline suite in Chromium |
+| `pnpm verify` | Runs typecheck, lint, format check, unit/component tests, build, and E2E tests in order |
 
-Before the first E2E run, install the browser with `pnpm exec playwright install chromium`.
+Before the first E2E run, install Chromium for Playwright:
+
+```sh
+pnpm exec playwright install chromium
+```
 
 ## Project docs
 
-- `PRD.md` — product requirements
-- `AGENTS.md` — how work is planned, built and reviewed
-- `COPY.md` — voice and every approved string
-- `PLAN.md` — the approved plan for slice A1
+- `PRD.md` — product requirements, acceptance criteria, and release roadmap
+- `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
+- `COPY.md` — brand voice and approved UI strings
+- `PLAN.md` — approved technical implementation plan for Slice A1

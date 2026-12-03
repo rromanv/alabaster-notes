@@ -2,9 +2,9 @@ import { BUILD_A, installOptions, url, workerHarness, type WorkerHarness } from 
 
 import { describe, expect, it } from 'vitest'
 
-import { CHECK_PRECACHE, PRECACHE_STATUS } from '@/pwa/protocol'
+import { CHECK_PRECACHE, PRECACHE_STATUS, REPAIR_PRECACHE } from '@/pwa/protocol'
 import { installBuild, activateBuild } from '@/sw/install'
-import { acceptMessage, precacheStatus } from '@/sw/messages'
+import { acceptMessage, precacheStatus, respond } from '@/sw/messages'
 import { routeFetch } from '@/sw/routing'
 
 import { browserResponse, sri } from '../../support/responses'
@@ -250,5 +250,61 @@ describe('messages', () => {
   it('reports every entry missing when nothing is published', async () => {
     const a = workerHarness(BUILD_A, 'a')
     expect(await precacheStatus('n', a.ctx)).toMatchObject({ total: 4, missing: 4 })
+  })
+
+  it('accepts REPAIR_PRECACHE from a same-origin window client', () => {
+    const accepted = acceptMessage(
+      {
+        origin: 'https://app.test',
+        source: window,
+        data: { type: REPAIR_PRECACHE, nonce: 'r1' },
+        ports: [port()],
+      },
+      'https://app.test',
+      isWindow,
+    )
+    expect(accepted?.request).toEqual({ type: REPAIR_PRECACHE, nonce: 'r1' })
+    accepted?.port.close()
+  })
+
+  it('REPAIR_PRECACHE re-saves missing and non-200 entries with integrity, then reports', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    await cache?.delete(a.index.cacheKeyFor(url('/manifest.webmanifest')) ?? '')
+    await cache?.delete(a.index.cacheKeyFor(url('/assets/index-a.js')) ?? '')
+    await cache?.put(
+      a.index.cacheKeyFor(url('/assets/index-a.css')) ?? '',
+      browserResponse(url('/assets/index-a.css'), '', { status: 404 }),
+    )
+    expect((await precacheStatus('n', a.ctx)).missing).toBe(3)
+
+    const reply = await respond({ type: REPAIR_PRECACHE, nonce: 'r2' }, a.ctx)
+    expect(reply).toEqual({
+      type: PRECACHE_STATUS,
+      nonce: 'r2',
+      buildId: BUILD_A,
+      total: 4,
+      missing: 0,
+    })
+    expect(a.server.integrities.every((value) => value?.startsWith('sha384-'))).toBe(true)
+    expect(a.server.requests).toHaveLength(3)
+  })
+
+  it('REPAIR_PRECACHE never stores bytes that fail integrity', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    const key = a.index.cacheKeyFor(url('/assets/index-a.js')) ?? ''
+    await cache?.delete(key)
+    a.server.serve('/assets/index-a.js', 'console.log("tampered")')
+    expect((await respond({ type: REPAIR_PRECACHE, nonce: 'r3' }, a.ctx)).missing).toBe(1)
+    expect(await cache?.match(key)).toBeUndefined()
+  })
+
+  it('CHECK_PRECACHE never fetches anything', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    await cache?.delete(a.index.cacheKeyFor(url('/assets/index-a.js')) ?? '')
+    expect((await respond({ type: CHECK_PRECACHE, nonce: 'c1' }, a.ctx)).missing).toBe(1)
+    expect(a.server.requests).toEqual([])
   })
 })

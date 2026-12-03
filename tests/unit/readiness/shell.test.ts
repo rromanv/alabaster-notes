@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { CHECK_PRECACHE, PRECACHE_STATUS } from '@/pwa/protocol'
+import { CHECK_PRECACHE, PRECACHE_STATUS, REPAIR_PRECACHE } from '@/pwa/protocol'
 import type { ShellState } from '@/readiness/derive'
 import { ShellTracker, type ShellTrackerOptions } from '@/readiness/shell'
 
@@ -9,7 +9,14 @@ import { manualTimers } from '../../support/idb'
 const PAGE_BUILD = '20260101000000-aaaaaaaa'
 
 type Reply =
-  | { kind: 'status'; buildId?: string; total?: number; missing?: number }
+  | {
+      kind: 'status'
+      buildId?: string
+      total?: number
+      missing?: number
+      /** False for a worker whose repair cannot save the missing files. */
+      repairable?: boolean
+    }
   | { kind: 'malformed' }
   | { kind: 'silent' }
 
@@ -28,8 +35,16 @@ class FakeWorker extends EventTarget {
   postMessage(message: unknown, transfer: MessagePort[]): void {
     this.received.push(message)
     const [port] = transfer
-    const { nonce } = message as { nonce: string }
+    const { nonce, type } = message as { nonce: string; type: string }
     if (port === undefined || this.reply.kind === 'silent') return
+    // A repair saves what it can: by default this fake repairs everything.
+    if (
+      type === REPAIR_PRECACHE &&
+      this.reply.kind === 'status' &&
+      this.reply.repairable !== false
+    ) {
+      this.reply = { ...this.reply, missing: 0 }
+    }
     const data =
       this.reply.kind === 'malformed'
         ? { type: PRECACHE_STATUS, nonce, buildId: 7 }
@@ -254,5 +269,101 @@ describe('shell tracking', () => {
     await Promise.all([shell.retry(), shell.retry(), shell.retry()])
     expect(container.registrations).toBe(2)
     await settled(shell, 'verified')
+  })
+
+  it('Try again on an incomplete app asks the worker to repair, without re-registering', async () => {
+    const registration = new FakeRegistration()
+    const worker = new FakeWorker('activated', { kind: 'status', missing: 2 })
+    registration.active = worker
+    const container = new FakeContainer(registration)
+    const { shell, states } = tracker(container)
+    await shell.start()
+    await settled(shell, 'incomplete')
+
+    await Promise.all([shell.retry(), shell.retry()])
+    expect(container.registrations).toBe(1)
+    expect(worker.received.map((message) => (message as { type: string }).type)).toEqual([
+      CHECK_PRECACHE,
+      REPAIR_PRECACHE,
+    ])
+    await settled(shell, 'verified')
+    expect(states).toEqual(['incomplete', 'checking', 'verified'])
+  })
+
+  it('stays incomplete when the repair cannot save every file', async () => {
+    const registration = new FakeRegistration()
+    const worker = new FakeWorker('activated', { kind: 'status', missing: 1, repairable: false })
+    registration.active = worker
+    const { shell, states } = tracker(new FakeContainer(registration))
+    await shell.start()
+    await settled(shell, 'incomplete')
+    await shell.retry()
+    expect(shell.state).toBe('incomplete')
+    expect(states).toEqual(['incomplete', 'checking', 'incomplete'])
+  })
+
+  it('reports error when the repair reply is malformed', async () => {
+    const registration = new FakeRegistration()
+    const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
+    registration.active = worker
+    const { shell } = tracker(new FakeContainer(registration))
+    await shell.start()
+    await settled(shell, 'incomplete')
+    worker.reply = { kind: 'malformed' }
+    await shell.retry()
+    expect(shell.state).toBe('error')
+  })
+
+  it('re-checks without registering again, and reflects what is stored now', async () => {
+    const registration = new FakeRegistration()
+    const worker = new FakeWorker('activated')
+    registration.active = worker
+    const container = new FakeContainer(registration)
+    const { shell, states } = tracker(container)
+    await shell.start()
+    await settled(shell, 'verified')
+
+    // A file goes missing (for example, evicted); the next re-check says so.
+    worker.reply = { kind: 'status', missing: 1 }
+    await shell.recheck()
+    expect(shell.state).toBe('incomplete')
+    expect(container.registrations).toBe(1)
+    // Re-checks never flash "checking".
+    expect(states).toEqual(['verified', 'incomplete'])
+  })
+
+  it('a re-check during Try Again shares it instead of discarding its reply', async () => {
+    const registration = new FakeRegistration()
+    const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
+    registration.active = worker
+    const { shell } = tracker(new FakeContainer(registration))
+    await shell.start()
+    await settled(shell, 'incomplete')
+    const retry = shell.retry()
+    expect(shell.recheck()).toBe(retry)
+    await retry
+    expect(shell.state).toBe('verified')
+  })
+
+  it('a re-check before any registration is a no-op', async () => {
+    const { shell } = tracker(new FakeContainer(new FakeRegistration(), true))
+    await shell.recheck()
+    expect(shell.state).toBe('checking')
+  })
+
+  it('never stacks statechange listeners on the same installing worker', async () => {
+    const registration = new FakeRegistration()
+    const worker = new FakeWorker('installing')
+    registration.installing = worker
+    const { shell } = tracker(new FakeContainer(registration))
+    await shell.start()
+    await shell.recheck()
+    await shell.recheck()
+    const evaluate = vi.spyOn(worker, 'postMessage')
+    registration.installing = null
+    registration.active = worker
+    worker.become('activated')
+    await settled(shell, 'verified')
+    expect(evaluate).toHaveBeenCalledTimes(1)
   })
 })

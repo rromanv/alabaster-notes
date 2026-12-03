@@ -37,32 +37,36 @@ export const proposed = {
 
   'recovery.chunkFailed': 'Part of Alabaster Notes didn’t load. Reload to try again.',
   'action.reload': 'Reload',
-  'action.tryAgain': 'Try again',
+  'action.tryAgain': 'Try Again',
 
   'readiness.checking': 'Checking this device…',
   'readiness.notOnDevice': 'Your songbook isn’t on this device yet.',
   'readiness.songbookSaved': 'Your songbook is saved on this device.',
   'readiness.appSaved': 'Alabaster Notes is saved on this device for offline use.',
-  'readiness.savingApp': 'Saving Alabaster Notes on this device for offline use…',
+  'readiness.savingApp': 'Saving Alabaster Notes to this device for offline use…',
   'readiness.appIncomplete':
-    'Some parts of Alabaster Notes aren’t saved on this device yet. Reload while online to finish.',
+    'Some parts of Alabaster Notes aren’t saved on this device. Try again to save what’s missing.',
   'readiness.appOutdated':
     'This window is running a different version of Alabaster Notes. Reload to use the version saved on this device.',
-  'readiness.appError': 'Alabaster Notes couldn’t be saved on this device for offline use.',
-  'readiness.offlineUnavailable': 'Offline use isn’t available in this browser.',
+  'readiness.appError': 'Alabaster Notes couldn’t be saved for offline use. Try again in a moment.',
+  'readiness.appConnectOffline':
+    'Connect to the internet to finish saving Alabaster Notes on this device.',
+  'readiness.offlineUnavailable':
+    'Offline use isn’t available in this browser. You can still use Alabaster Notes while online.',
 
   'storage.blocked':
-    'Alabaster Notes is open in another window. Close it there to finish getting your songbook ready.',
+    'Alabaster Notes is open in another tab or window. Close it there to continue.',
   'storage.reloadRequired':
-    'A newer version of Alabaster Notes is using this device’s songbook. Reload to continue.',
+    'A newer version of Alabaster Notes updated this device’s data. Reload to continue.',
   'storage.unavailable':
-    'This device’s storage isn’t responding right now. Nothing has been erased.',
+    'Alabaster Notes hasn’t erased anything, but device storage isn’t available right now. Try again.',
 
   'settings.offlineHeading': 'Offline readiness',
   'settings.aboutHeading': 'About',
   'settings.version': 'Version',
 
   'notFound.title': 'This page isn’t here.',
+  'notFound.body': 'That link may be outdated or mistyped. Head back to Library to continue.',
   'notFound.action': 'Go to Library',
 } as const
 
@@ -76,5 +80,5 @@ export function t(key: CopyKey): string {
 
 /** Joins a screen name with the app name for `document.title`. */
 export function documentTitle(screen: CopyKey): string {
-  return `${t(screen)} · ${t('app.name')}`
+  return screen === 'app.name' ? t('app.name') : `${t(screen)} · ${t('app.name')}`
 }

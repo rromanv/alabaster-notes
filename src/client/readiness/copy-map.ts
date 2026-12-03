@@ -53,20 +53,26 @@ export const songbookLineCopy = {
   complete: same({ body: 'readiness.songbookSaved' }),
 } satisfies Record<SongbookLine, CopyVariants>
 
+/**
+ * App line. Offline, the next step is connecting so the app can finish saving; that
+ * is the app's own sentence (COPY.md's Incomplete Setup names the songbook, so it
+ * stays on the songbook line).
+ */
 export const appLineCopy = {
   verified: same({ body: 'readiness.appSaved' }),
   installing: {
     online: { body: 'readiness.savingApp' },
-    offline: { body: 'readiness.incompleteSetup' },
+    offline: { body: 'readiness.appConnectOffline' },
   },
   incomplete: {
-    online: { body: 'readiness.appIncomplete', action: 'reload' },
-    offline: { body: 'readiness.incompleteSetup' },
+    // Try Again asks the worker to save each missing file (with integrity checks).
+    online: { body: 'readiness.appIncomplete', action: 'try-again' },
+    offline: { body: 'readiness.appConnectOffline' },
   },
   outdated: same({ body: 'readiness.appOutdated', action: 'reload' }),
   error: {
     online: { body: 'readiness.appError', action: 'try-again' },
-    offline: { body: 'readiness.incompleteSetup' },
+    offline: { body: 'readiness.appConnectOffline' },
   },
   unsupported: same({ body: 'readiness.offlineUnavailable' }),
 } satisfies Record<AppLine, CopyVariants>

@@ -38,7 +38,8 @@ export async function cachedOrRepaired(
 ): Promise<Response | null> {
   const cache = await ctx.activeCache()
   const hit = cache === null ? undefined : await lookup(cache, cacheKey)
-  if (hit !== undefined) return hit
+  // Only a stored 200 counts, exactly as CHECK_PRECACHE counts it.
+  if (hit?.status === 200) return hit
   const fresh = await verifiedFetch(url, cacheKey, ctx)
   if (fresh === null) return null
   if (cache !== null) {

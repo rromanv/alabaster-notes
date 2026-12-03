@@ -94,9 +94,25 @@ test('7(b). substituted HTML is shown uncached and the app line reads incomplete
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Settings')
   await waitForShell(page, 'incomplete')
   await expect(page.getByTestId('app-line')).toContainText(t('readiness.appIncomplete'))
+
+  // Try Again while the network still substitutes the page: nothing unverified is saved.
+  await page
+    .getByTestId('app-line')
+    .getByRole('button', { name: t('action.tryAgain') })
+    .click()
+  await waitForShell(page, 'incomplete')
   // Cache Storage gained nothing.
   expect(await cacheEntries(page, cache)).toEqual(before.filter((entry) => entry !== evicted))
   expect(await shellCaches(page)).toEqual([cache])
+
+  // Once the network serves the real page again, Try Again saves it.
+  server.clearFaults()
+  await page
+    .getByTestId('app-line')
+    .getByRole('button', { name: t('action.tryAgain') })
+    .click()
+  await waitForShell(page, 'verified')
+  expect(await cacheEntries(page, cache)).toEqual(before)
   expect(await session.violations()).toEqual([])
   await session.close()
 })
@@ -118,16 +134,22 @@ test('7(c). a tampered asset on a miss is refused and shows the chunk recovery',
   ).toBeVisible()
   expect(await cacheEntries(page, cache)).not.toContain(path)
 
-  // Once the network serves the right bytes again, Reload recovers and the next use
-  // repairs the cache. The shell line is re-checked at the next launch (PLAN.md §6.1).
+  // Settings reports the missing file, and Try Again saves it once the network
+  // serves the right bytes again, with no reload.
+  await openSettings(page)
+  await waitForShell(page, 'incomplete')
   server.clearFaults()
+  await page
+    .getByTestId('app-line')
+    .getByRole('button', { name: t('action.tryAgain') })
+    .click()
+  await waitForShell(page, 'verified')
+  expect(await cacheEntries(page, cache)).toContain(path)
+
+  // The recovery notice's Reload then brings the screen back.
   await page.getByRole('button', { name: t('action.reload') }).click()
   await page.getByRole('link', { name: 'Setlists', exact: true }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Setlists')
-  expect(await cacheEntries(page, cache)).toContain(path)
-  await page.reload()
-  await openSettings(page)
-  await waitForShell(page, 'verified')
   expect(await session.violations()).toEqual([])
   await session.close()
 })

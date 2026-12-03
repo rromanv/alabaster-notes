@@ -1,12 +1,13 @@
 import {
   PRECACHE_STATUS,
+  REPAIR_PRECACHE,
   parseWorkerRequest,
   type PrecacheStatusMessage,
   type WorkerRequest,
 } from '@/pwa/protocol'
 
 import type { WorkerContext } from './context'
-import { lookup } from './routing'
+import { cachedOrRepaired, lookup } from './routing'
 
 /**
  * Messages (PLAN.md §7.3): accepted only from same-origin window clients, parsed as
@@ -51,10 +52,20 @@ export async function precacheStatus(
   return { type: PRECACHE_STATUS, nonce, buildId: ctx.buildId, total: entries.length, missing }
 }
 
-/** CHECK_PRECACHE is the only request today; WorkerRequest grows as a union. */
-export function respond(
+/**
+ * Re-fetches each missing entry through the same integrity-checked repair the fetch
+ * handler uses; only verified bytes are stored. Entries that still fail stay missing.
+ */
+export async function repairPrecache(ctx: WorkerContext): Promise<void> {
+  for (const [url, cacheKey] of ctx.index.entries()) {
+    await cachedOrRepaired(url, cacheKey, ctx)
+  }
+}
+
+export async function respond(
   request: WorkerRequest,
   ctx: WorkerContext,
 ): Promise<PrecacheStatusMessage> {
+  if (request.type === REPAIR_PRECACHE) await repairPrecache(ctx)
   return precacheStatus(request.nonce, ctx)
 }

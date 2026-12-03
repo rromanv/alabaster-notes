@@ -1,7 +1,7 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { t } from '@/copy/en'
+import { documentTitle, t } from '@/copy/en'
 import AppShell from '@/layouts/AppShell.vue'
 
 import { mountWithApp, type Mounted } from './mount'
@@ -94,6 +94,13 @@ describe('router focus and titles', () => {
   it('renders the not-found view for unknown paths', async () => {
     mounted = await mountWithApp(AppShell, '/no/such/page')
     expect(mounted.wrapper.get('main h1').text()).toBe(t('notFound.title'))
+    expect(mounted.wrapper.get('main p').text()).toBe(t('notFound.body'))
     expect(mounted.wrapper.get('main a').text()).toBe(t('notFound.action'))
+    expect(document.title).toBe(`${t('notFound.title')} · Alabaster Notes`)
+  })
+
+  it('never repeats the app name in the document title', () => {
+    expect(documentTitle('app.name')).toBe('Alabaster Notes')
+    expect(documentTitle('nav.drafts')).toBe('Drafts · Alabaster Notes')
   })
 })

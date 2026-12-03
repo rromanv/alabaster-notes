@@ -3,10 +3,21 @@
  * so both the `app` and `sw` TypeScript projects compile it.
  */
 export const CHECK_PRECACHE = 'ALABASTER_CHECK_PRECACHE'
+export const REPAIR_PRECACHE = 'ALABASTER_REPAIR_PRECACHE'
 export const PRECACHE_STATUS = 'ALABASTER_PRECACHE_STATUS'
 
+/** Asks the worker to count this build's missing app files. */
 export interface CheckPrecacheMessage {
   readonly type: typeof CHECK_PRECACHE
+  readonly nonce: string
+}
+
+/**
+ * Try Again on an incomplete app line: the worker re-fetches each missing file with
+ * its integrity hash, stores only verified bytes, then replies like CHECK_PRECACHE.
+ */
+export interface RepairPrecacheMessage {
+  readonly type: typeof REPAIR_PRECACHE
   readonly nonce: string
 }
 
@@ -19,10 +30,14 @@ export interface PrecacheStatusMessage {
 }
 
 /** Every message the worker accepts. */
-export type WorkerRequest = CheckPrecacheMessage
+export type WorkerRequest = CheckPrecacheMessage | RepairPrecacheMessage
 
 export function checkPrecacheMessage(nonce: string): CheckPrecacheMessage {
   return { type: CHECK_PRECACHE, nonce }
+}
+
+export function repairPrecacheMessage(nonce: string): RepairPrecacheMessage {
+  return { type: REPAIR_PRECACHE, nonce }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -36,9 +51,10 @@ function isCount(value: unknown): value is number {
 /** Parses a page → worker message. Unknown shapes return null and are ignored. */
 export function parseWorkerRequest(data: unknown): WorkerRequest | null {
   if (!isRecord(data)) return null
-  if (data.type === CHECK_PRECACHE && typeof data.nonce === 'string' && data.nonce.length > 0) {
-    return { type: CHECK_PRECACHE, nonce: data.nonce }
-  }
+  const { type, nonce } = data
+  if (typeof nonce !== 'string' || nonce.length === 0) return null
+  if (type === CHECK_PRECACHE) return { type: CHECK_PRECACHE, nonce }
+  if (type === REPAIR_PRECACHE) return { type: REPAIR_PRECACHE, nonce }
   return null
 }
 

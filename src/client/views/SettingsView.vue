@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 
 import ReadinessNotice from '@/components/ReadinessNotice.vue'
 import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
@@ -10,6 +10,11 @@ import { useReadinessStore } from '@/stores/readiness'
 const readiness = useReadinessStore()
 const view = computed(() => settingsReadinessView(readiness.readiness, readiness.online))
 const versionLine = `${__APP_VERSION__} (${__BUILD_ID__})`
+
+// The app line reflects what is stored right now, not only what was stored at launch.
+onMounted(() => {
+  void readiness.recheckShell()
+})
 
 function onStorageAction(action: RecoveryAction): void {
   if (action === 'reload') readiness.reload()

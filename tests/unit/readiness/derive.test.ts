@@ -153,18 +153,29 @@ describe('copy maps', () => {
   })
 
   it('uses Incomplete Setup offline only where connecting is the next step', () => {
+    // COPY.md's sentence names the songbook, so it stays on the songbook line.
     expect(songbookLineCopy.incomplete.offline.body).toBe('readiness.incompleteSetup')
-    expect(appLineCopy.installing.offline.body).toBe('readiness.incompleteSetup')
-    expect(appLineCopy.incomplete.offline.body).toBe('readiness.incompleteSetup')
-    expect(appLineCopy.error.offline.body).toBe('readiness.incompleteSetup')
+    for (const shell of ['installing', 'incomplete', 'error'] as const) {
+      expect(appLineCopy[shell].offline.body).toBe('readiness.appConnectOffline')
+    }
     expect(appLineCopy.outdated.offline.body).toBe('readiness.appOutdated')
     expect(appLineCopy.unsupported.offline.body).toBe('readiness.offlineUnavailable')
+  })
+
+  it('never shows the same sentence on both Settings lines', () => {
+    for (const signals of everySignal()) {
+      for (const online of [true, false]) {
+        const view = settingsReadinessView(deriveReadiness(signals), online)
+        if (view.kind === 'lines') expect(view.songbook.body).not.toBe(view.app.body)
+      }
+    }
   })
 
   it('pairs every storage error that needs one with a next step', () => {
     expect(storageErrorCopy['reload-required'].online.action).toBe('reload')
     expect(storageErrorCopy.unavailable.online.action).toBe('try-again')
     expect(appLineCopy.error.online.action).toBe('try-again')
+    expect(appLineCopy.incomplete.online.action).toBe('try-again')
     expect(appLineCopy.outdated.online.action).toBe('reload')
   })
 

@@ -119,6 +119,12 @@ describe('Settings readiness', () => {
     expect(wrapper.get('[data-testid="overall-line"]').text()).toBe(t('readiness.checking'))
   })
 
+  it('re-checks the app line each time Settings opens, without a user action', async () => {
+    const view = await settings(() => undefined)
+    expect(view.services.rechecks).toBe(1)
+    expect(view.services.calls).toEqual([])
+  })
+
   it('shows both lines for setup-incomplete, songbook first', async () => {
     const { wrapper } = await settings((store) => {
       store.database = 'open'
@@ -155,14 +161,28 @@ describe('Settings readiness', () => {
     expect(view.services.calls).toEqual(['reload'])
   })
 
-  it('shows the offline wording when offline', async () => {
+  it('shows the offline wording when offline, naming the app rather than the songbook', async () => {
     const { wrapper } = await settings((store) => {
       store.database = 'open'
       store.library = 'absent'
       store.shell = 'installing'
       store.online = false
     })
-    expect(wrapper.get('[data-testid="app-line"]').text()).toBe(t('readiness.incompleteSetup'))
+    expect(wrapper.get('[data-testid="app-line"]').text()).toBe(t('readiness.appConnectOffline'))
+    expect(wrapper.get('[data-testid="songbook-line"]').text()).toBe(t('readiness.notOnDevice'))
+  })
+
+  it('wires Try Again on an incomplete app line to the repair', async () => {
+    const view = await settings((store) => {
+      store.database = 'open'
+      store.library = 'absent'
+      store.shell = 'incomplete'
+    })
+    expect(view.wrapper.get('[data-testid="app-line"]').text()).toContain(
+      t('readiness.appIncomplete'),
+    )
+    await view.wrapper.get('[data-testid="app-line"] button').trigger('click')
+    expect(view.services.calls).toEqual(['retryShell'])
   })
 
   it('shows storage errors as an alert with the version and build id below', async () => {

@@ -10,6 +10,7 @@ import { t } from '@/copy/en'
     <h1 id="not-found-heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">
       {{ t('notFound.title') }}
     </h1>
+    <p class="mt-2 text-muted-foreground">{{ t('notFound.body') }}</p>
     <RouterLink to="/library" :class="buttonVariants({ variant: 'outline' })" class="mt-6">
       {{ t('notFound.action') }}
     </RouterLink>
