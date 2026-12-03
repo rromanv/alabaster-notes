@@ -49,9 +49,13 @@ self.addEventListener('install', (event) => {
 })
 
 // Browser-default activation only: once no window is controlled by the old worker.
+// A CacheStorage error during clean-up never stops the claim (the next activation
+// cleans up instead).
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    activateBuild({ buildId, origin, caches: self.caches }).then(() => self.clients.claim()),
+    activateBuild({ buildId, origin, caches: self.caches })
+      .catch(() => null)
+      .then(() => self.clients.claim()),
   )
 })
 

@@ -1,5 +1,5 @@
 /**
- * Builds the two E2E production builds (A and B) with distinct, ordered BUILD_IDs
+ * Builds the E2E production builds (A, B and C) with distinct BUILD_IDs
  * and verifies each with verify-build (PLAN.md §12 E2E, §17 A1).
  */
 import { spawnSync } from 'node:child_process'

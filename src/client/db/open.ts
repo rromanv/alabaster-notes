@@ -1,6 +1,12 @@
 import type { Dexie } from 'dexie'
 
-import { createDexie, type DexieHandle, type IndexedDbDeps, type OpenMode } from './factory'
+import {
+  assertCreationAllowed,
+  createDexie,
+  type DexieHandle,
+  type IndexedDbDeps,
+  type OpenMode,
+} from './factory'
 import { probeDatabase } from './probe'
 import { nativeVersionOf, type SchemaVersion } from './schema/types'
 
@@ -49,6 +55,58 @@ type AttemptOrigin = 'explicit' | 'auto'
 interface HandleFlags {
   /** The next close event was started by the app. Consumed by one close. */
   closingByApp: boolean
+  /** The connection closed or was asked to close before it was published. */
+  lost: boolean
+}
+
+/**
+ * Attempts for one database name on one IndexedDB factory run strictly one at a
+ * time, across every manager (PR Council Round 1): two probes can never race.
+ */
+const attemptQueues = new WeakMap<IDBFactory, Map<string, Promise<unknown>>>()
+
+function serialized<T>(factory: IDBFactory, name: string, run: () => Promise<T>): Promise<T> {
+  let byName = attemptQueues.get(factory)
+  if (byName === undefined) {
+    byName = new Map()
+    attemptQueues.set(factory, byName)
+  }
+  const queues = byName
+  const previous = queues.get(name)
+  // Idle: start now, so the probe is issued synchronously (as before serialization).
+  const result = previous === undefined ? run() : previous.then(run, run)
+  const tail = result.then(
+    () => undefined,
+    () => undefined,
+  )
+  queues.set(name, tail)
+  void tail.then(() => {
+    if (queues.get(name) === tail) queues.delete(name)
+  })
+  return result
+}
+
+/**
+ * How an open failure maps to a state, after a fresh probe (PLAN.md §5.3 step 4):
+ * - a database now above this build's version → `newer-version` (Reload);
+ * - a library that does not exist, or whose creation was refused → `absent`;
+ * - everything else is a storage failure with Try again → `unavailable`. That
+ *   includes `UnpermittedOpen` (a Dexie retry refused for lack of a permit),
+ *   `StaleOpenRejected` at this build's version (a refused schema patch),
+ *   `SchemaMismatch`, `CreationForbidden`, quota, unknown, aborted and blocked-then-
+ *   failed opens.
+ */
+export function classifyOpenFailure(
+  errors: ReadonlySet<string>,
+  probe: Awaited<ReturnType<typeof probeDatabase>>,
+  nativeVersion: number,
+  mode: OpenMode,
+): DatabaseState {
+  if (probe.kind === 'present' && probe.nativeVersion > nativeVersion) return 'newer-version'
+  if (mode === 'open-existing' && (probe.kind === 'missing' || errors.has('AbsentOnOpen'))) {
+    return 'absent'
+  }
+  return 'unavailable'
 }
 
 export class ManagedDatabase {
@@ -66,6 +124,8 @@ export class ManagedDatabase {
   #handle: DexieHandle | null = null
   #openInFlight: DexieHandle | null = null
   #attempt: Promise<DatabaseState> | null = null
+  /** Bumped by suspend, dispose and markUnavailable: older attempts become stale. */
+  #epoch = 0
   #rerunTimer: unknown = null
   #autoReruns = 0
   #suspended = false
@@ -75,6 +135,8 @@ export class ManagedDatabase {
   readonly #handles: DexieHandle[] = []
 
   constructor(options: ManagedDatabaseOptions) {
+    // Library databases are never created at runtime in A1 (PLAN.md §17 A5).
+    assertCreationAllowed(options.name, options.mode)
     this.name = options.name
     this.#schema = options.schema
     this.#mode = options.mode
@@ -99,13 +161,19 @@ export class ManagedDatabase {
     return this.#handles.reduce((sum, handle) => sum + handle.guard.nativeOpenCount, 0)
   }
 
+  /** Unused permits still alive (diagnostics: always 0 once an attempt settles). */
+  get activePermitCount(): number {
+    return this.#handles.filter((handle) => handle.guard.hasActivePermit).length
+  }
+
   subscribe(listener: (state: DatabaseState) => void): () => void {
     this.#listeners.add(listener)
     return () => this.#listeners.delete(listener)
   }
 
-  /** Runs the protocol (launch, Try again). Concurrent calls share one attempt. */
+  /** Runs the protocol (launch, Try again). Concurrent and re-entrant calls share one attempt. */
   open(): Promise<DatabaseState> {
+    if (this.#disposed) return Promise.resolve(this.#state)
     if (this.#attempt !== null) return this.#attempt
     if (this.#state === 'open' && this.#handle !== null) return Promise.resolve(this.#state)
     this.#cancelRerun()
@@ -117,12 +185,11 @@ export class ManagedDatabase {
   suspend(): void {
     if (this.#disposed) return
     this.#suspended = true
-    this.#cancelRerun()
-    this.#discardPublished()
+    this.#invalidate()
     this.#setState('suspended')
   }
 
-  /** Persisted pageshow: re-run the protocol. */
+  /** Persisted pageshow: re-run the protocol from a fresh probe. */
   resume(): void {
     if (!this.#suspended || this.#disposed) return
     this.#suspended = false
@@ -131,25 +198,60 @@ export class ManagedDatabase {
 
   /** App-initiated close; nothing reopens afterwards. */
   dispose(): void {
+    if (this.#disposed) return
     this.#disposed = true
-    this.#cancelRerun()
-    this.#discardPublished()
+    this.#invalidate()
     this.#listeners.clear()
   }
 
+  /**
+   * A reader found the published database unusable (for example, a read failed while
+   * it was open). Close it and report a storage error with Try again, rather than
+   * leaving the app on "checking".
+   */
+  markUnavailable(): void {
+    if (this.#disposed || this.#suspended) return
+    this.#invalidate()
+    this.#setState('unavailable')
+  }
+
+  /** Stales every in-flight attempt: its late results are closed, never published. */
+  #invalidate(): void {
+    this.#epoch += 1
+    this.#attempt = null
+    this.#cancelRerun()
+    const inFlight = this.#openInFlight
+    this.#openInFlight = null
+    if (inFlight !== null) {
+      inFlight.guard.abandon()
+      this.#closeOnPurpose(inFlight)
+    }
+    this.#discardPublished()
+  }
+
   #run(origin: AttemptOrigin): Promise<DatabaseState> {
-    const attempt = this.#protocol(origin).finally(() => {
+    const epoch = this.#epoch
+    const attempt: Promise<DatabaseState> = serialized(this.#deps.indexedDB, this.name, () =>
+      this.#protocol(origin, epoch),
+    ).finally(() => {
       if (this.#attempt === attempt) this.#attempt = null
     })
     this.#attempt = attempt
     return attempt
   }
 
-  async #protocol(origin: AttemptOrigin): Promise<DatabaseState> {
+  async #protocol(origin: AttemptOrigin, epoch: number): Promise<DatabaseState> {
+    if (epoch !== this.#epoch) return this.#state
+    // The probe is issued now, but listeners hear about it only after a yield, when
+    // `#attempt` is set: a subscriber that calls `open()` joins this attempt.
+    const probing = probeDatabase(this.#deps.indexedDB, this.name)
+    await Promise.resolve()
+    if (epoch !== this.#epoch) return this.#state
     if (this.#state !== 'reconnecting') this.#setState('opening')
     this.#discardPublished()
 
-    const probe = await probeDatabase(this.#deps.indexedDB, this.name)
+    const probe = await probing
+    if (epoch !== this.#epoch) return this.#state
     if (probe.kind === 'unavailable') return this.#settle('unavailable', origin)
     if (probe.kind === 'present' && probe.nativeVersion > this.nativeVersion) {
       return this.#settle('newer-version', origin)
@@ -160,38 +262,41 @@ export class ManagedDatabase {
 
     const handle = createDexie(this.name, this.#schema, this.#mode, this.#deps)
     this.#handles.push(handle)
-    this.#attach(handle)
+    const flags = this.#attach(handle, epoch)
     const permit = handle.guard.grant()
     this.#openInFlight = handle
+    let failure: { readonly error: unknown } | null = null
     try {
       await handle.db.open()
     } catch (error: unknown) {
-      this.#closeOnPurpose(handle)
-      return this.#settle(await this.#classifyFailure(error), origin)
+      failure = { error }
     } finally {
       permit.revoke()
-      this.#openInFlight = null
+      if (this.#openInFlight === handle) this.#openInFlight = null
     }
 
-    if (this.#suspended || this.#disposed) {
+    if (epoch !== this.#epoch) {
+      // Suspended, disposed or superseded while opening: never publish late results.
+      handle.guard.abandon()
       this.#closeOnPurpose(handle)
       return this.#state
+    }
+    if (failure === null && flags.lost) failure = { error: new Error('closed before publication') }
+    if (failure !== null) {
+      this.#closeOnPurpose(handle)
+      const recheck = await probeDatabase(this.#deps.indexedDB, this.name)
+      if (epoch !== this.#epoch) return this.#state
+      const state = classifyOpenFailure(
+        errorNames(failure.error),
+        recheck,
+        this.nativeVersion,
+        this.#mode,
+      )
+      return this.#settle(state, origin)
     }
     this.#handle = handle
     this.#autoReruns = 0
     return this.#settle('open', origin)
-  }
-
-  async #classifyFailure(error: unknown): Promise<DatabaseState> {
-    // Re-probe instead of trusting the error: a rejected same-version schema patch
-    // and a genuinely newer database both surface as a refused native open.
-    const probe = await probeDatabase(this.#deps.indexedDB, this.name)
-    if (probe.kind === 'present' && probe.nativeVersion > this.nativeVersion) {
-      return 'newer-version'
-    }
-    if (probe.kind === 'missing' && this.#mode === 'open-existing') return 'absent'
-    if (errorNames(error).has('AbsentOnOpen')) return 'absent'
-    return 'unavailable'
   }
 
   #settle(state: DatabaseState, origin: AttemptOrigin): DatabaseState {
@@ -205,23 +310,29 @@ export class ManagedDatabase {
     return state
   }
 
-  #attach(handle: DexieHandle): void {
-    const flags: HandleFlags = { closingByApp: false }
+  #attach(handle: DexieHandle, epoch: number): HandleFlags {
+    const flags: HandleFlags = { closingByApp: false, lost: false }
     this.#flags.set(handle, flags)
     const { db } = handle
+    const current = (): boolean => epoch === this.#epoch && !this.#disposed
 
     db.on('blocked', () => {
-      if (this.#openInFlight === handle) this.#setState('blocked')
+      if (current() && this.#openInFlight === handle) this.#setState('blocked')
     })
 
     db.on('versionchange', (event: IDBVersionChangeEvent) => {
       this.#closeOnPurpose(handle)
-      if (this.#handle === handle) this.#handle = null
-      if (event.newVersion === null) {
-        // Deleted elsewhere (for example, site data cleared): re-run once.
-        void this.open()
-      } else {
-        this.#setState('closed-by-newer-version')
+      if (this.#handle !== handle) {
+        // Not published (still opening, or already replaced): the protocol decides.
+        flags.lost = true
+      } else if (current()) {
+        this.#handle = null
+        if (event.newVersion === null) {
+          // Deleted elsewhere (for example, site data cleared): re-run once.
+          void this.open()
+        } else {
+          this.#setState('closed-by-newer-version')
+        }
       }
       // Returning false stops Dexie's default handler, which would allow a reopen.
       return false
@@ -233,11 +344,17 @@ export class ManagedDatabase {
         flags.closingByApp = false
         return
       }
-      if (this.#handle !== handle || this.#suspended || this.#disposed) return
+      if (this.#handle !== handle) {
+        flags.lost = true
+        return
+      }
+      if (!current() || this.#suspended) return
       this.#handle = null
       this.#setState('reconnecting')
       this.#scheduleRerun()
     })
+
+    return flags
   }
 
   #scheduleRerun(): void {

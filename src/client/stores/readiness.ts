@@ -8,6 +8,7 @@ import {
   type LibraryState,
   type ShellState,
 } from '@/readiness/derive'
+import type { StorageEstimateResult } from '@/readiness/storage'
 
 /** Actions the runtime provides; components only call the store. */
 export interface ReadinessServices {
@@ -27,7 +28,9 @@ export const useReadinessStore = defineStore('readiness', () => {
   const library = ref<LibraryState>('unknown')
   const online = ref(true)
   const recovery = ref<RecoveryState>(null)
+  /** Informational only (PLAN.md §6.1): never a gate, and not shown in A1. */
   const persisted = ref<boolean | null>(null)
+  const storageEstimate = ref<StorageEstimateResult | null>(null)
   let services: ReadinessServices | null = null
 
   const readiness = computed(() =>
@@ -62,6 +65,7 @@ export const useReadinessStore = defineStore('readiness', () => {
     online,
     recovery,
     persisted,
+    storageEstimate,
     readiness,
     gate,
     connect,

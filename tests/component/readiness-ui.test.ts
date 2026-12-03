@@ -99,7 +99,7 @@ describe('LibraryGate', () => {
 
   it('ignores the shell state', async () => {
     const texts: string[] = []
-    for (const shell of ['checking', 'error', 'verified', 'outdated'] as const) {
+    for (const shell of ['checking', 'error', 'verified', 'outdated', 'detached'] as const) {
       const view = await gate('open', 'absent', true, shell)
       texts.push(view.wrapper.text())
       view.wrapper.unmount()
@@ -157,6 +157,19 @@ describe('Settings readiness', () => {
     expect(view.wrapper.get('[data-testid="app-line"]').text()).toContain(
       t('readiness.appOutdated'),
     )
+    await view.wrapper.get('[data-testid="app-line"] button').trigger('click')
+    expect(view.services.calls).toEqual(['reload'])
+  })
+
+  it('wires Reload on a detached app line, without claiming the app is ready offline', async () => {
+    const view = await settings((store) => {
+      store.database = 'open'
+      store.library = 'absent'
+      store.shell = 'detached'
+    })
+    const line = view.wrapper.get('[data-testid="app-line"]')
+    expect(line.text()).toContain(t('readiness.appDetached'))
+    expect(line.text()).not.toContain(t('readiness.appSaved'))
     await view.wrapper.get('[data-testid="app-line"] button').trigger('click')
     expect(view.services.calls).toEqual(['reload'])
   })

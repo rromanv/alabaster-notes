@@ -1,3 +1,4 @@
+import { Dexie } from 'dexie'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createDeviceRegistry } from '@/db/device-db'
@@ -19,28 +20,40 @@ function pageTransition(type: 'pagehide' | 'pageshow', persisted: boolean): Even
   return Object.assign(new Event(type), { persisted })
 }
 
-let idb: TestIndexedDb
+let idb: TestIndexedDb | undefined
 let registry: ManagedDatabase | undefined
 let unbind: (() => void) | undefined
 
 afterEach(() => {
   unbind?.()
   registry?.dispose()
-  expect(idb.deleteCalls).toEqual([])
+  expect(idb?.deleteCalls ?? []).toEqual([])
 })
 
-async function openRegistry(): Promise<{ db: ManagedDatabase; states: DatabaseState[] }> {
-  idb = freshIndexedDb()
-  const db = createDeviceRegistry(idb.deps)
+async function openRegistry(): Promise<{
+  db: ManagedDatabase
+  states: DatabaseState[]
+  fake: TestIndexedDb
+}> {
+  const fake = freshIndexedDb()
+  idb = fake
+  const db = createDeviceRegistry(fake.deps)
   registry = db
   const states: DatabaseState[] = []
   db.subscribe((state) => states.push(state))
   expect(await db.open()).toBe('open')
   unbind = bindPageLifecycle(window, [db])
-  return { db, states }
+  return { db, states, fake }
 }
 
 describe('back/forward cache', () => {
+  it('turns off Dexie’s own bfcache handling (the app’s capture listeners own it)', async () => {
+    // Importing the factory sets the flag; assert it directly, since the app's capture
+    // listener would otherwise mask Dexie's handler in the tests below.
+    await import('@/db/factory')
+    expect(Dexie.disableBfCache).toBe(true)
+  })
+
   it('suspends on a persisted pagehide without reopening or reconnecting', async () => {
     const { db, states } = await openRegistry()
     window.dispatchEvent(pageTransition('pagehide', true))
@@ -69,13 +82,13 @@ describe('back/forward cache', () => {
   })
 
   it('reads newer-version on pageshow if another connection upgraded meanwhile', async () => {
-    const { db } = await openRegistry()
+    const { db, fake } = await openRegistry()
     window.dispatchEvent(pageTransition('pagehide', true))
     const v2: readonly SchemaVersion[] = [
       ...DEVICE_SCHEMA,
       { version: 2, stores: { ...(DEVICE_SCHEMA[0]?.stores ?? {}), futureOnly: 'id' } },
     ]
-    const newer = await openWithSchemaForTest(DEVICE_DB_NAME, v2, idb.deps)
+    const newer = await openWithSchemaForTest(DEVICE_DB_NAME, v2, fake.deps)
     newer.close()
     window.dispatchEvent(pageTransition('pageshow', true))
     await eventually(

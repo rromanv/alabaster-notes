@@ -100,7 +100,6 @@ export default defineConfig({
       devOptions: { enabled: false },
       useCredentials: true,
       includeManifestIcons: false,
-      showMaximumFileSizeToCacheInBytesWarning: true,
       manifest: {
         id: '/',
         name: approved['app.name'],

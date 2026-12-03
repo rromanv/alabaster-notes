@@ -7,7 +7,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 
 import { CONTENT_SECURITY_POLICY } from './csp.ts'
-import { checkIndexHtml, isForeignUrl } from './html-checks.ts'
+import { checkIndexHtml, checkWebManifest, isForeignUrl } from './html-checks.ts'
 
 const NOT_PRECACHED = new Set(['sw.js', 'robots.txt'])
 // Minifiers may emit the define as a "", '' or `` string literal.
@@ -122,28 +122,7 @@ async function verifyWebManifest(dist: string, files: string[]): Promise<void> {
     return
   }
   const manifest = JSON.parse(raw) as Record<string, unknown>
-  for (const field of [
-    'id',
-    'name',
-    'short_name',
-    'description',
-    'start_url',
-    'scope',
-    'display',
-  ]) {
-    if (typeof manifest[field] !== 'string') fail(`The web manifest needs "${field}".`)
-  }
-  for (const field of ['id', 'start_url', 'scope']) {
-    const value = manifest[field]
-    if (typeof value === 'string' && !value.startsWith('/')) fail(`"${field}" must be same-origin.`)
-  }
-  const icons = Array.isArray(manifest.icons) ? (manifest.icons as { src?: unknown }[]) : []
-  if (icons.length === 0) fail('The web manifest needs icons.')
-  for (const icon of icons) {
-    const src = typeof icon.src === 'string' ? icon.src : ''
-    if (!src.startsWith('/') || isForeignUrl(src)) fail(`Icon ${src} must be same-origin.`)
-    if (!files.includes(src.replace(/^\//, ''))) fail(`Icon ${src} does not exist in dist.`)
-  }
+  for (const failure of checkWebManifest(manifest, files)) fail(failure)
 }
 
 async function verifyCss(dist: string, files: string[]): Promise<void> {

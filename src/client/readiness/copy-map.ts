@@ -70,6 +70,9 @@ export const appLineCopy = {
     offline: { body: 'readiness.appConnectOffline' },
   },
   outdated: same({ body: 'readiness.appOutdated', action: 'reload' }),
+  // Same build, but this window was loaded outside the saved app (for example, a hard
+  // refresh): its next screens are not available offline until it reloads.
+  detached: same({ body: 'readiness.appDetached', action: 'reload' }),
   error: {
     online: { body: 'readiness.appError', action: 'try-again' },
     offline: { body: 'readiness.appConnectOffline' },

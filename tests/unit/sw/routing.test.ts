@@ -1,27 +1,21 @@
-import { BUILD_A, installOptions, url, workerHarness, type WorkerHarness } from './harness'
+import {
+  BUILD_A,
+  installOptions,
+  navigation,
+  subresource,
+  url,
+  workerHarness,
+  type WorkerHarness,
+} from './harness'
 
 import { describe, expect, it } from 'vitest'
 
 import { CHECK_PRECACHE, PRECACHE_STATUS, REPAIR_PRECACHE } from '@/pwa/protocol'
-import { installBuild, activateBuild } from '@/sw/install'
+import { activateBuild, createActiveCacheResolver, installBuild } from '@/sw/install'
 import { acceptMessage, precacheStatus, respond } from '@/sw/messages'
-import { routeFetch } from '@/sw/routing'
+import { lookup, routeFetch } from '@/sw/routing'
 
 import { browserResponse, sri } from '../../support/responses'
-
-/** Request objects as the browser would hand them to the worker. */
-function navigation(path: string): Request {
-  return { url: url(path), method: 'GET', mode: 'navigate', headers: new Headers() } as Request
-}
-
-function subresource(path: string, init: { method?: string; accept?: string } = {}): Request {
-  return {
-    url: url(path),
-    method: init.method ?? 'GET',
-    mode: 'cors',
-    headers: new Headers(init.accept === undefined ? {} : { accept: init.accept }),
-  } as unknown as Request
-}
 
 async function installed(): Promise<WorkerHarness> {
   const a = workerHarness(BUILD_A, 'a')
@@ -81,16 +75,30 @@ describe('routing', () => {
     expect(routeFetch(foreign, a.ctx)).toBeUndefined()
   })
 
-  it('serves a Vary: Accept response regardless of the request’s Accept header', async () => {
-    const a = workerHarness(BUILD_A, 'a')
-    a.server.serve('/assets/index-a.js', a.files['/assets/index-a.js'] ?? '', {
-      contentType: 'text/javascript',
-      vary: 'Accept',
-    })
-    await installBuild(installOptions(a))
+  it('serves and counts a Vary: Accept entry stored under a different Accept (ignoreVary)', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    const jsKey = a.index.cacheKeyFor(url('/assets/index-a.js')) ?? ''
+    const rootKey = a.index.cacheKeyFor(url('/')) ?? ''
+    // As a browser may store them: the stored requests carry an Accept header, and the
+    // responses vary on it, so a lookup without ignoreVary misses (PR Council R1).
+    for (const [key, accept, body, type] of [
+      [jsKey, 'application/javascript', a.files['/assets/index-a.js'] ?? '', 'text/javascript'],
+      [rootKey, 'text/html', a.files['/'] ?? '', 'text/html'],
+    ] as const) {
+      await cache?.put(
+        new Request(key, { headers: { accept } }),
+        new Response(body, { headers: { 'content-type': type, vary: 'Accept' } }),
+      )
+    }
     a.server.offline = true
-    const request = subresource('/assets/index-a.js', { accept: '*/*' })
-    expect(await body(routeFetch(request, a.ctx))).toBe(a.files['/assets/index-a.js'])
+    expect(
+      await body(routeFetch(subresource('/assets/index-a.js', { accept: '*/*' }), a.ctx)),
+    ).toBe(a.files['/assets/index-a.js'])
+    expect(await body(routeFetch(navigation('/library'), a.ctx))).toBe(a.files['/'])
+    // CHECK_PRECACHE uses the same lookup, so it counts both entries as stored.
+    expect((await precacheStatus('vary', a.ctx)).missing).toBe(0)
+    expect(a.server.requests).toEqual([])
   })
 })
 
@@ -368,5 +376,55 @@ describe('recovering from a removed cache', () => {
     expect((await respond({ type: REPAIR_PRECACHE, nonce: 'r6' }, a.ctx)).missing).toBe(4)
     expect(a.reinstalls).toBe(1)
     expect(shellNames(a)).toEqual([])
+  })
+})
+
+describe('CacheStorage errors are misses, never failed requests (PR Council R1)', () => {
+  function failingKeys(a: WorkerHarness): WorkerHarness {
+    const caches = a.storage.asCacheStorage()
+    const broken = Object.assign(Object.create(caches) as CacheStorage, {
+      keys: () => Promise.reject(new DOMException('busy', 'UnknownError')),
+    })
+    return {
+      ...a,
+      ctx: { ...a.ctx, activeCache: createActiveCacheResolver(broken, a.buildId, a.ctx.origin) },
+    }
+  }
+
+  it('a navigation still reaches the network when caches.keys() rejects', async () => {
+    const a = failingKeys(workerHarness(BUILD_A, 'a'))
+    a.server.serve('/library', 'network page', { contentType: 'text/html' })
+    a.server.serve('/', 'substituted', { contentType: 'text/html' })
+    expect(await body(routeFetch(navigation('/library'), a.ctx))).toBe('network page')
+  })
+
+  it('an asset is served by a verified fetch, and a check reports missing instead of hanging', async () => {
+    const a = failingKeys(workerHarness(BUILD_A, 'a'))
+    expect(await body(routeFetch(subresource('/assets/index-a.js'), a.ctx))).toBe(
+      a.files['/assets/index-a.js'],
+    )
+    expect(await precacheStatus('n', a.ctx)).toMatchObject({ total: 4, missing: 4 })
+  })
+
+  it('a transient failure is not remembered: the next lookup finds the published cache', async () => {
+    const a = await installed()
+    const caches = a.storage.asCacheStorage()
+    let fail = true
+    const flaky = Object.assign(Object.create(caches) as CacheStorage, {
+      keys: () => (fail ? Promise.reject(new DOMException('busy', 'UnknownError')) : caches.keys()),
+    })
+    const resolve = createActiveCacheResolver(flaky, BUILD_A, a.ctx.origin)
+    expect(await resolve()).toBeNull()
+    fail = false
+    expect(await resolve()).not.toBeNull()
+  })
+
+  it('a lookup that throws counts as a miss', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    const throwing = Object.assign(Object.create(cache) as Cache, {
+      match: () => Promise.reject(new DOMException('busy', 'UnknownError')),
+    })
+    expect(await lookup(throwing, a.index.cacheKeyFor(url('/')) ?? '')).toBeUndefined()
   })
 })

@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest'
 import { CONTENT_SECURITY_POLICY } from '../../../scripts/csp.ts'
 import {
   checkIndexHtml,
+  checkWebManifest,
   decodeEntities,
   isForeignUrl,
+  isSameOriginUrl,
   scanTags,
 } from '../../../scripts/html-checks.ts'
 
@@ -132,5 +134,60 @@ describe('html helpers', () => {
     const [tag] = scanTags('<META HTTP-EQUIV="X" Content="y">')
     expect(tag?.name).toBe('meta')
     expect(Object.fromEntries(tag?.attrs ?? [])).toEqual({ 'http-equiv': 'X', content: 'y' })
+  })
+})
+
+describe('web manifest URLs (PR Council Round 1)', () => {
+  const files = ['icons/icon-192.png', 'icons/icon-512.png']
+  const good = {
+    id: '/',
+    name: 'Alabaster Notes',
+    short_name: 'Alabaster',
+    description: 'Song notes',
+    start_url: '/library',
+    scope: '/',
+    display: 'standalone',
+    icons: [{ src: '/icons/icon-192.png' }, { src: '/icons/icon-512.png' }],
+  }
+
+  it('accepts the shipped shape', () => {
+    expect(checkWebManifest(good, files)).toEqual([])
+  })
+
+  it.each([
+    ['start_url', '//example.invalid/library'],
+    ['start_url', 'https://example.invalid/library'],
+    ['scope', '/\\example.invalid/'],
+    ['id', 'library'],
+    ['start_url', 'javascript:alert(1)'],
+  ])('rejects %s = %s', (field, value) => {
+    expect(checkWebManifest({ ...good, [field]: value }, files)).toEqual([
+      `"${field}" must be a same-origin path: ${value}.`,
+    ])
+  })
+
+  it.each([
+    '//example.invalid/icon.png',
+    'https://example.invalid/icon.png',
+    'data:image/png;base64,AA',
+  ])('rejects a foreign icon %s', (src) => {
+    expect(checkWebManifest({ ...good, icons: [{ src }] }, files)).toEqual([
+      `Icon ${src} must be a same-origin path.`,
+    ])
+  })
+
+  it('rejects a missing icon file and an empty icon list', () => {
+    expect(checkWebManifest({ ...good, icons: [{ src: '/icons/nope.png' }] }, files)).toEqual([
+      'Icon /icons/nope.png does not exist in dist.',
+    ])
+    expect(checkWebManifest({ ...good, icons: [] }, files)).toEqual([
+      'The web manifest needs icons.',
+    ])
+  })
+
+  it('isSameOriginUrl resolves before comparing origins', () => {
+    expect(isSameOriginUrl('/library')).toBe(true)
+    expect(isSameOriginUrl('//example.invalid/library')).toBe(false)
+    expect(isSameOriginUrl('/\\example.invalid')).toBe(false)
   })
 })

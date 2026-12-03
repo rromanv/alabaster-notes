@@ -99,6 +99,11 @@ export async function installBuild(options: InstallOptions): Promise<string> {
         headers: { 'content-type': 'application/json' },
       }),
     )
+    // A Cache object stays writable after its name is deleted, so writes alone prove
+    // nothing: succeed only if this attempt is still published under its name.
+    if ((await openPublished(caches, name, origin)) === null) {
+      throw new PrecacheRejected(`${name} was removed during installation`)
+    }
     return name
   } catch (error: unknown) {
     await caches.delete(name)
@@ -113,22 +118,34 @@ export interface ActivateOptions {
 }
 
 /**
- * Publishes the newest complete attempt of this build, then deletes superseded
- * attempts of this build and every cache of a strictly older build. Caches of newer
- * builds are never touched, and nothing is deleted without a published cache.
+ * Publishes the newest complete attempt of this build, then deletes every shell cache
+ * whose install attempt started before it, of any build: the previous build, earlier
+ * attempts of this build, and abandoned attempts. Attempt IDs come from this device's
+ * clock, and a registration installs one worker at a time, so a cache whose attempt
+ * started later belongs to an install that began after this one (for example, a
+ * newer deployment still installing) and is kept. BUILD_ID order is never used:
+ * builds from the same second, or from a build machine with a skewed clock, would
+ * mis-order (PR Council Round 1). Nothing is deleted without a published cache.
  */
 export async function activateBuild(options: ActivateOptions): Promise<string | null> {
   const { buildId, origin, caches } = options
   const published = await findPublishedCache(caches, buildId, origin)
   if (published === null) return null
+  const own = parseShellCacheName(published)
+  if (own === null) return null
   for (const entry of await shellCaches(caches)) {
-    const obsolete = entry.buildId === buildId ? entry.name !== published : entry.buildId < buildId
-    if (obsolete) await caches.delete(entry.name)
+    if (entry.name !== published && entry.attemptId < own.attemptId) {
+      await caches.delete(entry.name)
+    }
   }
   return published
 }
 
-/** Resolves (and remembers) this build's published cache for fetch and message handlers. */
+/**
+ * Resolves (and remembers) this build's published cache for fetch and message
+ * handlers. A CacheStorage error counts as "nothing published" and is never
+ * remembered, so one failed lookup cannot poison later requests.
+ */
 export function createActiveCacheResolver(
   caches: CacheStorage,
   buildId: string,
@@ -136,13 +153,18 @@ export function createActiveCacheResolver(
 ): () => Promise<Cache | null> {
   let pending: Promise<string | null> | null = null
   return async () => {
-    pending ??= findPublishedCache(caches, buildId, origin)
-    const name = await pending
-    // Re-verified on every use: the cache or its completion marker may have been
-    // removed while this worker stayed alive (PLAN.md §17 A2).
-    const cache = name === null ? null : await openPublished(caches, name, origin)
-    if (cache === null) pending = null
-    return cache
+    try {
+      pending ??= findPublishedCache(caches, buildId, origin)
+      const name = await pending
+      // Re-verified on every use: the cache or its completion marker may have been
+      // removed while this worker stayed alive (PLAN.md §17 A2).
+      const cache = name === null ? null : await openPublished(caches, name, origin)
+      if (cache === null) pending = null
+      return cache
+    } catch {
+      pending = null
+      return null
+    }
   }
 }
 

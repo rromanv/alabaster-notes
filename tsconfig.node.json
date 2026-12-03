@@ -8,7 +8,8 @@
     "scripts/**/*.ts",
     "src/client/sw/reserved.ts",
     "src/client/copy/en.ts",
-    "tests/e2e/support/builds.ts"
+    "tests/e2e/support/builds.ts",
+    "lint/**/*.ts"
   ],
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",

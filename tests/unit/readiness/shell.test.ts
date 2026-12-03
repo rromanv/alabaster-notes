@@ -4,7 +4,7 @@ import { CHECK_PRECACHE, PRECACHE_STATUS, REPAIR_PRECACHE } from '@/pwa/protocol
 import type { ShellState } from '@/readiness/derive'
 import { ShellTracker, type ShellTrackerOptions } from '@/readiness/shell'
 
-import { manualTimers } from '../../support/idb'
+import { deferred, manualTimers } from '../../support/idb'
 
 const PAGE_BUILD = '20260101000000-aaaaaaaa'
 
@@ -118,6 +118,49 @@ async function settled(shell: ShellTracker, want: ShellState): Promise<void> {
   })
 }
 
+/** A worker that answers only when the test says so, to order replies precisely. */
+class DeferredWorker extends EventTarget {
+  state: ServiceWorkerState = 'activated'
+  readonly pending: { type: string; nonce: string; port: MessagePort }[] = []
+
+  postMessage(message: unknown, transfer: MessagePort[]): void {
+    const { type, nonce } = message as { type: string; nonce: string }
+    const [port] = transfer
+    if (port !== undefined) this.pending.push({ type, nonce, port })
+  }
+
+  /** Answers the oldest (or newest) pending request of a type; false if none. */
+  answer(type: string, missing: number, which: 'oldest' | 'newest' = 'oldest'): boolean {
+    const matches = this.pending.filter((entry) => entry.type === type)
+    const entry = which === 'oldest' ? matches[0] : matches.at(-1)
+    if (entry === undefined) return false
+    this.pending.splice(this.pending.indexOf(entry), 1)
+    entry.port.postMessage({
+      type: PRECACHE_STATUS,
+      nonce: entry.nonce,
+      buildId: PAGE_BUILD,
+      total: 18,
+      missing,
+    })
+    entry.port.close()
+    return true
+  }
+
+  become(state: ServiceWorkerState): void {
+    this.state = state
+    this.dispatchEvent(new Event('statechange'))
+  }
+}
+
+/** A page this worker controls (the usual case after the first launch). */
+function controlledBy(worker: FakeWorker): FakeContainer {
+  const registration = new FakeRegistration()
+  registration.active = worker
+  const container = new FakeContainer(registration)
+  container.controller = worker
+  return container
+}
+
 describe('shell tracking', () => {
   it('is unsupported without a Service Worker API or in dev builds', async () => {
     const none = tracker(undefined)
@@ -129,7 +172,7 @@ describe('shell tracking', () => {
     expect(dev.shell.state).toBe('unsupported')
   })
 
-  it('checks the controller when there is one', async () => {
+  it('checks the controller when there is one, and verifies a complete build', async () => {
     const registration = new FakeRegistration()
     registration.active = new FakeWorker('activated', { kind: 'status', missing: 3 })
     const container = new FakeContainer(registration)
@@ -142,50 +185,59 @@ describe('shell tracking', () => {
     expect(container.controller.received[0]).toMatchObject({ type: CHECK_PRECACHE })
   })
 
-  it('falls back to registration.active when the page has no controller', async () => {
+  it('calls a page loaded outside the worker detached, never verified (A9)', async () => {
     const registration = new FakeRegistration()
     registration.active = new FakeWorker('activated')
     const { shell } = tracker(new FakeContainer(registration))
     await shell.start()
-    await settled(shell, 'verified')
+    await settled(shell, 'detached')
     expect(registration.active.received).toHaveLength(1)
   })
 
   it('reports incomplete when entries are missing', async () => {
-    const registration = new FakeRegistration()
-    registration.active = new FakeWorker('activated', { kind: 'status', missing: 1 })
-    const { shell } = tracker(new FakeContainer(registration))
+    const { shell } = tracker(
+      controlledBy(new FakeWorker('activated', { kind: 'status', missing: 1 })),
+    )
     await shell.start()
     await settled(shell, 'incomplete')
   })
 
-  it('reports outdated when the worker holds a different build', async () => {
+  it('reports outdated when the worker holds a different, complete build', async () => {
+    const worker = new FakeWorker('activated', {
+      kind: 'status',
+      buildId: '20260101000001-bbbbbbbb',
+    })
+    const { shell } = tracker(controlledBy(worker))
+    await shell.start()
+    await settled(shell, 'outdated')
+  })
+
+  it('puts missing files before a version mismatch, so Reload is never offered into a broken shell', async () => {
     const registration = new FakeRegistration()
     registration.active = new FakeWorker('activated', {
       kind: 'status',
       buildId: '20260101000001-bbbbbbbb',
+      missing: 1,
     })
     const { shell } = tracker(new FakeContainer(registration))
     await shell.start()
-    await settled(shell, 'outdated')
+    await settled(shell, 'incomplete')
   })
 
   it.each<[string, Reply]>([
     ['a malformed reply', { kind: 'malformed' }],
     ['an empty manifest', { kind: 'status', total: 0, missing: 0 }],
   ])('reports error for %s', async (_label, reply) => {
-    const registration = new FakeRegistration()
-    registration.active = new FakeWorker('activated', reply)
-    const { shell } = tracker(new FakeContainer(registration))
+    const { shell } = tracker(controlledBy(new FakeWorker('activated', reply)))
     await shell.start()
     await settled(shell, 'error')
   })
 
   it('reports error when no reply arrives within 5 seconds', async () => {
     const timers = manualTimers()
-    const registration = new FakeRegistration()
-    registration.active = new FakeWorker('activated', { kind: 'silent' })
-    const { shell } = tracker(new FakeContainer(registration), { timers })
+    const { shell } = tracker(controlledBy(new FakeWorker('activated', { kind: 'silent' })), {
+      timers,
+    })
     const started = shell.start()
     await vi.waitFor(() => {
       expect(timers.pending).toHaveLength(1)
@@ -220,17 +272,28 @@ describe('shell tracking', () => {
     expect(states).toEqual(['installing', 'error'])
   })
 
-  it('re-runs the check once the installing worker activates', async () => {
+  it('first install: stays installing until the worker claims the page, then verifies', async () => {
     const registration = new FakeRegistration()
     const worker = new FakeWorker('installing')
     registration.installing = worker
-    const { shell } = tracker(new FakeContainer(registration))
+    const container = new FakeContainer(registration)
+    const { shell, states } = tracker(container)
     await shell.start()
     expect(shell.state).toBe('installing')
+
     registration.installing = null
     registration.active = worker
     worker.become('activated')
+    await vi.waitFor(() => {
+      expect(worker.received).toHaveLength(1)
+    })
+    // Activated but not yet controlling this page: still "saving", never "detached".
+    expect(shell.state).toBe('installing')
+
+    container.controller = worker
+    container.dispatchEvent(new Event('controllerchange'))
     await settled(shell, 'verified')
+    expect(states).toEqual(['installing', 'verified'])
   })
 
   it('discards a stale reply after controllerchange', async () => {
@@ -258,6 +321,105 @@ describe('shell tracking', () => {
     expect(states).not.toContain('error')
   })
 
+  it('only the newest request decides: an older reply never overwrites newer evidence', async () => {
+    const worker = new DeferredWorker()
+    const registration = new FakeRegistration()
+    registration.active = worker as unknown as FakeWorker
+    const container = new FakeContainer(registration)
+    container.controller = worker as unknown as FakeWorker
+    const { shell, states } = tracker(container)
+    void shell.start()
+    await vi.waitFor(() => {
+      expect(worker.pending).toHaveLength(1)
+    })
+    void shell.recheck()
+    await vi.waitFor(() => {
+      expect(worker.pending).toHaveLength(2)
+    })
+    expect(worker.answer(CHECK_PRECACHE, 1, 'newest')).toBe(true)
+    await settled(shell, 'incomplete')
+    expect(worker.answer(CHECK_PRECACHE, 0, 'oldest')).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(shell.state).toBe('incomplete')
+    expect(states).not.toContain('verified')
+  })
+
+  it('still tracks the registration when the controller appears before register() resolves', async () => {
+    const worker = new DeferredWorker()
+    const registration = new FakeRegistration()
+    const container = new FakeContainer(registration)
+    const pending = deferred<ServiceWorkerRegistration>()
+    const { shell } = tracker(container, { register: () => pending.promise })
+    const starting = shell.start()
+    container.controller = worker as unknown as FakeWorker
+    registration.active = worker as unknown as FakeWorker
+    container.dispatchEvent(new Event('controllerchange'))
+    pending.resolve(registration as unknown as ServiceWorkerRegistration)
+    await vi.waitFor(() => {
+      expect(worker.pending).toHaveLength(1)
+    })
+    expect(worker.answer(CHECK_PRECACHE, 0)).toBe(true)
+    await starting
+    expect(shell.state).toBe('verified')
+  })
+
+  it('ignores a late statechange from an earlier worker after the page is controlled', async () => {
+    const worker = new DeferredWorker()
+    worker.state = 'installing'
+    const registration = new FakeRegistration()
+    registration.installing = worker as unknown as FakeWorker
+    const container = new FakeContainer(registration)
+    const { shell, states } = tracker(container)
+    await shell.start()
+    expect(shell.state).toBe('installing')
+
+    registration.installing = null
+    registration.active = worker as unknown as FakeWorker
+    worker.state = 'activating'
+    container.controller = worker as unknown as FakeWorker
+    container.dispatchEvent(new Event('controllerchange'))
+    worker.become('activated') // an echo of the same activation
+    await vi.waitFor(() => {
+      expect(worker.pending).toHaveLength(1)
+    })
+    expect(worker.answer(CHECK_PRECACHE, 1, 'newest')).toBe(true)
+    await settled(shell, 'incomplete')
+    expect(worker.answer(CHECK_PRECACHE, 0)).toBe(false)
+    expect(states).not.toContain('verified')
+  })
+
+  it('defers worker lifecycle events during a repair, then re-checks once', async () => {
+    const worker = new DeferredWorker()
+    const registration = new FakeRegistration()
+    registration.active = worker as unknown as FakeWorker
+    const container = new FakeContainer(registration)
+    container.controller = worker as unknown as FakeWorker
+    const { shell } = tracker(container)
+    void shell.start()
+    await vi.waitFor(() => {
+      expect(worker.pending).toHaveLength(1)
+    })
+    expect(worker.answer(CHECK_PRECACHE, 2)).toBe(true)
+    await settled(shell, 'incomplete')
+
+    const repair = shell.retry()
+    await vi.waitFor(() => {
+      expect(worker.pending.map((entry) => entry.type)).toEqual([REPAIR_PRECACHE])
+    })
+    container.dispatchEvent(new Event('controllerchange'))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    // The event did not start a competing check while the repair runs.
+    expect(worker.pending.map((entry) => entry.type)).toEqual([REPAIR_PRECACHE])
+
+    expect(worker.answer(REPAIR_PRECACHE, 0)).toBe(true)
+    await vi.waitFor(() => {
+      expect(worker.pending.map((entry) => entry.type)).toEqual([CHECK_PRECACHE])
+    })
+    expect(worker.answer(CHECK_PRECACHE, 0)).toBe(true)
+    await repair
+    await settled(shell, 'verified')
+  })
+
   it('Try again calls register() again and coalesces repeated taps', async () => {
     const registration = new FakeRegistration()
     const container = new FakeContainer(registration)
@@ -265,17 +427,17 @@ describe('shell tracking', () => {
     await shell.start()
     expect(shell.state).toBe('error')
 
-    registration.active = new FakeWorker('activated')
+    const worker = new FakeWorker('activated')
+    registration.active = worker
+    container.controller = worker
     await Promise.all([shell.retry(), shell.retry(), shell.retry()])
     expect(container.registrations).toBe(2)
     await settled(shell, 'verified')
   })
 
   it('Try again on an incomplete app asks the worker to repair, without re-registering', async () => {
-    const registration = new FakeRegistration()
     const worker = new FakeWorker('activated', { kind: 'status', missing: 2 })
-    registration.active = worker
-    const container = new FakeContainer(registration)
+    const container = controlledBy(worker)
     const { shell, states } = tracker(container)
     await shell.start()
     await settled(shell, 'incomplete')
@@ -291,10 +453,8 @@ describe('shell tracking', () => {
   })
 
   it('stays incomplete when the repair cannot save every file', async () => {
-    const registration = new FakeRegistration()
     const worker = new FakeWorker('activated', { kind: 'status', missing: 1, repairable: false })
-    registration.active = worker
-    const { shell, states } = tracker(new FakeContainer(registration))
+    const { shell, states } = tracker(controlledBy(worker))
     await shell.start()
     await settled(shell, 'incomplete')
     await shell.retry()
@@ -303,10 +463,8 @@ describe('shell tracking', () => {
   })
 
   it('reports error when the repair reply is malformed', async () => {
-    const registration = new FakeRegistration()
     const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
-    registration.active = worker
-    const { shell } = tracker(new FakeContainer(registration))
+    const { shell } = tracker(controlledBy(worker))
     await shell.start()
     await settled(shell, 'incomplete')
     worker.reply = { kind: 'malformed' }
@@ -315,10 +473,8 @@ describe('shell tracking', () => {
   })
 
   it('re-checks without registering again, and reflects what is stored now', async () => {
-    const registration = new FakeRegistration()
     const worker = new FakeWorker('activated')
-    registration.active = worker
-    const container = new FakeContainer(registration)
+    const container = controlledBy(worker)
     const { shell, states } = tracker(container)
     await shell.start()
     await settled(shell, 'verified')
@@ -333,10 +489,8 @@ describe('shell tracking', () => {
   })
 
   it('a re-check during Try Again shares it instead of discarding its reply', async () => {
-    const registration = new FakeRegistration()
     const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
-    registration.active = worker
-    const { shell } = tracker(new FakeContainer(registration))
+    const { shell } = tracker(controlledBy(worker))
     await shell.start()
     await settled(shell, 'incomplete')
     const retry = shell.retry()
@@ -359,11 +513,14 @@ describe('shell tracking', () => {
     await shell.start()
     await shell.recheck()
     await shell.recheck()
-    const evaluate = vi.spyOn(worker, 'postMessage')
+    const posts = vi.spyOn(worker, 'postMessage')
     registration.installing = null
     registration.active = worker
     worker.become('activated')
-    await settled(shell, 'verified')
-    expect(evaluate).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(posts).toHaveBeenCalledTimes(1)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(posts).toHaveBeenCalledTimes(1)
   })
 })

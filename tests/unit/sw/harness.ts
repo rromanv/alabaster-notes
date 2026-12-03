@@ -98,3 +98,20 @@ export function installOptions(harness: WorkerHarness, attemptMs = 1_000) {
 export function url(path: string): string {
   return new URL(path, ORIGIN).href
 }
+
+/** Request objects as the browser would hand them to the worker. */
+export function navigation(path: string): Request {
+  return { url: url(path), method: 'GET', mode: 'navigate', headers: new Headers() } as Request
+}
+
+export function subresource(
+  path: string,
+  init: { method?: string; accept?: string } = {},
+): Request {
+  return {
+    url: url(path),
+    method: init.method ?? 'GET',
+    mode: 'cors',
+    headers: new Headers(init.accept === undefined ? {} : { accept: init.accept }),
+  } as unknown as Request
+}

@@ -7,65 +7,9 @@ import {
 import pluginVue from 'eslint-plugin-vue'
 import skipFormatting from '@vue/eslint-config-prettier/skip-formatting'
 
+import { restrictedSyntax } from './lint/restrictions.ts'
+
 configureVueProject({ tsSyntaxInTemplates: true, scriptLangs: ['ts'] })
-
-type Restriction = { selector: string; message: string }
-
-// Calls and constructs that only one module may use (PLAN.md §3 ESLint, §17 A5/A8).
-const ban = {
-  newDexie: {
-    selector: "NewExpression[callee.name='Dexie']",
-    message: 'Create Dexie instances only through src/client/db/factory.ts.',
-  },
-  dexieDelete: {
-    selector: "CallExpression[callee.property.name='delete'][arguments.length=0]",
-    message: 'Deleting a database is forbidden (PLAN.md §5.3).',
-  },
-  dexieStaticDelete: {
-    selector: "CallExpression[callee.object.name='Dexie'][callee.property.name='delete']",
-    message: 'Deleting a database is forbidden (PLAN.md §5.3).',
-  },
-  deleteDatabase: {
-    selector: "CallExpression[callee.property.name='deleteDatabase']",
-    message: 'Deleting a database is forbidden (PLAN.md §5.3).',
-  },
-  swRegister: {
-    selector:
-      "CallExpression[callee.property.name='register'][callee.object.property.name='serviceWorker'], CallExpression[callee.property.name='register'][arguments.0.value=/sw\\.js$/]",
-    message: 'Register the service worker only through src/client/pwa/register.ts.',
-  },
-  reload: {
-    selector:
-      "CallExpression[callee.property.name='reload'][callee.object.name='location'], CallExpression[callee.property.name='reload'][callee.object.property.name='location']",
-    message: 'Reload only through src/client/lib/reload.ts, from an explicit user action.',
-  },
-  skipWaiting: {
-    selector: "Identifier[name='skipWaiting']",
-    message: 'A1 never calls skipWaiting(); activation is browser-default (C1 lifts this).',
-  },
-  workboxLifecycle: {
-    selector:
-      'Identifier[name=/^(precache|precacheAndRoute|cleanupOutdatedCaches|registerRoute|addRoute|addPlugins|createHandlerBoundToURL|matchPrecache|PrecacheRoute|PrecacheStrategy|PrecacheFallbackPlugin|NavigationRoute)$/]',
-    message:
-      'Workbox lifecycle and routing APIs are banned; the worker owns install, activate and routing.',
-  },
-  controllerLifecycle: {
-    selector: 'CallExpression[callee.property.name=/^(install|activate)$/]',
-    message: 'PrecacheController#install/#activate are banned; use sw/install.ts.',
-  },
-  createMode: {
-    selector: "Literal[value='create-or-open']",
-    message:
-      'Create mode is reserved for the device registry; library databases are created only in tests (A3 owns creation).',
-  },
-} satisfies Record<string, Restriction>
-
-type BanName = keyof typeof ban
-const allBans = Object.keys(ban) as BanName[]
-const restrictedSyntax = (...allowed: BanName[]): ['error', ...Restriction[]] => [
-  'error',
-  ...allBans.filter((name) => !allowed.includes(name)).map((name) => ban[name]),
-]
 
 const forbiddenEverywhereInClient = {
   paths: [
@@ -160,7 +104,9 @@ export default defineConfigWithVueTs(
   {
     name: 'app/client-db-factory',
     files: ['src/client/db/factory.ts'],
-    rules: { 'no-restricted-syntax': restrictedSyntax('newDexie', 'createMode') },
+    rules: {
+      'no-restricted-syntax': restrictedSyntax('newDexie', 'createMode', 'testCreationCapability'),
+    },
   },
   {
     name: 'app/client-db-create-mode',

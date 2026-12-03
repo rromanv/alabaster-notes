@@ -1,7 +1,7 @@
 /** Database names (PLAN.md §5.1). */
 export const DEVICE_DB_NAME = 'alabaster-device'
 
-const LIBRARY_DB_PREFIX = 'alabaster-library-'
+export const LIBRARY_DB_PREFIX = 'alabaster-library-'
 const LIBRARY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 
 export class InvalidLibraryId extends Error {

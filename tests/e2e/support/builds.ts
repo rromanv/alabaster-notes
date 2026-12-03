@@ -1,8 +1,12 @@
 import { fileURLToPath } from 'node:url'
 
-/** The two production builds the E2E suite runs against; they differ only in BUILD_ID. */
+/**
+ * The production builds the E2E suite runs against; they differ only in BUILD_ID.
+ * C shares B's second but sorts lower, so BUILD_ID order disagrees with deployment
+ * order (PR Council Round 1: activation must never use BUILD_ID order).
+ */
 export interface E2eBuild {
-  readonly name: 'a' | 'b'
+  readonly name: 'a' | 'b' | 'c'
   readonly id: string
   readonly dir: string
 }
@@ -21,4 +25,10 @@ export const BUILD_B: E2eBuild = {
   dir: fileURLToPath(new URL('dist-b', root)),
 }
 
-export const E2E_BUILDS: readonly E2eBuild[] = [BUILD_A, BUILD_B]
+export const BUILD_C: E2eBuild = {
+  name: 'c',
+  id: '20260101000001-00000001',
+  dir: fileURLToPath(new URL('dist-c', root)),
+}
+
+export const E2E_BUILDS: readonly E2eBuild[] = [BUILD_A, BUILD_B, BUILD_C]

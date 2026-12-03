@@ -8,7 +8,7 @@ import type { ReadinessStore } from '@/stores/readiness'
 
 import type { DeviceDatabaseState } from './derive'
 import { ShellTracker } from './shell'
-import { requestPersistence } from './storage'
+import { estimateStorage, requestPersistence } from './storage'
 
 export interface ReadinessRuntime {
   readonly registry: ManagedDatabase
@@ -48,8 +48,11 @@ export function startReadiness(store: ReadinessStore, env: ReadinessEnvironment)
         if (read === libraryRead) store.library = status
       },
       () => {
-        // The registry closed mid-read; its own state change drives what happens next.
-        if (read === libraryRead) store.library = 'unknown'
+        if (read !== libraryRead) return
+        store.library = 'unknown'
+        // Still "open" means the registry itself could not be read: a storage error
+        // with Try Again, never an endless "Checking this device…" (PR Council R1).
+        if (registry.state === 'open') registry.markUnavailable()
       },
     )
   }
@@ -90,6 +93,9 @@ export function startReadiness(store: ReadinessStore, env: ReadinessEnvironment)
   void shell.start()
   void requestPersistence(win.navigator.storage).then((result) => {
     store.persisted = result.persisted
+  })
+  void estimateStorage(win.navigator.storage).then((estimate) => {
+    store.storageEstimate = estimate
   })
 
   return {

@@ -20,6 +20,8 @@ function headersOf(request: RequestInfo | URL): Headers {
 
 export class FakeCache {
   readonly entries = new Map<string, Stored>()
+  /** URLs passed to put(), in call order (A2: the completion marker must be last). */
+  readonly putOrder: string[] = []
 
   match(
     request: RequestInfo | URL,
@@ -41,6 +43,7 @@ export class FakeCache {
   }
 
   put(request: RequestInfo | URL, response: Response): Promise<void> {
+    this.putOrder.push(keyOf(request))
     this.entries.set(keyOf(request), { requestHeaders: headersOf(request), response })
     return Promise.resolve()
   }

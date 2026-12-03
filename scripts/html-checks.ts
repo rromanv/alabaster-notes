@@ -152,3 +152,55 @@ export function checkIndexHtml(html: string, contentSecurityPolicy: string): Ind
 
   return { failures, entryScript }
 }
+
+/** A placeholder origin: the manifest's URLs are resolved against it, never fetched. */
+const PLACEHOLDER_ORIGIN = 'https://alabaster.invalid'
+
+/**
+ * True only for a URL that stays on the app's own origin once resolved, so
+ * protocol-relative (`//other.example/x`), absolute and scheme URLs all fail
+ * (PR Council Round 1). `/`-relative paths and plain relative paths pass.
+ */
+export function isSameOriginUrl(value: string): boolean {
+  try {
+    return new URL(value, `${PLACEHOLDER_ORIGIN}/`).origin === PLACEHOLDER_ORIGIN
+  } catch {
+    return false
+  }
+}
+
+/** Every URL in the web manifest is same-origin, and each icon exists in dist. */
+export function checkWebManifest(
+  manifest: Record<string, unknown>,
+  files: readonly string[],
+): string[] {
+  const failures: string[] = []
+  for (const field of [
+    'id',
+    'name',
+    'short_name',
+    'description',
+    'start_url',
+    'scope',
+    'display',
+  ]) {
+    if (typeof manifest[field] !== 'string') failures.push(`The web manifest needs "${field}".`)
+  }
+  for (const field of ['id', 'start_url', 'scope']) {
+    const value = manifest[field]
+    if (typeof value === 'string' && (!value.startsWith('/') || !isSameOriginUrl(value))) {
+      failures.push(`"${field}" must be a same-origin path: ${value}.`)
+    }
+  }
+  const icons = Array.isArray(manifest.icons) ? (manifest.icons as { src?: unknown }[]) : []
+  if (icons.length === 0) failures.push('The web manifest needs icons.')
+  for (const icon of icons) {
+    const src = typeof icon.src === 'string' ? icon.src : ''
+    if (!src.startsWith('/') || !isSameOriginUrl(src)) {
+      failures.push(`Icon ${src} must be a same-origin path.`)
+    } else if (!files.includes(new URL(src, `${PLACEHOLDER_ORIGIN}/`).pathname.slice(1))) {
+      failures.push(`Icon ${src} does not exist in dist.`)
+    }
+  }
+  return failures
+}

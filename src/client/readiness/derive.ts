@@ -2,9 +2,20 @@ import type { DatabaseState } from '@/db/open'
 
 /**
  * Readiness derivation (PLAN.md §6). Pure: signals in, a discriminated union out.
+ *
+ * `detached`: the saved app is this build and complete, but this window was loaded
+ * outside it (for example, a hard refresh), so the window is not offline-capable
+ * until it reloads (PLAN.md §17 A9, PR Council Round 1).
  */
 export type ShellState =
-  'checking' | 'unsupported' | 'installing' | 'verified' | 'incomplete' | 'outdated' | 'error'
+  | 'checking'
+  | 'unsupported'
+  | 'installing'
+  | 'verified'
+  | 'incomplete'
+  | 'outdated'
+  | 'detached'
+  | 'error'
 
 /** The device registry is create-or-open, so it never reports `absent`. */
 export type DeviceDatabaseState = Exclude<DatabaseState, 'absent'>

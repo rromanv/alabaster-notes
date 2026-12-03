@@ -25,6 +25,7 @@ const SHELLS: readonly ShellState[] = [
   'verified',
   'incomplete',
   'outdated',
+  'detached',
   'error',
 ]
 const DATABASES: readonly DeviceDatabaseState[] = [

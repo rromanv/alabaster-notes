@@ -5,10 +5,15 @@ import { isReservedPath } from './reserved'
 /**
  * Fetch handling (PLAN.md §7.3, §17 A3). One canonical lookup,
  * `cache.match(cacheKey, { ignoreVary: true })` against the published cache, serves
- * every request; `CHECK_PRECACHE` counts with the same lookup.
+ * every request; `CHECK_PRECACHE` counts with the same lookup. A CacheStorage error
+ * is a miss, never a failed request, so navigations still reach the network.
  */
-export function lookup(cache: Cache, cacheKey: string): Promise<Response | undefined> {
-  return cache.match(cacheKey, { ignoreVary: true })
+export async function lookup(cache: Cache, cacheKey: string): Promise<Response | undefined> {
+  try {
+    return await cache.match(cacheKey, { ignoreVary: true })
+  } catch {
+    return undefined
+  }
 }
 
 /** A same-origin fetch that must pass both the integrity check and the guard. */

@@ -88,11 +88,12 @@ test('7(b). substituted HTML is shown uncached and the app line reads incomplete
   server.fault('/', substitute(changed))
   server.fault('/settings', substitute(changed))
 
-  // Both navigations show the network response: the substituted bytes, not the cache.
+  // Both navigations show the network response, byte for byte: the substituted page,
+  // never the cached one (PLAN.md §17 A6; PR Council Round 1).
   const root = await page.goto(`${server.origin}/`)
-  expect(await root?.text()).toContain('<title>Alabaster notes</title>')
+  expect(Buffer.from((await root?.body()) ?? Buffer.alloc(0)).equals(changed)).toBe(true)
   const settings = await page.goto(`${server.origin}/settings`)
-  expect(await settings?.text()).toContain('<title>Alabaster notes</title>')
+  expect(Buffer.from((await settings?.body()) ?? Buffer.alloc(0)).equals(changed)).toBe(true)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Settings')
   await waitForShell(page, 'incomplete')
   await expect(page.getByTestId('app-line')).toContainText(t('readiness.appIncomplete'))
