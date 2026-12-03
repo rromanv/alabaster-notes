@@ -88,9 +88,11 @@ test('7(b). substituted HTML is shown uncached and the app line reads incomplete
   server.fault('/', substitute(changed))
   server.fault('/settings', substitute(changed))
 
-  await page.goto(`${server.origin}/`)
-  await expect(page).toHaveTitle(/Alabaster notes|Library/)
-  await page.goto(`${server.origin}/settings`)
+  // Both navigations show the network response: the substituted bytes, not the cache.
+  const root = await page.goto(`${server.origin}/`)
+  expect(await root?.text()).toContain('<title>Alabaster notes</title>')
+  const settings = await page.goto(`${server.origin}/settings`)
+  expect(await settings?.text()).toContain('<title>Alabaster notes</title>')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Settings')
   await waitForShell(page, 'incomplete')
   await expect(page.getByTestId('app-line')).toContainText(t('readiness.appIncomplete'))
@@ -151,5 +153,38 @@ test('7(c). a tampered asset on a miss is refused and shows the chunk recovery',
   await page.getByRole('link', { name: 'Setlists', exact: true }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Setlists')
   expect(await session.violations()).toEqual([])
+  await session.close()
+})
+
+test('7(d). after the whole shell cache is evicted, Try Again saves the app again and it opens offline', async () => {
+  let session = await launch(profile)
+  const { page } = session
+  const evicted = await installed(page)
+  // Storage pressure (or a person clearing site data) can remove the cache itself
+  // while the worker registration survives.
+  await page.evaluate((name) => caches.delete(name), evicted)
+  expect(await shellCaches(page)).toEqual([])
+
+  await openSettings(page)
+  await waitForShell(page, 'incomplete')
+  await expect(page.getByTestId('app-line')).toContainText(t('readiness.appIncomplete'))
+  await page
+    .getByTestId('app-line')
+    .getByRole('button', { name: t('action.tryAgain') })
+    .click()
+  await waitForShell(page, 'verified')
+  const [fresh] = await shellCaches(page)
+  expect(fresh).toBeDefined()
+  expect(fresh).not.toBe(evicted)
+  expect(await session.violations()).toEqual([])
+  await session.close()
+
+  // The fresh attempt carries offline launch again, with the server down.
+  await server.stop()
+  session = await launch(profile, { offline: true })
+  await session.page.goto(`${server.origin}/drafts`)
+  await expect(session.page.getByRole('heading', { level: 1 })).toHaveText('Drafts')
+  await openSettings(session.page)
+  await waitForShell(session.page, 'verified')
   await session.close()
 })

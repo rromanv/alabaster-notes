@@ -138,10 +138,22 @@ export function createActiveCacheResolver(
   return async () => {
     pending ??= findPublishedCache(caches, buildId, origin)
     const name = await pending
-    if (name === null || !(await caches.has(name))) {
-      pending = null
-      return null
-    }
-    return caches.open(name)
+    // Re-verified on every use: the cache or its completion marker may have been
+    // removed while this worker stayed alive (PLAN.md §17 A2).
+    const cache = name === null ? null : await openPublished(caches, name, origin)
+    if (cache === null) pending = null
+    return cache
   }
+}
+
+/** Opens a cache only if it still exists and still carries its completion marker. */
+async function openPublished(
+  caches: CacheStorage,
+  name: string,
+  origin: string,
+): Promise<Cache | null> {
+  // `has` first: `open` would otherwise recreate a deleted cache as an empty one.
+  if (!(await caches.has(name))) return null
+  const cache = await caches.open(name)
+  return (await cache.match(markerUrl(origin))) === undefined ? null : cache
 }

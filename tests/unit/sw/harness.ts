@@ -3,7 +3,7 @@ import '../../support/worker-globals'
 import { PrecacheController } from 'workbox-precaching'
 
 import { precacheIndexFrom, type PrecacheIndex, type WorkerContext } from '@/sw/context'
-import { createActiveCacheResolver } from '@/sw/install'
+import { createActiveCacheResolver, installBuild } from '@/sw/install'
 import type { ManifestEntry } from '@/sw/manifest-check'
 
 import { FakeCacheStorage } from '../../support/cache-storage'
@@ -44,6 +44,8 @@ export interface WorkerHarness {
   readonly storage: FakeCacheStorage
   readonly ctx: WorkerContext
   readonly buildId: string
+  /** How many times the worker staged a fresh attempt through `ctx.reinstall`. */
+  readonly reinstalls: number
 }
 
 export function workerHarness(
@@ -55,20 +57,29 @@ export function workerHarness(
   const index = indexFor(manifestFor(files))
   const server = fakeServer(files)
   const caches = storage.asCacheStorage()
-  return {
+  let reinstalls = 0
+  const harness: WorkerHarness = {
     files,
     index,
     server,
     storage,
     buildId,
+    get reinstalls() {
+      return reinstalls
+    },
     ctx: {
       origin: ORIGIN,
       buildId,
       index,
       fetch: (request) => server.fetch(request),
       activeCache: createActiveCacheResolver(caches, buildId, ORIGIN),
+      reinstall: async () => {
+        reinstalls += 1
+        await installBuild(installOptions(harness, 50_000 + reinstalls))
+      },
     },
   }
+  return harness
 }
 
 export function installOptions(harness: WorkerHarness, attemptMs = 1_000) {

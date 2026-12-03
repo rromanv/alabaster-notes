@@ -7,23 +7,12 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 
 import { CONTENT_SECURITY_POLICY } from './csp.ts'
+import { checkIndexHtml, isForeignUrl } from './html-checks.ts'
 
 const NOT_PRECACHED = new Set(['sw.js', 'robots.txt'])
 // Minifiers may emit the define as a "", '' or `` string literal.
 const BUILD_ID_LITERAL = /["'`](\d{14}-[0-9a-f]{8})["'`]/g
 const MANIFEST_START = '[{"integrity":"sha384-'
-
-const ENTITIES: Readonly<Record<string, string>> = {
-  '&#39;': "'",
-  '&quot;': '"',
-  '&amp;': '&',
-  '&lt;': '<',
-  '&gt;': '>',
-}
-
-function decodeAttribute(value: string): string {
-  return value.replace(/&#39;|&quot;|&amp;|&lt;|&gt;/g, (entity) => ENTITIES[entity] ?? entity)
-}
 
 interface Entry {
   readonly url: string
@@ -75,10 +64,6 @@ function extractManifest(sw: string): Entry[] | null {
   return null
 }
 
-function isForeign(value: string): boolean {
-  return /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(value) && !value.startsWith('data:')
-}
-
 async function verifyManifestEntries(dist: string, files: string[], sw: string): Promise<void> {
   const manifest = extractManifest(sw)
   if (manifest === null) return
@@ -125,31 +110,9 @@ function verifyBuildId(sw: string, entryBundle: string | null): void {
 }
 
 function verifyIndexHtml(html: string): string | null {
-  const head = /<head>\s*(<meta\b[^>]*>)/i.exec(html)?.[1] ?? ''
-  const csp = /http-equiv="Content-Security-Policy"\s+content="([^"]*)"/i.exec(head)?.[1]
-  if (csp === undefined || decodeAttribute(csp) !== CONTENT_SECURITY_POLICY) {
-    fail('The CSP <meta> must be the first child of <head>, with the baseline policy.')
-  }
-  const charset = html.search(/<meta\s+charset=/i)
-  if (charset === -1 || charset > 1024) fail('<meta charset> must sit within the first 1024 bytes.')
-  if (!/<html\b[^>]*\blang="en"/i.test(html)) fail('index.html needs <html lang="en">.')
-  const viewport = /<meta\s+name="viewport"\s+content="([^"]*)"/i.exec(html)?.[1] ?? ''
-  if (!viewport.includes('viewport-fit=cover') || /maximum-scale|user-scalable/.test(viewport)) {
-    fail('The viewport needs viewport-fit=cover and must allow zoom.')
-  }
-  if (!/<link\b[^>]*rel="manifest"[^>]*crossorigin="use-credentials"/i.test(html)) {
-    fail('The manifest link needs crossorigin="use-credentials".')
-  }
-  for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-    const [, attrs = '', body = ''] = script
-    if (!/\bsrc=/.test(attrs) || body.trim() !== '') fail('index.html has an inline script.')
-  }
-  if (/<style\b/i.test(html)) fail('index.html has a <style> element.')
-  if (/\sstyle=/i.test(html)) fail('index.html has a style attribute.')
-  for (const match of html.matchAll(/\s(?:src|href)="([^"]*)"/gi)) {
-    if (isForeign(match[1] ?? '')) fail(`index.html points to another origin: ${match[1] ?? ''}.`)
-  }
-  return /<script\b[^>]*type="module"[^>]*src="([^"]+)"/i.exec(html)?.[1] ?? null
+  const report = checkIndexHtml(html, CONTENT_SECURITY_POLICY)
+  for (const failure of report.failures) fail(failure)
+  return report.entryScript
 }
 
 async function verifyWebManifest(dist: string, files: string[]): Promise<void> {
@@ -178,7 +141,7 @@ async function verifyWebManifest(dist: string, files: string[]): Promise<void> {
   if (icons.length === 0) fail('The web manifest needs icons.')
   for (const icon of icons) {
     const src = typeof icon.src === 'string' ? icon.src : ''
-    if (!src.startsWith('/') || isForeign(src)) fail(`Icon ${src} must be same-origin.`)
+    if (!src.startsWith('/') || isForeignUrl(src)) fail(`Icon ${src} must be same-origin.`)
     if (!files.includes(src.replace(/^\//, ''))) fail(`Icon ${src} does not exist in dist.`)
   }
 }
@@ -187,10 +150,11 @@ async function verifyCss(dist: string, files: string[]): Promise<void> {
   for (const file of files.filter((name) => name.endsWith('.css'))) {
     const css = await readFile(join(dist, file), 'utf8')
     for (const match of css.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi)) {
-      if (isForeign(match[1] ?? '')) fail(`${file} loads ${match[1] ?? ''} from another origin.`)
+      if (isForeignUrl(match[1] ?? '')) fail(`${file} loads ${match[1] ?? ''} from another origin.`)
     }
     for (const match of css.matchAll(/@import\s+(?:url\()?\s*["']?([^"');\s]+)/gi)) {
-      if (isForeign(match[1] ?? '')) fail(`${file} imports ${match[1] ?? ''} from another origin.`)
+      if (isForeignUrl(match[1] ?? ''))
+        fail(`${file} imports ${match[1] ?? ''} from another origin.`)
     }
   }
 }

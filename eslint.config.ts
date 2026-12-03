@@ -45,7 +45,7 @@ const ban = {
   },
   workboxLifecycle: {
     selector:
-      'Identifier[name=/^(precache|precacheAndRoute|cleanupOutdatedCaches|registerRoute|addRoute|createHandlerBoundToURL|matchPrecache|PrecacheRoute|NavigationRoute)$/]',
+      'Identifier[name=/^(precache|precacheAndRoute|cleanupOutdatedCaches|registerRoute|addRoute|addPlugins|createHandlerBoundToURL|matchPrecache|PrecacheRoute|PrecacheStrategy|PrecacheFallbackPlugin|NavigationRoute)$/]',
     message:
       'Workbox lifecycle and routing APIs are banned; the worker owns install, activate and routing.',
   },
@@ -89,6 +89,23 @@ const forbiddenEverywhereInClient = {
 
 const noDexieOutsideDb = { name: 'dexie', message: 'Only src/client/db/** talks to Dexie.' }
 
+/** Page code (everything in src/client outside sw/) never imports worker modules. */
+const pageImportBoundaries = {
+  paths: [
+    ...forbiddenEverywhereInClient.paths,
+    { name: 'workbox-precaching', message: 'Only the worker uses Workbox (PLAN.md §8).' },
+  ],
+  patterns: [
+    ...forbiddenEverywhereInClient.patterns,
+    { group: ['workbox-*/*'], message: 'Import Workbox packages only from their roots.' },
+    { regex: '^@/sw/(?!reserved$)', message: 'Page code must not import worker modules.' },
+    {
+      regex: '^\\.{1,2}/(?:\\.\\./)*sw/(?!reserved$)',
+      message: 'Page code must not import worker modules.',
+    },
+  ],
+}
+
 export default defineConfigWithVueTs(
   { name: 'app/files-to-lint', files: ['**/*.{ts,mts,vue}'] },
   globalIgnores([
@@ -127,14 +144,8 @@ export default defineConfigWithVueTs(
       'no-restricted-imports': [
         'error',
         {
-          paths: [...forbiddenEverywhereInClient.paths, noDexieOutsideDb],
-          patterns: [
-            ...forbiddenEverywhereInClient.patterns,
-            {
-              regex: '^@/sw/(?!reserved$)',
-              message: 'Page code must not import worker modules.',
-            },
-          ],
+          paths: [...pageImportBoundaries.paths, noDexieOutsideDb],
+          patterns: pageImportBoundaries.patterns,
         },
       ],
     },
@@ -143,7 +154,7 @@ export default defineConfigWithVueTs(
     name: 'app/client-db',
     files: ['src/client/db/**/*.ts'],
     rules: {
-      'no-restricted-imports': ['error', forbiddenEverywhereInClient],
+      'no-restricted-imports': ['error', pageImportBoundaries],
     },
   },
   {
@@ -179,11 +190,21 @@ export default defineConfigWithVueTs(
             { name: 'vue', message: 'The worker bundle must stay framework-free.' },
             { name: 'vue-router', message: 'The worker bundle must stay framework-free.' },
             { name: 'pinia', message: 'The worker bundle must stay framework-free.' },
+            {
+              name: 'workbox-precaching',
+              allowImportNames: ['PrecacheController'],
+              message: 'The worker uses PrecacheController for bookkeeping only (PLAN.md §17 A3).',
+            },
           ],
           patterns: [
             ...forbiddenEverywhereInClient.patterns,
+            { group: ['workbox-*/*'], message: 'Import Workbox packages only from their roots.' },
             {
               regex: '^@/(?!pwa/protocol$)',
+              message: 'The worker may import only sw/* and pwa/protocol.',
+            },
+            {
+              regex: '^\\.\\./(?!pwa/protocol$)',
               message: 'The worker may import only sw/* and pwa/protocol.',
             },
           ],

@@ -5,7 +5,9 @@
     "src/client/**/*.vue",
     "tests/unit/**/*.ts",
     "tests/component/**/*.ts",
-    "tests/support/**/*.ts"
+    "tests/support/**/*.ts",
+    "scripts/html-checks.ts",
+    "scripts/csp.ts"
   ],
   "exclude": ["src/client/sw/sw.ts"],
   "compilerOptions": {

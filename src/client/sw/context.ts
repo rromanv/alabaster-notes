@@ -14,6 +14,11 @@ export interface WorkerContext {
   readonly fetch: (request: Request) => Promise<Response>
   /** This build's published cache: its newest complete attempt. */
   readonly activeCache: () => Promise<Cache | null>
+  /**
+   * Stages a complete fresh attempt for this build (the install step), for when no
+   * published cache exists anymore. A failure leaves every existing cache untouched.
+   */
+  readonly reinstall: () => Promise<void>
 }
 
 /** Workbox's PrecacheController, used for bookkeeping only (PLAN.md §17 A3). */

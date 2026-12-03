@@ -308,3 +308,65 @@ describe('messages', () => {
     expect(a.server.requests).toEqual([])
   })
 })
+
+describe('recovering from a removed cache', () => {
+  function shellNames(a: WorkerHarness): string[] {
+    return [...a.storage.caches.keys()].filter((name) => name.startsWith('alabaster-shell-'))
+  }
+
+  it('stages a complete fresh attempt when the whole published cache was evicted', async () => {
+    const a = await installed()
+    const [evicted = ''] = shellNames(a)
+    await a.storage.delete(evicted)
+    expect(await precacheStatus('n', a.ctx)).toMatchObject({ total: 4, missing: 4 })
+
+    const reply = await respond({ type: REPAIR_PRECACHE, nonce: 'r4' }, a.ctx)
+    expect(reply).toMatchObject({ total: 4, missing: 0 })
+    expect(a.reinstalls).toBe(1)
+    const [fresh = ''] = shellNames(a)
+    expect(shellNames(a)).toHaveLength(1)
+    expect(fresh).not.toBe(evicted)
+    // The fresh attempt is published and serves offline.
+    a.server.offline = true
+    const shell = await routeFetch(navigation('/library'), a.ctx)
+    expect(await shell?.text()).toBe(a.files['/'])
+  })
+
+  it('treats a cache whose completion marker disappeared as unpublished, and re-stages it', async () => {
+    const a = await installed()
+    const [stale = ''] = shellNames(a)
+    await a.storage.caches.get(stale)?.delete(url('/__alabaster/complete'))
+    // The resolver re-verifies the marker even though it had remembered this cache.
+    expect(await a.ctx.activeCache()).toBeNull()
+
+    expect((await respond({ type: REPAIR_PRECACHE, nonce: 'r5' }, a.ctx)).missing).toBe(0)
+    expect(a.reinstalls).toBe(1)
+    // The unmarked attempt was removed as stale; only the fresh one remains.
+    expect(shellNames(a)).toHaveLength(1)
+    expect(shellNames(a)).not.toContain(stale)
+  })
+
+  it('shares one fresh attempt between concurrent Try Again requests', async () => {
+    const a = await installed()
+    await a.storage.delete(shellNames(a)[0] ?? '')
+    const replies = await Promise.all([
+      respond({ type: REPAIR_PRECACHE, nonce: 'w1' }, a.ctx),
+      respond({ type: REPAIR_PRECACHE, nonce: 'w2' }, a.ctx),
+    ])
+    expect(replies.map((reply) => [reply.nonce, reply.missing])).toEqual([
+      ['w1', 0],
+      ['w2', 0],
+    ])
+    expect(a.reinstalls).toBe(1)
+    expect(shellNames(a)).toHaveLength(1)
+  })
+
+  it('leaves nothing behind when the fresh attempt fails offline', async () => {
+    const a = await installed()
+    await a.storage.delete(shellNames(a)[0] ?? '')
+    a.server.offline = true
+    expect((await respond({ type: REPAIR_PRECACHE, nonce: 'r6' }, a.ctx)).missing).toBe(4)
+    expect(a.reinstalls).toBe(1)
+    expect(shellNames(a)).toEqual([])
+  })
+})

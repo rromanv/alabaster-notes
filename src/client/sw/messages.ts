@@ -53,10 +53,31 @@ export async function precacheStatus(
 }
 
 /**
- * Re-fetches each missing entry through the same integrity-checked repair the fetch
- * handler uses; only verified bytes are stored. Entries that still fail stay missing.
+ * Try Again on an incomplete app line. With a published cache, each missing entry is
+ * re-fetched through the same integrity-checked repair the fetch handler uses; only
+ * verified bytes are stored. With no published cache left (the whole cache, or its
+ * completion marker, was removed), a complete fresh attempt is staged instead.
+ * Concurrent requests (several windows) share one run.
  */
-export async function repairPrecache(ctx: WorkerContext): Promise<void> {
+const repairs = new WeakMap<WorkerContext, Promise<void>>()
+
+export function repairPrecache(ctx: WorkerContext): Promise<void> {
+  const running = repairs.get(ctx)
+  if (running !== undefined) return running
+  const run = runRepair(ctx).finally(() => repairs.delete(ctx))
+  repairs.set(ctx, run)
+  return run
+}
+
+async function runRepair(ctx: WorkerContext): Promise<void> {
+  if ((await ctx.activeCache()) === null) {
+    try {
+      await ctx.reinstall()
+    } catch {
+      // Nothing was published; the status reply still reports what is missing.
+    }
+    return
+  }
   for (const [url, cacheKey] of ctx.index.entries()) {
     await cachedOrRepaired(url, cacheKey, ctx)
   }

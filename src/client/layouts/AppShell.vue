@@ -47,7 +47,7 @@ const readiness = useReadinessStore()
     <main
       id="main"
       tabindex="-1"
-      class="min-w-0 flex-1 px-[max(1rem,env(safe-area-inset-left))] pt-[max(1.5rem,env(safe-area-inset-top))] pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:px-8 md:pb-10"
+      class="min-w-0 flex-1 pt-[max(1.5rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pb-[calc(5.5rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] md:pr-[max(2rem,env(safe-area-inset-right))] md:pb-10 md:pl-8"
     >
       <RecoveryNotice
         v-if="readiness.recovery === 'chunk-failed'"

@@ -19,27 +19,33 @@ bookkeeping.addToCacheList(
 
 const origin = self.location.origin
 const buildId = __BUILD_ID__
+const index = precacheIndexFrom(bookkeeping)
+const fetchFromNetwork = (request: Request): Promise<Response> => self.fetch(request)
+
+const install = (): Promise<string> =>
+  installBuild({
+    buildId,
+    origin,
+    index,
+    caches: self.caches,
+    fetch: fetchFromNetwork,
+    now: () => Date.now(),
+    randomHex: () => crypto.randomUUID().replaceAll('-', '').slice(0, 8),
+  })
 
 const ctx: WorkerContext = {
   origin,
   buildId,
-  index: precacheIndexFrom(bookkeeping),
-  fetch: (request) => self.fetch(request),
+  index,
+  fetch: fetchFromNetwork,
   activeCache: createActiveCacheResolver(self.caches, buildId, origin),
+  reinstall: async () => {
+    await install()
+  },
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    installBuild({
-      buildId,
-      origin,
-      index: ctx.index,
-      caches: self.caches,
-      fetch: ctx.fetch,
-      now: () => Date.now(),
-      randomHex: () => crypto.randomUUID().replaceAll('-', '').slice(0, 8),
-    }),
-  )
+  event.waitUntil(install())
 })
 
 // Browser-default activation only: once no window is controlled by the old worker.
