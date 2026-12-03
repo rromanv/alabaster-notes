@@ -1,0 +1,142 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { fileURLToPath, URL } from 'node:url'
+
+import tailwindcss from '@tailwindcss/vite'
+import vue from '@vitejs/plugin-vue'
+import { defineConfig, type Plugin } from 'vite'
+import { VitePWA } from 'vite-plugin-pwa'
+import type { ManifestTransform } from 'workbox-build'
+
+import pkg from './package.json' with { type: 'json' }
+import { CONTENT_SECURITY_POLICY } from './scripts/csp.ts'
+import { approved } from './src/client/copy/en.ts'
+
+const root = fileURLToPath(new URL('.', import.meta.url))
+const outDir = process.env.OUT_DIR ?? 'dist'
+
+/**
+ * BUILD_ID (PLAN.md §17 A1): `<UTC yyyymmddHHMMss>-<8 hex>`, generated once per build
+ * and injected through `define` into both the page and the worker. E2E builds pass
+ * distinct, ordered values through the environment.
+ */
+const BUILD_ID_PATTERN = /^\d{14}-[0-9a-f]{8}$/
+
+function resolveBuildId(): string {
+  const fromEnv = process.env.BUILD_ID
+  if (fromEnv !== undefined && fromEnv !== '') {
+    if (!BUILD_ID_PATTERN.test(fromEnv)) {
+      throw new Error(`BUILD_ID "${fromEnv}" must match yyyymmddHHMMss-<8 hex>.`)
+    }
+    return fromEnv
+  }
+  const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14)
+  return `${stamp}-${randomUUID().replaceAll('-', '').slice(0, 8)}`
+}
+
+const buildId = resolveBuildId()
+
+/** Injects the CSP meta tag as the first child of <head> in production builds. */
+function contentSecurityPolicy(): Plugin {
+  return {
+    name: 'alabaster:csp',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler: () => [
+        {
+          tag: 'meta',
+          attrs: { 'http-equiv': 'Content-Security-Policy', content: CONTENT_SECURITY_POLICY },
+          injectTo: 'head-prepend',
+        },
+      ],
+    },
+  }
+}
+
+/**
+ * Rewrites `index.html` to `/` (Cloudflare answers `/index.html` with a 307) and
+ * binds every entry to its emitted bytes with a sha384 integrity hash.
+ */
+function integrityTransform(directory: string): ManifestTransform {
+  return async (entries) => {
+    const manifest = await Promise.all(
+      entries.map(async (entry) => {
+        const bytes = await readFile(resolve(directory, entry.url))
+        const integrity = `sha384-${createHash('sha384').update(bytes).digest('base64')}`
+        const url = entry.url === 'index.html' ? '/' : `/${entry.url}`
+        return { ...entry, url, integrity }
+      }),
+    )
+    return { manifest, warnings: [] }
+  }
+}
+
+export default defineConfig({
+  define: {
+    __BUILD_ID__: JSON.stringify(buildId),
+    __APP_VERSION__: JSON.stringify(pkg.version),
+  },
+  resolve: {
+    alias: { '@': fileURLToPath(new URL('./src/client', import.meta.url)) },
+  },
+  build: {
+    outDir,
+    emptyOutDir: true,
+    assetsInlineLimit: 0,
+    sourcemap: false,
+  },
+  plugins: [
+    vue(),
+    tailwindcss(),
+    contentSecurityPolicy(),
+    VitePWA({
+      strategies: 'injectManifest',
+      srcDir: 'src/client/sw',
+      filename: 'sw.ts',
+      registerType: 'prompt',
+      injectRegister: false,
+      devOptions: { enabled: false },
+      useCredentials: true,
+      includeManifestIcons: false,
+      manifest: {
+        id: '/',
+        name: approved['app.name'],
+        short_name: approved['app.shortName'],
+        description: approved['app.tagline'],
+        start_url: '/library',
+        scope: '/',
+        display: 'standalone',
+        lang: 'en',
+        dir: 'ltr',
+        theme_color: '#1c1917',
+        background_color: '#fafaf9',
+        icons: [
+          { src: '/pwa-64x64.png', sizes: '64x64', type: 'image/png' },
+          { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          {
+            src: '/maskable-icon-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
+      },
+      injectManifest: {
+        rollupFormat: 'iife',
+        globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest,woff2}'],
+        globIgnores: ['sw.js'],
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        manifestTransforms: [integrityTransform(resolve(root, outDir))],
+      },
+      integration: {
+        // The glob is the only source of entries, so every entry carries integrity.
+        beforeBuildServiceWorker(options) {
+          options.injectManifest.additionalManifestEntries = []
+        },
+      },
+    }),
+  ],
+})

@@ -1,0 +1,192 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { chromium, expect, type BrowserContext, type Page } from '@playwright/test'
+
+import { t } from '../../../src/client/copy/en.ts'
+
+/**
+ * Persistent Chromium profiles stand in for app relaunches (PLAN.md §12 E2E).
+ * Every page records CSP violations from the first byte, through an init script
+ * that CSP cannot block.
+ */
+const CSP_COLLECTOR = `
+  window.__cspViolations = [];
+  document.addEventListener('securitypolicyviolation', (event) => {
+    window.__cspViolations.push(event.violatedDirective + ' ' + event.blockedURI);
+  });
+`
+
+export interface LaunchOptions {
+  readonly offline?: boolean
+  readonly colorScheme?: 'light' | 'dark'
+  readonly viewport?: { readonly width: number; readonly height: number }
+  readonly touch?: boolean
+}
+
+export interface AppSession {
+  readonly context: BrowserContext
+  readonly page: Page
+  /** Failed requests, as "url errorText". */
+  readonly failedRequests: string[]
+  violations(): Promise<string[]>
+  close(): Promise<void>
+}
+
+export async function newProfile(): Promise<string> {
+  return mkdtemp(join(tmpdir(), 'alabaster-e2e-'))
+}
+
+export async function removeProfile(profile: string): Promise<void> {
+  await rm(profile, { recursive: true, force: true })
+}
+
+export async function launch(profile: string, options: LaunchOptions = {}): Promise<AppSession> {
+  const context = await chromium.launchPersistentContext(profile, {
+    offline: options.offline ?? false,
+    colorScheme: options.colorScheme ?? 'light',
+    viewport: options.viewport ?? { width: 1280, height: 800 },
+    hasTouch: options.touch ?? false,
+    isMobile: options.touch ?? false,
+  })
+  await context.addInitScript({ content: CSP_COLLECTOR })
+  const page = context.pages()[0] ?? (await context.newPage())
+  const failedRequests: string[] = []
+  page.on('requestfailed', (request) => {
+    failedRequests.push(`${request.url()} ${request.failure()?.errorText ?? ''}`)
+  })
+  return {
+    context,
+    page,
+    failedRequests,
+    violations: () =>
+      page.evaluate(
+        () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
+      ),
+    close: () => context.close(),
+  }
+}
+
+export const shell = (page: Page) => page.getByTestId('app-shell')
+
+export async function waitForShell(page: Page, state: string): Promise<void> {
+  await expect(shell(page)).toHaveAttribute('data-shell', state, { timeout: 30_000 })
+}
+
+export async function waitForDatabase(page: Page): Promise<void> {
+  await expect(shell(page)).toHaveAttribute('data-database', 'open')
+}
+
+export async function shellCaches(page: Page): Promise<string[]> {
+  return page.evaluate(async () =>
+    (await caches.keys()).filter((name) => name.startsWith('alabaster-shell-')).sort(),
+  )
+}
+
+/** Cache URLs (pathname + search) in one cache, sorted. */
+export async function cacheEntries(page: Page, name: string): Promise<string[]> {
+  return page.evaluate(async (cacheName) => {
+    const cache = await caches.open(cacheName)
+    return (await cache.keys())
+      .map((request) => {
+        const url = new URL(request.url)
+        return `${url.pathname}${url.search}`
+      })
+      .sort()
+  }, name)
+}
+
+export interface WorkerStates {
+  readonly active: string | null
+  readonly waiting: string | null
+  readonly installing: string | null
+}
+
+export async function workerStates(page: Page): Promise<WorkerStates> {
+  return page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration()
+    return {
+      active: registration?.active?.state ?? null,
+      waiting: registration?.waiting?.state ?? null,
+      installing: registration?.installing?.state ?? null,
+    }
+  })
+}
+
+export async function checkForUpdate(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration()
+    await registration?.update()
+  })
+}
+
+/** Writes a marker record through a raw IndexedDB connection (never opened at a new version). */
+export async function seedMarker(page: Page, value: string): Promise<void> {
+  await waitForDatabase(page)
+  await page.evaluate(
+    (marker) =>
+      new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open('alabaster-device')
+        request.onsuccess = () => {
+          const db = request.result
+          const tx = db.transaction('deviceState', 'readwrite')
+          tx.objectStore('deviceState').put({ key: 'e2e-marker', value: marker })
+          tx.oncomplete = () => {
+            db.close()
+            resolve()
+          }
+          tx.onerror = () => {
+            reject(tx.error ?? new Error('seed failed'))
+          }
+        }
+        request.onerror = () => {
+          reject(request.error ?? new Error('open failed'))
+        }
+      }),
+    value,
+  )
+}
+
+export async function readMarker(page: Page): Promise<unknown> {
+  await waitForDatabase(page)
+  return page.evaluate(
+    () =>
+      new Promise<unknown>((resolve, reject) => {
+        const request = indexedDB.open('alabaster-device')
+        request.onsuccess = () => {
+          const db = request.result
+          const get = db.transaction('deviceState').objectStore('deviceState').get('e2e-marker')
+          get.onsuccess = () => {
+            db.close()
+            resolve(get.result)
+          }
+          get.onerror = () => {
+            reject(get.error ?? new Error('read failed'))
+          }
+        }
+        request.onerror = () => {
+          reject(request.error ?? new Error('open failed'))
+        }
+      }),
+  )
+}
+
+/** A1 never shows "Ready offline." and never tells anyone online to connect. */
+export async function expectNoForbiddenCopy(page: Page, online: boolean): Promise<void> {
+  const text = await page.locator('body').innerText()
+  expect(text).not.toContain(t('readiness.readyOffline.title'))
+  if (online) expect(text).not.toContain(t('readiness.incompleteSetup'))
+}
+
+export async function openSettings(page: Page): Promise<void> {
+  await page.getByRole('link', { name: 'Settings', exact: true }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Settings')
+}
+
+/** Reads the `src` of the entry script in a build's index.html. */
+export function entryScript(indexHtml: string): string {
+  const match = /<script\b[^>]*type="module"[^>]*src="([^"]+)"/.exec(indexHtml)
+  if (match?.[1] === undefined) throw new Error('No entry script in index.html')
+  return match[1]
+}

@@ -1,0 +1,13 @@
+# pnpm settings for this single-package repository.
+# There is intentionally no `packages:` list: pnpm 12 reads project settings only
+# from this file, so it exists even though the repo is not a monorepo.
+
+# Every dependency is pinned to an exact version.
+savePrefix: ''
+
+# Default release-age gate (1440 minutes). Do not add minimumReleaseAgeExclude
+# entries without a written reason next to them.
+minimumReleaseAge: 1440
+
+# Dependency build scripts stay blocked unless reviewed and listed here.
+allowBuilds: {}

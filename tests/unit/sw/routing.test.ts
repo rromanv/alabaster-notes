@@ -1,0 +1,430 @@
+import {
+  BUILD_A,
+  installOptions,
+  navigation,
+  subresource,
+  url,
+  workerHarness,
+  type WorkerHarness,
+} from './harness'
+
+import { describe, expect, it } from 'vitest'
+
+import { CHECK_PRECACHE, PRECACHE_STATUS, REPAIR_PRECACHE } from '@/pwa/protocol'
+import { activateBuild, createActiveCacheResolver, installBuild } from '@/sw/install'
+import { acceptMessage, precacheStatus, respond } from '@/sw/messages'
+import { lookup, routeFetch } from '@/sw/routing'
+
+import { browserResponse, sri } from '../../support/responses'
+
+async function installed(): Promise<WorkerHarness> {
+  const a = workerHarness(BUILD_A, 'a')
+  await installBuild(installOptions(a))
+  await activateBuild({
+    buildId: BUILD_A,
+    origin: a.ctx.origin,
+    caches: a.storage.asCacheStorage(),
+  })
+  a.server.requests.length = 0
+  a.server.integrities.length = 0
+  return a
+}
+
+async function body(response: Promise<Response> | undefined): Promise<string> {
+  if (response === undefined) throw new Error('not routed')
+  return (await response).text()
+}
+
+async function rootKey(a: WorkerHarness): Promise<{ cache: Cache; key: string }> {
+  const cache = await a.ctx.activeCache()
+  const key = a.index.cacheKeyFor(url('/'))
+  if (cache === null || key === undefined) throw new Error('not installed')
+  return { cache, key }
+}
+
+describe('routing', () => {
+  it('matches navigation first, so / and deep links share the cached shell', async () => {
+    const a = await installed()
+    for (const path of ['/', '/setlists', '/library?x=1', '/never/visited']) {
+      expect(await body(routeFetch(navigation(path), a.ctx))).toBe(a.files['/'])
+    }
+    expect(a.server.requests).toEqual([])
+  })
+
+  it('serves manifest assets from the cache by exact URL', async () => {
+    const a = await installed()
+    expect(await body(routeFetch(subresource('/assets/index-a.js'), a.ctx))).toBe(
+      a.files['/assets/index-a.js'],
+    )
+    // A revisioned entry resolves through its Workbox cache key.
+    expect(await body(routeFetch(subresource('/manifest.webmanifest'), a.ctx))).toBe(
+      a.files['/manifest.webmanifest'],
+    )
+    expect(a.server.requests).toEqual([])
+  })
+
+  it('leaves reserved paths, other origins, non-GET and unknown URLs to the network', async () => {
+    const a = await installed()
+    expect(routeFetch(navigation('/api/x'), a.ctx)).toBeUndefined()
+    expect(routeFetch(navigation('/cdn-cgi/access/login'), a.ctx)).toBeUndefined()
+    expect(routeFetch(subresource('/api'), a.ctx)).toBeUndefined()
+    expect(routeFetch(subresource('/assets/index-a.js', { method: 'POST' }), a.ctx)).toBeUndefined()
+    expect(routeFetch(subresource('/assets/unknown.js'), a.ctx)).toBeUndefined()
+    expect(routeFetch(subresource('/assets/index-a.js?v=2'), a.ctx)).toBeUndefined()
+    const foreign = { url: 'https://cdn.example/x.js', method: 'GET', mode: 'cors' } as Request
+    expect(routeFetch(foreign, a.ctx)).toBeUndefined()
+  })
+
+  it('serves and counts a Vary: Accept entry stored under a different Accept (ignoreVary)', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    const jsKey = a.index.cacheKeyFor(url('/assets/index-a.js')) ?? ''
+    const rootKey = a.index.cacheKeyFor(url('/')) ?? ''
+    // As a browser may store them: the stored requests carry an Accept header, and the
+    // responses vary on it, so a lookup without ignoreVary misses (PR Council R1).
+    for (const [key, accept, body, type] of [
+      [jsKey, 'application/javascript', a.files['/assets/index-a.js'] ?? '', 'text/javascript'],
+      [rootKey, 'text/html', a.files['/'] ?? '', 'text/html'],
+    ] as const) {
+      await cache?.put(
+        new Request(key, { headers: { accept } }),
+        new Response(body, { headers: { 'content-type': type, vary: 'Accept' } }),
+      )
+    }
+    a.server.offline = true
+    expect(
+      await body(routeFetch(subresource('/assets/index-a.js', { accept: '*/*' }), a.ctx)),
+    ).toBe(a.files['/assets/index-a.js'])
+    expect(await body(routeFetch(navigation('/library'), a.ctx))).toBe(a.files['/'])
+    // CHECK_PRECACHE uses the same lookup, so it counts both entries as stored.
+    expect((await precacheStatus('vary', a.ctx)).missing).toBe(0)
+    expect(a.server.requests).toEqual([])
+  })
+})
+
+describe('asset handler', () => {
+  it('repairs a missing entry with an integrity-checked fetch', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    const key = a.index.cacheKeyFor(url('/assets/index-a.css')) ?? ''
+    await cache?.delete(key)
+    expect(await body(routeFetch(subresource('/assets/index-a.css'), a.ctx))).toBe(
+      a.files['/assets/index-a.css'],
+    )
+    expect(a.server.integrities).toEqual([sri(a.files['/assets/index-a.css'] ?? '')])
+    expect(await cache?.match(key)).toBeDefined()
+  })
+
+  it('fails with a network error instead of serving tampered bytes on a miss', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    const key = a.index.cacheKeyFor(url('/assets/index-a.js')) ?? ''
+    await cache?.delete(key)
+    a.server.serve('/assets/index-a.js', 'console.log("tampered")')
+    const response = await routeFetch(subresource('/assets/index-a.js'), a.ctx)
+    expect(response?.type).toBe('error')
+    expect(await cache?.match(key)).toBeUndefined()
+  })
+})
+
+describe('navigation handler', () => {
+  it('serves a hit without touching the network', async () => {
+    const a = await installed()
+    expect(await body(routeFetch(navigation('/drafts'), a.ctx))).toBe(a.files['/'])
+    expect(a.server.requests).toEqual([])
+  })
+
+  it('repairs a miss when the network returns the correct bytes', async () => {
+    const a = await installed()
+    const { cache, key } = await rootKey(a)
+    await cache.delete(key)
+    expect(await body(routeFetch(navigation('/settings'), a.ctx))).toBe(a.files['/'])
+    expect(a.server.requests).toEqual([url('/')])
+    expect(await cache.match(key)).toBeDefined()
+    expect((await precacheStatus('n', a.ctx)).missing).toBe(0)
+  })
+
+  it('passes substituted HTML through uncached, and the shell stays incomplete', async () => {
+    const a = await installed()
+    const { cache, key } = await rootKey(a)
+    await cache.delete(key)
+    // An Access sign-in page (or a newer deployment) answers every navigation.
+    const signIn = '<!doctype html><title>sign in</title>'
+    a.server.serve('/', signIn, { contentType: 'text/html' })
+    a.server.serve('/library', signIn, { contentType: 'text/html' })
+    expect(await body(routeFetch(navigation('/library'), a.ctx))).toBe(signIn)
+    // The repair attempt (integrity) failed; the pass-through fetched the original request.
+    expect(a.server.requests).toEqual([url('/'), url('/library')])
+    expect(await cache.match(key)).toBeUndefined()
+    expect((await precacheStatus('n', a.ctx)).missing).toBe(1)
+  })
+
+  it('passes through to the network when there is no published cache', async () => {
+    const a = workerHarness(BUILD_A, 'a')
+    a.server.serve('/library', 'from network', { contentType: 'text/html' })
+    a.server.serve('/', 'substituted')
+    expect(await body(routeFetch(navigation('/library'), a.ctx))).toBe('from network')
+  })
+})
+
+describe('messages', () => {
+  const window = { kind: 'window' }
+  const isWindow = (source: unknown) => source === window
+
+  function port(): MessagePort {
+    return new MessageChannel().port1
+  }
+
+  it('accepts CHECK_PRECACHE from a same-origin window client with a port', () => {
+    const accepted = acceptMessage(
+      {
+        origin: 'https://app.test',
+        source: window,
+        data: { type: CHECK_PRECACHE, nonce: 'n1' },
+        ports: [port()],
+      },
+      'https://app.test',
+      isWindow,
+    )
+    expect(accepted?.request).toEqual({ type: CHECK_PRECACHE, nonce: 'n1' })
+    accepted?.port.close()
+  })
+
+  it.each<[string, { origin: string; source: unknown; data: unknown; withPort: boolean }]>([
+    [
+      'an unknown shape',
+      { origin: 'https://app.test', source: window, data: { type: 'NOPE' }, withPort: true },
+    ],
+    [
+      "Workbox's CACHE_URLS",
+      {
+        origin: 'https://app.test',
+        source: window,
+        data: { type: 'CACHE_URLS', payload: { urlsToCache: ['/x'] } },
+        withPort: true,
+      },
+    ],
+    [
+      'a foreign origin',
+      {
+        origin: 'https://evil.test',
+        source: window,
+        data: { type: CHECK_PRECACHE, nonce: 'n' },
+        withPort: true,
+      },
+    ],
+    [
+      'a non-window source',
+      {
+        origin: 'https://app.test',
+        source: {},
+        data: { type: CHECK_PRECACHE, nonce: 'n' },
+        withPort: true,
+      },
+    ],
+    [
+      'a missing port',
+      {
+        origin: 'https://app.test',
+        source: window,
+        data: { type: CHECK_PRECACHE, nonce: 'n' },
+        withPort: false,
+      },
+    ],
+  ])('ignores %s', (_label, event) => {
+    const ports = event.withPort ? [port()] : []
+    expect(acceptMessage({ ...event, ports }, 'https://app.test', isWindow)).toBeNull()
+    for (const p of ports) p.close()
+  })
+
+  it('counts a missing revisioned entry and a non-200 entry', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    expect(await precacheStatus('n1', a.ctx)).toEqual({
+      type: PRECACHE_STATUS,
+      nonce: 'n1',
+      buildId: BUILD_A,
+      total: 4,
+      missing: 0,
+    })
+    await cache?.delete(a.index.cacheKeyFor(url('/manifest.webmanifest')) ?? '')
+    await cache?.put(
+      a.index.cacheKeyFor(url('/assets/index-a.css')) ?? '',
+      browserResponse(url('/assets/index-a.css'), '', { status: 404 }),
+    )
+    expect((await precacheStatus('n2', a.ctx)).missing).toBe(2)
+  })
+
+  it('reports every entry missing when nothing is published', async () => {
+    const a = workerHarness(BUILD_A, 'a')
+    expect(await precacheStatus('n', a.ctx)).toMatchObject({ total: 4, missing: 4 })
+  })
+
+  it('accepts REPAIR_PRECACHE from a same-origin window client', () => {
+    const accepted = acceptMessage(
+      {
+        origin: 'https://app.test',
+        source: window,
+        data: { type: REPAIR_PRECACHE, nonce: 'r1' },
+        ports: [port()],
+      },
+      'https://app.test',
+      isWindow,
+    )
+    expect(accepted?.request).toEqual({ type: REPAIR_PRECACHE, nonce: 'r1' })
+    accepted?.port.close()
+  })
+
+  it('REPAIR_PRECACHE re-saves missing and non-200 entries with integrity, then reports', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    await cache?.delete(a.index.cacheKeyFor(url('/manifest.webmanifest')) ?? '')
+    await cache?.delete(a.index.cacheKeyFor(url('/assets/index-a.js')) ?? '')
+    await cache?.put(
+      a.index.cacheKeyFor(url('/assets/index-a.css')) ?? '',
+      browserResponse(url('/assets/index-a.css'), '', { status: 404 }),
+    )
+    expect((await precacheStatus('n', a.ctx)).missing).toBe(3)
+
+    const reply = await respond({ type: REPAIR_PRECACHE, nonce: 'r2' }, a.ctx)
+    expect(reply).toEqual({
+      type: PRECACHE_STATUS,
+      nonce: 'r2',
+      buildId: BUILD_A,
+      total: 4,
+      missing: 0,
+    })
+    expect(a.server.integrities.every((value) => value?.startsWith('sha384-'))).toBe(true)
+    expect(a.server.requests).toHaveLength(3)
+  })
+
+  it('REPAIR_PRECACHE never stores bytes that fail integrity', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    const key = a.index.cacheKeyFor(url('/assets/index-a.js')) ?? ''
+    await cache?.delete(key)
+    a.server.serve('/assets/index-a.js', 'console.log("tampered")')
+    expect((await respond({ type: REPAIR_PRECACHE, nonce: 'r3' }, a.ctx)).missing).toBe(1)
+    expect(await cache?.match(key)).toBeUndefined()
+  })
+
+  it('CHECK_PRECACHE never fetches anything', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    await cache?.delete(a.index.cacheKeyFor(url('/assets/index-a.js')) ?? '')
+    expect((await respond({ type: CHECK_PRECACHE, nonce: 'c1' }, a.ctx)).missing).toBe(1)
+    expect(a.server.requests).toEqual([])
+  })
+})
+
+describe('recovering from a removed cache', () => {
+  function shellNames(a: WorkerHarness): string[] {
+    return [...a.storage.caches.keys()].filter((name) => name.startsWith('alabaster-shell-'))
+  }
+
+  it('stages a complete fresh attempt when the whole published cache was evicted', async () => {
+    const a = await installed()
+    const [evicted = ''] = shellNames(a)
+    await a.storage.delete(evicted)
+    expect(await precacheStatus('n', a.ctx)).toMatchObject({ total: 4, missing: 4 })
+
+    const reply = await respond({ type: REPAIR_PRECACHE, nonce: 'r4' }, a.ctx)
+    expect(reply).toMatchObject({ total: 4, missing: 0 })
+    expect(a.reinstalls).toBe(1)
+    const [fresh = ''] = shellNames(a)
+    expect(shellNames(a)).toHaveLength(1)
+    expect(fresh).not.toBe(evicted)
+    // The fresh attempt is published and serves offline.
+    a.server.offline = true
+    const shell = await routeFetch(navigation('/library'), a.ctx)
+    expect(await shell?.text()).toBe(a.files['/'])
+  })
+
+  it('treats a cache whose completion marker disappeared as unpublished, and re-stages it', async () => {
+    const a = await installed()
+    const [stale = ''] = shellNames(a)
+    await a.storage.caches.get(stale)?.delete(url('/__alabaster/complete'))
+    // The resolver re-verifies the marker even though it had remembered this cache.
+    expect(await a.ctx.activeCache()).toBeNull()
+
+    expect((await respond({ type: REPAIR_PRECACHE, nonce: 'r5' }, a.ctx)).missing).toBe(0)
+    expect(a.reinstalls).toBe(1)
+    // The unmarked attempt was removed as stale; only the fresh one remains.
+    expect(shellNames(a)).toHaveLength(1)
+    expect(shellNames(a)).not.toContain(stale)
+  })
+
+  it('shares one fresh attempt between concurrent Try Again requests', async () => {
+    const a = await installed()
+    await a.storage.delete(shellNames(a)[0] ?? '')
+    const replies = await Promise.all([
+      respond({ type: REPAIR_PRECACHE, nonce: 'w1' }, a.ctx),
+      respond({ type: REPAIR_PRECACHE, nonce: 'w2' }, a.ctx),
+    ])
+    expect(replies.map((reply) => [reply.nonce, reply.missing])).toEqual([
+      ['w1', 0],
+      ['w2', 0],
+    ])
+    expect(a.reinstalls).toBe(1)
+    expect(shellNames(a)).toHaveLength(1)
+  })
+
+  it('leaves nothing behind when the fresh attempt fails offline', async () => {
+    const a = await installed()
+    await a.storage.delete(shellNames(a)[0] ?? '')
+    a.server.offline = true
+    expect((await respond({ type: REPAIR_PRECACHE, nonce: 'r6' }, a.ctx)).missing).toBe(4)
+    expect(a.reinstalls).toBe(1)
+    expect(shellNames(a)).toEqual([])
+  })
+})
+
+describe('CacheStorage errors are misses, never failed requests (PR Council R1)', () => {
+  function failingKeys(a: WorkerHarness): WorkerHarness {
+    const caches = a.storage.asCacheStorage()
+    const broken = Object.assign(Object.create(caches) as CacheStorage, {
+      keys: () => Promise.reject(new DOMException('busy', 'UnknownError')),
+    })
+    return {
+      ...a,
+      ctx: { ...a.ctx, activeCache: createActiveCacheResolver(broken, a.buildId, a.ctx.origin) },
+    }
+  }
+
+  it('a navigation still reaches the network when caches.keys() rejects', async () => {
+    const a = failingKeys(workerHarness(BUILD_A, 'a'))
+    a.server.serve('/library', 'network page', { contentType: 'text/html' })
+    a.server.serve('/', 'substituted', { contentType: 'text/html' })
+    expect(await body(routeFetch(navigation('/library'), a.ctx))).toBe('network page')
+  })
+
+  it('an asset is served by a verified fetch, and a check reports missing instead of hanging', async () => {
+    const a = failingKeys(workerHarness(BUILD_A, 'a'))
+    expect(await body(routeFetch(subresource('/assets/index-a.js'), a.ctx))).toBe(
+      a.files['/assets/index-a.js'],
+    )
+    expect(await precacheStatus('n', a.ctx)).toMatchObject({ total: 4, missing: 4 })
+  })
+
+  it('a transient failure is not remembered: the next lookup finds the published cache', async () => {
+    const a = await installed()
+    const caches = a.storage.asCacheStorage()
+    let fail = true
+    const flaky = Object.assign(Object.create(caches) as CacheStorage, {
+      keys: () => (fail ? Promise.reject(new DOMException('busy', 'UnknownError')) : caches.keys()),
+    })
+    const resolve = createActiveCacheResolver(flaky, BUILD_A, a.ctx.origin)
+    expect(await resolve()).toBeNull()
+    fail = false
+    expect(await resolve()).not.toBeNull()
+  })
+
+  it('a lookup that throws counts as a miss', async () => {
+    const a = await installed()
+    const cache = await a.ctx.activeCache()
+    const throwing = Object.assign(Object.create(cache) as Cache, {
+      match: () => Promise.reject(new DOMException('busy', 'UnknownError')),
+    })
+    expect(await lookup(throwing, a.index.cacheKeyFor(url('/')) ?? '')).toBeUndefined()
+  })
+})

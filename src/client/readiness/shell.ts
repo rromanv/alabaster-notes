@@ -1,0 +1,283 @@
+import {
+  checkPrecacheMessage,
+  parsePrecacheStatus,
+  repairPrecacheMessage,
+  type PrecacheStatusMessage,
+  type WorkerRequest,
+} from '@/pwa/protocol'
+
+import type { ShellState } from './derive'
+
+/**
+ * Tracks the shell signal from the registration (PLAN.md §6.1). It never changes
+ * the worker lifecycle: no skipWaiting, no reloads, no update scheduling.
+ *
+ * Ordering (PR Council Round 1):
+ * - Registration and requests have separate generations: only Try Again (which
+ *   registers again) and `stop()` invalidate a pending registration; a
+ *   `controllerchange` never strands it.
+ * - Every CHECK/REPAIR request gets a sequence number, and only the newest request's
+ *   reply sets the state, so an older reply can never overwrite newer evidence.
+ * - While a repair runs, worker lifecycle events wait; one re-check follows it.
+ */
+export interface ShellTimers {
+  setTimeout(callback: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+}
+
+export interface ShellTrackerOptions {
+  /** `undefined` when the browser has no Service Worker API. */
+  readonly container: ServiceWorkerContainer | undefined
+  /** False in dev builds, where no worker is built. */
+  readonly enabled: boolean
+  /** This page's BUILD_ID. */
+  readonly buildId: string
+  readonly register: (container: ServiceWorkerContainer) => Promise<ServiceWorkerRegistration>
+  readonly timeoutMs?: number
+  /** A repair re-fetches missing files, so it may take longer than a check. */
+  readonly repairTimeoutMs?: number
+  readonly createChannel?: () => MessageChannel
+  readonly createNonce?: () => string
+  readonly timers?: ShellTimers
+}
+
+const defaultTimers: ShellTimers = {
+  setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
+  clearTimeout: (handle) => {
+    globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>)
+  },
+}
+
+export class ShellTracker {
+  readonly #options: ShellTrackerOptions
+  readonly #timers: ShellTimers
+  readonly #timeoutMs: number
+  readonly #repairTimeoutMs: number
+  readonly #listeners = new Set<(state: ShellState) => void>()
+  #state: ShellState = 'checking'
+  #registration: ServiceWorkerRegistration | null = null
+  /** Bumped by Try Again (register again) and by stop(). */
+  #registrationGeneration = 0
+  /** Bumped by every CHECK/REPAIR request; only the newest request's reply applies. */
+  #requestSequence = 0
+  #retrying: Promise<void> | null = null
+  #repairing = false
+  #recheckAfterRepair = false
+  #stopped = false
+  /** This page watched the first install, so the worker will claim it shortly. */
+  #sawFirstInstall = false
+  #controllerListener: (() => void) | null = null
+  /** Workers whose statechange is already tracked, so re-checks never add listeners. */
+  readonly #watched = new WeakSet<ServiceWorker>()
+
+  constructor(options: ShellTrackerOptions) {
+    this.#options = options
+    this.#timers = options.timers ?? defaultTimers
+    this.#timeoutMs = options.timeoutMs ?? 5_000
+    this.#repairTimeoutMs = options.repairTimeoutMs ?? 60_000
+  }
+
+  get state(): ShellState {
+    return this.#state
+  }
+
+  subscribe(listener: (state: ShellState) => void): () => void {
+    this.#listeners.add(listener)
+    return () => this.#listeners.delete(listener)
+  }
+
+  start(): Promise<void> {
+    const { container } = this.#options
+    if (container !== undefined && this.#controllerListener === null) {
+      this.#controllerListener = () => {
+        this.#onLifecycleEvent()
+      }
+      container.addEventListener('controllerchange', this.#controllerListener)
+    }
+    return this.#track(this.#registrationGeneration)
+  }
+
+  /**
+   * Try Again. When the app is incomplete, the worker repairs each missing file
+   * (integrity-checked) and reports again; otherwise the page registers again and
+   * tracking resets. Repeated taps share one run.
+   */
+  retry(): Promise<void> {
+    if (this.#retrying !== null) return this.#retrying
+    const work =
+      this.#state === 'incomplete' ? this.#repair() : this.#track(++this.#registrationGeneration)
+    const run = work.finally(() => {
+      this.#retrying = null
+    })
+    this.#retrying = run
+    return run
+  }
+
+  /**
+   * Re-runs the check without registering again: when Settings opens, and after a
+   * screen file failed to load, so the app line never outlives the evidence. It
+   * yields to a Try Again in progress, whose reply must not be discarded.
+   */
+  recheck(): Promise<void> {
+    if (this.#retrying !== null) return this.#retrying
+    return this.#evaluate()
+  }
+
+  stop(): void {
+    this.#stopped = true
+    this.#registrationGeneration += 1
+    this.#requestSequence += 1
+    if (this.#controllerListener !== null) {
+      this.#options.container?.removeEventListener('controllerchange', this.#controllerListener)
+      this.#controllerListener = null
+    }
+    this.#listeners.clear()
+  }
+
+  /** controllerchange, or a tracked worker reaching `activated`. */
+  #onLifecycleEvent(): void {
+    if (this.#repairing) {
+      this.#recheckAfterRepair = true
+      return
+    }
+    void this.#evaluate()
+  }
+
+  async #track(generation: number): Promise<void> {
+    const { container, enabled } = this.#options
+    if (!enabled || container === undefined) {
+      this.#set('unsupported')
+      return
+    }
+    this.#set('checking')
+    let registration: ServiceWorkerRegistration
+    try {
+      registration = await this.#options.register(container)
+    } catch {
+      if (generation === this.#registrationGeneration) this.#set('error')
+      return
+    }
+    if (generation !== this.#registrationGeneration || this.#stopped) return
+    if (this.#registration !== registration) {
+      this.#registration = registration
+      registration.addEventListener('updatefound', () => {
+        const installing = registration.installing
+        if (installing !== null) this.#watch(installing, registration)
+      })
+    }
+    await this.#evaluate()
+  }
+
+  async #evaluate(): Promise<void> {
+    const registration = this.#registration
+    if (registration === null || this.#stopped) return
+    const controller = this.#options.container?.controller ?? null
+    const target = controller ?? registration.active
+    if (target !== null) {
+      await this.#request(target, checkPrecacheMessage, this.#timeoutMs, controller !== null)
+      return
+    }
+    const pending = registration.installing ?? registration.waiting
+    if (pending !== null) {
+      this.#sawFirstInstall = true
+      this.#requestSequence += 1 // any pending reply is now stale
+      this.#set('installing')
+      this.#watch(pending, registration)
+      return
+    }
+    // Resolved with no worker at all: an install failed before listeners attached.
+    this.#requestSequence += 1
+    this.#set('error')
+  }
+
+  #watch(worker: ServiceWorker, registration: ServiceWorkerRegistration): void {
+    if (this.#watched.has(worker)) return
+    this.#watched.add(worker)
+    const generation = this.#registrationGeneration
+    const onStateChange = (): void => {
+      if (worker.state !== 'activated' && worker.state !== 'redundant') return
+      worker.removeEventListener('statechange', onStateChange)
+      if (generation !== this.#registrationGeneration || this.#stopped) return
+      if (worker.state === 'activated') {
+        // A controlled page already re-checked on controllerchange; this event is a
+        // late echo of the same activation and must not trigger a second check.
+        if ((this.#options.container?.controller ?? null) === null) this.#onLifecycleEvent()
+      } else if (registration.active === null && !this.#repairing) {
+        this.#requestSequence += 1
+        this.#set('error')
+      }
+    }
+    worker.addEventListener('statechange', onStateChange)
+  }
+
+  async #repair(): Promise<void> {
+    const controller = this.#options.container?.controller ?? null
+    const target = controller ?? this.#registration?.active ?? null
+    if (target === null) {
+      await this.#track(++this.#registrationGeneration)
+      return
+    }
+    this.#set('checking')
+    this.#repairing = true
+    try {
+      await this.#request(target, repairPrecacheMessage, this.#repairTimeoutMs, controller !== null)
+    } finally {
+      this.#repairing = false
+    }
+    if (this.#recheckAfterRepair) {
+      this.#recheckAfterRepair = false
+      await this.#evaluate()
+    }
+  }
+
+  async #request(
+    target: ServiceWorker,
+    request: (nonce: string) => WorkerRequest,
+    timeoutMs: number,
+    controlled: boolean,
+  ): Promise<void> {
+    const sequence = ++this.#requestSequence
+    const nonce = this.#options.createNonce?.() ?? crypto.randomUUID()
+    const channel = this.#options.createChannel?.() ?? new MessageChannel()
+    const reply = await new Promise<PrecacheStatusMessage | null>((resolve) => {
+      const timer = this.#timers.setTimeout(() => {
+        resolve(null)
+      }, timeoutMs)
+      channel.port1.onmessage = (event: MessageEvent<unknown>) => {
+        this.#timers.clearTimeout(timer)
+        resolve(parsePrecacheStatus(event.data, nonce))
+      }
+      try {
+        target.postMessage(request(nonce), [channel.port2])
+      } catch {
+        this.#timers.clearTimeout(timer)
+        resolve(null)
+      }
+    })
+    channel.port1.onmessage = null
+    channel.port1.close()
+    // A newer request (or stop) owns the state now.
+    if (sequence !== this.#requestSequence || this.#stopped) return
+    this.#set(this.#classify(reply, controlled))
+  }
+
+  /**
+   * Missing files come first: Reload can only load the saved version if it is
+   * complete, so `outdated` and `detached` (which offer Reload) require nothing
+   * missing. A page the worker does not control cannot use the saved files for its
+   * next screen, so it is never `verified` (PLAN.md §17 A9).
+   */
+  #classify(reply: PrecacheStatusMessage | null, controlled: boolean): ShellState {
+    if (reply === null || reply.total === 0) return 'error'
+    if (reply.missing > 0) return 'incomplete'
+    if (reply.buildId !== this.#options.buildId) return 'outdated'
+    if (!controlled) return this.#sawFirstInstall ? 'installing' : 'detached'
+    return 'verified'
+  }
+
+  #set(state: ShellState): void {
+    if (this.#stopped || this.#state === state) return
+    this.#state = state
+    for (const listener of this.#listeners) listener(state)
+  }
+}

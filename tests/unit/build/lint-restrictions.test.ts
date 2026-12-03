@@ -1,0 +1,65 @@
+import { Linter } from 'eslint'
+import tseslint from 'typescript-eslint'
+import { describe, expect, it } from 'vitest'
+
+import { ban, restrictedSyntax, type BanName } from '../../../lint/restrictions.ts'
+
+/** Lints a snippet with exactly the selectors eslint.config.ts uses for src/client. */
+function violations(code: string, ...allowed: BanName[]): string[] {
+  const linter = new Linter({ configType: 'flat' })
+  return linter
+    .verify(
+      code,
+      [
+        {
+          files: ['**/*.ts'],
+          languageOptions: { parser: tseslint.parser },
+          rules: { 'no-restricted-syntax': restrictedSyntax(...allowed) },
+        },
+      ],
+      'fixture.ts',
+    )
+    .map((message) => message.message)
+}
+
+describe('A8 and A5 syntax bans (lint/restrictions.ts)', () => {
+  it.each<[BanName, string]>([
+    ['skipWaiting', 'void self.skipWaiting()'],
+    ['skipWaiting', "void self['skipWaiting']()"],
+    ['skipWaiting', "const name = 'skipWaiting'"],
+    ['controllerLifecycle', 'controller.install(event)'],
+    ['controllerLifecycle', "controller['install'](event)"],
+    ['controllerLifecycle', "controller['activate'](event)"],
+    ['workboxLifecycle', 'precacheAndRoute([])'],
+    ['workboxLifecycle', "workbox['precache']([])"],
+    ['workboxLifecycle', 'const strategy = PrecacheStrategy'],
+    ['deleteDatabase', "indexedDB.deleteDatabase('x')"],
+    ['deleteDatabase', "indexedDB['deleteDatabase']('x')"],
+    ['dexieDelete', 'void db.delete()'],
+    ['dexieDelete', "void db['delete']()"],
+    ['dexieStaticDelete', "void Dexie.delete('x')"],
+    ['reload', 'location.reload()'],
+    ['reload', "window.location['reload']()"],
+    ['newDexie', "new Dexie('x')"],
+    ['createMode', "const mode = 'create-or-open'"],
+    ['testCreationCapability', 'const capability = TEST_LIBRARY_CREATION'],
+    ['swRegister', "void navigator.serviceWorker.register('/sw.js')"],
+    ['swRegister', "void container.register('/sw.js')"],
+  ])('%s catches `%s`', (name, code) => {
+    expect(violations(code)).toContain(ban[name].message)
+    // The module allowed to use it is not flagged for that ban.
+    expect(violations(code, name)).not.toContain(ban[name].message)
+  })
+
+  it.each([
+    'await cache.match(key, { ignoreVary: true })',
+    'await cache.delete(key)',
+    "controller.getCacheKeyForURL('/')",
+    'await installBuild(options)',
+    'db.close({ disableAutoOpen: true })',
+    "const mode = 'open-existing'",
+    'registration.update()',
+  ])('allows `%s`', (code) => {
+    expect(violations(code)).toEqual([])
+  })
+})
