@@ -2,12 +2,12 @@
 
 This is the owner's checklist for putting Alabaster Notes behind Cloudflare Access and deploying it. It is a **Human Gate**: only you can do these steps, because they need your Cloudflare account and real sign-ins. Nothing here has been done or checked by an automated tool.
 
-Work through it once for the **preview** Worker, then again for **production**. Write down what actually happened at each step (and any dashboard label that differs) in the A2 pull request.
+Sections A–D set up both environments; section E deploys and checks **preview**, and section F repeats those checks for **production**. Record what actually happened at each step (and any dashboard label that differs) in the A2 pull request.
 
 ## Before you start
 
 - Run every command from the repository root.
-- Clear a stray environment selection first. If `CLOUDFLARE_ENV` is set, Wrangler uses it whenever `--env` is missing, which could send a "production" step to preview:
+- Clear any stray environment selection first. If `CLOUDFLARE_ENV` is set, Wrangler uses it whenever `--env` is missing, which could send a "production" step to preview:
 
   ```sh
   unset CLOUDFLARE_ENV
@@ -20,14 +20,14 @@ Work through it once for the **preview** Worker, then again for **production**. 
 ## A. Account and sign-in methods
 
 1. **Zero Trust team and plan.** In the Cloudflare dashboard, open Zero Trust. Confirm your team name, the Free plan's seat limit, and that native Passkeys are offered on your plan.
-   *Expected:* your team domain looks like `https://<team>.cloudflareaccess.com`.
+   *Expected:* Your team domain looks like `https://<team>.cloudflareaccess.com`.
 2. **Sign-in methods.** Under Zero Trust → Integrations → Identity providers, add:
    - **Google**, using your own Google OAuth client (its secret stays in Cloudflare);
    - **One-time PIN**;
    - **Passkeys**.
 
-   If any other method is listed (for example a default Cloudflare one), remove it, or make sure no application allows it.
-   *Expected:* only these three can be used.
+   If any other method is listed (for example, a default Cloudflare one), remove it, or make sure no application allows it.
+   *Expected:* Only these three can be used.
 
 ## B. Create each Worker with nothing in it
 
@@ -45,11 +45,11 @@ Work through it once for the **preview** Worker, then again for **production**. 
 4. **Protect each Worker.** For each Worker: Workers & Pages → the Worker → Access → **Protect this Worker** → **All traffic**. The quick-setup dialog only offers broad policies; pick one for now. Then open Zero Trust → Access → Applications, open the new application, and:
    - **delete** the quick-setup policy;
    - add one **Allow** policy whose only Include rule is **Emails**, listing the exact addresses you invite. Don't add Everyone, an email domain, a bypass, or a service token;
-   - in the sign-in methods, turn off "accept all available identity providers" and select only Google, One-time PIN and Passkeys.
+   - under sign-in methods, turn off "accept all available identity providers" and select only Google, One-time PIN, and Passkeys.
 
-   *Expected:* each Worker has one application, covering its `workers.dev` hostname and previews, with exactly one exact-email Allow policy.
-5. **Check the placeholder is protected.** Signed out, from a fresh terminal, `curl -i` `/` and `/api/me` on both hostnames.
-   *Expected:* an Access sign-in redirect or block page, **not** `Not available.`. If you still see `Not available.`, stop here: Access is not in front yet.
+   *Expected:* Each Worker has one application covering its `workers.dev` hostname and previews, with exactly one exact-email Allow policy.
+5. **Check that the placeholder is protected.** Signed out, from a fresh terminal, `curl -i` `/` and `/api/me` on both hostnames.
+   *Expected:* An Access sign-in redirect or block page, **not** `Not available.`. If you still see `Not available.`, stop here: Access is not in front yet.
 6. **Copy values.** From each application, copy its **AUD tag**. Note your team domain.
 
 ## D. Databases
@@ -62,7 +62,7 @@ Work through it once for the **preview** Worker, then again for **production**. 
    ```
 
    Keep both database IDs.
-8. **Config pull request.** After the A2 pull request merges, open a separate small pull request (reviewed like any other) that sets, in `wrangler.json`:
+8. **Config pull request.** After the A2 pull request merges, open a separate small pull request (reviewed like any other) that updates `wrangler.json` with:
    - both `database_id`s;
    - `ACCESS_TEAM_DOMAIN` for both environments;
    - each environment's own `ACCESS_AUD`;
@@ -76,7 +76,7 @@ Work through it once for the **preview** Worker, then again for **production**. 
    pnpm exec wrangler d1 migrations apply DB -c wrangler.json --remote --env=""
    ```
 
-   *Expected:* `0000_init.sql` is applied once to each, and Wrangler names `alabaster-notes-preview` and then `alabaster-notes`.
+   *Expected:* `0000_init.sql` is applied once to each database, and Wrangler names `alabaster-notes-preview` and then `alabaster-notes`.
 10. **Invite people, one environment at a time.** For each address you invite (yours, plus one non-Google address for section E):
 
     ```sh
@@ -85,17 +85,17 @@ Work through it once for the **preview** Worker, then again for **production**. 
     pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --file /tmp/user.sql
     ```
 
-    For production, generate a **fresh** file (new IDs; never copy preview rows) and run it with `--env=""`. Delete `/tmp/user.sql` each time. Then check each environment:
+    For production, generate a **fresh** file (new IDs; never copy preview rows) and run it with `--env=""`. Delete `/tmp/user.sql` each time. Then check each environment (repeat with `--env=""` for production):
 
     ```sh
     pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --command "SELECT email, status FROM users"
     ```
 
-    *Expected:* exactly the addresses you invited, all `active`.
+    *Expected:* Exactly the addresses you invited, all `active`.
 
 ## E. Deploy and check
 
-Preview first. Before each sign-in check, close **every** private window (or use a clean browser profile), so an earlier sign-in can't carry over. Note that the intended Access challenge (Google, PIN or passkey) actually appeared.
+Preview first. Before each sign-in check, close **every** private window (or use a clean browser profile) so an earlier sign-in can't carry over. Note that the intended Access challenge (Google, PIN, or passkey) actually appeared.
 
 11. **Deploy.** From the merged config pull request:
 
@@ -103,40 +103,40 @@ Preview first. Before each sign-in check, close **every** private window (or use
     pnpm build && pnpm check:deploy-config && pnpm exec wrangler deploy -c wrangler.json --env=preview
     ```
 
-    *Expected:* the printed bindings show `ENVIRONMENT ("preview")`, the preview database, and no `ALLOW_MOCK_AUTH`.
-12. **Signed out**, from a fresh terminal, `curl -i` each of `/`, `/library`, `/sw.js`, `/manifest.webmanifest`, one file under `/assets/`, and `/api/me`.
-    *Expected:* every one is an Access sign-in redirect or block page, never app HTML, JavaScript, or JSON data.
+    *Expected:* The printed bindings show `ENVIRONMENT ("preview")`, the preview database, and no `ALLOW_MOCK_AUTH`.
+12. **Signed out.** From a fresh terminal, `curl -i` each of `/`, `/library`, `/sw.js`, `/manifest.webmanifest`, one file under `/assets/`, and `/api/me`.
+    *Expected:* Every response is an Access sign-in redirect or block page, never app HTML, JavaScript, or JSON data.
 13. **You, with Google:** open `<url>/api/me` and sign in.
-    *Expected:* after signing in you land on `/api/me` and see your email and songbook. This first visit links your sign-in to your account. Note your `user.id`.
-14. **You, with a PIN:** sign in with One-time PIN → the same `user.id`. Enroll a passkey, then sign in with it → the same `user.id`.
+    *Expected:* After signing in, you land on `/api/me` and see your email and songbook. This first visit links your sign-in to your account. Note your `user.id`.
+14. **You, with a PIN and a passkey:** sign in with One-time PIN → the same `user.id`. Enroll a passkey, then sign in with it → the same `user.id`.
 15. **The non-Google address:** do its first sign-in (One-time PIN) **in Safari on macOS** and note the result. Then enroll and use a passkey.
-    *Expected:* its own `user.id` and songbook, the same for both methods. If Safari shows a 403 on that first sign-in, open `/api/me` again by typing the address in the address bar, note that it happened, and report it in the pull request.
-16. **An address you did not invite** (for example another Gmail account), with Google, PIN, and passkey.
+    *Expected:* Its own `user.id` and songbook, the same for both methods. If Safari shows a `403` on that first sign-in, open `/api/me` again by typing the address in the address bar, note that it happened, and report it in the pull request.
+16. **An address you did not invite** (for example, another Gmail account): try Google, PIN, and passkey.
     *Expected:* Access refuses it every time.
 17. **Forged requests:** `curl` `/api/me` with a made-up `Cf-Access-Jwt-Assertion` header, or with `X-Test-Identity: alice`.
-    *Expected:* never any data.
-18. **Signed in:** open `/api` and `/api/unknown`.
-    *Expected:* a JSON `404` with `Cache-Control: no-store`, never the app page. `/library`'s response headers include the Content-Security-Policy with `frame-ancestors 'none'`.
-19. **Ending a session, and getting back in** (the non-Google address, still invited):
+    *Expected:* Never any data.
+18. **Signed in:** open `/api` and `/api/unknown`, and check `/library`'s response headers.
+    *Expected:* `/api` and `/api/unknown` return a JSON `404` with `Cache-Control: no-store`, never the app page. `/library`'s response headers include the Content-Security-Policy with `frame-ancestors 'none'`.
+19. **Ending a session and getting back in** (the non-Google address, still invited):
     - Zero Trust → Users → revoke that person's sessions → their open window must sign in again on its next request;
     - sign in again with a PIN → the same `user.id`;
     - delete that person's passkey → it can no longer sign in; a PIN still returns the same `user.id`.
-20. **Turning someone off in the database** (same person, still invited):
+20. **Disabling an account in the database** (same person, still invited):
 
     ```sh
     node scripts/user-admin.ts disable --email them@example.com > /tmp/disable.sql
     pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --file /tmp/disable.sql
     ```
 
-    *Expected:* their `/api/me` returns `403`, even though Access still lets them in. Run `enable` the same way → `200` again. Delete the files.
-21. **Removing someone for good**, in this order:
+    *Expected:* Their `/api/me` returns `403`, even though Access still lets them in. Run `enable` the same way → `200` again. Delete both SQL files.
+21. **Removing someone permanently**, in this order:
     1. `disable` them in the database (as in step 20);
     2. remove their address from the Allow policy;
     3. revoke their sessions.
 
-    *Expected:* their open window and a fresh sign-in are both refused. Removing an address from the policy does not end a session already issued. That session lasts until its token expires (24 hours by default), which is why step 3 matters. Removing someone also does not erase copies already on their devices.
+    *Expected:* Their open window and a fresh sign-in are both refused. Removing an address from the policy does not end an existing session—that session lasts until its token expires (24 hours by default), which is why step 3 is required. Removing someone also does not erase copies already saved on their devices.
 22. **No other way in:** each Worker's settings show Preview URLs off, Observability off, and no custom domains or routes.
-23. **If someone is refused after being removed and re-added** in Zero Trust (they are invited and `active`, but `/api/me` returns 403): revoke their sessions, then:
+23. **If someone is refused after being removed and re-added** in Zero Trust (they are invited and `active`, but `/api/me` returns `403`): revoke their sessions, then:
 
     ```sh
     node scripts/user-admin.ts unlink --email them@example.com > /tmp/unlink.sql
@@ -148,8 +148,8 @@ Preview first. Before each sign-in check, close **every** private window (or use
 ## F. Production
 
 24. Repeat steps 11–23 for production. Use `pnpm exec wrangler deploy -c wrangler.json --env=""`, and `--env=""` on every database command.
-    *Expected:* the printed bindings show `ENVIRONMENT ("production")` and the `alabaster-notes` database.
+    *Expected:* The printed bindings show `ENVIRONMENT ("production")` and the `alabaster-notes` database.
 
-    For steps 15 and 19–21, use a temporary non-Google address that you invited for production in step 10. Finish with step 21 so it ends removed, then confirm `SELECT email, status FROM users` shows it `disabled`.
+    For steps 15 and 19–21, use a temporary non-Google address that you invited for production in step 10. Finish with step 21 so it is removed at the end, then confirm `SELECT email, status FROM users` shows it `disabled`.
 
-When every step has a recorded result, mark `[Human Gate] A2` as done in the pull request. Until then it stays **Pending**; the code pull request doesn't wait for it, but the release does.
+When every step has a recorded result, mark `[Human Gate] A2` as complete in the pull request. Until then it stays **Pending**; the code pull request does not wait for it, but the release does.
