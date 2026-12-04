@@ -1,6 +1,6 @@
 import type { MeResponse } from '../../shared/api/me'
 import { getMe, getSnapshotPage, registerDevice, SIGN_IN_PATH } from '@/api/endpoints'
-import type { ApiFailure, HttpDeps } from '@/api/http'
+import type { ApiFailure, ApiOutcome, HttpDeps } from '@/api/http'
 import { retryDelay } from '@/api/retry'
 import { commitBootstrap, isQuotaError } from '@/db/bootstrap-commit'
 import type { IndexedDbDeps } from '@/db/factory'
@@ -144,6 +144,8 @@ export class AccountRuntime {
   #lastAuto = 0
   /** Set by denied/blocked: only Try Again, Sign In or a relaunch run again (§15 C4). */
   #stopped = false
+  /** A reconnect or restored page that arrived while a run was settling: run it afterwards. */
+  #resume: Trigger | null = null
   #disposed = false
 
   constructor(deps: AccountRuntimeDeps) {
@@ -309,7 +311,12 @@ export class AccountRuntime {
       this.#state.session = 'offline'
       return Promise.resolve()
     }
-    if (this.#running !== null) return this.#running
+    if (this.#running !== null) {
+      // The run in flight may be ending because the connection dropped; it must not swallow
+      // the event that says it is back (PR #5 review). One pending resume, never a queue.
+      if (trigger === 'online' || trigger === 'pageshow') this.#resume = trigger
+      return this.#running
+    }
     if (AUTOMATIC.has(trigger) && this.#stopped) return Promise.resolve()
     if (trigger === 'visible') {
       // Coming back into view is frequent; a reconnect or a restored page is not (§4.5).
@@ -323,6 +330,10 @@ export class AccountRuntime {
     const run = this.#withLock(() => this.#run(abort.signal)).finally(() => {
       if (this.#running === run) this.#running = null
       if (this.#abort === abort) this.#abort = null
+      const resume = this.#resume
+      this.#resume = null
+      // run() re-checks the connection and the denied/blocked stop before it starts.
+      if (resume !== null && this.#running === null) void this.run(resume)
     })
     this.#running = run
     return run
@@ -379,28 +390,41 @@ export class AccountRuntime {
     return this.#state.libraryStorage !== null || this.#deps.registry.state !== 'open'
   }
 
-  async #sessionCheck(signal: AbortSignal): Promise<void> {
-    this.#state.session = 'checking'
+  /** `/api/me` with the bounded retry (§4.1); `exhausted` when the attempts ran out. */
+  async #meWithRetry(
+    signal: AbortSignal,
+  ): Promise<ApiOutcome<MeResponse> | { readonly kind: 'exhausted' }> {
     for (let attempt = 0; ; attempt++) {
       const outcome = await getMe(this.#deps.http, signal)
-      if (outcome.kind === 'ok') {
-        this.#state.session = 'signed-in'
-        this.#state.mismatch = this.#mismatchWith(outcome.data)
-        // "No songbook" described an earlier account; this one has one.
-        if (this.#state.bootstrap === 'no-library' && outcome.data.libraries.length > 0) {
-          this.#state.bootstrap = 'idle'
-        }
-        return
-      }
-      if (!this.#applyFailure(outcome, false) || isAborted(signal)) return
-      const retryAfter = outcome.kind === 'retry' ? outcome.retryAfterMs : null
-      const delay = retryDelay(attempt, retryAfter, this.#random)
-      if (delay === null) {
-        this.#state.session = 'unreachable'
-        return
-      }
+      if (outcome.kind !== 'retry' || isAborted(signal)) return outcome
+      const delay = retryDelay(attempt, outcome.retryAfterMs, this.#random)
+      if (delay === null) return { kind: 'exhausted' }
       await this.#sleep(delay, signal)
-      if (isAborted(signal)) return
+      if (isAborted(signal)) return { kind: 'aborted' }
+    }
+  }
+
+  async #sessionCheck(signal: AbortSignal): Promise<void> {
+    this.#state.session = 'checking'
+    const outcome = await this.#meWithRetry(signal)
+    if (outcome.kind === 'exhausted') {
+      this.#state.session = 'unreachable'
+      return
+    }
+    if (outcome.kind !== 'ok') {
+      this.#applyFailure(outcome, false)
+      return
+    }
+    this.#state.session = 'signed-in'
+    this.#state.mismatch = this.#mismatchWith(outcome.data)
+    // A failed switch, or "no songbook" for an earlier account, no longer applies.
+    const { bootstrap } = this.#state
+    if (
+      bootstrap === 'unreachable' ||
+      bootstrap === 'server-error' ||
+      (bootstrap === 'no-library' && outcome.data.libraries.length > 0)
+    ) {
+      this.#state.bootstrap = 'idle'
     }
   }
 
@@ -456,9 +480,23 @@ export class AccountRuntime {
   }
 
   async #enroll(signal: AbortSignal): Promise<void> {
+    let rechecked = false
     for (let attempt = 0; ; attempt++) {
       const result = await this.#enrollOnce(signal)
-      if (result.kind !== 'retry' || isAborted(signal)) return
+      if (isAborted(signal)) return
+      if (result.kind === 'recheck') {
+        // Straight back to `/api/me`, once per run, without spending a retry or waiting.
+        if (rechecked) {
+          // `/api/me` lists the library but the server keeps saying it is not there.
+          this.#state.bootstrap = 'failed'
+          this.#state.progress = null
+          return
+        }
+        rechecked = true
+        attempt--
+        continue
+      }
+      if (result.kind !== 'retry') return
       const delay = retryDelay(attempt, result.retryAfterMs, this.#random)
       if (delay === null) {
         this.#state.bootstrap = 'unreachable'
@@ -474,7 +512,9 @@ export class AccountRuntime {
   async #enrollOnce(
     signal: AbortSignal,
   ): Promise<
-    { readonly kind: 'done' } | { readonly kind: 'retry'; readonly retryAfterMs: number | null }
+    | { readonly kind: 'done' }
+    | { readonly kind: 'recheck' }
+    | { readonly kind: 'retry'; readonly retryAfterMs: number | null }
   > {
     const registry = this.#deps.registry.db
     if (registry === null) return { kind: 'done' }
@@ -488,7 +528,7 @@ export class AccountRuntime {
         : done
     // `/api/me` just listed this library, so "not found" now means the session changed hands
     // mid-run: start over from `/api/me`, which shows the mismatch (PR #5 review).
-    const identityChanged = { kind: 'retry', retryAfterMs: null } as const
+    const identityChanged = { kind: 'recheck' } as const
 
     this.#state.bootstrap = 'downloading'
     this.#state.session = 'checking'
@@ -582,9 +622,17 @@ export class AccountRuntime {
       (await readActiveUserId(registry)) !== profile.userId ||
       isAborted(signal)
     ) {
-      this.#state.bootstrap = 'idle'
       this.#state.progress = null
       await this.refresh()
+      // Nothing is written; say what changed, so the next step is on screen (PR #5 review).
+      if (recheck.data.user.id !== profile.userId) {
+        this.#state.mismatch = this.#mismatchWith(recheck.data)
+        this.#state.bootstrap = 'idle'
+      } else if (!recheck.data.libraries.some((library) => library.id === profile.libraryId)) {
+        this.#state.bootstrap = 'no-library'
+      } else {
+        this.#state.bootstrap = 'idle'
+      }
       return done
     }
 
@@ -630,6 +678,10 @@ export class AccountRuntime {
     this.#channel.post({ type: 'abort-requested' })
     this.#abort?.abort()
     await this.#running?.catch(() => undefined)
+    // Its own run: pagehide (suspend) and stop() abort it like any other (PR #5 review).
+    const abort = new AbortController()
+    this.#abort = abort
+    const { signal } = abort
     const switched = await this.#withLock(async () => {
       const registry = this.#deps.registry.db
       if (registry === null) return false
@@ -637,9 +689,12 @@ export class AccountRuntime {
         await this.refresh()
         return false
       }
-      const me = await getMe(this.#deps.http)
+      const me = await this.#meWithRetry(signal)
       if (me.kind !== 'ok') {
-        this.#applyFailure(me, false)
+        // Not silent: the notice says the switch could not be checked, and keeps Switch.
+        if (me.kind === 'exhausted') this.#state.bootstrap = 'unreachable'
+        else if (me.kind === 'server-error') this.#state.bootstrap = 'server-error'
+        else this.#applyFailure(me, false)
         return false
       }
       if (me.data.user.id !== targetUserId) {
@@ -649,10 +704,14 @@ export class AccountRuntime {
         return false
       }
       return this.#activateFor(registry, me.data, from)
-    }).catch((error: unknown) => {
-      this.#onRegistryFailure(error)
-      return false
     })
+      .catch((error: unknown) => {
+        this.#onRegistryFailure(error)
+        return false
+      })
+      .finally(() => {
+        if (this.#abort === abort) this.#abort = null
+      })
     if (switched) await this.run('switch')
   }
 

@@ -8,6 +8,7 @@ import { libraryDbName } from '@/db/names'
 import type { ManagedDatabase } from '@/db/open'
 import { readActiveProfile } from '@/db/profiles'
 import { libraryTables } from '@/db/records'
+import { accountNotice } from '@/readiness/copy-map'
 
 import { ALICE, BOB, CAROL, envelope, fakeApi, once, type FakeApi } from '../../support/fake-api'
 import { databaseNames, freshIndexedDb, rawDelete, type TestIndexedDb } from '../../support/idb'
@@ -81,10 +82,11 @@ async function openTab(
   shared = browser(),
   ids: () => string = () => crypto.randomUUID(),
   now: () => number = () => Date.now(),
+  wrapState: (state: AccountState) => AccountState = (state) => state,
 ): Promise<Tab> {
   const registry = createDeviceRegistry(idb.deps)
   expect(await registry.open()).toBe('open')
-  const state = freshState()
+  const state = wrapState(freshState())
   const navigations: string[] = []
   const runtime = new AccountRuntime({
     state,
@@ -255,6 +257,9 @@ describe('AccountRuntime enrollment', () => {
     await tab.runtime.run('launch')
     expect(await songsIn(idb, ALICE.library)).toBeNull()
     expect(tab.state.library).toBe('incomplete')
+    // The person sees who is signed in now, with Switch (PR #5 review).
+    expect(tab.state.mismatch).toEqual({ email: BOB.email, userId: BOB.id })
+    expect(tab.state.bootstrap).toBe('idle')
     close(tab)
   })
 
@@ -487,6 +492,86 @@ describe('AccountRuntime review fixes (PR #5)', () => {
     await tab.runtime.run('try-again')
     expect(tab.state.mismatch).toEqual({ email: CAROL.email, userId: CAROL.id })
     expect(tab.state.bootstrap).toBe('idle')
+    close(tab)
+  })
+
+  it('a reconnect that arrives while the failed run is settling still resumes it', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    api.faults = [
+      once(
+        (path, init) => path === '/api/devices' && init.method === 'POST',
+        () => {
+          api.online = false
+          return null
+        },
+      ),
+    ]
+    let runtime: AccountRuntime | null = null
+    let armed = true
+    // The `online` event lands right after the run records "offline", before it settles.
+    const wrap = (state: AccountState) =>
+      new Proxy(state, {
+        set(target, key, value: unknown) {
+          Reflect.set(target, key, value)
+          if (armed && key === 'session' && value === 'offline') {
+            armed = false
+            api.online = true
+            void runtime?.run('online')
+          }
+          return true
+        },
+      })
+    const tab = await openTab(idb, api, browser(), undefined, undefined, wrap)
+    runtime = tab.runtime
+    await tab.runtime.run('launch')
+    await until(() => tab.state.library === 'complete')
+    expect(armed).toBe(false)
+    close(tab)
+  })
+
+  it('a session that changes after two 503s still shows the mismatch: the recheck spends no retry', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    let snapshots = 0
+    api.faults = [
+      (path) => {
+        if (!path.startsWith('/api/sync/snapshot')) return null
+        snapshots += 1
+        if (snapshots <= 2) return envelope('SERVICE_UNAVAILABLE', 503, { 'Retry-After': '0' })
+        // The third try: the session is now bob's, so alice's library is "not found".
+        if (snapshots === 3) api.signedIn = BOB
+        return null
+      },
+    ]
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(tab.state.mismatch).toEqual({ email: BOB.email, userId: BOB.id })
+    expect(tab.state.bootstrap).toBe('idle')
+    expect(await songsIn(idb, ALICE.library)).toBeNull()
+    close(tab)
+  })
+
+  it('a switch the server cannot check says so and keeps Switch; a later Switch completes', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    api.faults = [(path) => (path === '/api/me' ? new Response('down', { status: 503 }) : null)]
+    await tab.runtime.switchAccount(BOB.id)
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    expect(tab.state.bootstrap).toBe('unreachable')
+    expect(accountNotice({ ...tab.state, ownerEmail: ALICE.email }, true)).toEqual({
+      body: 'enroll.unreachable',
+      action: 'switch',
+      actionParams: { current: BOB.email },
+    })
+    api.faults = []
+    await tab.runtime.switchAccount(BOB.id)
+    expect(tab.state.profile?.userId).toBe(BOB.id)
+    expect(tab.state.library).toBe('complete')
     close(tab)
   })
 

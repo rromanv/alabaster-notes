@@ -115,7 +115,8 @@ async function attempt(options: DownloadOptions): Promise<Attempt> {
       fail('cursor changed between pages')
     }
     if (totals === null) fail('no totals')
-    if (pages > sum(totals) + 1) fail('more pages than the snapshot can hold')
+    // `pages` counts from 0: at most one page per item, plus one (an empty last page).
+    if (pages + 1 > sum(totals) + 1) fail('more pages than the snapshot can hold')
 
     for (const item of page.items) {
       // Strictly ascending across the whole snapshot: no duplicates, no going back.

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { startReadiness, type ReadinessRuntime } from '@/readiness/runtime'
 
+import { fakeApi } from '../support/fake-api'
 import { freshIndexedDb, eventually } from '../support/idb'
 import { freshStore } from './mount'
 
@@ -11,9 +12,17 @@ import { freshStore } from './mount'
  * storage error with Try Again, never an exception at startup or an endless check.
  */
 const runtimes: ReadinessRuntime[] = []
+const originalFetch = window.fetch.bind(window)
 afterEach(() => {
   for (const runtime of runtimes.splice(0)) runtime.stop()
+  window.fetch = originalFetch
 })
+
+function persisted(type: 'pagehide' | 'pageshow'): Event {
+  const event = new Event(type)
+  Object.defineProperty(event, 'persisted', { value: true })
+  return event
+}
 
 function start(indexedDB: IDBFactory): ReturnType<typeof freshStore> {
   const fresh = freshStore()
@@ -78,5 +87,39 @@ describe('startReadiness', () => {
       (library) => library === 'absent',
     )
     expect(store.database).toBe('open')
+  })
+
+  it('Back to a page that was downloading: once the registry reopens, the download resumes', async () => {
+    const api = fakeApi()
+    let hidden = false
+    api.faults = [
+      (path) => {
+        // Leave the page (bfcache) while the snapshot is coming down.
+        if (!hidden && path.includes('after=')) {
+          hidden = true
+          window.dispatchEvent(persisted('pagehide'))
+        }
+        return null
+      },
+    ]
+    window.fetch = (input: RequestInfo | URL, init?: RequestInit) =>
+      api.http.fetch(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+        init ?? {},
+      )
+    const { store } = start(freshIndexedDb().deps.indexedDB)
+    await eventually(
+      () => hidden,
+      (value) => value,
+    )
+    await eventually(
+      () => store.database,
+      (state) => state === 'suspended',
+    )
+    window.dispatchEvent(persisted('pageshow'))
+    await eventually(
+      () => store.library,
+      (library) => library === 'complete',
+    )
   })
 })

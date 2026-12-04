@@ -151,6 +151,19 @@ export interface AccountSignals {
   readonly ownerEmail: string | null
 }
 
+/** A confirmed switch the server could not check: say so, and keep Switch to try again. */
+function switchFailureEntry(account: AccountSignals, online: boolean): CopyEntry | null {
+  const { mismatch, bootstrap } = account
+  if (mismatch === null || (bootstrap !== 'unreachable' && bootstrap !== 'server-error')) {
+    return null
+  }
+  return {
+    body: bootstrap === 'unreachable' ? 'enroll.unreachable' : 'enroll.serverError',
+    ...(online ? { action: 'switch' as const } : {}),
+    actionParams: { current: mismatch.email },
+  }
+}
+
 /** Sign In needs a connection; it is never offered offline (A3 PLAN.md §15 C6). */
 function signInWhen(online: boolean): { readonly action?: RecoveryAction } {
   return online ? { action: 'sign-in' } : {}
@@ -178,6 +191,8 @@ export function songbookEntry(
   if (account.mismatch !== null && account.bootstrap === 'no-library') {
     return { body: 'enroll.noLibrary' }
   }
+  const switchFailure = switchFailureEntry(account, online)
+  if (switchFailure !== null) return switchFailure
   if (account.mismatch !== null) {
     return {
       body: 'account.mismatchIncomplete',
@@ -213,6 +228,8 @@ export function accountNotice(account: AccountSignals, online: boolean): CopyEnt
   if (account.mismatch !== null && account.bootstrap === 'no-library') {
     return { title: 'account.safe', body: 'enroll.noLibrary' }
   }
+  const switchFailure = switchFailureEntry(account, online)
+  if (switchFailure !== null) return switchFailure
   if (account.mismatch !== null) {
     return {
       body: 'account.mismatch',

@@ -180,6 +180,19 @@ describe('apiRequest', () => {
     )
   })
 
+  it('a 401 is sign-in even when its body never arrives', async () => {
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError('connection dropped'))
+        },
+      }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } },
+    )
+    const deps = { online: () => true, now: () => 0, fetch: () => Promise.resolve(response) }
+    expect((await apiRequest(deps, '/api/me', Schema)).kind).toBe('auth-required')
+  })
+
   it('times out a request that never answers', async () => {
     const outcome = await apiRequest(
       {

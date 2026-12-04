@@ -94,8 +94,13 @@ export async function classifyResponse<T>(
     const parsed = schema.safeParse(await readJson(response))
     return parsed.success ? { kind: 'ok', data: parsed.data } : { kind: 'invalid' }
   }
+  // Status wins over body shape (rule 8): a 401 is sign-in even if its body fails to arrive.
+  // The body is still read, so the response is finished rather than left open.
+  if (status === 401) {
+    await readJson(response).catch(() => undefined)
+    return { kind: 'auth-required' }
+  }
   const code = envelopeCode(await readJson(response))
-  if (status === 401) return { kind: 'auth-required' }
   if (status === 403 && code === null) return { kind: 'blocked' }
   switch (code) {
     case 'ACCESS_DENIED':

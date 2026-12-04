@@ -127,6 +127,8 @@ export function startReadiness(
   })
 
   let launched = false
+  /** A persisted pageshow waits for the registry to reopen before it resumes (PR #5 review). */
+  let resumePending = false
   const onDatabase = (state: DatabaseState): void => {
     store.database = asDeviceState(state)
     if (state !== 'open') {
@@ -134,9 +136,15 @@ export function startReadiness(
       return
     }
     void account.refresh().then(() => {
-      if (launched) return
-      launched = true
-      return account.run('launch')
+      if (!launched) {
+        launched = true
+        return account.run('launch')
+      }
+      if (resumePending) {
+        resumePending = false
+        return account.run('pageshow')
+      }
+      return undefined
     })
   }
   const unsubscribeDatabase = registry.subscribe(onDatabase)
@@ -167,8 +175,11 @@ export function startReadiness(
     if (event.persisted) account.suspend()
   }
   const onPageShow = (event: PageTransitionEvent): void => {
-    // A restored page resumes a run the pagehide stopped; it is not throttled (§4.5).
-    if (event.persisted) void account.refresh().then(() => account.run('pageshow'))
+    // A restored page resumes a run the pagehide stopped; it is not throttled (§4.5). The
+    // registry reopens on pageshow too, so the resume runs once it is open again.
+    if (!event.persisted) return
+    resumePending = true
+    if (registry.state === 'open') onDatabase('open')
   }
   store.online = win.navigator.onLine
   win.addEventListener('online', onOnline)
