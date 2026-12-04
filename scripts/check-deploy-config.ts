@@ -247,23 +247,55 @@ function checkBootstrapEffective(root: string, bootstrap: string, out: string[])
   }
 }
 
-/** Statement starts a migration may use: schema changes only (PLAN.md §4). */
-const ALLOWED_STATEMENT = [
+/*
+ * Migration guard (PLAN.md §4): fail closed on anything that could remove, rewrite or hide
+ * data. Every statement must be one of the forms below; each is replayed into an empty
+ * in-memory SQLite schema so later statements are checked against the tables as they will be.
+ *
+ * Removing data on purpose (dropping or renaming a column, renaming or dropping a table, or a
+ * rebuild that leaves a column out) needs a reviewed marker line in the same file:
+ *
+ *   -- reviewed-removal: libraries.legacy_name
+ *   -- reviewed-removal: old_table
+ *
+ * A marker that matches nothing is an error, so markers cannot be left lying around.
+ */
+
+const IDENT = String.raw`(?:` + '`' + String.raw`(\w+)` + '`' + String.raw`|"(\w+)"|(\w+))`
+
+/** Statements that change the schema without touching rows. */
+const SCHEMA_ONLY = [
   /^CREATE\s+(UNIQUE\s+)?INDEX\b/i,
-  // A column-list definition only: `CREATE TABLE … AS SELECT` would copy rows.
-  /^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`[^`]+`|"[^"]+"|\w+)\s*\(/i,
   /^DROP\s+INDEX\b/i,
-  /^ALTER\s+TABLE\b/i,
-  /^PRAGMA\s+foreign_keys\s*=\s*(ON|OFF)$/i,
+  /^PRAGMA\s+(?:foreign_keys|defer_foreign_keys)\s*=\s*(?:ON|OFF|TRUE|FALSE)$/i,
 ]
 
-/** `DROP TABLE t`, which erases t's rows unless a rebuild copied them first. */
-const DROP_TABLE = /^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:`(\w+)`|"(\w+)"|(\w+))$/i
+/** A column-list definition only: `CREATE TABLE … AS SELECT` would copy rows. */
+const CREATE_TABLE = new RegExp(
+  String.raw`^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${IDENT}\s*\(`,
+  'i',
+)
+/** A conflict clause can silently skip or replace rows while a rebuild copies them. */
+const ON_CONFLICT = /\bON\s+CONFLICT\b/i
+const DROP_TABLE = new RegExp(String.raw`^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?${IDENT}$`, 'i')
+const ALTER_TABLE = new RegExp(String.raw`^ALTER\s+TABLE\s+${IDENT}\s+([\s\S]+)$`, 'i')
+/** `ADD [COLUMN] <name> …`, not a table constraint (SQLite would read CONSTRAINT as a name). */
+const ADD_COLUMN = /^ADD\s+(?:COLUMN\s+)?(?!(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN)\b)/i
+const RENAME_TABLE = new RegExp(String.raw`^RENAME\s+TO\s+${IDENT}$`, 'i')
+const RENAME_COLUMN = new RegExp(String.raw`^RENAME\s+(?:COLUMN\s+)?${IDENT}\s+TO\s+${IDENT}$`, 'i')
+const DROP_COLUMN = new RegExp(String.raw`^DROP\s+(?:COLUMN\s+)?${IDENT}$`, 'i')
+const MARKER = /^--\s*reviewed-removal:\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*$/gm
 
 /** drizzle-kit's table rebuild: INSERT INTO `__new_t`(cols) SELECT cols FROM `t` (R2-11). */
 const REBUILD_INSERT =
   /^INSERT\s+INTO\s+`__new_(\w+)`\s*\(([^)]*)\)\s*SELECT\s+([\s\S]+?)\s+FROM\s+`(\w+)`$/i
 const QUOTED_IDENTIFIER = /^(?:"[A-Za-z_]\w*"|`[A-Za-z_]\w*`)$/
+const REBUILD_PREFIX = '__new_'
+
+/** The first identifier captured by IDENT, starting at group `index`. */
+function name(match: RegExpExecArray, index: number): string {
+  return match[index] ?? match[index + 1] ?? match[index + 2] ?? ''
+}
 
 /** Removes comments before the first keyword, so a comment cannot hide a data statement. */
 function stripLeadingComments(statement: string): string {
@@ -283,8 +315,9 @@ function stripLeadingComments(statement: string): string {
 }
 
 function identifiers(list: string): string[] | null {
-  const items = list.split(',').map((item) => item.trim().replaceAll('`', '"'))
-  return items.every((item) => QUOTED_IDENTIFIER.test(item)) ? items : null
+  const items = list.split(',').map((item) => item.trim())
+  if (!items.every((item) => QUOTED_IDENTIFIER.test(item))) return null
+  return items.map((item) => item.slice(1, -1))
 }
 
 /** The schema the migrations build, replayed statement by statement with no rows (§4). */
@@ -292,45 +325,179 @@ export function createSchemaDatabase(): DatabaseSync {
   return new DatabaseSync(':memory:')
 }
 
-function columnsOf(schema: DatabaseSync, table: string): Set<string> {
+function columnsOf(schema: DatabaseSync, table: string): string[] {
   const rows = schema.prepare('SELECT name FROM pragma_table_info(?)').all(table)
-  return new Set(rows.map((row) => String(row.name)))
+  return rows.map((row) => String(row.name))
+}
+
+/** Tables whose foreign keys would delete or rewrite their rows if `table` lost its rows. */
+function cascadingChildren(schema: DatabaseSync, table: string): string[] {
+  const tables = schema
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name <> ?")
+    .all(table)
+    .map((row) => String(row.name))
+  return tables.filter((child) =>
+    schema
+      .prepare('SELECT "table", on_delete FROM pragma_foreign_key_list(?)')
+      .all(child)
+      .some(
+        (key) =>
+          String(key.table) === table &&
+          ['CASCADE', 'SET NULL', 'SET DEFAULT'].includes(String(key.on_delete).toUpperCase()),
+      ),
+  )
+}
+
+/** One file's reviewed-removal markers, and which of them a statement has used. */
+class Markers {
+  readonly #declared: Set<string>
+  readonly #used = new Set<string>()
+
+  constructor(sql: string) {
+    this.#declared = new Set([...sql.matchAll(MARKER)].map((match) => match[1] ?? ''))
+  }
+
+  /** True, and recorded as used, when the file declares this removal. */
+  allows(target: string): boolean {
+    if (!this.#declared.has(target)) return false
+    this.#used.add(target)
+    return true
+  }
+
+  unused(): string[] {
+    return [...this.#declared].filter((target) => !this.#used.has(target))
+  }
+}
+
+/** Per-file state while statements are checked. */
+interface FileState {
+  readonly name: string
+  readonly schema: DatabaseSync
+  readonly markers: Markers
+  readonly out: string[]
+  /** Tables fully copied into `__new_t`, not yet dropped. */
+  readonly copied: Set<string>
+  /** Tables dropped after a full copy, waiting for `__new_t` to be renamed back. */
+  readonly awaitingRename: Set<string>
+}
+
+function fail(state: FileState, message: string): void {
+  state.out.push(`${state.name}: ${message}`)
+}
+
+function apply(state: FileState, statement: string): void {
+  try {
+    state.schema.exec(statement)
+  } catch {
+    fail(state, `a schema statement does not apply (${statement.slice(0, 40)}…).`)
+  }
 }
 
 /**
- * A rebuild copies exactly the same ordered columns from the original table into its
- * `__new_` table. Returns the original table's name when the copy is valid and complete:
- * - every copied column exists in the original (SQLite reads a double-quoted unknown column as
- *   a string literal, so a missing column would copy its own name into every row);
- * - every column the two tables share is copied, so dropping the original loses nothing.
+ * A rebuild copies exactly the same ordered columns from the original table into its `__new_`
+ * table. Every copied column must exist in both tables (SQLite reads a double-quoted unknown
+ * column as a string literal, so a missing one would copy its own name into every row), and
+ * every original column must be copied unless the file marks its removal as reviewed.
  */
-function rebuildCopySource(statement: string, schema: DatabaseSync): string | null {
+function checkRebuildCopy(state: FileState, statement: string): boolean {
   const match = REBUILD_INSERT.exec(statement)
-  if (match === null) return null
+  if (match === null) return false
   const [, target, into, select, source] = match
-  if (
-    target === undefined ||
-    into === undefined ||
-    select === undefined ||
-    source === undefined ||
-    target !== source
-  ) {
-    return null
+  if (source === undefined || target !== source) return false
+  const columns = identifiers(into ?? '')
+  const copied = identifiers(select ?? '')
+  if (columns === null || copied === null || columns.join(',') !== copied.join(',')) return false
+  const original = columnsOf(state.schema, source)
+  const rebuilt = new Set(columnsOf(state.schema, `${REBUILD_PREFIX}${source}`))
+  if (!copied.every((column) => original.includes(column) && rebuilt.has(column))) return false
+  const left = original.filter((column) => !copied.includes(column))
+  const unreviewed = left.filter((column) => !state.markers.allows(`${source}.${column}`))
+  if (unreviewed.length > 0) {
+    fail(
+      state,
+      `the rebuild of ${source} does not copy ${unreviewed.join(', ')}; copy every column, or mark each removal "-- reviewed-removal: ${source}.<column>".`,
+    )
   }
-  const columns = identifiers(into)
-  const copied = identifiers(select)
-  if (columns === null || copied === null || columns.join(',') !== copied.join(',')) return null
-  const names = new Set(copied.map((column) => column.slice(1, -1)))
-  const existing = columnsOf(schema, source)
-  if (![...names].every((column) => existing.has(column))) return null
-  const kept = columnsOf(schema, `__new_${source}`)
-  const shared = [...existing].filter((column) => kept.has(column))
-  return shared.length > 0 && shared.every((column) => names.has(column)) ? source : null
+  state.copied.add(source)
+  return true
 }
 
-function dropTableName(statement: string): string | null {
-  const match = DROP_TABLE.exec(statement)
-  return match === null ? null : (match[1] ?? match[2] ?? match[3] ?? null)
+function checkDropTable(state: FileState, table: string, statement: string): void {
+  const children = cascadingChildren(state.schema, table)
+  if (children.length > 0) {
+    fail(state, `DROP TABLE ${table} would cascade into ${children.join(', ')}.`)
+    return
+  }
+  if (state.copied.delete(table)) {
+    state.awaitingRename.add(table)
+  } else if (!state.markers.allows(table)) {
+    fail(
+      state,
+      `DROP TABLE ${table} would erase its rows; copy them into ${REBUILD_PREFIX}${table} first, or mark it "-- reviewed-removal: ${table}".`,
+    )
+    return
+  }
+  apply(state, statement)
+}
+
+function checkAlterTable(state: FileState, table: string, change: string, statement: string): void {
+  if (ADD_COLUMN.test(change)) {
+    apply(state, statement)
+    return
+  }
+  const renameTable = RENAME_TABLE.exec(change)
+  if (renameTable !== null) {
+    const to = name(renameTable, 1)
+    const finishesRebuild = table === `${REBUILD_PREFIX}${to}` && state.awaitingRename.delete(to)
+    if (finishesRebuild || state.markers.allows(table)) {
+      apply(state, statement)
+    } else {
+      fail(state, `renaming table ${table} needs "-- reviewed-removal: ${table}".`)
+    }
+    return
+  }
+  const renameColumn = RENAME_COLUMN.exec(change)
+  const dropColumn = DROP_COLUMN.exec(change)
+  const column =
+    renameColumn !== null ? name(renameColumn, 1) : dropColumn !== null ? name(dropColumn, 1) : null
+  if (column === null) {
+    fail(state, `only ADD COLUMN, RENAME and DROP COLUMN are allowed (${statement.slice(0, 40)}…).`)
+  } else if (state.markers.allows(`${table}.${column}`)) {
+    apply(state, statement)
+  } else {
+    fail(
+      state,
+      `${renameColumn !== null ? 'renaming' : 'dropping'} ${table}.${column} needs "-- reviewed-removal: ${table}.${column}".`,
+    )
+  }
+}
+
+function checkStatement(state: FileState, statement: string): void {
+  if (SCHEMA_ONLY.some((pattern) => pattern.test(statement))) {
+    apply(state, statement)
+    return
+  }
+  if (CREATE_TABLE.test(statement)) {
+    if (ON_CONFLICT.test(statement)) {
+      fail(state, `ON CONFLICT clauses are not allowed (${statement.slice(0, 40)}…).`)
+    } else {
+      apply(state, statement)
+    }
+    return
+  }
+  const drop = DROP_TABLE.exec(statement)
+  if (drop !== null) {
+    checkDropTable(state, name(drop, 1), statement)
+    return
+  }
+  const alter = ALTER_TABLE.exec(statement)
+  if (alter !== null) {
+    checkAlterTable(state, name(alter, 1), alter[4] ?? '', statement)
+    return
+  }
+  // Rebuild copies are checked, never run: the replayed schema holds no rows.
+  if (/^INSERT\b/i.test(statement) && checkRebuildCopy(state, statement)) return
+  fail(state, `only schema statements are allowed (${statement.slice(0, 40)}…).`)
 }
 
 /**
@@ -342,43 +509,30 @@ export function checkMigrationSql(
   sql: string,
   schema: DatabaseSync = createSchemaDatabase(),
 ): string[] {
-  const out: string[] = []
-  if (sql.includes(MOCK_ISSUER)) out.push(`${name}: migrations must not mention the mock issuer.`)
-  // Tables this file has completely copied into their `__new_` rebuild; only these may be dropped.
-  const copied = new Set<string>()
+  const state: FileState = {
+    name,
+    schema,
+    markers: new Markers(sql),
+    out: [],
+    copied: new Set(),
+    awaitingRename: new Set(),
+  }
+  if (sql.includes(MOCK_ISSUER)) fail(state, 'migrations must not mention the mock issuer.')
   // Wrangler's own splitter, which understands quotes and comments, as `d1 migrations apply`.
   for (const raw of unstable_splitSqlQuery(sql)) {
     const statement = stripLeadingComments(raw)
-    if (statement === '') continue
-    if (ALLOWED_STATEMENT.some((pattern) => pattern.test(statement))) {
-      try {
-        schema.exec(statement)
-      } catch {
-        out.push(`${name}: a schema statement does not apply (${statement.slice(0, 40)}…).`)
-      }
-      continue
-    }
-    const dropped = dropTableName(statement)
-    if (dropped !== null) {
-      if (copied.has(dropped)) {
-        copied.delete(dropped)
-        schema.exec(`DROP TABLE "${dropped}"`)
-      } else {
-        out.push(
-          `${name}: DROP TABLE ${dropped} would erase its rows; copy them into __new_${dropped} first.`,
-        )
-      }
-      continue
-    }
-    // Rebuild copies are checked, never run: the replayed schema holds no rows.
-    const source = /^INSERT\b/i.test(statement) ? rebuildCopySource(statement, schema) : null
-    if (source !== null) {
-      copied.add(source)
-      continue
-    }
-    out.push(`${name}: only schema statements are allowed (${statement.slice(0, 40)}…).`)
+    if (statement !== '') checkStatement(state, statement)
   }
-  return out
+  for (const table of [...state.copied, ...state.awaitingRename]) {
+    fail(
+      state,
+      `the rebuild of ${table} is unfinished; drop ${table} and rename ${REBUILD_PREFIX}${table} back.`,
+    )
+  }
+  for (const target of state.markers.unused()) {
+    fail(state, `"-- reviewed-removal: ${target}" matches no removal in this file.`)
+  }
+  return state.out
 }
 
 function readJson(path: string, out: string[]): unknown {

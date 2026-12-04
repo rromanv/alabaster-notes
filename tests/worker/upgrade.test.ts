@@ -16,6 +16,13 @@ import { currentRun } from './support/run'
 const INIT = readFileSync(join(ROOT, 'drizzle/0000_init.sql'), 'utf8')
 const REBUILD = readFileSync(join(ROOT, 'tests/fixtures/d1/rebuild-libraries.sql'), 'utf8')
 const COPYLESS = REBUILD.replace(/^INSERT INTO `__new_libraries`.*$/m, '')
+/** Round 4: leave deleted_at out of the rebuild, then add it back empty afterwards. */
+const OMIT_AND_READD =
+  REBUILD.replace(/"deleted_at", |, "deleted_at"/g, '')
+    .replace('`deleted_at` integer,\n', '')
+    .replace(/\nCREATE INDEX[^\n]*\n?$/, '') +
+  '\n--> statement-breakpoint\nALTER TABLE `libraries` ADD `deleted_at` integer;' +
+  '\n--> statement-breakpoint\nCREATE INDEX `libraries_owner_deleted_idx` ON `libraries` (`owner_user_id`,`deleted_at`);'
 const SEED = join(ROOT, 'tests/fixtures/d1/seed-local.sql')
 
 interface Library {
@@ -108,5 +115,16 @@ describe('upgrading a seeded database (PLAN.md §4)', () => {
     const { before, after } = upgrade(COPYLESS)
     expect(before.length).toBeGreaterThan(0)
     expect(after).toEqual([])
+  })
+
+  it('a rebuild that drops deleted_at and adds it back is refused, and would revive tombstones', () => {
+    expect(guard(OMIT_AND_READD)).toEqual([
+      expect.stringMatching(/the rebuild of libraries does not copy deleted_at/),
+    ])
+    // What the guard prevents: every row survives, but every tombstone is gone (PRD §6.3).
+    const { before, after } = upgrade(OMIT_AND_READD)
+    expect(after.map((library) => library.id)).toEqual(before.map((library) => library.id))
+    expect(before.filter((library) => library.deleted_at !== null)).not.toEqual([])
+    expect(after.filter((library) => library.deleted_at !== null)).toEqual([])
   })
 })

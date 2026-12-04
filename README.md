@@ -73,9 +73,11 @@ The test sign-in works only when `ENVIRONMENT=local` and `ALLOW_MOCK_AUTH=true` 
 | `pnpm test` | Unit, component, and Worker integration tests (Vitest); Worker tests run the Wrangler-built API in the local Workers runtime against Wrangler-migrated databases |
 | `pnpm build` | Production build, `scripts/verify-build.ts`, and a Wrangler dry-run bundle of the API |
 | `pnpm test:e2e` | Builds three distinct production releases (A, B, and C) and runs the Playwright offline suite and the `wrangler dev` API suite in Chromium |
-| `pnpm check:deploy-config` | Fails on any unsafe or unreviewed setting in `wrangler.json` or `bootstrap/wrangler.json` (also part of `pnpm test`) |
+| `pnpm check:deploy-config` | Fails on any unsafe or unreviewed setting in `wrangler.json` or `bootstrap/wrangler.json`, and on any migration that could remove or change existing data without a reviewed marker (also part of `pnpm test`) |
 | `pnpm check:migrations` | Fails if the database schema and the committed migrations disagree (also part of `pnpm test`) |
 | `pnpm verify` | Runs typecheck, lint, format check, tests (unit, component, and Worker), build, and E2E tests in order |
+
+Migrations may only add to the schema or rebuild a table by copying every column. A migration that removes data on purpose (dropping or renaming a column, renaming or dropping a table, or a rebuild that leaves a column out) must say so in the same file with one line per removal, for example `-- reviewed-removal: libraries.legacy_name` or `-- reviewed-removal: old_table`. `pnpm check:deploy-config` refuses the migration otherwise, and also refuses a marker that matches nothing.
 
 Before the first E2E run, install Chromium for Playwright:
 

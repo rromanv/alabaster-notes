@@ -408,7 +408,7 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
   const rebuild = (copy: string) =>
     [
       'PRAGMA foreign_keys=OFF;--> statement-breakpoint',
-      'CREATE TABLE `__new_users` (`id` text PRIMARY KEY NOT NULL, `email` text NOT NULL, FOREIGN KEY (`id`) REFERENCES `x`(`id`) ON DELETE RESTRICT);',
+      "CREATE TABLE `__new_users` (`id` text PRIMARY KEY NOT NULL, `email` text NOT NULL, `status` text DEFAULT 'active' NOT NULL, `created_at` integer NOT NULL, `updated_at` integer NOT NULL, `nickname` text);",
       '--> statement-breakpoint',
       `${copy}--> statement-breakpoint`,
       'DROP TABLE `users`;--> statement-breakpoint',
@@ -416,11 +416,12 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
       'PRAGMA foreign_keys=ON;',
     ].join('\n')
 
-  it('allows a drizzle-kit table rebuild and ON DELETE RESTRICT on the committed schema', () => {
-    const sql = rebuild(
-      'INSERT INTO `__new_users`("id", "email") SELECT "id", "email" FROM `users`;',
-    )
-    expect(checkMigrationSql('0001_rebuild.sql', sql, initSchema())).toEqual([])
+  const COPY_ALL_USERS =
+    'INSERT INTO `__new_users`("id", "email", "status", "created_at", "updated_at") SELECT "id", "email", "status", "created_at", "updated_at" FROM `users`;'
+
+  it('allows rebuilding a parent table whose children use ON DELETE RESTRICT', () => {
+    // libraries and user_identities reference users with RESTRICT: an empty-table drop is safe.
+    expect(checkMigrationSql('0001_rebuild.sql', rebuild(COPY_ALL_USERS), initSchema())).toEqual([])
   })
 
   it('rejects a rebuild that copies a column the source table does not have', () => {
@@ -429,12 +430,11 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
       'INSERT INTO `__new_users`("id", "nickname") SELECT "id", "nickname" FROM `users`;',
     )
     // The invalid copy is refused, and so is the drop it was meant to make safe.
-    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toEqual([
+    const failures = checkMigrationSql('0001_bad.sql', sql, initSchema())
+    expect(failures).toContainEqual(
       expect.stringMatching(/only schema statements are allowed \(INSERT INTO `__new_users`/),
-      expect.stringMatching(/DROP TABLE users would erase its rows/),
-      // `users` was never dropped, so the rename onto it cannot apply either.
-      expect.stringMatching(/a schema statement does not apply \(ALTER TABLE `__new_users` RENAME/),
-    ])
+    )
+    expect(failures).toContainEqual(expect.stringMatching(/DROP TABLE users would erase its rows/))
   })
 
   const REBUILD_LIBRARIES = readFileSync('tests/fixtures/d1/rebuild-libraries.sql', 'utf8')
@@ -446,14 +446,6 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
 
   it.each<[string, (sql: string) => string]>([
     ['omits the copy', (sql) => sql.replace(COPY_LINE, '')],
-    [
-      'copies only some of the shared columns',
-      (sql) =>
-        sql.replace(
-          COPY_LINE,
-          'INSERT INTO `__new_libraries`("id", "owner_user_id", "name", "created_at", "updated_at") SELECT "id", "owner_user_id", "name", "created_at", "updated_at" FROM `libraries`;--> statement-breakpoint',
-        ),
-    ],
     [
       'copies after the drop',
       (sql) => {
@@ -506,9 +498,126 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
       'ALTER TABLE `users` RENAME TO `users_old`;',
       "CREATE TABLE `users` AS SELECT * FROM `users_old` UNION ALL SELECT 'id-2','evil@example.test','active',0,0;",
     ].join('\n')
-    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toEqual([
+    const failures = checkMigrationSql('0001_bad.sql', sql, initSchema())
+    expect(failures).toContainEqual(expect.stringMatching(/renaming table users needs/))
+    expect(failures).toContainEqual(
       expect.stringMatching(/only schema statements are allowed \(CREATE TABLE `users` AS/),
+    )
+  })
+
+  // Round 4: everything that can remove or rewrite data fails closed unless marked as reviewed.
+  const DELETED_AT_COPY = /"deleted_at", |, "deleted_at"/g
+  const withoutDeletedAt = (sql: string) =>
+    sql.replace(DELETED_AT_COPY, '').replace('`deleted_at` integer,\n', '')
+  const READD_DELETED_AT =
+    '\n--> statement-breakpoint\nALTER TABLE `libraries` ADD `deleted_at` integer;'
+
+  it('rejects a rebuild that leaves deleted_at out and adds it back empty', () => {
+    const sql = withoutDeletedAt(REBUILD_LIBRARIES).replace(
+      /\nCREATE INDEX[^\n]*\n?$/,
+      READD_DELETED_AT,
+    )
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toEqual([
+      expect.stringMatching(/the rebuild of libraries does not copy deleted_at/),
     ])
+  })
+
+  it.each([
+    ['dropping', 'ALTER TABLE `libraries` DROP COLUMN `deleted_at`;'],
+    ['dropping', 'ALTER TABLE libraries DROP deleted_at;'],
+    ['renaming', 'ALTER TABLE `libraries` RENAME COLUMN `deleted_at` TO `removed_at`;'],
+    ['renaming', 'ALTER TABLE "libraries" RENAME "deleted_at" TO "removed_at";'],
+  ])('rejects %s a column without a reviewed marker: %s', (verb, sql) => {
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toEqual([
+      `0001_bad.sql: ${verb} libraries.deleted_at needs "-- reviewed-removal: libraries.deleted_at".`,
+    ])
+  })
+
+  it('rejects DROP COLUMN followed by ADD COLUMN, which empties the column', () => {
+    const sql = `ALTER TABLE \`libraries\` DROP COLUMN \`deleted_at\`;${READD_DELETED_AT}`
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toContainEqual(
+      expect.stringMatching(/dropping libraries.deleted_at needs/),
+    )
+  })
+
+  it('allows a removal the file marks as reviewed, and only that one', () => {
+    const dropColumn = 'ALTER TABLE `libraries` DROP COLUMN `updated_at`;'
+    expect(
+      checkMigrationSql(
+        '0001_drop.sql',
+        `-- reviewed-removal: libraries.updated_at\n${dropColumn}`,
+        initSchema(),
+      ),
+    ).toEqual([])
+    const marker = '-- reviewed-removal: libraries.deleted_at\n'
+    const rebuild =
+      marker + withoutDeletedAt(REBUILD_LIBRARIES).replace(/\nCREATE INDEX[^\n]*\n?$/, '')
+    expect(checkMigrationSql('0001_rebuild.sql', rebuild, initSchema())).toEqual([])
+    const other = '-- reviewed-removal: libraries.name\n' + dropColumn
+    expect(checkMigrationSql('0001_bad.sql', other, initSchema())).toEqual([
+      expect.stringMatching(/dropping libraries.updated_at needs/),
+      expect.stringMatching(/"-- reviewed-removal: libraries.name" matches no removal/),
+    ])
+  })
+
+  it.each([
+    ['ALTER TABLE `libraries` RENAME TO `songbooks`;', /renaming table libraries needs/],
+    ['DROP TABLE `libraries`;', /DROP TABLE libraries would erase its rows/],
+  ])('allows %s only with a reviewed table marker', (sql, refusal) => {
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toEqual([
+      expect.stringMatching(refusal),
+    ])
+    expect(
+      checkMigrationSql('0001_ok.sql', `-- reviewed-removal: libraries\n${sql}`, initSchema()),
+    ).toEqual([])
+  })
+
+  it('rejects an unfinished rebuild that never renames __new_ back', () => {
+    const sql = REBUILD_LIBRARIES.replace(/ALTER TABLE `__new_libraries` RENAME[^\n]*\n/, '')
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toContainEqual(
+      expect.stringMatching(/the rebuild of libraries is unfinished/),
+    )
+  })
+
+  it('rejects ON CONFLICT clauses, which can skip rows during a copy', () => {
+    const sql = REBUILD_LIBRARIES.replace(
+      '`deleted_at` integer,',
+      '`deleted_at` integer NOT NULL ON CONFLICT IGNORE,',
+    )
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toContainEqual(
+      expect.stringMatching(/ON CONFLICT clauses are not allowed/),
+    )
+  })
+
+  it.each(['CASCADE', 'SET NULL', 'SET DEFAULT'])(
+    'rejects rebuilding a parent whose children use ON DELETE %s',
+    (action) => {
+      const schema = createSchemaDatabase()
+      const setup = [
+        'CREATE TABLE `p` (`id` text PRIMARY KEY NOT NULL);',
+        `CREATE TABLE \`c\` (\`id\` text PRIMARY KEY NOT NULL, \`p_id\` text DEFAULT 'x', FOREIGN KEY (\`p_id\`) REFERENCES \`p\`(\`id\`) ON DELETE ${action});`,
+      ].join('\n')
+      expect(checkMigrationSql('0000_setup.sql', setup, schema)).toEqual([])
+      const sql = [
+        'PRAGMA foreign_keys=OFF;--> statement-breakpoint',
+        'CREATE TABLE `__new_p` (`id` text PRIMARY KEY NOT NULL, `label` text);--> statement-breakpoint',
+        'INSERT INTO `__new_p`("id") SELECT "id" FROM `p`;--> statement-breakpoint',
+        'DROP TABLE `p`;--> statement-breakpoint',
+        'ALTER TABLE `__new_p` RENAME TO `p`;--> statement-breakpoint',
+        'PRAGMA foreign_keys=ON;',
+      ].join('\n')
+      expect(checkMigrationSql('0001_bad.sql', sql, schema)).toContainEqual(
+        '0001_bad.sql: DROP TABLE p would cascade into c.',
+      )
+    },
+  )
+
+  it.each([
+    'ALTER TABLE `libraries` ADD CONSTRAINT x CHECK (1);',
+    'PRAGMA writable_schema = ON;',
+    'PRAGMA foreign_keys = OFF; UPDATE libraries SET deleted_at = NULL;',
+  ])('rejects other statements: %s', (sql) => {
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).not.toEqual([])
   })
 
   it('reports a schema statement that does not apply to the schema so far', () => {
