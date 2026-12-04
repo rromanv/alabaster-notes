@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 import { checkMigrationSql, createSchemaDatabase } from '../../scripts/check-deploy-config'
 import { ROOT } from './support/paths'
-import { checkUpgrade, type MigrationFile } from './support/upgrade'
+import { checkUpgrade, seedCoverage, type MigrationFile } from './support/upgrade'
 
 /**
  * Upgrades, not just clean installs (PLAN.md §4, PRD §6.3). The static guard refuses SQL that
@@ -42,6 +42,12 @@ describe('committed migrations keep every seeded value (PLAN.md §4)', () => {
   it('every committed migration has an upgrade seed for the schema it builds', () => {
     const seeds = readdirSync(SEEDS_DIR).filter((file) => file.endsWith('.sql'))
     expect(seeds.sort()).toEqual(committed.map((file) => file.name))
+  })
+
+  it('the seed for the latest committed migration fills every table and column', () => {
+    const latest = committed.at(-1)
+    if (latest === undefined) throw new Error('no migrations')
+    expect(seedCoverage(committed, seedFor(latest.name))).toEqual([])
   })
 
   it.each(committed.slice(1).map((file, index) => [file.name, index + 1] as const))(
@@ -121,7 +127,8 @@ describe('the data check catches what the static guard is for (PLAN.md §4)', ()
     // Only the storage type changes here, so a text-only comparison would miss it.
     const seed = [
       "INSERT INTO users (id, email, status, created_at, updated_at) VALUES ('a1', 'n@example.test', 'active', 0, 0);",
-      "INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at) VALUES ('b1', 'a1', '42', 0, 0);",
+      "INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b1', 'a1', '42', 0, 0, 1);",
+      "INSERT INTO user_identities (id, user_id, issuer, subject, email, created_at) VALUES ('c1', 'a1', 'https://a.cloudflareaccess.com', 's', 'n@example.test', 0);",
     ].join('\n')
     const sql = REBUILD.replace('`name` text NOT NULL,', '`name` numeric NOT NULL,')
     expect(checkUpgrade([INIT], next(sql), seed).problems).toEqual([
@@ -156,6 +163,96 @@ describe('the data check catches what the static guard is for (PLAN.md §4)', ()
     expect(guard([INIT], next(sql))).toEqual([])
     const result = checkUpgrade([INIT], next(sql), INIT_SEED)
     expect(result.applied).toBe(false)
-    expect(result.problems).toEqual([expect.stringMatching(/does not apply to the seeded data/)])
+    // D1's own reason, not Wrangler's wrapper line.
+    expect(result.problems).toEqual([
+      expect.stringMatching(/does not apply to the seeded data: .*FOREIGN KEY constraint failed/),
+    ])
+  })
+
+  // Round 6.
+  const resetUpdatedAt = (marker: string) =>
+    `${marker}\n${REBUILD.replace(/"updated_at", /g, '')
+      .replace('`updated_at` integer NOT NULL,\n', '')
+      .replace(
+        /\nCREATE INDEX[^\n]*\n?$/,
+        '',
+      )}\n--> statement-breakpoint\nALTER TABLE \`libraries\` ADD \`updated_at\` integer DEFAULT 0 NOT NULL;\n--> statement-breakpoint\nCREATE INDEX \`libraries_owner_deleted_idx\` ON \`libraries\` (\`owner_user_id\`,\`deleted_at\`);`
+
+  it.each([
+    ['a block comment', '/*\n-- reviewed-removal: libraries.updated_at\n*/'],
+    [
+      'a multi-line string',
+      "CREATE TABLE `scratch` (`a` text DEFAULT '\n-- reviewed-removal: libraries.updated_at\n');\n--> statement-breakpoint",
+    ],
+  ])('marker-like text inside %s exempts nothing from either check', (_name, fake) => {
+    const sql = resetUpdatedAt(fake)
+    expect(guard([INIT], next(sql))).toContainEqual(
+      expect.stringMatching(/does not copy updated_at/),
+    )
+    const result = checkUpgrade([INIT], next(sql), INIT_SEED)
+    expect(result.applied).toBe(true)
+    expect(result.problems).toContainEqual(
+      expect.stringMatching(/libraries row\(s\) lost or changed/),
+    )
+  })
+
+  it('the same reset with a real marker is exempt from both checks', () => {
+    const sql = resetUpdatedAt('-- reviewed-removal: libraries.updated_at')
+    expect(guard([INIT], next(sql))).toEqual([])
+    expect(checkUpgrade([INIT], next(sql), INIT_SEED)).toEqual({ applied: true, problems: [] })
+  })
+
+  it('a reviewed change lets values change, not a column disappear', () => {
+    const sql =
+      '-- reviewed-change: libraries.updated_at\nALTER TABLE `libraries` DROP COLUMN `updated_at`;'
+    expect(checkUpgrade([INIT], next(sql), INIT_SEED).problems).toEqual([
+      'column libraries.updated_at is gone',
+    ])
+  })
+
+  it('reports a seed that leaves a table empty or a column NULL everywhere', () => {
+    const partial = INIT_SEED.split('\n')
+      .filter((line) => !line.startsWith('INSERT INTO user_identities'))
+      .map((line) =>
+        line.startsWith('INSERT INTO libraries')
+          ? line.replace(/, (?:3|9007199254740991|0|-1)\);$/, ', NULL);')
+          : line,
+      )
+      .join('\n')
+    const result = checkUpgrade([INIT], next(REBUILD), partial)
+    expect(result.problems).toContain('the seed leaves user_identities empty')
+    expect(result.problems).toContain('the seed leaves libraries.deleted_at NULL in every row')
+  })
+
+  it('sees a table whose name only looks like an internal one (acfx)', () => {
+    const create: MigrationFile = {
+      name: '0001_acfx.sql',
+      sql: 'CREATE TABLE `acfx` (`id` text PRIMARY KEY NOT NULL);',
+    }
+    const seed = `${INIT_SEED}INSERT INTO acfx (id) VALUES ('kept');\n`
+    const drop = { name: '0002_next.sql', sql: '-- reviewed-removal: acfx\nDROP TABLE `acfx`;' }
+    expect(checkUpgrade([INIT, create], drop, seed).problems).toEqual([])
+    const unmarked = { name: '0002_next.sql', sql: 'DROP TABLE `acfx`;' }
+    expect(checkUpgrade([INIT, create], unmarked, seed).problems).toEqual(['table acfx is gone'])
+  })
+
+  it('compares stored generated columns too', () => {
+    const create: MigrationFile = {
+      name: '0001_g.sql',
+      sql: 'CREATE TABLE `g` (`id` text PRIMARY KEY NOT NULL, `a` integer NOT NULL, `b` integer GENERATED ALWAYS AS (`a` * 2) STORED);',
+    }
+    const seed = `${INIT_SEED}INSERT INTO g (id, a) VALUES ('g1', 5);\n`
+    const rebuild: MigrationFile = {
+      name: '0002_next.sql',
+      sql: [
+        'CREATE TABLE `__new_g` (`id` text PRIMARY KEY NOT NULL, `a` integer NOT NULL, `b` integer GENERATED ALWAYS AS (`a` * 3) STORED);--> statement-breakpoint',
+        'INSERT INTO `__new_g`("id", "a") SELECT "id", "a" FROM `g`;--> statement-breakpoint',
+        'DROP TABLE `g`;--> statement-breakpoint',
+        'ALTER TABLE `__new_g` RENAME TO `g`;',
+      ].join('\n'),
+    }
+    expect(checkUpgrade([INIT, create], rebuild, seed).problems).toEqual([
+      expect.stringMatching(/1 g row\(s\) lost or changed/),
+    ])
   })
 })

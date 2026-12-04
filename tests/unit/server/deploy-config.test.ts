@@ -711,6 +711,106 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
     expect(checkMigrationSql('0001_ok.sql', sql, initSchema())).toEqual([])
   })
 
+  // Round 6: markers only in their own line comments; quoted text; generated columns; rowid.
+  const DROP_UPDATED_AT = 'ALTER TABLE `libraries` DROP COLUMN `updated_at`;'
+
+  it.each([
+    [
+      'inside a block comment',
+      `/*\n-- reviewed-removal: libraries.updated_at\n*/\n${DROP_UPDATED_AT}`,
+    ],
+    [
+      'inside a multi-line string',
+      `CREATE TABLE \`x\` (\`a\` text DEFAULT '\n-- reviewed-removal: libraries.updated_at\n');\n${DROP_UPDATED_AT}`,
+    ],
+    ['after code on the same line', `${DROP_UPDATED_AT} -- reviewed-removal: libraries.updated_at`],
+    [
+      'inside a quoted name',
+      `CREATE TABLE \`\n-- reviewed-removal: libraries.updated_at\n\` (\`a\` text);\n${DROP_UPDATED_AT}`,
+    ],
+  ])('does not accept marker-like text %s as a marker', (_name, sql) => {
+    // The drop is refused because no real marker exists (other refusals may come too).
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toContainEqual(
+      expect.stringMatching(/dropping libraries.updated_at needs/),
+    )
+  })
+
+  it('accepts a marker on its own line, indented or not', () => {
+    for (const marker of [
+      '-- reviewed-removal: libraries.updated_at',
+      '   --reviewed-removal: libraries.updated_at  ',
+    ]) {
+      expect(
+        checkMigrationSql('0001_ok.sql', `${marker}\n${DROP_UPDATED_AT}`, initSchema()),
+      ).toEqual([])
+    }
+  })
+
+  it('does not read ON CONFLICT inside a quoted default as a clause', () => {
+    const sql = "ALTER TABLE `libraries` ADD `note` text DEFAULT 'On conflict, keep both';"
+    expect(checkMigrationSql('0001_ok.sql', sql, initSchema())).toEqual([])
+  })
+
+  it.each([
+    [
+      'a stored generated column in a new table',
+      'CREATE TABLE `g` (`a` integer, `b` integer GENERATED ALWAYS AS (`a` * 2) STORED);',
+    ],
+    [
+      'a virtual generated column in a new table',
+      'CREATE TABLE `g` (`a` integer, `b` integer AS (`a` * 2) VIRTUAL);',
+    ],
+    [
+      'an added virtual generated column',
+      'ALTER TABLE `libraries` ADD `name_length` integer AS (length(`name`)) VIRTUAL;',
+    ],
+  ])('rejects %s until the checks support them', (_name, sql) => {
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toEqual([
+      expect.stringMatching(/generated columns are not supported/),
+    ])
+  })
+
+  const counters = (definition: string) => {
+    const schema = createSchemaDatabase()
+    expect(
+      checkMigrationSql('0000_counters.sql', `CREATE TABLE \`counters\` (${definition});`, schema),
+    ).toEqual([])
+    return schema
+  }
+  const rebuildCounters = (definition: string) =>
+    [
+      `CREATE TABLE \`__new_counters\` (${definition});--> statement-breakpoint`,
+      'INSERT INTO `__new_counters`("id", "n") SELECT "id", "n" FROM `counters`;--> statement-breakpoint',
+      'DROP TABLE `counters`;--> statement-breakpoint',
+      'ALTER TABLE `__new_counters` RENAME TO `counters`;',
+    ].join('\n')
+
+  it.each([
+    ['becomes', '`id` text NOT NULL, `n` integer', '`id` text NOT NULL, `n` integer PRIMARY KEY'],
+    [
+      'stops being',
+      '`id` text NOT NULL, `n` integer PRIMARY KEY',
+      '`id` text NOT NULL, `n` integer',
+    ],
+  ])('rejects a rebuild where a column %s the INTEGER PRIMARY KEY', (_verb, before, after) => {
+    expect(checkMigrationSql('0001_bad.sql', rebuildCounters(after), counters(before))).toEqual([
+      expect.stringMatching(/changes whether n is the INTEGER PRIMARY KEY \(rowid\)/),
+    ])
+    const marked = `-- reviewed-change: counters.n\n${rebuildCounters(after)}`
+    expect(checkMigrationSql('0001_ok.sql', marked, counters(before))).toEqual([])
+  })
+
+  it('does not treat a text or composite primary key as the rowid', () => {
+    const schema = counters('`id` text PRIMARY KEY NOT NULL, `n` integer')
+    expect(
+      checkMigrationSql(
+        '0001_ok.sql',
+        rebuildCounters('`id` text NOT NULL, `n` integer, PRIMARY KEY (`id`, `n`)'),
+        schema,
+      ),
+    ).toEqual([])
+  })
+
   it.each([
     'ALTER TABLE `libraries` ADD CONSTRAINT x CHECK (1);',
     'PRAGMA writable_schema = ON;',

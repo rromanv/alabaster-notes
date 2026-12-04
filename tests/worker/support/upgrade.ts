@@ -10,8 +10,12 @@ import { currentRun } from './run'
  * The data-preservation check (PLAN.md §4, PRD §6.3): apply a migration with the Wrangler CLI to
  * a database seeded on the schema before it, and require every table, row and value that existed
  * before, compared as typed SQL literals (`'001'` is not `1`), to be there afterwards. Columns and
- * tables named by the migration's `-- reviewed-removal:` or `-- reviewed-change:` markers are
- * exempt. Unlike the static guard, this does not depend on how the SQL is spelled.
+ * tables named by the migration's `-- reviewed-removal:` markers are exempt, and columns named by
+ * `-- reviewed-change:` markers may change value but must still exist. Unlike the static guard,
+ * this does not depend on how the SQL is spelled.
+ *
+ * A seed can only reveal a loss where it has data, so every table needs a row and every column a
+ * non-NULL value before the migration runs (`seedCoverage`).
  */
 
 export interface MigrationFile {
@@ -72,9 +76,11 @@ function query<T>(run: (args: string[]) => string, sql: string): T[][] {
 }
 
 function snapshot(run: (args: string[]) => string): Snapshot {
+  // GLOB, not LIKE: in LIKE, `_` matches any character, which would also skip a table like
+  // `acfx`. table_xinfo, not table_info: generated columns are listed too (hidden 2 and 3).
   const [listing = []] = query<{ t: string; c: string }>(
     run,
-    "SELECT m.name AS t, p.name AS c FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND m.name NOT LIKE '_cf_%' AND m.name <> 'd1_migrations' ORDER BY m.name, p.cid",
+    "SELECT m.name AS t, p.name AS c FROM sqlite_master m, pragma_table_xinfo(m.name) p WHERE m.type = 'table' AND m.name NOT GLOB 'sqlite_*' AND m.name NOT GLOB '_cf_*' AND m.name <> 'd1_migrations' AND p.hidden IN (0, 2, 3) ORDER BY m.name, p.cid",
   )
   const columns = new Map<string, string[]>()
   for (const { t, c } of listing) columns.set(t, [...(columns.get(t) ?? []), c])
@@ -117,11 +123,13 @@ function compare(before: Snapshot, after: Snapshot, markers: ReadonlySet<string>
     }
     const kept: string[] = []
     for (const column of old.columns) {
-      const exempt =
-        markers.has(`removal:${table}.${column}`) || markers.has(`change:${table}.${column}`)
-      if (exempt) continue
-      if (now.columns.includes(column)) kept.push(column)
-      else problems.push(`column ${table}.${column} is gone`)
+      if (markers.has(`removal:${table}.${column}`)) continue
+      if (!now.columns.includes(column)) {
+        // A reviewed change lets the values change, not the column disappear.
+        problems.push(`column ${table}.${column} is gone`)
+        continue
+      }
+      if (!markers.has(`change:${table}.${column}`)) kept.push(column)
     }
     if (now.rows.length !== old.rows.length) {
       problems.push(`${table} had ${old.rows.length} rows and now has ${now.rows.length}`)
@@ -138,9 +146,41 @@ function compare(before: Snapshot, after: Snapshot, markers: ReadonlySet<string>
   return problems
 }
 
+/** Every table with no rows, and every column that is NULL in every row. */
+function coverage(tables: Snapshot): string[] {
+  const gaps: string[] = []
+  for (const [table, { columns, rows }] of tables) {
+    if (rows.length === 0) {
+      gaps.push(`the seed leaves ${table} empty`)
+      continue
+    }
+    columns.forEach((column, index) => {
+      if (rows.every((row) => row[index] === 'NULL')) {
+        gaps.push(`the seed leaves ${table}.${column} NULL in every row`)
+      }
+    })
+  }
+  return gaps
+}
+
+/** D1's own reason from a failed Wrangler run, not the "wrangler … failed" wrapper line. */
+function failureReason(error: unknown): string {
+  const lines = (error instanceof Error ? error.message : String(error)).split('\n').slice(1)
+  const reason =
+    lines.find((text) => /SQLITE_|constraint failed/i.test(text)) ??
+    lines.find((text) => /\[ERROR\]|error/i.test(text)) ??
+    ''
+  return reason.replace(/^[✘X\s]*\[ERROR\]\s*/u, '').trim()
+}
+
+/** Gaps in `seed` once loaded on the schema `migrations` build: empty tables, all-NULL columns. */
+export function seedCoverage(migrations: readonly MigrationFile[], seed: string): string[] {
+  return coverage(snapshot(project(migrations, seed).run))
+}
+
 /**
  * Applies `previous` and loads `seed`, then applies `next` and compares every value. `seed` must
- * fit the schema `previous` builds.
+ * fit the schema `previous` builds, and must cover it (`seedCoverage`).
  */
 export function checkUpgrade(
   previous: readonly MigrationFile[],
@@ -149,16 +189,21 @@ export function checkUpgrade(
 ): UpgradeResult {
   const { dir, run } = project(previous, seed)
   const before = snapshot(run)
+  const gaps = coverage(before)
   writeFileSync(join(dir, 'migrations', next.name), next.sql)
   try {
     run(['migrations', 'apply', 'DB'])
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    const line = reason.split('\n').find((text) => /error|constraint|failed/i.test(text)) ?? ''
     return {
       applied: false,
-      problems: [`${next.name} does not apply to the seeded data: ${line.trim()}`],
+      problems: [
+        ...gaps,
+        `${next.name} does not apply to the seeded data: ${failureReason(error)}`,
+      ],
     }
   }
-  return { applied: true, problems: compare(before, snapshot(run), reviewedMarkers(next.sql)) }
+  return {
+    applied: true,
+    problems: [...gaps, ...compare(before, snapshot(run), reviewedMarkers(next.sql))],
+  }
 }

@@ -291,7 +291,7 @@ const ADD_COLUMN = /^ADD\s+(?:COLUMN\s+)?(?!(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|F
 const RENAME_TABLE = new RegExp(String.raw`^RENAME\s+TO\s+${IDENT}$`, 'i')
 const RENAME_COLUMN = new RegExp(String.raw`^RENAME\s+(?:COLUMN\s+)?${IDENT}\s+TO\s+${IDENT}$`, 'i')
 const DROP_COLUMN = new RegExp(String.raw`^DROP\s+(?:COLUMN\s+)?${IDENT}$`, 'i')
-const MARKER = /^--\s*reviewed-(removal|change):\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*$/gim
+const MARKER = /^--\s*reviewed-(removal|change):\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*$/i
 
 /** drizzle-kit's table rebuild: INSERT INTO `__new_t`(cols) SELECT cols FROM `t` (R2-11). */
 const REBUILD_INSERT =
@@ -304,49 +304,99 @@ function name(match: RegExpExecArray, index: number): string {
   return (match[index] ?? match[index + 1] ?? match[index + 2] ?? '').toLowerCase()
 }
 
+type SegmentKind = 'code' | 'quoted' | 'line-comment' | 'block-comment'
+
+interface Segment {
+  readonly kind: SegmentKind
+  readonly text: string
+  /** For a line comment: nothing but whitespace precedes it on its line. */
+  readonly ownLine: boolean
+}
+
 /**
- * The statement with every comment (outside quotes) replaced by a space, so no comment can hide a
- * statement's first keyword or split one (an inline comment between ON and CONFLICT), and
- * without its trailing semicolon.
+ * Splits SQL into code, quoted text ('…', "…", `…`, […], doubled quotes escaped) and comments,
+ * the way SQLite's tokenizer does, so nothing inside quotes is read as a comment and nothing
+ * inside a comment is read as code or as a marker.
  */
-export function normalizeStatement(statement: string): string {
-  let out = ''
+function scanSql(sql: string): Segment[] {
+  const segments: Segment[] = []
+  let code = ''
+  let lineStart = true
+  const flush = () => {
+    if (code !== '') segments.push({ kind: 'code', text: code, ownLine: false })
+    code = ''
+  }
   let i = 0
-  while (i < statement.length) {
-    const char = statement[i] ?? ''
+  while (i < sql.length) {
+    const char = sql[i] ?? ''
     if (char === "'" || char === '"' || char === '`' || char === '[') {
       const close = char === '[' ? ']' : char
       let end = i + 1
       for (;;) {
-        end = statement.indexOf(close, end)
+        end = sql.indexOf(close, end)
         if (end === -1) {
-          end = statement.length
+          end = sql.length
           break
         }
         // A doubled quote is an escaped quote inside the same literal.
-        if (close !== ']' && statement[end + 1] === close) {
+        if (close !== ']' && sql[end + 1] === close) {
           end += 2
           continue
         }
         end += 1
         break
       }
-      out += statement.slice(i, end)
+      flush()
+      segments.push({ kind: 'quoted', text: sql.slice(i, end), ownLine: false })
+      lineStart = false
       i = end
-    } else if (statement.startsWith('--', i)) {
-      const end = statement.indexOf('\n', i)
-      out += ' '
-      i = end === -1 ? statement.length : end + 1
-    } else if (statement.startsWith('/*', i)) {
-      const end = statement.indexOf('*/', i + 2)
-      out += ' '
-      i = end === -1 ? statement.length : end + 2
+    } else if (sql.startsWith('--', i)) {
+      const end = sql.indexOf('\n', i)
+      const stop = end === -1 ? sql.length : end
+      flush()
+      segments.push({ kind: 'line-comment', text: sql.slice(i, stop), ownLine: lineStart })
+      code = '\n'
+      lineStart = true
+      i = end === -1 ? sql.length : end + 1
+    } else if (sql.startsWith('/*', i)) {
+      const end = sql.indexOf('*/', i + 2)
+      const stop = end === -1 ? sql.length : end + 2
+      flush()
+      segments.push({ kind: 'block-comment', text: sql.slice(i, stop), ownLine: false })
+      lineStart = false
+      i = stop
     } else {
-      out += char
+      code += char
+      if (char === '\n') lineStart = true
+      else if (char.trim() !== '') lineStart = false
       i += 1
     }
   }
-  return out.trim().replace(/;\s*$/, '').trimEnd()
+  flush()
+  return segments
+}
+
+/**
+ * The statement with every comment (outside quotes) replaced by a space, so no comment can hide a
+ * statement's first keyword or split one (an inline comment between ON and CONFLICT), and
+ * without its trailing semicolon.
+ */
+export function normalizeStatement(statement: string): string {
+  return scanSql(statement)
+    .map((segment) => (segment.kind === 'code' || segment.kind === 'quoted' ? segment.text : ' '))
+    .join('')
+    .trim()
+    .replace(/;\s*$/, '')
+    .trimEnd()
+}
+
+/** Code only: quoted text becomes an empty placeholder, so keywords inside quotes don't match. */
+function keywordText(statement: string): string {
+  return scanSql(statement)
+    .map((segment) =>
+      segment.kind === 'code' ? segment.text : segment.kind === 'quoted' ? "''" : ' ',
+    )
+    .join('')
 }
 
 function identifiers(list: string): string[] | null {
@@ -396,13 +446,21 @@ function cascadingChildren(schema: DatabaseSync, table: string): string[] {
 
 export type MarkerKind = 'removal' | 'change'
 
-/** A file's reviewed markers as `kind:target`, lower-cased (`removal:libraries.legacy_name`). */
+/**
+ * A file's reviewed markers as `kind:target`, lower-cased (`removal:libraries.legacy_name`).
+ * Only a `--` comment on a line of its own counts: marker-like text inside a string, a quoted
+ * name, a block comment or after code on the same line is not a marker.
+ */
 export function reviewedMarkers(sql: string): Set<string> {
-  return new Set(
-    [...sql.matchAll(MARKER)].map(
-      (match) => `${(match[1] ?? '').toLowerCase()}:${(match[2] ?? '').toLowerCase()}`,
-    ),
-  )
+  const markers = new Set<string>()
+  for (const segment of scanSql(sql)) {
+    if (segment.kind !== 'line-comment' || !segment.ownLine) continue
+    const match = MARKER.exec(segment.text.trim())
+    if (match !== null) {
+      markers.add(`${(match[1] ?? '').toLowerCase()}:${(match[2] ?? '').toLowerCase()}`)
+    }
+  }
+  return markers
 }
 
 /** One file's reviewed markers, and which of them a statement has used. */
@@ -443,12 +501,42 @@ function fail(state: FileState, message: string): void {
   state.out.push(`${state.name}: ${message}`)
 }
 
-function apply(state: FileState, statement: string): void {
+/** Applies the statement to the replayed schema; false (and a failure) when it does not apply. */
+function apply(state: FileState, statement: string): boolean {
   try {
     state.schema.exec(statement)
+    return true
   } catch {
     fail(state, `a schema statement does not apply (${statement.slice(0, 40)}…).`)
+    return false
   }
+}
+
+/**
+ * Generated columns are invisible to `pragma_table_info` and are not copied by a rebuild, so
+ * neither check can follow their values; refuse them until the checks support them.
+ */
+function refuseGeneratedColumns(state: FileState, table: string): void {
+  const generated = state.schema
+    .prepare('SELECT name FROM pragma_table_xinfo(?) WHERE hidden IN (2, 3)')
+    .all(table)
+    .map((row) => String(row.name))
+  if (generated.length > 0) {
+    fail(state, `generated columns are not supported (${table}: ${generated.join(', ')}).`)
+  }
+}
+
+/** The column that aliases the rowid (`INTEGER PRIMARY KEY`), if any. */
+function rowidAlias(schema: DatabaseSync, table: string): string | null {
+  const withoutRowid = schema
+    .prepare('SELECT wr FROM pragma_table_list WHERE lower(name) = lower(?)')
+    .all(table)
+    .some((row) => Number(row.wr) === 1)
+  if (withoutRowid) return null
+  const keys = schema.prepare('SELECT name, type FROM pragma_table_info(?) WHERE pk > 0').all(table)
+  const [key] = keys
+  if (keys.length !== 1 || key === undefined) return null
+  return String(key.type).toUpperCase() === 'INTEGER' ? String(key.name).toLowerCase() : null
 }
 
 /**
@@ -476,6 +564,20 @@ function checkRebuildCopy(state: FileState, statement: string): boolean {
       state,
       `the rebuild of ${source} does not copy ${unreviewed.join(', ')}; copy every column, or mark each removal "-- reviewed-removal: ${source}.<column>".`,
     )
+  }
+  // Becoming the rowid alias replaces NULLs with new rowids; leaving it renumbers nothing but
+  // changes what the column means. Either way the stored values can change.
+  const aliasBefore = rowidAlias(state.schema, source)
+  const aliasAfter = rowidAlias(state.schema, `${REBUILD_PREFIX}${source}`)
+  for (const column of copied) {
+    if ((aliasBefore === column) !== (aliasAfter === column)) {
+      if (!state.markers.allows(`${source}.${column}`, 'change')) {
+        fail(
+          state,
+          `the rebuild of ${source} changes whether ${column} is the INTEGER PRIMARY KEY (rowid); mark it "-- reviewed-change: ${source}.${column}".`,
+        )
+      }
+    }
   }
   // A new type affinity converts the stored values on copy (text '001' becomes 1 as NUMERIC).
   for (const column of copied) {
@@ -512,7 +614,7 @@ function checkDropTable(state: FileState, table: string, statement: string): voi
 
 function checkAlterTable(state: FileState, table: string, change: string, statement: string): void {
   if (ADD_COLUMN.test(change)) {
-    apply(state, statement)
+    if (apply(state, statement)) refuseGeneratedColumns(state, table)
     return
   }
   const renameTable = RENAME_TABLE.exec(change)
@@ -544,7 +646,7 @@ function checkAlterTable(state: FileState, table: string, change: string, statem
 
 function checkStatement(state: FileState, statement: string): void {
   // Anywhere it appears (CREATE TABLE, ADD COLUMN, …): it can skip or replace rows silently.
-  if (ON_CONFLICT.test(statement)) {
+  if (ON_CONFLICT.test(keywordText(statement))) {
     fail(state, `ON CONFLICT clauses are not allowed (${statement.slice(0, 40)}…).`)
     return
   }
@@ -552,8 +654,9 @@ function checkStatement(state: FileState, statement: string): void {
     apply(state, statement)
     return
   }
-  if (CREATE_TABLE.test(statement)) {
-    apply(state, statement)
+  const created = CREATE_TABLE.exec(statement)
+  if (created !== null) {
+    if (apply(state, statement)) refuseGeneratedColumns(state, name(created, 1))
     return
   }
   const drop = DROP_TABLE.exec(statement)
