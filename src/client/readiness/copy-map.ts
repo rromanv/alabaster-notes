@@ -174,6 +174,10 @@ export function songbookEntry(
     default:
       break
   }
+  // A confirmed switch to an account without a songbook stops there; say why (enroll.noLibrary).
+  if (account.mismatch !== null && account.bootstrap === 'no-library') {
+    return { body: 'enroll.noLibrary' }
+  }
   if (account.mismatch !== null) {
     return {
       body: 'account.mismatchIncomplete',
@@ -206,6 +210,9 @@ export function songbookEntry(
  * Incomplete songbooks show these states on the songbook line instead, never twice.
  */
 export function accountNotice(account: AccountSignals, online: boolean): CopyEntry | null {
+  if (account.mismatch !== null && account.bootstrap === 'no-library') {
+    return { title: 'account.safe', body: 'enroll.noLibrary' }
+  }
   if (account.mismatch !== null) {
     return {
       body: 'account.mismatch',
@@ -218,7 +225,11 @@ export function accountNotice(account: AccountSignals, online: boolean): CopyEnt
     case 'signed-out':
       return { title: 'account.safe', body: 'account.signedOut', ...signInWhen(online) }
     case 'denied':
-      return { title: 'account.safe', body: 'access.denied', action: 'try-again' }
+      return {
+        title: 'account.safe',
+        body: 'access.denied',
+        ...(online ? { action: 'try-again' as const } : {}),
+      }
     case 'blocked':
       return { title: 'account.safe', body: 'access.denied', ...signInWhen(online) }
     case 'unknown':

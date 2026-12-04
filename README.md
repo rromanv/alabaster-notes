@@ -34,7 +34,7 @@ Slice A3 connects the app to your account and brings your songbook onto the devi
 - **One songbook per account:** Each account's songbook is kept separately on the device. Signing in as someone else shows who owns the saved songbook and changes nothing until you confirm **Switch Account**; switching back reopens the first songbook without downloading it again.
 - **Settings → Account** shows whose songbook is on the device and, under **For support**, the Account ID.
 
-What A3 does not do yet: songs and setlists can't be created or edited, nothing syncs after the first download, and there is no in-app sign-out or device removal (those move to Slice C2, with backup export). Testing on real iPhones, iPads, and Macs is the owner's checklist in [`docs/device-verification.md`](docs/device-verification.md) (`[Human Gate] A3`, pending).
+What A3 does not do yet: songs and setlists can't be browsed, searched, created, or edited yet (Library, Drafts, and Setlists show saved counts only), nothing syncs after the first download, and there is no in-app sign-out or device removal (those move to Slice C2, with backup export). Testing on real iPhones, iPads, and Macs is the owner's checklist in [`docs/device-verification.md`](docs/device-verification.md) (`[Human Gate] A3`, pending).
 
 ## Requirements
 
@@ -72,7 +72,7 @@ pnpm dev:api
 curl -H 'X-Test-Identity: alice' http://localhost:8787/api/me
 ```
 
-A browser can't add that header, so the app opened at `http://localhost:8787` shows "Sign in to finish bringing your songbook to this device." The E2E suite puts a small stand-in for Cloudflare Access in front of `wrangler dev` that adds it.
+A browser can't add that header, so the app opened at `http://localhost:8787` shows "Sign in to bring your songbook to this device." The E2E suite puts a small stand-in for Cloudflare Access in front of `wrangler dev` that adds it.
 
 The test sign-in works only when `ENVIRONMENT=local` and `ALLOW_MOCK_AUTH=true` are both set, and only for local loopback requests (`localhost`, `127.0.0.1`, or `[::1]`). Neither `ENVIRONMENT=local` nor `ALLOW_MOCK_AUTH` belongs in `wrangler.json`, and `pnpm check:deploy-config` fails if either is added.
 

@@ -65,10 +65,10 @@ Do every step on the iPhone first, then repeat the whole section on the iPad. St
 5. **Cold launch in airplane mode.** Force-quit the installed app, turn on airplane mode, and reopen it.
    *Expected:* Your songbook and **Ready offline**, with no sign-in. Open Library, Drafts, Setlists and Settings; each opens.
 6. **Session ended.** Turn airplane mode off. In Zero Trust → Users, revoke your sessions. Reopen the app.
-   *Expected:* Your songbook still shows; Settings → Account shows "Your songbook stays saved on this device." and "You’re signed out on this device for now."; nothing redirects by itself. Force-quit, turn airplane mode on, reopen → it still opens offline. Turn airplane mode off and tap **Sign In**.
+   *Expected:* Your songbook still shows; Settings → Account shows "Your songbook stays saved on this device." and "You’re signed out for now."; nothing redirects by itself. Force-quit, turn airplane mode on, reopen → it still opens offline. Turn airplane mode off, open Settings → Account, and tap **Sign In**.
    *Record:* where the sign-in page opens (inside the app or in Safari) and whether you come back to the app. *Expected:* Library, signed in, the same Account ID.
 7. **Other sign-in methods.** Revoke your sessions, sign in with One-time PIN → the same Account ID. Revoke again, sign in with your passkey → the same Account ID. No "You’re signed in as …" line appears.
-8. **A second account.** Invite and provision a second address (A2 checklist steps 4 and 10). Revoke your sessions, reopen the installed app, tap **Sign In**, choose **One-time PIN** and enter the second address (record that a PIN ran, not Google).
+8. **A second account.** Invite and provision a second address (A2 checklist steps 4 and 10). Revoke your sessions, reopen the installed app, open Settings → Account, tap **Sign In**, choose **One-time PIN** and enter the second address (record that a PIN ran, not Google).
    *Expected:* "You’re signed in as {second}. The songbook saved on this device belongs to {you}." and your songbook stays. Tap **Switch to {second}** → **Switch Account** → the second songbook downloads, with its own Account ID. Revoke, sign in as yourself, and switch back → your songbook returns without "Bringing your songs to this device…". Then disable the second address (A2 checklist step 20 or 21).
 
 ## C. Mac (Safari web app)

@@ -139,7 +139,7 @@ Preview first. Before each sign-in check, close **every** private window (or use
 18. **Signed in:** open `/api` and `/api/unknown`, and check `/library`'s response headers.
     *Expected:* `/api` and `/api/unknown` return a JSON `404` with `Cache-Control: no-store`, never the app page. `/library`'s response headers include the Content-Security-Policy with `frame-ancestors 'none'`.
 19. **Ending a session and getting back in** (the non-Google address, still invited):
-    - Zero Trust → Users → revoke that person's sessions → their open window must sign in again on its next request;
+    - Zero Trust → Users → revoke that person's sessions → reload their open window: their saved songbook stays, and Settings → Account shows "You’re signed out for now." with **Sign In** (nothing redirects by itself);
     - sign in again with a PIN → the same Account ID;
     - delete that person's passkey → it can no longer sign in; a PIN still gives the same Account ID.
 20. **Disabling an account in the database** (same person, still invited):
@@ -150,7 +150,7 @@ Preview first. Before each sign-in check, close **every** private window (or use
     pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --file /tmp/disable.sql
     ```
 
-    *Expected:* Both commands print the **preview** ID from step 7. Access still lets them in, but the app shows "This account hasn’t been invited to Alabaster Notes." (the server answers `403`). Run `enable` the same way, then tap **Try Again** in the app → their songbook again. Delete both SQL files.
+    *Expected:* Both commands print the **preview** ID from step 7. Access still lets them in, but reloading the app shows "This account hasn’t been invited to Alabaster Notes. Contact the person who invited you." (the server answers `403`): on Library in a fresh window, or in Settings → Account if their songbook is already saved on that browser. Run `enable` the same way, then tap **Try Again** in the app → the notice clears (or, in a fresh window, their songbook downloads). Delete both SQL files.
 21. **Removing someone permanently**, in this order:
     1. `disable` them in the database (as in step 20);
     2. remove their address from the Allow policy;

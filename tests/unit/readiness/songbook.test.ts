@@ -122,10 +122,17 @@ describe('accountNotice (complete songbooks)', () => {
     }
   })
 
-  it('never offers Sign In or Switch offline', () => {
+  it('a switch to an account without a songbook says so, and offers no second Switch', () => {
+    const s = signals({ mismatch: { email: 'b@example.test' }, bootstrap: 'no-library' })
+    expect(accountNotice(s, true)).toEqual({ title: 'account.safe', body: 'enroll.noLibrary' })
+    expect(songbookEntry('incomplete', s, true)).toEqual({ body: 'enroll.noLibrary' })
+  })
+
+  it('never offers Sign In, Switch or Try Again offline', () => {
     for (const overrides of [
       { session: 'signed-out' as const },
       { session: 'blocked' as const },
+      { session: 'denied' as const },
       { mismatch: { email: 'b@example.test' } },
     ]) {
       expect(accountNotice(signals(overrides), false)?.action).toBeUndefined()

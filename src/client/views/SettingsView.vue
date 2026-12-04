@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 import AccountSection from '@/components/AccountSection.vue'
 import ReadinessNotice from '@/components/ReadinessNotice.vue'
 import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
+import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import { t } from '@/copy/en'
 import { settingsReadinessView, type RecoveryAction } from '@/readiness/copy-map'
 import { useAccountStore } from '@/stores/account'
@@ -19,6 +20,7 @@ const view = computed(() =>
     ownerEmail: account.profile?.email ?? null,
   }),
 )
+const switching = ref(false)
 const versionLine = `${__APP_VERSION__} (${__BUILD_ID__})`
 
 // The app line reflects what is stored right now, not only what was stored at launch.
@@ -33,6 +35,7 @@ function onStorageAction(action: RecoveryAction): void {
 
 function onSongbookAction(action: RecoveryAction): void {
   if (action === 'sign-in') account.signIn()
+  else if (action === 'switch') switching.value = true
   else void account.tryAgain()
 }
 
@@ -72,6 +75,7 @@ function onAppAction(action: RecoveryAction): void {
           <ReadinessNotice :entry="view.app" data-testid="app-line" @action="onAppAction" />
         </template>
       </div>
+      <SwitchAccountDialog v-model:open="switching" />
     </section>
 
     <section aria-labelledby="about-heading" class="mt-8">

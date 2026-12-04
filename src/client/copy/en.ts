@@ -74,7 +74,7 @@ export const proposed = {
   'action.signIn': 'Sign In',
   'action.cancel': 'Cancel',
 
-  'enroll.signInToFinish': 'Sign in to finish bringing your songbook to this device.',
+  'enroll.signInToFinish': 'Sign in to bring your songbook to this device.',
   'enroll.noLibrary':
     'This account doesn’t have a songbook yet. Contact the person who invited you.',
   'enroll.unreachable':
@@ -91,7 +91,7 @@ export const proposed = {
   'account.support': 'For support',
   'account.id': 'Account ID',
   'account.safe': 'Your songbook stays saved on this device.',
-  'account.signedOut': 'You’re signed out on this device for now.',
+  'account.signedOut': 'You’re signed out for now.',
   'account.mismatch':
     'You’re signed in as {current}. The songbook saved on this device belongs to {owner}.',
   'account.mismatchIncomplete':

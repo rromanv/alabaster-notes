@@ -3,10 +3,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import AccountSection from '@/components/AccountSection.vue'
 import LibraryGate from '@/components/LibraryGate.vue'
+import SettingsView from '@/views/SettingsView.vue'
 import { format, t } from '@/copy/en'
 import { useAccountStore, type AccountStore } from '@/stores/account'
+import type { useReadinessStore } from '@/stores/readiness'
 
 import { mountWithApp, type Mounted } from './mount'
+
+type ReadinessStore = ReturnType<typeof useReadinessStore>
 
 /** A3 account and songbook UI (A3 PLAN.md §4.6, §15 C6). */
 let mounted: Mounted | undefined
@@ -30,7 +34,7 @@ interface Calls {
 async function mountWith(
   component: object,
   library: 'absent' | 'incomplete' | 'complete',
-  setup: (account: AccountStore) => void,
+  setup: (account: AccountStore, readiness: ReadinessStore) => void,
   online = true,
 ): Promise<Mounted & { account: AccountStore; calls: Calls }> {
   const calls: Calls = { list: [] }
@@ -54,7 +58,7 @@ async function mountWith(
         return Promise.resolve()
       },
     })
-    setup(account)
+    setup(account, store)
   })
   if (account === undefined) throw new Error('no account store')
   return { ...mounted, account, calls }
@@ -134,6 +138,32 @@ describe('AccountSection', () => {
       ...document.querySelectorAll<HTMLButtonElement>('[data-testid="switch-dialog"] button'),
     ].find((b) => b.textContent.trim() === t('account.switch.confirm'))
     confirm?.click()
+    await flushPromises()
+    expect(calls.list).toEqual(['switch'])
+  })
+})
+
+describe('SettingsView songbook line', () => {
+  it('an incomplete mismatch: Switch opens the confirmation dialog, never a retry', async () => {
+    const { wrapper, calls } = await mountWith(SettingsView, 'incomplete', (a, readiness) => {
+      readiness.shell = 'verified'
+      a.session = 'signed-in'
+      a.mismatch = { email: 'bob@example.test' }
+    })
+    const line = wrapper.get('[data-testid="songbook-line"]')
+    expect(line.text()).toContain(
+      format('account.mismatchIncomplete', { current: 'bob@example.test', owner: ALICE.email }),
+    )
+    await line.get('button').trigger('click')
+    await flushPromises()
+    const dialog = document.querySelector('[data-testid="switch-dialog"]')
+    expect(dialog?.textContent).toContain(
+      format('account.switch.bodyIncomplete', { owner: ALICE.email }),
+    )
+    expect(calls.list).toEqual([])
+    ;[...document.querySelectorAll<HTMLButtonElement>('[data-testid="switch-dialog"] button')]
+      .find((b) => b.textContent.trim() === t('account.switch.confirm'))
+      ?.click()
     await flushPromises()
     expect(calls.list).toEqual(['switch'])
   })
