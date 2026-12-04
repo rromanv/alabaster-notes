@@ -47,6 +47,18 @@ describe('eslint.config.ts boundaries at real paths', () => {
     expect(ids).toContain('app-local/shared-relative-imports')
   })
 
+  it.each([
+    ['src/shared/ids.ts', 'hono'],
+    ['src/shared/ids.ts', 'zod'],
+    ['src/shared/ids.ts', './errors'],
+    ['src/server/app.ts', 'vue'],
+    ['src/server/bootstrap/index.ts', 'node:fs'],
+    ['src/server/routes/me.ts', 'drizzle-orm'],
+  ])('%s refuses a dynamic import of %s', async (filePath, name) => {
+    const code = `export const load = () => import('${name}')\n`
+    expect(await ruleIds(code, filePath)).toContain('app-local/no-dynamic-import')
+  })
+
   it('src/shared allows relative imports that stay inside it', async () => {
     const code = "import { IdSchema } from '../ids'\nexport const x = IdSchema\n"
     expect(await ruleIds(code, 'src/shared/api/me.ts')).toEqual([])

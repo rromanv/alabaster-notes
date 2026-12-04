@@ -75,7 +75,6 @@ export function hasUsableKeyMaterial(jwk: Pick<RsaJwk, 'n' | 'e'>): boolean {
 type LoadResult =
   { readonly ok: true; readonly keys: Map<string, CryptoKey> } | { readonly ok: false }
 
-/** Parses a key-set body. Malformed material anywhere it matters makes the whole set unusable. */
 /** An entry that claims to be an RS256 signing key: RS256, or RSA not reserved for encryption. */
 function isAdvertisedSigningKey(entry: unknown): boolean {
   if (typeof entry !== 'object' || entry === null) return false
@@ -84,6 +83,7 @@ function isAdvertisedSigningKey(entry: unknown): boolean {
   return kty === 'RSA' && use !== 'enc' && (alg === undefined || alg === 'RS256')
 }
 
+/** Parses a key-set body. Malformed material anywhere it matters makes the whole set unusable. */
 export async function parseKeySet(body: unknown): Promise<LoadResult> {
   const set = KeySetSchema.safeParse(body)
   if (!set.success) return { ok: false }

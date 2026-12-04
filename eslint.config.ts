@@ -176,13 +176,16 @@ export default defineConfigWithVueTs(
     rules: {
       'no-restricted-imports': restrictImports(sharedBoundary),
       'app-local/shared-relative-imports': 'error',
+      'app-local/no-dynamic-import': 'error',
     },
   },
   {
     name: 'app/server',
     files: ['src/server/**/*.ts'],
+    plugins: { 'app-local': appLocalPlugin },
     rules: {
       'no-console': 'error',
+      'app-local/no-dynamic-import': 'error',
       'no-restricted-imports': restrictImports(serverOutsideDataBoundary),
     },
   },

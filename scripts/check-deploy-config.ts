@@ -252,10 +252,13 @@ const ALLOWED_STATEMENT = [
   /^CREATE\s+(UNIQUE\s+)?INDEX\b/i,
   // A column-list definition only: `CREATE TABLE … AS SELECT` would copy rows.
   /^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`[^`]+`|"[^"]+"|\w+)\s*\(/i,
-  /^DROP\s+(TABLE|INDEX)\b/i,
+  /^DROP\s+INDEX\b/i,
   /^ALTER\s+TABLE\b/i,
   /^PRAGMA\s+foreign_keys\s*=\s*(ON|OFF)$/i,
 ]
+
+/** `DROP TABLE t`, which erases t's rows unless a rebuild copied them first. */
+const DROP_TABLE = /^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:`(\w+)`|"(\w+)"|(\w+))$/i
 
 /** drizzle-kit's table rebuild: INSERT INTO `__new_t`(cols) SELECT cols FROM `t` (R2-11). */
 const REBUILD_INSERT =
@@ -295,13 +298,15 @@ function columnsOf(schema: DatabaseSync, table: string): Set<string> {
 }
 
 /**
- * A rebuild copies exactly the same ordered columns, from the original table, and every one of
- * them must exist there: SQLite reads a double-quoted unknown column as a string literal, so a
- * missing column would silently copy its own name into every row.
+ * A rebuild copies exactly the same ordered columns from the original table into its
+ * `__new_` table. Returns the original table's name when the copy is valid and complete:
+ * - every copied column exists in the original (SQLite reads a double-quoted unknown column as
+ *   a string literal, so a missing column would copy its own name into every row);
+ * - every column the two tables share is copied, so dropping the original loses nothing.
  */
-function isRebuildInsert(statement: string, schema: DatabaseSync): boolean {
+function rebuildCopySource(statement: string, schema: DatabaseSync): string | null {
   const match = REBUILD_INSERT.exec(statement)
-  if (match === null) return false
+  if (match === null) return null
   const [, target, into, select, source] = match
   if (
     target === undefined ||
@@ -310,13 +315,22 @@ function isRebuildInsert(statement: string, schema: DatabaseSync): boolean {
     source === undefined ||
     target !== source
   ) {
-    return false
+    return null
   }
   const columns = identifiers(into)
   const copied = identifiers(select)
-  if (columns === null || copied === null || columns.join(',') !== copied.join(',')) return false
+  if (columns === null || copied === null || columns.join(',') !== copied.join(',')) return null
+  const names = new Set(copied.map((column) => column.slice(1, -1)))
   const existing = columnsOf(schema, source)
-  return copied.every((column) => existing.has(column.slice(1, -1)))
+  if (![...names].every((column) => existing.has(column))) return null
+  const kept = columnsOf(schema, `__new_${source}`)
+  const shared = [...existing].filter((column) => kept.has(column))
+  return shared.length > 0 && shared.every((column) => names.has(column)) ? source : null
+}
+
+function dropTableName(statement: string): string | null {
+  const match = DROP_TABLE.exec(statement)
+  return match === null ? null : (match[1] ?? match[2] ?? match[3] ?? null)
 }
 
 /**
@@ -330,6 +344,8 @@ export function checkMigrationSql(
 ): string[] {
   const out: string[] = []
   if (sql.includes(MOCK_ISSUER)) out.push(`${name}: migrations must not mention the mock issuer.`)
+  // Tables this file has completely copied into their `__new_` rebuild; only these may be dropped.
+  const copied = new Set<string>()
   // Wrangler's own splitter, which understands quotes and comments, as `d1 migrations apply`.
   for (const raw of unstable_splitSqlQuery(sql)) {
     const statement = stripLeadingComments(raw)
@@ -342,8 +358,24 @@ export function checkMigrationSql(
       }
       continue
     }
+    const dropped = dropTableName(statement)
+    if (dropped !== null) {
+      if (copied.has(dropped)) {
+        copied.delete(dropped)
+        schema.exec(`DROP TABLE "${dropped}"`)
+      } else {
+        out.push(
+          `${name}: DROP TABLE ${dropped} would erase its rows; copy them into __new_${dropped} first.`,
+        )
+      }
+      continue
+    }
     // Rebuild copies are checked, never run: the replayed schema holds no rows.
-    if (/^INSERT\b/i.test(statement) && isRebuildInsert(statement, schema)) continue
+    const source = /^INSERT\b/i.test(statement) ? rebuildCopySource(statement, schema) : null
+    if (source !== null) {
+      copied.add(source)
+      continue
+    }
     out.push(`${name}: only schema statements are allowed (${statement.slice(0, 40)}…).`)
   }
   return out

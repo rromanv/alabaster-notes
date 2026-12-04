@@ -137,6 +137,7 @@ describe('D1 enforces the §8 constraints', () => {
   let worker: TestWorker
   const now = 1_767_225_600_000
   const ALICE = '10000000-0000-4000-8000-000000000001'
+  const DAVE = '10000000-0000-4000-8000-000000000004'
 
   beforeAll(async () => {
     worker = await startWorker({
@@ -174,7 +175,11 @@ describe('D1 enforces the §8 constraints', () => {
       now,
     )
 
-  const UNIQUE = /UNIQUE constraint failed/
+  const UNIQUE = /UNIQUE constraint failed: users\.email/
+  const UNIQUE_ISSUER_SUBJECT =
+    /UNIQUE constraint failed: user_identities\.issuer, user_identities\.subject/
+  const UNIQUE_USER_ISSUER =
+    /UNIQUE constraint failed: user_identities\.user_id, user_identities\.issuer/
   const CHECK = /CHECK constraint failed/
   const NOT_NULL = /NOT NULL constraint failed/
   const FOREIGN_KEY = /FOREIGN KEY constraint failed/
@@ -201,14 +206,15 @@ describe('D1 enforces the §8 constraints', () => {
     ['a null issuer', () => identity(ALICE, null, 'sub'), NOT_NULL],
     ['a null user_id', () => identity(null, 'https://a.cloudflareaccess.com', 'sub'), NOT_NULL],
     [
+      // Dave has no mock identity, so only the (issuer, subject) index can refuse this.
       'a duplicate (issuer, subject)',
-      () => identity('10000000-0000-4000-8000-000000000002', 'urn:alabaster:local-mock', 'alice'),
-      UNIQUE,
+      () => identity(DAVE, 'urn:alabaster:local-mock', 'alice'),
+      UNIQUE_ISSUER_SUBJECT,
     ],
     [
       'a second identity for the same (user_id, issuer)',
       () => identity(ALICE, 'urn:alabaster:local-mock', 'alice-2'),
-      UNIQUE,
+      UNIQUE_USER_ISSUER,
     ],
     [
       'an identity for a missing user',

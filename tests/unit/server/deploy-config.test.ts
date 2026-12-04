@@ -14,10 +14,59 @@ import {
 type Json = Record<string, unknown>
 
 const root = DEFAULT_PATHS.root
-const committedApp = JSON.parse(readFileSync(join(root, 'wrangler.json'), 'utf8')) as Json
-const committedBootstrap = JSON.parse(
-  readFileSync(join(root, 'bootstrap/wrangler.json'), 'utf8'),
-) as Json
+
+/**
+ * The reviewed placeholder state (empty Access values, placeholder database IDs, workers_dev
+ * off), fixed here so the mutation tests keep testing the same thing after the owner's config
+ * pull request fills in real values (§12 step 8). Only the first test reads the committed files.
+ */
+const BASELINE_APP: Json = {
+  name: 'alabaster-notes',
+  main: 'src/server/index.ts',
+  compatibility_date: '2026-11-29',
+  workers_dev: false,
+  preview_urls: false,
+  observability: { enabled: false },
+  assets: {
+    directory: './dist',
+    not_found_handling: 'single-page-application',
+    run_worker_first: ['/api', '/api/*', '/cdn-cgi', '/cdn-cgi/*'],
+  },
+  vars: { ENVIRONMENT: 'production', ACCESS_TEAM_DOMAIN: '', ACCESS_AUD: '' },
+  d1_databases: [
+    {
+      binding: 'DB',
+      database_name: 'alabaster-notes',
+      database_id: '00000000-0000-0000-0000-000000000000',
+      migrations_dir: 'drizzle',
+    },
+  ],
+  env: {
+    preview: {
+      name: 'alabaster-notes-preview',
+      workers_dev: false,
+      preview_urls: false,
+      vars: { ENVIRONMENT: 'preview', ACCESS_TEAM_DOMAIN: '', ACCESS_AUD: '' },
+      d1_databases: [
+        {
+          binding: 'DB',
+          database_name: 'alabaster-notes-preview',
+          database_id: '00000000-0000-0000-0000-000000000001',
+          migrations_dir: 'drizzle',
+        },
+      ],
+    },
+  },
+}
+const BASELINE_BOOTSTRAP: Json = {
+  name: 'alabaster-notes',
+  main: '../src/server/bootstrap/index.ts',
+  compatibility_date: '2026-11-29',
+  workers_dev: true,
+  preview_urls: false,
+  observability: { enabled: false },
+  env: { preview: { name: 'alabaster-notes-preview' } },
+}
 
 const TEAM = 'https://alabaster.cloudflareaccess.com'
 const AUD_A = 'a'.repeat(64)
@@ -35,7 +84,7 @@ function preview(config: Json): Json {
  * Writes the mutated configs next to the committed ones (so relative `main` and
  * `assets.directory` resolve the same way), checks them, and removes them.
  */
-function check(app: Json = committedApp, bootstrap: Json = committedBootstrap): string[] {
+function check(app: Json = BASELINE_APP, bootstrap: Json = BASELINE_BOOTSTRAP): string[] {
   const id = randomUUID()
   const appFile = `.check-deploy-${id}.json`
   const bootstrapFile = `bootstrap/.check-deploy-${id}.json`
@@ -73,8 +122,12 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
     expect(checkDeployConfig(DEFAULT_PATHS)).toEqual([])
   })
 
+  it('passes the fixed baseline the mutation tests start from', () => {
+    expect(check(BASELINE_APP, BASELINE_BOOTSTRAP)).toEqual([])
+  })
+
   it('fails workers_dev: true while the placeholder database IDs remain', () => {
-    const next = withAccess(committedApp, AUD_B, false)
+    const next = withAccess(BASELINE_APP, AUD_B, false)
     next.workers_dev = true
     preview(next).workers_dev = true
     const failures = check(next)
@@ -87,7 +140,7 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
   })
 
   it('passes workers_dev: true once both environments have Access values and real database IDs', () => {
-    const next = withAccess(committedApp)
+    const next = withAccess(BASELINE_APP)
     next.workers_dev = true
     preview(next).workers_dev = true
     expect(check(next)).toEqual([])
@@ -247,7 +300,7 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
   ]
 
   it.each(appMutations)('fails on %s', (_name, mutate, message) => {
-    const next = clone(committedApp)
+    const next = clone(BASELINE_APP)
     mutate(next)
     const failures = check(next)
     expect(
@@ -257,7 +310,7 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
   })
 
   it('fails when both environments share an AUD', () => {
-    const failures = check(withAccess(committedApp, AUD_A))
+    const failures = check(withAccess(BASELINE_APP, AUD_A))
     expect(failures).toContain(
       'wrangler.json: the two environments must use different ACCESS_AUD values.',
     )
@@ -309,9 +362,9 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
   ]
 
   it.each(bootstrapMutations)('fails on a bootstrap config with %s', (_name, mutate, message) => {
-    const next = clone(committedBootstrap)
+    const next = clone(BASELINE_BOOTSTRAP)
     mutate(next)
-    const failures = check(committedApp, next)
+    const failures = check(BASELINE_APP, next)
     expect(
       failures.some((failure) => message.test(failure)),
       failures.join('\n'),
@@ -375,8 +428,55 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
     const sql = rebuild(
       'INSERT INTO `__new_users`("id", "nickname") SELECT "id", "nickname" FROM `users`;',
     )
+    // The invalid copy is refused, and so is the drop it was meant to make safe.
     expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toEqual([
       expect.stringMatching(/only schema statements are allowed \(INSERT INTO `__new_users`/),
+      expect.stringMatching(/DROP TABLE users would erase its rows/),
+      // `users` was never dropped, so the rename onto it cannot apply either.
+      expect.stringMatching(/a schema statement does not apply \(ALTER TABLE `__new_users` RENAME/),
+    ])
+  })
+
+  const REBUILD_LIBRARIES = readFileSync('tests/fixtures/d1/rebuild-libraries.sql', 'utf8')
+  const COPY_LINE = /^INSERT INTO `__new_libraries`.*$/m
+
+  it('allows the drizzle-kit libraries rebuild fixture on the committed schema', () => {
+    expect(checkMigrationSql('0001_rebuild.sql', REBUILD_LIBRARIES, initSchema())).toEqual([])
+  })
+
+  it.each<[string, (sql: string) => string]>([
+    ['omits the copy', (sql) => sql.replace(COPY_LINE, '')],
+    [
+      'copies only some of the shared columns',
+      (sql) =>
+        sql.replace(
+          COPY_LINE,
+          'INSERT INTO `__new_libraries`("id", "owner_user_id", "name", "created_at", "updated_at") SELECT "id", "owner_user_id", "name", "created_at", "updated_at" FROM `libraries`;--> statement-breakpoint',
+        ),
+    ],
+    [
+      'copies after the drop',
+      (sql) => {
+        const copy = COPY_LINE.exec(sql)?.[0] ?? ''
+        return sql
+          .replace(COPY_LINE, '')
+          .replace('DROP TABLE `libraries`;', `DROP TABLE \`libraries\`;\n${copy}`)
+      },
+    ],
+  ])('rejects a rebuild that %s, because the drop would erase rows', (_name, change) => {
+    const failures = checkMigrationSql('0001_bad.sql', change(REBUILD_LIBRARIES), initSchema())
+    expect(failures).toContainEqual(
+      expect.stringMatching(/DROP TABLE libraries would erase its rows/),
+    )
+  })
+
+  it.each([
+    'DROP TABLE `libraries`;',
+    'DROP TABLE IF EXISTS "user_identities";',
+    'DROP TABLE users;',
+  ])('rejects a bare %s', (sql) => {
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toEqual([
+      expect.stringMatching(/would erase its rows/),
     ])
   })
 
