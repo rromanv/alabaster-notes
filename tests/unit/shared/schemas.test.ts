@@ -79,12 +79,13 @@ describe('shared A3 schemas (A3 PLAN.md §3, §4.4)', () => {
   })
 
   it('device labels: 1–60 characters, no control characters, no extra fields', () => {
-    const ok = { deviceId: ID, label: 'iPad · Safari' }
+    const ok = { libraryId: ID, deviceId: ID, label: 'iPad · Safari' }
     expect(DeviceRegisterRequestSchema.safeParse(ok).success).toBe(true)
     expect(DeviceRegisterRequestSchema.safeParse({ ...ok, label: 'x'.repeat(61) }).success).toBe(
       false,
     )
     expect(DeviceRegisterRequestSchema.safeParse({ ...ok, label: 'a\nb' }).success).toBe(false)
     expect(DeviceRegisterRequestSchema.safeParse({ ...ok, userId: ID }).success).toBe(false)
+    expect(DeviceRegisterRequestSchema.safeParse({ deviceId: ID, label: 'x' }).success).toBe(false)
   })
 })

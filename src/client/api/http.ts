@@ -52,11 +52,16 @@ function isJson(response: Pick<Response, 'headers'>): boolean {
   return mediaType === 'application/json'
 }
 
-/** The parsed body: a value, or `undefined` when it is not JSON or cannot be parsed. */
+/**
+ * The parsed body: a value, or `undefined` when it is not JSON or cannot be parsed. A body that
+ * fails to arrive (a dropped connection, the timeout) rejects, so it is classified like a request
+ * that produced no response (rules 1–3), never as invalid data.
+ */
 async function readJson(response: Response): Promise<unknown> {
   if (!isJson(response)) return undefined
+  const text = await response.text()
   try {
-    return JSON.parse(await response.text()) as unknown
+    return JSON.parse(text) as unknown
   } catch {
     return undefined
   }

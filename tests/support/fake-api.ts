@@ -18,6 +18,12 @@ export const BOB = {
   library: '20000000-0000-4000-8000-000000000002',
 }
 
+export const CAROL = {
+  id: '10000000-0000-4000-8000-000000000003',
+  email: 'carol@example.test',
+  library: '20000000-0000-4000-8000-000000000003',
+}
+
 export type Account = typeof ALICE
 
 const hex = (n: number) => n.toString(16).padStart(12, '0')
@@ -124,6 +130,7 @@ export function fakeApi(): FakeApi {
     libraries: new Map([
       [ALICE.id, { id: ALICE.library, name: 'Alice songbook', items: sampleItems() }],
       [BOB.id, { id: BOB.library, name: 'Bob songbook', items: sampleItems(2) }],
+      [CAROL.id, { id: CAROL.library, name: 'Carol songbook', items: sampleItems(1) }],
     ]),
     pageSize: 4,
     cursor: 7,
@@ -163,8 +170,13 @@ function route(api: FakeApi, input: string, init: RequestInit): Response {
   }
   if (url.pathname === '/api/devices' && init.method === 'POST') {
     const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as {
+      libraryId: string
       deviceId: string
       label: string
+    }
+    // As the Worker: someone else's library is refused before anything is written.
+    if (library === undefined || body.libraryId !== library.id) {
+      return envelope('LIBRARY_NOT_FOUND', 404)
     }
     api.devices.push({ userId: user.id, deviceId: body.deviceId })
     return json({ device: { id: body.deviceId, label: body.label, registeredAt: 5 } })
@@ -190,10 +202,14 @@ function route(api: FakeApi, input: string, init: RequestInit): Response {
 }
 
 /** A fault that answers one matching request once, then steps aside. */
-export function once(match: (path: string) => boolean, response: () => Response): Fault {
+/** A fault that fires once. Its response may be null: the side effect only, then the route. */
+export function once(
+  match: (path: string, init: RequestInit) => boolean,
+  response: () => Response | null,
+): Fault {
   let used = false
-  return (path) => {
-    if (used || !match(path)) return null
+  return (path, init) => {
+    if (used || !match(path, init)) return null
     used = true
     return response()
   }

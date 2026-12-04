@@ -12,7 +12,8 @@ import { activeUserIdRecord, deviceTables } from './records'
  */
 const Time = z.number().int().nonnegative()
 
-export const ProfileSchema = z.object({
+// Loose: a profile rewritten by this build keeps fields a newer build added (PR #5 review).
+export const ProfileSchema = z.looseObject({
   userId: IdSchema,
   libraryId: IdSchema,
   /** For display only. */

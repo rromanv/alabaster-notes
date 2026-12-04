@@ -100,7 +100,11 @@ describe('local mock auth (ENVIRONMENT=local, ALLOW_MOCK_AUTH=true)', () => {
         Origin: LOCAL_ORIGIN,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ deviceId: 'dddddddd-0000-4000-8000-00000000000a', label: 'Test' }),
+      body: JSON.stringify({
+        libraryId: ALICE_LIBRARY,
+        deviceId: 'dddddddd-0000-4000-8000-00000000000a',
+        label: 'Test',
+      }),
     })
     expect(device.status).toBe(200)
     DeviceResponseSchema.parse(await device.json())

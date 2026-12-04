@@ -15,6 +15,7 @@ import {
   OUTAGE,
   SIGNED_OUT,
   signedIn,
+  type Mode,
 } from './support/access-proxy.ts'
 import {
   launch,
@@ -280,18 +281,24 @@ test.describe('E3c. signed out during a real install and repair (§15 C3)', () =
   const chunk = readdirSync(`${BUILD_A.dir}/assets`).find((name) =>
     name.startsWith('NotFoundView-'),
   )
-  const targets: [string, string][] = [
-    ['the revisioned manifest', '/manifest.webmanifest'],
-    ['a chunk the page never requested', `/assets/${chunk ?? 'missing'}`],
+  const targets: [string, string, Mode, number][] = [
+    ['the revisioned manifest signed out', '/manifest.webmanifest', SIGNED_OUT, 302],
+    [
+      'a chunk the page never requested signed out',
+      `/assets/${chunk ?? 'missing'}`,
+      SIGNED_OUT,
+      302,
+    ],
+    ['a chunk answered by a sign-in page', `/assets/${chunk ?? 'missing'}`, HTML_PAGE, 200],
   ]
-  for (const [name, target] of targets) {
-    test(`install with ${name} signed out fails and caches nothing; the next install completes`, async () => {
-      proxy.overrides = [{ match: (p) => p.split('?')[0] === target, mode: SIGNED_OUT }]
+  for (const [name, target, mode, status] of targets) {
+    test(`install with ${name} fails and caches nothing; the next install completes`, async () => {
+      proxy.overrides = [{ match: (p) => p.split('?')[0] === target, mode }]
       const { page } = await open()
       await page.goto(`${proxy.origin}/library`)
       await waitForShell(page, 'error')
       expect(
-        proxy.log.some((entry) => entry.path.split('?')[0] === target && entry.status === 302),
+        proxy.log.some((entry) => entry.path.split('?')[0] === target && entry.status === status),
       ).toBe(true)
       expect(await auditCaches(page, proxy.origin, BUILD_A.dir)).toBe(0)
       proxy.overrides = []

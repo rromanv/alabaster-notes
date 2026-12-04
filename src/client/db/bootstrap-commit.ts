@@ -1,3 +1,5 @@
+import type { Dexie } from 'dexie'
+
 import type { SnapshotTotals } from '../../shared/api/snapshot'
 import { BOOTSTRAP_LIBRARY_CREATION, type IndexedDbDeps } from './factory'
 import { BootstrapRecordSchema, readBootstrapRecord, type BootstrapRecord } from './library-status'
@@ -54,7 +56,7 @@ const STORES = {
 } as const satisfies Record<keyof BootstrapRecords, keyof SnapshotTotals>
 
 /** Quota errors arrive directly, along Dexie's `inner` chain, or inside a BulkError's failures. */
-function isQuotaError(error: unknown): boolean {
+export function isQuotaError(error: unknown): boolean {
   if (errorNames(error).has('QuotaExceededError')) return true
   const failures = (error as { failures?: unknown } | null)?.failures
   return Array.isArray(failures) && failures.some((failure: unknown) => isQuotaError(failure))
@@ -76,9 +78,12 @@ export async function commitBootstrap(
     deps,
     capability: BOOTSTRAP_LIBRARY_CREATION,
   })
+  // The catch below needs the database the try opened.
+  let opened: Dexie | null = null
   try {
     const state = await handle.open()
     const db = handle.db
+    opened = db
     if (state !== 'open' || db === null) return { kind: 'failed' }
 
     // Another tab may have committed first: that is success, not an error.
@@ -128,6 +133,11 @@ export async function commitBootstrap(
     return { kind: 'committed', record }
   } catch (error: unknown) {
     if (isQuotaError(error)) return { kind: 'storage-full' }
+    // Without Web Locks a second tab can commit between our check and our transaction.
+    if (error instanceof CommitRefused && opened !== null) {
+      const existing = await readBootstrapRecord(opened, payload).catch(() => null)
+      if (existing !== null) return { kind: 'already-complete' }
+    }
     return { kind: 'failed' }
   } finally {
     handle.dispose()

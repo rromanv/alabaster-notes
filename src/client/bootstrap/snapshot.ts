@@ -32,8 +32,28 @@ export const MAX_RESTARTS = 3
 /** The most body text one snapshot may hold in memory. */
 export const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 
+/** UTF-8 bytes of a string, without encoding it: 1–3 per code unit, 4 per surrogate pair. */
+export function utf8Bytes(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i)
+    if (unit < 0x80) bytes += 1
+    else if (unit < 0x800) bytes += 2
+    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i++
+      } else bytes += 3
+    } else bytes += 3
+  }
+  return bytes
+}
+
 export interface DownloadOptions {
   readonly libraryId: string
+  /** Tests lower this; the app uses MAX_SNAPSHOT_BYTES. */
+  readonly maxBytes?: number
   readonly getPage: GetPage
   readonly onProgress?: (received: number, total: number) => void
 }
@@ -101,8 +121,9 @@ async function attempt(options: DownloadOptions): Promise<Attempt> {
       // Strictly ascending across the whole snapshot: no duplicates, no going back.
       if (item.id <= lastId) fail(`${item.id} is out of order or repeated`)
       lastId = item.id
-      bytes += item.data.length * 3 // an upper bound on UTF-8 bytes, without encoding
-      if (bytes > MAX_SNAPSHOT_BYTES) fail('snapshot too large for this device')
+      bytes += utf8Bytes(item.data)
+      if (bytes > (options.maxBytes ?? MAX_SNAPSHOT_BYTES))
+        fail('snapshot too large for this device')
       items.push(validateItem(item))
     }
     options.onProgress?.(items.length, sum(totals))

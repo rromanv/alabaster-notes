@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { SnapshotItem, SnapshotPage } from '../../../src/shared/api/snapshot'
 import type { ApiOutcome } from '@/api/http'
-import { downloadSnapshot, MAX_RESTARTS, type GetPage } from '@/bootstrap/snapshot'
+import { downloadSnapshot, MAX_RESTARTS, utf8Bytes, type GetPage } from '@/bootstrap/snapshot'
 
 import { ALICE, sampleItems, totalsOf } from '../../support/fake-api'
 
@@ -151,6 +151,33 @@ describe('downloadSnapshot', () => {
       })
     expect((await download(endless)).kind).toBe('invalid')
     expect((await download(looping)).kind).toBe('invalid')
+  })
+
+  it('the page guard: more pages than the totals allow is refused', async () => {
+    const pages = pagesOf(sampleItems(50), 1)
+    const small = totalsOf(sampleItems(1))
+    const first = need(pages[0])
+    pages[0] = { ...first, totals: small }
+    const result = await download(server(pages).getPage)
+    expect(result).toEqual({ kind: 'invalid', reason: 'more pages than the snapshot can hold' })
+  })
+
+  it('the byte guard counts real UTF-8 bytes: up to the limit is accepted, one more is not', async () => {
+    const items = sampleItems()
+    const total = items.reduce((sum, item) => sum + utf8Bytes(item.data), 0)
+    const at = (maxBytes: number) =>
+      downloadSnapshot({ libraryId: LIB, getPage: server(pagesOf(items, 4)).getPage, maxBytes })
+    expect((await at(total)).kind).toBe('complete')
+    expect(await at(total - 1)).toEqual({
+      kind: 'invalid',
+      reason: 'snapshot too large for this device',
+    })
+  })
+
+  it('utf8Bytes matches TextEncoder, including Spanish, symbols and emoji', () => {
+    for (const text of ['', 'a', 'ñ', 'Canción de Ñandú', '€', '🎵', 'x\ud800y', '\udc00']) {
+      expect(utf8Bytes(text)).toBe(new TextEncoder().encode(text).byteLength)
+    }
   })
 
   it('restarts after SNAPSHOT_EXPIRED, then completes', async () => {

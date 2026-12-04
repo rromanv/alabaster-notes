@@ -11,8 +11,14 @@ export const DeviceLabelSchema = z
   .max(60)
   .refine((label) => !CONTROL_CHARACTERS.test(label), 'A label has no control characters.')
 
-/** `POST /api/devices` request (PLAN.md §3.2). The user always comes from authentication. */
+/**
+ * `POST /api/devices` request (PLAN.md §3.2). The user always comes from authentication. The
+ * library names the enrollment this device belongs to: the Worker refuses, before writing, a
+ * library the caller does not own, so a session that changed mid-enrollment never registers this
+ * device to another account (PR #5 review).
+ */
 export const DeviceRegisterRequestSchema = z.strictObject({
+  libraryId: IdSchema,
   deviceId: IdSchema,
   label: DeviceLabelSchema,
 })

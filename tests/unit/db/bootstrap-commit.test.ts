@@ -112,6 +112,16 @@ describe('commitBootstrap', () => {
     expect(await contents(idb.deps)).toMatchObject({ songs: 0 })
   })
 
+  it('two commits racing without a lock: one commits, the other is already-complete', async () => {
+    const idb = freshIndexedDb()
+    const results = await Promise.all([
+      commitBootstrap(payload(), idb.deps, 1),
+      commitBootstrap(payload(), idb.deps, 2),
+    ])
+    expect(results.map((result) => result.kind).sort()).toEqual(['already-complete', 'committed'])
+    expect((await contents(idb.deps)).songs).toBe(5)
+  })
+
   it('a full disk is storage-full, and nothing is kept', async () => {
     const idb = freshIndexedDb()
     const add = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, 'add')

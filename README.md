@@ -28,7 +28,7 @@ The owner sets up Cloudflare Access and deploys by following [`docs/cloudflare-a
 
 Slice A3 connects the app to your account and brings your songbook onto the device, so it opens offline from then on.
 
-- **First download:** After you sign in, the app registers the device and downloads your whole songbook ("Bringing your songs to this device…"). It is checked in full and saved in one step, so a failed or interrupted download leaves nothing half-saved, and **Try Again** starts over.
+- **First download:** After you sign in, the app registers the device and downloads your whole songbook ("Bringing your songs to this device…"). It is checked in full and saved in one step, so a failed or interrupted download leaves nothing half-saved. An interrupted download starts over by itself when the connection or the page comes back; a failed one offers **Try Again**.
 - **Ready offline means both:** **Ready offline** appears only when the app files are verified *and* your songbook is fully saved. After that, Library, Drafts, Setlists, and Settings open in airplane mode with no request to the server.
 - **Signed out is not an emergency:** If your Cloudflare Access session ends, your saved songbook stays on the device and keeps opening offline. Settings says you're signed out and offers **Sign In**; nothing redirects you by itself. A sign-in page is never saved in place of app files.
 - **One songbook per account:** Each account's songbook is kept separately on the device. Signing in as someone else shows who owns the saved songbook and changes nothing until you confirm **Switch Account**; switching back reopens the first songbook without downloading it again.

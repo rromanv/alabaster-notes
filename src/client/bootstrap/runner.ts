@@ -2,7 +2,7 @@ import type { MeResponse } from '../../shared/api/me'
 import { getMe, getSnapshotPage, registerDevice, SIGN_IN_PATH } from '@/api/endpoints'
 import type { ApiFailure, HttpDeps } from '@/api/http'
 import { retryDelay } from '@/api/retry'
-import { commitBootstrap } from '@/db/bootstrap-commit'
+import { commitBootstrap, isQuotaError } from '@/db/bootstrap-commit'
 import type { IndexedDbDeps } from '@/db/factory'
 import { openExistingLibrary } from '@/db/library-schema'
 import { readLibraryCounts, readOutboxCount, type LibraryCounts } from '@/db/library-counts'
@@ -60,14 +60,20 @@ export interface AccountState {
   session: Session
   bootstrap: BootstrapState
   progress: { readonly received: number; readonly total: number } | null
-  mismatch: { readonly email: string } | null
+  /** The signed-in account when it is not the active one; a switch must name this user. */
+  mismatch: Mismatch | null
   counts: LibraryCounts | null
   outbox: number
   library: LibraryState
   libraryStorage: StorageErrorReason | null
 }
 
-export type Trigger = 'launch' | 'online' | 'visible' | 'try-again' | 'switch'
+export interface Mismatch {
+  readonly email: string
+  readonly userId: string
+}
+
+export type Trigger = 'launch' | 'online' | 'visible' | 'pageshow' | 'try-again' | 'switch'
 
 interface LockLike {
   request<T>(name: string, callback: () => Promise<T>): Promise<T>
@@ -115,7 +121,8 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-const AUTOMATIC: ReadonlySet<Trigger> = new Set(['online', 'visible'])
+/** Triggers that denied/blocked stop (§15 C4). Only `visible` is throttled (§4.5). */
+const AUTOMATIC: ReadonlySet<Trigger> = new Set(['online', 'visible', 'pageshow'])
 
 export class AccountRuntime {
   readonly #deps: AccountRuntimeDeps
@@ -183,6 +190,15 @@ export class AccountRuntime {
       return
     }
     if (generation !== this.#generation) return
+    const previous = this.#state.profile?.userId ?? null
+    if (previous !== null && previous !== (profile?.userId ?? null)) {
+      // Another tab switched while this one missed the message (bfcache, no channel): what this
+      // tab knew about the old account no longer applies (PR #5 review).
+      this.#state.mismatch = null
+      this.#state.bootstrap = 'idle'
+      this.#state.progress = null
+      this.#stopped = false
+    }
     this.#state.profile =
       profile === null
         ? null
@@ -192,6 +208,7 @@ export class AccountRuntime {
       this.#state.library = 'absent'
       this.#state.libraryStorage = null
       this.#state.counts = null
+      this.#state.outbox = 0
       return
     }
     if (this.#libraryId !== profile.libraryId || this.#library === null) {
@@ -269,6 +286,7 @@ export class AccountRuntime {
         this.#abort?.abort()
         return
       case 'active-profile-changed':
+        this.#stopped = false
         this.#state.mismatch = null
         this.#state.bootstrap = 'idle'
         this.#state.progress = null
@@ -292,8 +310,9 @@ export class AccountRuntime {
       return Promise.resolve()
     }
     if (this.#running !== null) return this.#running
-    if (AUTOMATIC.has(trigger)) {
-      if (this.#stopped) return Promise.resolve()
+    if (AUTOMATIC.has(trigger) && this.#stopped) return Promise.resolve()
+    if (trigger === 'visible') {
+      // Coming back into view is frequent; a reconnect or a restored page is not (§4.5).
       const throttle = this.#state.library === 'complete' ? SESSION_THROTTLE_MS : ENROLL_THROTTLE_MS
       if (this.#now() - this.#lastAuto < throttle) return Promise.resolve()
     }
@@ -315,21 +334,45 @@ export class AccountRuntime {
     this.#deps.navigate(SIGN_IN_PATH)
   }
 
-  #withLock(work: () => Promise<void>): Promise<void> {
+  #withLock<T>(work: () => Promise<T>): Promise<T> {
     const { locks } = this.#deps
     return locks === undefined ? work() : locks.request(LOCK_NAME, work)
   }
 
   async #run(signal: AbortSignal): Promise<void> {
-    // Under the lock, re-read everything first (§15 C1): another tab may have finished already.
-    await this.refresh()
-    if (isAborted(signal) || this.#storageError()) return
-    if (this.#state.library === 'unknown') return
-    if (this.#state.library === 'complete') {
-      await this.#sessionCheck(signal)
+    try {
+      // Under the lock, re-read everything first (§15 C1): another tab may have finished already.
+      await this.refresh()
+      if (isAborted(signal) || this.#storageError()) return
+      if (this.#state.library === 'unknown') return
+      if (this.#state.library === 'complete') {
+        await this.#sessionCheck(signal)
+        return
+      }
+      await this.#enroll(signal)
+    } catch (error) {
+      // Network outcomes never throw; what does is a registry read or write (OFF-04).
+      this.#onRegistryFailure(error)
+    } finally {
+      // An aborted run never commits and never leaves a download line behind (§4.5).
+      if (isAborted(signal)) {
+        if (this.#state.bootstrap === 'downloading' || this.#state.bootstrap === 'retry-wait') {
+          this.#state.bootstrap = 'idle'
+        }
+        this.#state.progress = null
+      }
+    }
+  }
+
+  /** A full device is the storage-full line; anything else is the registry's storage error. */
+  #onRegistryFailure(error: unknown): void {
+    this.#state.progress = null
+    if (isQuotaError(error)) {
+      this.#state.bootstrap = 'storage-full'
       return
     }
-    await this.#enroll(signal)
+    this.#state.bootstrap = 'idle'
+    this.#deps.registry.markUnavailable()
   }
 
   #storageError(): boolean {
@@ -338,17 +381,34 @@ export class AccountRuntime {
 
   async #sessionCheck(signal: AbortSignal): Promise<void> {
     this.#state.session = 'checking'
-    const outcome = await getMe(this.#deps.http, signal)
-    if (outcome.kind !== 'ok') {
-      this.#applyFailure(outcome, false)
-      return
+    for (let attempt = 0; ; attempt++) {
+      const outcome = await getMe(this.#deps.http, signal)
+      if (outcome.kind === 'ok') {
+        this.#state.session = 'signed-in'
+        this.#state.mismatch = this.#mismatchWith(outcome.data)
+        // "No songbook" described an earlier account; this one has one.
+        if (this.#state.bootstrap === 'no-library' && outcome.data.libraries.length > 0) {
+          this.#state.bootstrap = 'idle'
+        }
+        return
+      }
+      if (!this.#applyFailure(outcome, false) || isAborted(signal)) return
+      const retryAfter = outcome.kind === 'retry' ? outcome.retryAfterMs : null
+      const delay = retryDelay(attempt, retryAfter, this.#random)
+      if (delay === null) {
+        this.#state.session = 'unreachable'
+        return
+      }
+      await this.#sleep(delay, signal)
+      if (isAborted(signal)) return
     }
-    this.#state.session = 'signed-in'
+  }
+
+  #mismatchWith(me: MeResponse): Mismatch | null {
     const active = this.#state.profile
-    this.#state.mismatch =
-      active !== null && active.userId !== outcome.data.user.id
-        ? { email: outcome.data.user.email }
-        : null
+    return active !== null && active.userId !== me.user.id
+      ? { email: me.user.email, userId: me.user.id }
+      : null
   }
 
   /** Maps a failure to signals. Returns true when the run may retry it after a wait. */
@@ -362,17 +422,21 @@ export class AccountRuntime {
         return false
       case 'retry':
         return true
+      // Without a session there is no "other signed-in account" to offer a switch to.
       case 'auth-required':
         this.#state.session = 'signed-out'
+        this.#state.mismatch = null
         if (enrolling) this.#state.bootstrap = 'idle'
         return false
       case 'blocked':
         this.#state.session = 'blocked'
+        this.#state.mismatch = null
         this.#stopped = true
         if (enrolling) this.#state.bootstrap = 'idle'
         return false
       case 'denied':
         this.#state.session = 'denied'
+        this.#state.mismatch = null
         this.#stopped = true
         if (enrolling) this.#state.bootstrap = 'idle'
         return false
@@ -422,6 +486,9 @@ export class AccountRuntime {
             retryAfterMs: failure.kind === 'retry' ? failure.retryAfterMs : null,
           } as const)
         : done
+    // `/api/me` just listed this library, so "not found" now means the session changed hands
+    // mid-run: start over from `/api/me`, which shows the mismatch (PR #5 review).
+    const identityChanged = { kind: 'retry', retryAfterMs: null } as const
 
     this.#state.bootstrap = 'downloading'
     this.#state.session = 'checking'
@@ -444,7 +511,7 @@ export class AccountRuntime {
         this.#state.bootstrap = 'no-library'
         return done
       case 'mismatch':
-        this.#state.mismatch = { email: me.data.user.email }
+        this.#state.mismatch = { email: me.data.user.email, userId: me.data.user.id }
         this.#state.bootstrap = 'idle'
         return done
       case 'activate':
@@ -471,9 +538,10 @@ export class AccountRuntime {
     if (profile.deviceRegisteredAt === null) {
       const device = await registerDevice(
         this.#deps.http,
-        { deviceId: profile.deviceId, label: this.#deps.label },
+        { libraryId: profile.libraryId, deviceId: profile.deviceId, label: this.#deps.label },
         signal,
       )
+      if (device.kind === 'no-library') return identityChanged
       if (device.kind !== 'ok') return failed(device)
       await markDeviceRegistered(registry, profile.userId, device.data.device.registeredAt)
     }
@@ -493,7 +561,7 @@ export class AccountRuntime {
     })
     switch (download.kind) {
       case 'stopped':
-        return failed(download.failure)
+        return download.failure.kind === 'no-library' ? identityChanged : failed(download.failure)
       case 'invalid':
         this.#state.bootstrap = 'failed'
         this.#state.progress = null
@@ -556,42 +624,51 @@ export class AccountRuntime {
    * then under the lock moves the pointer only if it still names the account the person saw.
    * The previous library database is never written or deleted.
    */
-  async switchAccount(): Promise<void> {
+  async switchAccount(targetUserId: string): Promise<void> {
     if (!this.#deps.online()) return
     const from = this.#state.profile?.userId ?? null
     this.#channel.post({ type: 'abort-requested' })
     this.#abort?.abort()
     await this.#running?.catch(() => undefined)
-    await this.#withLock(async () => {
+    const switched = await this.#withLock(async () => {
       const registry = this.#deps.registry.db
-      if (registry === null) return
+      if (registry === null) return false
       if ((await readActiveUserId(registry)) !== from) {
         await this.refresh()
-        return
+        return false
       }
       const me = await getMe(this.#deps.http)
       if (me.kind !== 'ok') {
         this.#applyFailure(me, false)
-        return
+        return false
       }
-      await this.#activateFor(registry, me.data, from)
+      if (me.data.user.id !== targetUserId) {
+        // The signed-in account changed after the person confirmed: show who it is now and
+        // ask again. Consent names one account (AUTH-10, PR #5 review).
+        this.#state.mismatch = this.#mismatchWith(me.data)
+        return false
+      }
+      return this.#activateFor(registry, me.data, from)
+    }).catch((error: unknown) => {
+      this.#onRegistryFailure(error)
+      return false
     })
-    await this.run('switch')
+    if (switched) await this.run('switch')
   }
 
   async #activateFor(
     registry: NonNullable<ManagedDatabase['db']>,
     me: MeResponse,
     from: string | null,
-  ) {
+  ): Promise<boolean> {
     const chosen = profileFor(me, await readProfile(registry, me.user.id), this.#now(), this.#newId)
     if (chosen === null) {
       this.#state.bootstrap = 'no-library'
-      return
+      return false
     }
     if (!(await activateProfile(registry, chosen.profile, from))) {
       await this.refresh()
-      return
+      return false
     }
     this.#generation++
     this.#closeLibrary()
@@ -600,5 +677,6 @@ export class AccountRuntime {
     this.#state.session = 'signed-in'
     this.#channel.post({ type: 'active-profile-changed' })
     await this.refresh()
+    return true
   }
 }

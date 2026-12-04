@@ -167,7 +167,8 @@ export function startReadiness(
     if (event.persisted) account.suspend()
   }
   const onPageShow = (event: PageTransitionEvent): void => {
-    if (event.persisted) onVisible()
+    // A restored page resumes a run the pagehide stopped; it is not throttled (§4.5).
+    if (event.persisted) void account.refresh().then(() => account.run('pageshow'))
   }
   store.online = win.navigator.onLine
   win.addEventListener('online', onOnline)
@@ -188,7 +189,10 @@ export function startReadiness(
     recheckShell: () => shell.recheck(),
     retryStorage: async () => {
       await registry.open()
-      if (registry.state === 'open') await account.retryLibrary()
+      if (registry.state !== 'open') return
+      await account.retryLibrary()
+      // Storage was what stopped enrollment: once it is back, carry on (PR #5 review).
+      await account.run('try-again')
     },
     reload: reloadApp,
   })
@@ -197,7 +201,7 @@ export function startReadiness(
     signIn: () => {
       account.signIn()
     },
-    switchAccount: () => account.switchAccount(),
+    switchAccount: (targetUserId) => account.switchAccount(targetUserId),
   })
 
   void registry.open()

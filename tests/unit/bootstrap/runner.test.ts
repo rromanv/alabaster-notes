@@ -1,3 +1,4 @@
+import { IDBObjectStore } from 'fake-indexeddb'
 import { describe, expect, it } from 'vitest'
 
 import { AccountRuntime, type AccountState } from '@/bootstrap/runner'
@@ -8,7 +9,7 @@ import type { ManagedDatabase } from '@/db/open'
 import { readActiveProfile } from '@/db/profiles'
 import { libraryTables } from '@/db/records'
 
-import { ALICE, BOB, envelope, fakeApi, once, type FakeApi } from '../../support/fake-api'
+import { ALICE, BOB, CAROL, envelope, fakeApi, once, type FakeApi } from '../../support/fake-api'
 import { databaseNames, freshIndexedDb, rawDelete, type TestIndexedDb } from '../../support/idb'
 
 /**
@@ -79,6 +80,7 @@ async function openTab(
   api: FakeApi,
   shared = browser(),
   ids: () => string = () => crypto.randomUUID(),
+  now: () => number = () => Date.now(),
 ): Promise<Tab> {
   const registry = createDeviceRegistry(idb.deps)
   expect(await registry.open()).toBe('open')
@@ -99,6 +101,7 @@ async function openTab(
     sleep: () => Promise.resolve(),
     random: () => 0,
     newId: ids,
+    now,
   })
   await runtime.refresh()
   return { runtime, state, registry, navigations }
@@ -192,10 +195,13 @@ describe('AccountRuntime enrollment', () => {
     const idb = freshIndexedDb()
     const api = fakeApi()
     api.faults = [(path) => (path === '/api/me' ? response() : null)]
-    const tab = await openTab(idb, api)
+    let clock = 1_000_000
+    const tab = await openTab(idb, api, browser(), undefined, () => clock)
     await tab.runtime.run('launch')
     expect(tab.state.session).toBe(session)
     const before = api.requests.length
+    // Past every throttle: only the stop keeps these from running.
+    clock += 60 * 60_000
     await tab.runtime.run('online')
     await tab.runtime.run('visible')
     expect(api.requests.length).toBe(before)
@@ -265,6 +271,12 @@ describe('AccountRuntime enrollment', () => {
     tab = await openTab(idb, api)
     await tab.runtime.run('launch')
     expect(await songsIn(idb, ALICE.library)).toBeNull()
+    // No download line is left behind, and the restored page resumes at once (§4.5).
+    expect(tab.state.bootstrap).toBe('idle')
+    expect(tab.state.progress).toBeNull()
+    api.faults = []
+    await tab.runtime.run('pageshow')
+    expect(tab.state.library).toBe('complete')
     close(tab)
   })
 
@@ -313,6 +325,190 @@ describe('AccountRuntime enrollment', () => {
   })
 })
 
+describe('AccountRuntime review fixes (PR #5)', () => {
+  it('control: a signed-out session is not stopped, so past the throttle a visible run asks again', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    api.signedIn = null
+    let clock = 1_000_000
+    const tab = await openTab(idb, api, browser(), undefined, () => clock)
+    await tab.runtime.run('launch')
+    const before = api.requests.length
+    await tab.runtime.run('visible')
+    expect(api.requests.length).toBe(before)
+    clock += 60 * 60_000
+    await tab.runtime.run('visible')
+    expect(api.requests.length).toBe(before + 1)
+    close(tab)
+  })
+
+  it('a confirmed switch names one account: if the session changed meanwhile, nothing switches', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    expect(tab.state.mismatch).toEqual({ email: BOB.email, userId: BOB.id })
+    // The person is looking at "Switch to bob" when the session becomes carol's.
+    api.signedIn = CAROL
+    await tab.runtime.switchAccount(BOB.id)
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    expect(tab.state.mismatch).toEqual({ email: CAROL.email, userId: CAROL.id })
+    expect(await songsIn(idb, CAROL.library)).toBeNull()
+    expect(await songsIn(idb, BOB.library)).toBeNull()
+    expect(api.devices).toHaveLength(1)
+    close(tab)
+  })
+
+  it('a session that changes before device registration registers nothing to the other account', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    api.faults = [
+      once(
+        (path, init) => path === '/api/devices' && init.method === 'POST',
+        () => {
+          api.signedIn = BOB
+          return null
+        },
+      ),
+    ]
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(api.devices).toEqual([])
+    expect(tab.state.mismatch).toEqual({ email: BOB.email, userId: BOB.id })
+    const registry = tab.registry.db
+    const profile = registry === null ? null : await readActiveProfile(registry)
+    expect(profile?.userId).toBe(ALICE.id)
+    expect(profile?.deviceRegisteredAt).toBeNull()
+    expect(await songsIn(idb, ALICE.library)).toBeNull()
+    close(tab)
+  })
+
+  it('a full device while saving the profile is the storage-full line; Try Again resumes', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const put = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, 'put')
+    const original = put?.value as IDBObjectStore['put']
+    let full = true
+    Object.defineProperty(IDBObjectStore.prototype, 'put', {
+      configurable: true,
+      value: function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore['put']>) {
+        if (full && this.name === 'profiles') throw new DOMException('full', 'QuotaExceededError')
+        return original.apply(this, args)
+      },
+    })
+    try {
+      const tab = await openTab(idb, api)
+      await tab.runtime.run('launch')
+      expect(tab.state.bootstrap).toBe('storage-full')
+      expect(tab.state.progress).toBeNull()
+      expect(snapshotRequests(api)).toBe(0)
+      full = false
+      await tab.runtime.run('try-again')
+      expect(tab.state.library).toBe('complete')
+      close(tab)
+    } finally {
+      if (put !== undefined) Object.defineProperty(IDBObjectStore.prototype, 'put', put)
+    }
+  })
+
+  it('a session that ends after a mismatch clears it: Sign In, not Switch', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    expect(tab.state.mismatch).not.toBeNull()
+    api.signedIn = null
+    await tab.runtime.run('try-again')
+    expect(tab.state.session).toBe('signed-out')
+    expect(tab.state.mismatch).toBeNull()
+    close(tab)
+  })
+
+  it('a reconnect resumes a run the connection cut short, inside the throttle', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    api.faults = [
+      once(
+        (path, init) => path === '/api/devices' && init.method === 'POST',
+        () => {
+          api.online = false
+          return null
+        },
+      ),
+    ]
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(tab.state.library).not.toBe('complete')
+    api.online = true
+    await tab.runtime.run('online')
+    expect(tab.state.library).toBe('complete')
+    // Only coming back into view is throttled; a reconnect always checks.
+    const before = api.requests.length
+    await tab.runtime.run('visible')
+    expect(api.requests.length).toBe(before)
+    await tab.runtime.run('online')
+    expect(api.requests.length).toBe(before + 1)
+    close(tab)
+  })
+
+  it('a tab that missed the switch message forgets the old mismatch when it refreshes', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    // Separate buses: tab two never hears tab one (bfcache, or no BroadcastChannel).
+    const one = await openTab(idb, api, browser())
+    await one.runtime.run('launch')
+    const two = await openTab(idb, api, browser())
+    api.signedIn = BOB
+    await one.runtime.run('try-again')
+    await two.runtime.run('try-again')
+    expect(two.state.mismatch).toEqual({ email: BOB.email, userId: BOB.id })
+    await one.runtime.switchAccount(BOB.id)
+    await two.runtime.refresh()
+    expect(two.state.profile?.userId).toBe(BOB.id)
+    expect(two.state.mismatch).toBeNull()
+    close(one, two)
+  })
+
+  it('"no songbook" for one account clears when another account with a songbook signs in', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.libraries.delete(BOB.id)
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    await tab.runtime.switchAccount(BOB.id)
+    expect(tab.state.bootstrap).toBe('no-library')
+    api.signedIn = CAROL
+    await tab.runtime.run('try-again')
+    expect(tab.state.mismatch).toEqual({ email: CAROL.email, userId: CAROL.id })
+    expect(tab.state.bootstrap).toBe('idle')
+    close(tab)
+  })
+
+  it('a session check retries a 503, then settles: signed in, or unreachable after three tries', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    const me = (path: string) => path === '/api/me'
+    api.faults = [once(me, () => envelope('SERVICE_UNAVAILABLE', 503, { 'Retry-After': '0' }))]
+    await tab.runtime.run('try-again')
+    expect(tab.state.session).toBe('signed-in')
+
+    api.faults = [(path) => (me(path) ? new Response('down', { status: 503 }) : null)]
+    const before = api.requests.filter((request) => request === 'GET /api/me').length
+    await tab.runtime.run('try-again')
+    expect(tab.state.session).toBe('unreachable')
+    expect(api.requests.filter((request) => request === 'GET /api/me').length - before).toBe(3)
+    close(tab)
+  })
+})
+
 describe('AccountRuntime accounts and tabs', () => {
   it('another account signed in is a mismatch: nothing is downloaded or written', async () => {
     const idb = freshIndexedDb()
@@ -322,7 +518,7 @@ describe('AccountRuntime accounts and tabs', () => {
     api.signedIn = BOB
     const before = snapshotRequests(api)
     await tab.runtime.run('try-again')
-    expect(tab.state.mismatch).toEqual({ email: BOB.email })
+    expect(tab.state.mismatch).toEqual({ email: BOB.email, userId: BOB.id })
     expect(snapshotRequests(api)).toBe(before)
     expect(tab.state.profile?.userId).toBe(ALICE.id)
     expect(await songsIn(idb, BOB.library)).toBeNull()
@@ -336,7 +532,7 @@ describe('AccountRuntime accounts and tabs', () => {
     await tab.runtime.run('launch')
     api.signedIn = BOB
     await tab.runtime.run('try-again')
-    await tab.runtime.switchAccount()
+    await tab.runtime.switchAccount(BOB.id)
     expect(tab.state.profile?.userId).toBe(BOB.id)
     expect(tab.state.library).toBe('complete')
     expect(await songsIn(idb, BOB.library)).toBe(2)
@@ -345,9 +541,9 @@ describe('AccountRuntime accounts and tabs', () => {
     // Switching back to a complete profile downloads nothing.
     api.signedIn = ALICE
     await tab.runtime.run('try-again')
-    expect(tab.state.mismatch).toEqual({ email: ALICE.email })
+    expect(tab.state.mismatch).toEqual({ email: ALICE.email, userId: ALICE.id })
     const before = snapshotRequests(api)
-    await tab.runtime.switchAccount()
+    await tab.runtime.switchAccount(ALICE.id)
     expect(tab.state.profile?.userId).toBe(ALICE.id)
     expect(tab.state.library).toBe('complete')
     expect(snapshotRequests(api)).toBe(before)
@@ -366,7 +562,7 @@ describe('AccountRuntime accounts and tabs', () => {
     api.signedIn = BOB
     await one.runtime.run('try-again')
     const before = snapshotRequests(api)
-    await one.runtime.switchAccount()
+    await one.runtime.switchAccount(BOB.id)
     await until(() => two.state.profile?.userId === BOB.id && two.state.library === 'complete')
     expect(two.state.counts?.songs).toBe(2)
     // Tab two re-checks under the lock and finds bob complete: no second download.

@@ -9,7 +9,9 @@ import {
   AlertDialogRoot,
   AlertDialogTitle,
 } from 'reka-ui'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+
+import type { Mismatch } from '@/bootstrap/runner'
 
 import { buttonVariants } from '@/components/ui/button'
 import { format, t } from '@/copy/en'
@@ -18,20 +20,31 @@ import { useReadinessStore } from '@/stores/readiness'
 
 /**
  * Confirms an account switch (A3 PLAN.md §4.6): what stays safe, and how to switch back. Focus is
- * trapped, Escape cancels, and Cancel takes initial focus.
+ * trapped, Escape cancels, and Cancel takes initial focus. The account is captured when the dialog
+ * opens, and confirming switches to that account only (PR #5 review).
  */
 const open = defineModel<boolean>('open', { required: true })
 
 const account = useAccountStore()
 const readiness = useReadinessStore()
 
+const target = ref<Mismatch | null>(null)
+watch(
+  open,
+  (isOpen) => {
+    if (isOpen) target.value = account.mismatch
+  },
+  { immediate: true },
+)
+
 const owner = computed(() => account.profile?.email ?? '')
-const current = computed(() => account.mismatch?.email ?? '')
+const current = computed(() => target.value?.email ?? '')
 const complete = computed(() => readiness.library === 'complete')
 
 async function confirm(): Promise<void> {
   open.value = false
-  await account.switchAccount()
+  const userId = target.value?.userId
+  if (userId !== undefined) await account.switchAccount(userId)
 }
 </script>
 

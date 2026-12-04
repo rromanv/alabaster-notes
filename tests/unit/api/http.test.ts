@@ -151,6 +151,35 @@ describe('apiRequest', () => {
     )
   })
 
+  it('a body that fails to arrive is classified like no response, never as invalid data', async () => {
+    let online = true
+    const broken = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError('connection dropped'))
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    const deps = { online: () => online, now: () => 0, fetch: () => Promise.resolve(broken()) }
+    expect((await apiRequest(deps, '/api/me', Schema)).kind).toBe('retry')
+    online = false
+    expect((await apiRequest(deps, '/api/me', Schema)).kind).toBe('offline')
+    const abort = new AbortController()
+    const aborting = {
+      online: () => true,
+      now: () => 0,
+      fetch: () => {
+        abort.abort()
+        return Promise.resolve(broken())
+      },
+    }
+    expect((await apiRequest(aborting, '/api/me', Schema, { signal: abort.signal })).kind).toBe(
+      'aborted',
+    )
+  })
+
   it('times out a request that never answers', async () => {
     const outcome = await apiRequest(
       {

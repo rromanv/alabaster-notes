@@ -27,6 +27,8 @@ const ALICE = {
   libraryId: '20000000-0000-4000-8000-000000000001',
 }
 
+const BOB_ID = '10000000-0000-4000-8000-000000000002'
+
 interface Calls {
   readonly list: string[]
 }
@@ -53,8 +55,8 @@ async function mountWith(
       signIn: () => {
         calls.list.push('signIn')
       },
-      switchAccount: () => {
-        calls.list.push('switch')
+      switchAccount: (targetUserId) => {
+        calls.list.push(`switch ${targetUserId}`)
         return Promise.resolve()
       },
     })
@@ -107,14 +109,14 @@ describe('AccountSection', () => {
   it('an incomplete songbook shows no session notice here (the songbook line has it)', async () => {
     const { wrapper } = await mountWith(AccountSection, 'incomplete', (a) => {
       a.session = 'signed-out'
-      a.mismatch = { email: 'bob@example.test' }
+      a.mismatch = { email: 'bob@example.test', userId: BOB_ID }
     })
     expect(wrapper.find('[data-testid="account-notice"]').exists()).toBe(false)
   })
 
   it('mismatch: Switch opens the dialog; Cancel changes nothing; confirm switches', async () => {
     const { wrapper, calls } = await mountWith(AccountSection, 'complete', (a) => {
-      a.mismatch = { email: 'bob@example.test' }
+      a.mismatch = { email: 'bob@example.test', userId: BOB_ID }
     })
     const notice = wrapper.get('[data-testid="account-notice"]')
     expect(notice.text()).toContain(
@@ -139,7 +141,7 @@ describe('AccountSection', () => {
     ].find((b) => b.textContent.trim() === t('account.switch.confirm'))
     confirm?.click()
     await flushPromises()
-    expect(calls.list).toEqual(['switch'])
+    expect(calls.list).toEqual([`switch ${BOB_ID}`])
   })
 })
 
@@ -148,7 +150,7 @@ describe('SettingsView songbook line', () => {
     const { wrapper, calls } = await mountWith(SettingsView, 'incomplete', (a, readiness) => {
       readiness.shell = 'verified'
       a.session = 'signed-in'
-      a.mismatch = { email: 'bob@example.test' }
+      a.mismatch = { email: 'bob@example.test', userId: BOB_ID }
     })
     const line = wrapper.get('[data-testid="songbook-line"]')
     expect(line.text()).toContain(
@@ -165,7 +167,7 @@ describe('SettingsView songbook line', () => {
       .find((b) => b.textContent.trim() === t('account.switch.confirm'))
       ?.click()
     await flushPromises()
-    expect(calls.list).toEqual(['switch'])
+    expect(calls.list).toEqual([`switch ${BOB_ID}`])
   })
 })
 

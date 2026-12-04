@@ -151,7 +151,7 @@ describe.each<Environment>(['production', 'preview'])(
       it('D1 registers a device for the caller only', async () => {
         const response = await postDevice(
           await forUser('judy'),
-          JSON.stringify({ deviceId: DEVICE, label: 'iPhone' }),
+          JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: DEVICE, label: 'iPhone' }),
         )
         expect(response.status).toBe(200)
         expectApiHeaders(response)
@@ -166,7 +166,7 @@ describe.each<Environment>(['production', 'preview'])(
         const before = await deviceRows(JUDY)
         const again = await postDevice(
           await forUser('judy'),
-          JSON.stringify({ deviceId: DEVICE, label: 'iPhone' }),
+          JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: DEVICE, label: 'iPhone' }),
         )
         expect(again.status).toBe(200)
         expect(await deviceRows(JUDY)).toEqual(before)
@@ -175,7 +175,7 @@ describe.each<Environment>(['production', 'preview'])(
       it('D3 a new label updates the row', async () => {
         const response = await postDevice(
           await forUser('judy'),
-          JSON.stringify({ deviceId: DEVICE, label: 'iPad · Safari' }),
+          JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: DEVICE, label: 'iPad · Safari' }),
         )
         expect(response.status).toBe(200)
         expect((await deviceRows(JUDY)).map((row) => row.label)).toEqual(['iPad · Safari'])
@@ -184,7 +184,7 @@ describe.each<Environment>(['production', 'preview'])(
       it('D4 another user with the same device ID gets their own row', async () => {
         const response = await postDevice(
           await forUser('bob'),
-          JSON.stringify({ deviceId: DEVICE, label: 'Mac' }),
+          JSON.stringify({ libraryId: BOB_LIBRARY, deviceId: DEVICE, label: 'Mac' }),
         )
         expect(response.status).toBe(200)
         expect((await deviceRows(BOB)).map((row) => row.label)).toEqual(['Mac'])
@@ -197,28 +197,59 @@ describe.each<Environment>(['production', 'preview'])(
         ['malformed JSON', () => ({ body: '{"deviceId":' })],
         [
           'an extra field',
-          () => ({ body: JSON.stringify({ deviceId: fresh(), label: 'x', y: 1 }) }),
+          () => ({
+            body: JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: fresh(), label: 'x', y: 1 }),
+          }),
         ],
-        ['a bad UUID', () => ({ body: JSON.stringify({ deviceId: 'ABC', label: 'x' }) })],
+        [
+          'a bad UUID',
+          () => ({
+            body: JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: 'ABC', label: 'x' }),
+          }),
+        ],
+        ['a missing library', () => ({ body: JSON.stringify({ deviceId: fresh(), label: 'x' }) })],
         [
           'a 61-character label',
-          () => ({ body: JSON.stringify({ deviceId: fresh(), label: 'x'.repeat(61) }) }),
+          () => ({
+            body: JSON.stringify({
+              libraryId: JUDY_LIBRARY,
+              deviceId: fresh(),
+              label: 'x'.repeat(61),
+            }),
+          }),
         ],
         [
           'a control character',
-          () => ({ body: JSON.stringify({ deviceId: fresh(), label: 'a\u0007b' }) }),
+          () => ({
+            body: JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: fresh(), label: 'a\u0007b' }),
+          }),
         ],
-        ['an empty label', () => ({ body: JSON.stringify({ deviceId: fresh(), label: '' }) })],
+        [
+          'an empty label',
+          () => ({
+            body: JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: fresh(), label: '' }),
+          }),
+        ],
         [
           'a body over 2 KiB',
           () => ({
-            body: JSON.stringify({ deviceId: fresh(), label: 'x', pad: 'p'.repeat(3000) }),
+            body: JSON.stringify({
+              libraryId: JUDY_LIBRARY,
+              deviceId: fresh(),
+              label: 'x',
+              pad: 'p'.repeat(3000),
+            }),
           }),
         ],
         [
           'a chunked body over 2 KiB (no Content-Length)',
           () => ({
-            body: JSON.stringify({ deviceId: fresh(), label: 'x', pad: 'p'.repeat(3000) }),
+            body: JSON.stringify({
+              libraryId: JUDY_LIBRARY,
+              deviceId: fresh(),
+              label: 'x',
+              pad: 'p'.repeat(3000),
+            }),
             headers: { 'Transfer-Encoding': 'chunked' },
           }),
         ],
@@ -231,17 +262,31 @@ describe.each<Environment>(['production', 'preview'])(
         expect(await deviceRows(JUDY)).toHaveLength(before)
       })
 
+      it.each([
+        ['someone else’s library', ALICE_LIBRARY],
+        ['a deleted library', JUDY_DELETED_LIBRARY],
+        ['a library that does not exist', RANDOM_ID],
+      ])('D8 %s → 404 LIBRARY_NOT_FOUND, checked before any write', async (_name, libraryId) => {
+        const before = await deviceRows(JUDY)
+        const response = await postDevice(
+          await forUser('judy'),
+          JSON.stringify({ libraryId, deviceId: fresh(), label: 'x' }),
+        )
+        expect(await errorCode(response)).toBe('LIBRARY_NOT_FOUND')
+        expect(await deviceRows(JUDY)).toEqual(before)
+      })
+
       it('D6 a cross-site POST → 403 CROSS_SITE_REQUEST', async () => {
         const response = await postDevice(
           await forUser('judy'),
-          JSON.stringify({ deviceId: fresh(), label: 'x' }),
+          JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: fresh(), label: 'x' }),
           { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.test' },
         )
         expect(await errorCode(response)).toBe('CROSS_SITE_REQUEST')
       })
 
       it('D7 no JWT, a mock header, or an unlinked identity never registers', async () => {
-        const body = JSON.stringify({ deviceId: fresh(), label: 'x' })
+        const body = JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: fresh(), label: 'x' })
         expect(await errorCode(await postDevice(undefined, body))).toBe('AUTH_REQUIRED')
         expect(
           await errorCode(await postDevice(undefined, body, { 'X-Test-Identity': 'alice' })),
