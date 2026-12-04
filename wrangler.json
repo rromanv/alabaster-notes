@@ -2,7 +2,7 @@
   "name": "alabaster-notes",
   "main": "src/server/index.ts",
   "compatibility_date": "2026-11-29",
-  "workers_dev": false,
+  "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": false },
   "assets": {
@@ -10,26 +10,34 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api", "/api/*", "/cdn-cgi", "/cdn-cgi/*"]
   },
-  "vars": { "ENVIRONMENT": "production", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
+  "vars": {
+    "ENVIRONMENT": "production",
+    "ACCESS_TEAM_DOMAIN": "https://rr-team.cloudflareaccess.com",
+    "ACCESS_AUD": "8a2bafed062f3a23b017c67317567a7ddaff370e5db6fadc3b64caa4a2526764"
+  },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "alabaster-notes",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "c7ceeb69-6041-4d3e-951f-aab070995c87",
       "migrations_dir": "drizzle"
     }
   ],
   "env": {
     "preview": {
       "name": "alabaster-notes-preview",
-      "workers_dev": false,
+      "workers_dev": true,
       "preview_urls": false,
-      "vars": { "ENVIRONMENT": "preview", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
+      "vars": {
+        "ENVIRONMENT": "preview",
+        "ACCESS_TEAM_DOMAIN": "https://rr-team.cloudflareaccess.com",
+        "ACCESS_AUD": "128d9c6636f330ea1bb645776a68ba80f20eb0fbb5a2e2de953ec9bc33ef527b"
+      },
       "d1_databases": [
         {
           "binding": "DB",
           "database_name": "alabaster-notes-preview",
-          "database_id": "00000000-0000-0000-0000-000000000001",
+          "database_id": "b8396471-f35b-4466-8463-488780dff714",
           "migrations_dir": "drizzle"
         }
       ]
