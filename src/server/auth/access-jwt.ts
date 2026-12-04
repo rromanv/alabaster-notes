@@ -69,7 +69,9 @@ export async function verifyAccessJwt(
     token === null ||
     token === undefined ||
     token.length > MAX_TOKEN_LENGTH ||
-    !COMPACT_JWS.test(token)
+    !COMPACT_JWS.test(token) ||
+    // Unpadded base64url never has length ≡ 1 (mod 4): such a segment cannot be decoded.
+    token.split('.').some((segment) => segment.length % 4 === 1)
   ) {
     return { ok: false, code: 'AUTH_REQUIRED' }
   }

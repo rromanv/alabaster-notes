@@ -6,6 +6,7 @@ import { MeResponseSchema } from '../../src/shared/api/me'
 import { ErrorEnvelopeSchema } from '../../src/shared/errors'
 import { identityCount, REMOTE_ORIGIN, startWorker, type TestWorker } from './support/harness'
 import type { Environment } from './support/paths'
+import { EXPECTED_STATUS } from './support/statuses'
 import {
   basePayload,
   createTestKey,
@@ -59,9 +60,12 @@ export function expectApiHeaders(response: Response): void {
   expect(response.headers.get('Set-Cookie')).toBeNull()
 }
 
+/** The envelope's code, after checking the headers and that the status matches the code. */
 async function errorCode(response: Response): Promise<string> {
   expectApiHeaders(response)
-  return ErrorEnvelopeSchema.parse(await response.json()).error.code
+  const { code } = ErrorEnvelopeSchema.parse(await response.json()).error
+  expect(response.status, code).toBe(EXPECTED_STATUS[code])
+  return code
 }
 
 let current: TestKey
@@ -361,6 +365,14 @@ describe.each<Environment>(['production', 'preview'])('Worker with %s bindings',
       ],
       ['an empty key entry', () => Response.json({ keys: [{}] })],
       ['a short modulus', () => Response.json({ keys: [{ ...current.publicJwk, n: 'AAAA' }] })],
+      [
+        // Skipping the broken entry would turn a correctly signed token into a sign-in failure.
+        'a malformed entry for the signing key next to a good key',
+        () =>
+          Response.json({
+            keys: [previous.publicJwk, { kty: 'RSA', kid: current.kid, alg: 'RS256', e: 'AQAB' }],
+          }),
+      ],
       [
         // workerd reports this 2047-bit key as modulusLength 2048, so only the validator stops it.
         'a 2047-bit key next to the signing key',

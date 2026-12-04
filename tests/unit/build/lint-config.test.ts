@@ -37,10 +37,42 @@ describe('eslint.config.ts boundaries at real paths', () => {
     },
   )
 
+  it.each([
+    "import { buildSql } from '../../scripts/user-admin'",
+    "import { x } from '../server/env'",
+    "import { x } from '../../tests/worker/support/paths'",
+    "export * from '../../scripts/user-admin'",
+  ])('src/shared rejects a relative import that leaves src/shared: %s', async (line) => {
+    const ids = await ruleIds(`${line}\nexport const y = 1\n`, 'src/shared/ids.ts')
+    expect(ids).toContain('app-local/shared-relative-imports')
+  })
+
+  it('src/shared allows relative imports that stay inside it', async () => {
+    const code = "import { IdSchema } from '../ids'\nexport const x = IdSchema\n"
+    expect(await ruleIds(code, 'src/shared/api/me.ts')).toEqual([])
+  })
+
   it('src/shared allows zod and its own modules', async () => {
     const code =
       "import { z } from 'zod'\nimport { IdSchema } from './ids'\nexport const x = [z, IdSchema]\n"
     expect(await ruleIds(code, 'src/shared/ids.ts')).toEqual([])
+  })
+
+  it.each(['src/server/app.ts', 'src/server/auth/middleware.ts', 'src/server/http/headers.ts'])(
+    'drizzle-orm is refused outside the data layer: %s',
+    async (filePath) => {
+      const code = "import { sql } from 'drizzle-orm'\nexport const x = sql\n"
+      expect(await ruleIds(code, filePath)).toContain('no-restricted-imports')
+    },
+  )
+
+  it.each([
+    'src/server/routes/me.ts',
+    'src/server/auth/resolve-user.ts',
+    'src/server/db/client.ts',
+  ])('drizzle-orm is allowed in the data layer: %s', async (filePath) => {
+    const code = "import { sql } from 'drizzle-orm'\nexport const x = sql\n"
+    expect(await ruleIds(code, filePath)).toEqual([])
   })
 
   it('console is allowed only in src/server/log.ts', async () => {

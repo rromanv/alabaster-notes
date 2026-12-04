@@ -7,6 +7,7 @@ import { LibraryResponseSchema } from '../../../src/shared/api/library'
 import { MeResponseSchema } from '../../../src/shared/api/me'
 import { ERROR_CODES, ERRORS, ErrorEnvelopeSchema } from '../../../src/shared/errors'
 import { IdSchema } from '../../../src/shared/ids'
+import { EXPECTED_STATUS } from '../../worker/support/statuses'
 
 const ID = '10000000-0000-4000-8000-000000000001'
 
@@ -18,9 +19,10 @@ describe('shared schemas', () => {
     expect(IdSchema.safeParse('not-a-uuid').success).toBe(false)
   })
 
-  it('every error code has a status and a message', () => {
+  it('every error code has the contract status and a message', () => {
+    expect([...ERROR_CODES].sort()).toEqual(Object.keys(EXPECTED_STATUS).sort())
     for (const code of ERROR_CODES) {
-      expect(ERRORS[code].status).toBeGreaterThanOrEqual(400)
+      expect(ERRORS[code].status, code).toBe(EXPECTED_STATUS[code])
       expect(ERRORS[code].message.length).toBeGreaterThan(0)
     }
   })

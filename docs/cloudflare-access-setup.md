@@ -72,14 +72,20 @@ Sections A–D set up both environments; section E deploys and checks **preview*
 
    `pnpm check:deploy-config` must pass. It refuses `workers_dev: true` without both Access values or while a placeholder database ID remains, and refuses the same AUD or database in both environments. Merge it before step 9.
 
-   **Check the target before every remote database command** (steps 9, 10, 20, 23, and 24). Wrangler prints the database it is about to use:
+   **Check the target before every remote write** (steps 9, 10, 20, 23, and 24). The write commands ask for confirmation *before* they show which database they will use, then start straight away, so check first with a read-only command that uses the same `-c` and `--env` as the write you are about to run:
+
+   ```sh
+   pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --command "SELECT 1"
+   ```
+
+   It changes nothing, and it prints the database it used:
 
    ```text
    🌀 Executing on remote database DB (<database ID>):
    ```
 
-   The ID must be the one you wrote down in step 7 for that environment. If it is not, stop and fix your command before running anything else.
-9. **Apply the migrations.** `migrations apply` asks for confirmation before it prints the database ID, so check the target first with a read-only command:
+   The ID must be the one you wrote down in step 7 for that environment. If it is not, stop and fix your command before running anything else. Wrangler prints the same line again during the write itself; check that it matches too.
+9. **Apply the migrations.** Check the target first, as above:
 
    ```sh
    pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --command "SELECT 1"
@@ -91,11 +97,12 @@ Sections A–D set up both environments; section E deploys and checks **preview*
 
     ```sh
     node scripts/user-admin.ts provision --email you@example.com --library-name "My songbook" > /tmp/user.sql
-    # read /tmp/user.sql, then:
+    # read /tmp/user.sql, then check the target and run it:
+    pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --command "SELECT 1"
     pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --file /tmp/user.sql
     ```
 
-    *Expected:* Wrangler prints the **preview** ID from step 7.
+    *Expected:* Both commands print the **preview** ID from step 7. Answer yes to *"Ok to proceed?"* only after the first one has.
 
     For production, generate a **fresh** file (new IDs; never copy preview rows) and run it with `--env=""`. Delete `/tmp/user.sql` each time. Then check each environment (repeat with `--env=""` for production):
 
@@ -137,10 +144,11 @@ Preview first. Before each sign-in check, close **every** private window (or use
 
     ```sh
     node scripts/user-admin.ts disable --email them@example.com > /tmp/disable.sql
+    pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --command "SELECT 1"
     pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --file /tmp/disable.sql
     ```
 
-    *Expected:* Wrangler prints the **preview** ID from step 7. Their `/api/me` returns `403`, even though Access still lets them in. Run `enable` the same way → `200` again. Delete both SQL files.
+    *Expected:* Both commands print the **preview** ID from step 7. Their `/api/me` returns `403`, even though Access still lets them in. Run `enable` the same way → `200` again. Delete both SQL files.
 21. **Removing someone permanently**, in this order:
     1. `disable` them in the database (as in step 20);
     2. remove their address from the Allow policy;
@@ -152,15 +160,16 @@ Preview first. Before each sign-in check, close **every** private window (or use
 
     ```sh
     node scripts/user-admin.ts unlink --email them@example.com > /tmp/unlink.sql
+    pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --command "SELECT 1"
     pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --file /tmp/unlink.sql
     ```
 
-    *Expected:* Wrangler prints the **preview** ID from step 7. Delete the file and have them sign in again.
+    *Expected:* Both commands print the **preview** ID from step 7. Delete the file and have them sign in again.
 
 ## F. Production
 
 24. Repeat steps 11–23 for production. Use `pnpm exec wrangler deploy -c wrangler.json --env=""`, and `--env=""` on every database command.
-    *Expected:* The printed bindings show `ENVIRONMENT ("production")` and the `alabaster-notes` database, and every database command prints the **production** ID from step 7.
+    *Expected:* The printed bindings show `ENVIRONMENT ("production")` and the `alabaster-notes` database, and every database command, including each `SELECT 1` check before a write, prints the **production** ID from step 7.
 
     For steps 15 and 19–21, use a temporary non-Google address that you invited for production in step 10. Finish with step 21 so it is removed at the end, then confirm `SELECT email, status FROM users` shows it `disabled`.
 

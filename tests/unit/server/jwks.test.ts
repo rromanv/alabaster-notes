@@ -150,6 +150,35 @@ describe('parseKeySet', () => {
     expect((await parseKeySet({ keys: [current.publicJwk, short] })).ok).toBe(false)
   })
 
+  it.each<[string, Record<string, unknown>]>([
+    [
+      'an RS256 entry with no modulus',
+      { kty: 'RSA', kid: 'broken', alg: 'RS256', use: 'sig', e: 'AQAB' },
+    ],
+    [
+      'an RSA entry with a non-base64url modulus',
+      { kty: 'RSA', kid: 'broken', n: '***', e: 'AQAB' },
+    ],
+    [
+      'an RS256 entry with the wrong key type',
+      { kty: 'oct', kid: 'broken', alg: 'RS256', k: 'AA' },
+    ],
+    ['an RSA entry with an empty kid', { ...{ kty: 'RSA', n: 'AQAB', e: 'AQAB' }, kid: '' }],
+  ])('treats %s next to a good key as a malformed set, not a skipped one', async (_name, entry) => {
+    expect((await parseKeySet({ keys: [previous.publicJwk, entry] })).ok).toBe(false)
+  })
+
+  it('still skips RSA keys reserved for encryption and other algorithms', async () => {
+    const result = await parseKeySet({
+      keys: [
+        previous.publicJwk,
+        { kty: 'RSA', kid: 'enc', use: 'enc', n: 'AA', e: 'AQAB' },
+        { kty: 'RSA', kid: 'ps', alg: 'PS256', n: 'AA', e: 'AQAB' },
+      ],
+    })
+    expect(result.ok && [...result.keys.keys()]).toEqual(['previous'])
+  })
+
   it('rejects a set holding a 2047-bit key next to a good one', async () => {
     const weak = { ...previous.publicJwk, n: bits(0x7f) }
     expect((await parseKeySet({ keys: [current.publicJwk, weak] })).ok).toBe(false)

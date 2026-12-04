@@ -8,6 +8,7 @@
  * Usage: node scripts/check-deploy-config.ts
  */
 import { readdirSync, readFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -249,7 +250,8 @@ function checkBootstrapEffective(root: string, bootstrap: string, out: string[])
 /** Statement starts a migration may use: schema changes only (PLAN.md §4). */
 const ALLOWED_STATEMENT = [
   /^CREATE\s+(UNIQUE\s+)?INDEX\b/i,
-  /^CREATE\s+TABLE\b/i,
+  // A column-list definition only: `CREATE TABLE … AS SELECT` would copy rows.
+  /^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`[^`]+`|"[^"]+"|\w+)\s*\(/i,
   /^DROP\s+(TABLE|INDEX)\b/i,
   /^ALTER\s+TABLE\b/i,
   /^PRAGMA\s+foreign_keys\s*=\s*(ON|OFF)$/i,
@@ -282,29 +284,66 @@ function identifiers(list: string): string[] | null {
   return items.every((item) => QUOTED_IDENTIFIER.test(item)) ? items : null
 }
 
-/** A rebuild copies exactly the same ordered columns from the original table, nothing else. */
-function isRebuildInsert(statement: string): boolean {
+/** The schema the migrations build, replayed statement by statement with no rows (§4). */
+export function createSchemaDatabase(): DatabaseSync {
+  return new DatabaseSync(':memory:')
+}
+
+function columnsOf(schema: DatabaseSync, table: string): Set<string> {
+  const rows = schema.prepare('SELECT name FROM pragma_table_info(?)').all(table)
+  return new Set(rows.map((row) => String(row.name)))
+}
+
+/**
+ * A rebuild copies exactly the same ordered columns, from the original table, and every one of
+ * them must exist there: SQLite reads a double-quoted unknown column as a string literal, so a
+ * missing column would silently copy its own name into every row.
+ */
+function isRebuildInsert(statement: string, schema: DatabaseSync): boolean {
   const match = REBUILD_INSERT.exec(statement)
   if (match === null) return false
   const [, target, into, select, source] = match
-  if (target === undefined || into === undefined || select === undefined || target !== source) {
+  if (
+    target === undefined ||
+    into === undefined ||
+    select === undefined ||
+    source === undefined ||
+    target !== source
+  ) {
     return false
   }
   const columns = identifiers(into)
   const copied = identifiers(select)
-  return columns !== null && copied !== null && columns.join(',') === copied.join(',')
+  if (columns === null || copied === null || columns.join(',') !== copied.join(',')) return false
+  const existing = columnsOf(schema, source)
+  return copied.every((column) => existing.has(column.slice(1, -1)))
 }
 
-/** Returns failure messages for one migration file's SQL. */
-export function checkMigrationSql(name: string, sql: string): string[] {
+/**
+ * Returns failure messages for one migration file's SQL. Allowed schema statements are applied
+ * to `schema` in order, so a later file is checked against the tables earlier files built.
+ */
+export function checkMigrationSql(
+  name: string,
+  sql: string,
+  schema: DatabaseSync = createSchemaDatabase(),
+): string[] {
   const out: string[] = []
   if (sql.includes(MOCK_ISSUER)) out.push(`${name}: migrations must not mention the mock issuer.`)
   // Wrangler's own splitter, which understands quotes and comments, as `d1 migrations apply`.
   for (const raw of unstable_splitSqlQuery(sql)) {
     const statement = stripLeadingComments(raw)
     if (statement === '') continue
-    if (ALLOWED_STATEMENT.some((pattern) => pattern.test(statement))) continue
-    if (/^INSERT\b/i.test(statement) && isRebuildInsert(statement)) continue
+    if (ALLOWED_STATEMENT.some((pattern) => pattern.test(statement))) {
+      try {
+        schema.exec(statement)
+      } catch {
+        out.push(`${name}: a schema statement does not apply (${statement.slice(0, 40)}…).`)
+      }
+      continue
+    }
+    // Rebuild copies are checked, never run: the replayed schema holds no rows.
+    if (/^INSERT\b/i.test(statement) && isRebuildInsert(statement, schema)) continue
     out.push(`${name}: only schema statements are allowed (${statement.slice(0, 40)}…).`)
   }
   return out
@@ -332,11 +371,13 @@ export function checkDeployConfig(paths: CheckPaths): string[] {
   checkAppEffective(paths.root, paths.app, out)
   checkBootstrapEffective(paths.root, paths.bootstrap, out)
   const migrations = join(paths.root, paths.migrations)
+  const schema = createSchemaDatabase()
   for (const file of readdirSync(migrations)
     .filter((entry) => entry.endsWith('.sql'))
     .sort()) {
-    out.push(...checkMigrationSql(file, readFileSync(join(migrations, file), 'utf8')))
+    out.push(...checkMigrationSql(file, readFileSync(join(migrations, file), 'utf8'), schema))
   }
+  schema.close()
   return out
 }
 

@@ -15,6 +15,7 @@ import {
   sharedBoundary,
 } from './lint/boundaries.ts'
 import { restrictedSyntax } from './lint/restrictions.ts'
+import { appLocalPlugin } from './lint/shared-imports.ts'
 
 configureVueProject({ tsSyntaxInTemplates: true, scriptLangs: ['ts'] })
 
@@ -171,7 +172,11 @@ export default defineConfigWithVueTs(
   {
     name: 'app/shared',
     files: ['src/shared/**/*.ts'],
-    rules: { 'no-restricted-imports': restrictImports(sharedBoundary) },
+    plugins: { 'app-local': appLocalPlugin },
+    rules: {
+      'no-restricted-imports': restrictImports(sharedBoundary),
+      'app-local/shared-relative-imports': 'error',
+    },
   },
   {
     name: 'app/server',

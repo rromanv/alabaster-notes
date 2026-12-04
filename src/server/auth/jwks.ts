@@ -76,6 +76,14 @@ type LoadResult =
   { readonly ok: true; readonly keys: Map<string, CryptoKey> } | { readonly ok: false }
 
 /** Parses a key-set body. Malformed material anywhere it matters makes the whole set unusable. */
+/** An entry that claims to be an RS256 signing key: RS256, or RSA not reserved for encryption. */
+function isAdvertisedSigningKey(entry: unknown): boolean {
+  if (typeof entry !== 'object' || entry === null) return false
+  const { kty, alg, use } = entry as Record<string, unknown>
+  if (alg === 'RS256') return true
+  return kty === 'RSA' && use !== 'enc' && (alg === undefined || alg === 'RS256')
+}
+
 export async function parseKeySet(body: unknown): Promise<LoadResult> {
   const set = KeySetSchema.safeParse(body)
   if (!set.success) return { ok: false }
@@ -83,6 +91,9 @@ export async function parseKeySet(body: unknown): Promise<LoadResult> {
   for (const entry of set.data.keys) {
     const jwk = RsaJwkSchema.safeParse(entry)
     if (jwk.success) candidates.push(jwk.data)
+    // A malformed signing key is a key-service fault, not an unsupported key: skipping it
+    // would turn tokens signed by it into sign-in failures instead of a retryable 503.
+    else if (isAdvertisedSigningKey(entry)) return { ok: false }
   }
   if (candidates.length === 0) return { ok: false }
   const keys = new Map<string, CryptoKey>()

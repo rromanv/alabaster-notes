@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import {
   checkDeployConfig,
   checkMigrationSql,
+  createSchemaDatabase,
   DEFAULT_PATHS,
 } from '../../../scripts/check-deploy-config'
 
@@ -342,20 +343,77 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
     expect(checkMigrationSql('9999_test.sql', sql)).not.toEqual([])
   })
 
-  it('allows drizzle-kit table rebuilds and ON DELETE RESTRICT', () => {
-    const sql = [
+  /** The schema after the committed migrations, as a later migration file would see it. */
+  function initSchema() {
+    const schema = createSchemaDatabase()
+    expect(
+      checkMigrationSql('0000_init.sql', readFileSync('drizzle/0000_init.sql', 'utf8'), schema),
+    ).toEqual([])
+    return schema
+  }
+
+  const rebuild = (copy: string) =>
+    [
       'PRAGMA foreign_keys=OFF;--> statement-breakpoint',
-      'CREATE TABLE `__new_users` (`id` text PRIMARY KEY NOT NULL, FOREIGN KEY (`id`) REFERENCES `x`(`id`) ON DELETE RESTRICT);',
+      'CREATE TABLE `__new_users` (`id` text PRIMARY KEY NOT NULL, `email` text NOT NULL, FOREIGN KEY (`id`) REFERENCES `x`(`id`) ON DELETE RESTRICT);',
       '--> statement-breakpoint',
-      'INSERT INTO `__new_users`("id", "email") SELECT "id", "email" FROM `users`;--> statement-breakpoint',
+      `${copy}--> statement-breakpoint`,
       'DROP TABLE `users`;--> statement-breakpoint',
-      'ALTER TABLE `__new_users` RENAME TO `users`;',
+      'ALTER TABLE `__new_users` RENAME TO `users`;--> statement-breakpoint',
+      'PRAGMA foreign_keys=ON;',
     ].join('\n')
-    expect(checkMigrationSql('0001_rebuild.sql', sql)).toEqual([])
+
+  it('allows a drizzle-kit table rebuild and ON DELETE RESTRICT on the committed schema', () => {
+    const sql = rebuild(
+      'INSERT INTO `__new_users`("id", "email") SELECT "id", "email" FROM `users`;',
+    )
+    expect(checkMigrationSql('0001_rebuild.sql', sql, initSchema())).toEqual([])
+  })
+
+  it('rejects a rebuild that copies a column the source table does not have', () => {
+    // SQLite would copy the string 'nickname' into every row (a double-quoted unknown column).
+    const sql = rebuild(
+      'INSERT INTO `__new_users`("id", "nickname") SELECT "id", "nickname" FROM `users`;',
+    )
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toEqual([
+      expect.stringMatching(/only schema statements are allowed \(INSERT INTO `__new_users`/),
+    ])
+  })
+
+  it('rejects a rebuild from a table no earlier migration created', () => {
+    const sql = 'INSERT INTO `__new_users`("id") SELECT "id" FROM `users`;'
+    expect(checkMigrationSql('0001_bad.sql', sql)).not.toEqual([])
   })
 
   it('rejects a rebuild-looking insert that copies from a different table', () => {
     const sql = 'INSERT INTO `__new_users`("id") SELECT "id" FROM `secrets`;'
-    expect(checkMigrationSql('0001_bad.sql', sql)).not.toEqual([])
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).not.toEqual([])
+  })
+
+  it.each([
+    'CREATE TABLE `copy` AS SELECT * FROM `users`;',
+    'CREATE TABLE IF NOT EXISTS copy AS SELECT id, email FROM users;',
+    'CREATE TABLE "copy"\nAS\nSELECT 1 AS x;',
+    "CREATE TABLE `evil` AS SELECT 'id-1' AS id, 'x@example.test' AS email;",
+  ])('rejects CREATE TABLE … AS SELECT: %s', (sql) => {
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toEqual([
+      expect.stringMatching(/only schema statements are allowed/),
+    ])
+  })
+
+  it('rejects a rename followed by CREATE TABLE … AS SELECT with a literal row', () => {
+    const sql = [
+      'ALTER TABLE `users` RENAME TO `users_old`;',
+      "CREATE TABLE `users` AS SELECT * FROM `users_old` UNION ALL SELECT 'id-2','evil@example.test','active',0,0;",
+    ].join('\n')
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toEqual([
+      expect.stringMatching(/only schema statements are allowed \(CREATE TABLE `users` AS/),
+    ])
+  })
+
+  it('reports a schema statement that does not apply to the schema so far', () => {
+    expect(checkMigrationSql('0001_bad.sql', 'CREATE INDEX i ON missing (x);')).toEqual([
+      expect.stringMatching(/does not apply/),
+    ])
   })
 })
