@@ -162,6 +162,29 @@ describe('downloadSnapshot', () => {
     expect(result).toEqual({ kind: 'invalid', reason: 'more pages than the snapshot can hold' })
   })
 
+  it('the page guard boundary: totals of N allow N + 1 pages, and one page more fails', async () => {
+    const items = sampleItems(3)
+    /** One item per page, then an empty last page (the server could not tell it was done). */
+    const pagesWithEmptyLast = (claimed: readonly SnapshotItem[]): SnapshotPage[] => {
+      const pages = pagesOf(items, 1)
+      const last = need(pages.at(-1))
+      pages[pages.length - 1] = { ...last, next: need(last.items.at(-1)).id }
+      pages.push({ libraryId: LIB, cursor: '7', totals: null, items: [], next: null })
+      pages[0] = { ...need(pages[0]), totals: totalsOf(claimed) }
+      return pages
+    }
+    // Totals of N allow N + 1 pages.
+    const exact = pagesWithEmptyLast(items)
+    expect(exact).toHaveLength(items.length + 1)
+    expect((await download(server(exact).getPage)).kind).toBe('complete')
+    // Totals of N - 1 allow N pages: the same N + 1 pages are two more than that.
+    const over = pagesWithEmptyLast(items.slice(0, -1))
+    expect(await download(server(over).getPage)).toEqual({
+      kind: 'invalid',
+      reason: 'more pages than the snapshot can hold',
+    })
+  })
+
   it('the byte guard counts real UTF-8 bytes: up to the limit is accepted, one more is not', async () => {
     const items = sampleItems()
     const total = items.reduce((sum, item) => sum + utf8Bytes(item.data), 0)

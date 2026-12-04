@@ -483,6 +483,29 @@ test('E7. denied: the 403 line, no automatic retries, Try Again asks exactly onc
   expect(await libraryStores(page, ALICE_LIBRARY)).toBeNull()
 })
 
+test('E7b. denied survives going offline: back online, the 403 line and Try Again are there', async () => {
+  proxy.mode = signedIn('carol')
+  const { page } = await open()
+  await page.goto(`${proxy.origin}/library`)
+  await expect(gateLine(page)).toHaveText(t('access.denied'))
+  const before = proxy.requests((p) => p === '/api/me').length
+  await session?.context.setOffline(true)
+  // A check attempted while offline must not replace the denial (PR #5 round 3).
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await session?.context.setOffline(false)
+  await page.waitForTimeout(500)
+  expect(proxy.requests((p) => p === '/api/me').length).toBe(before)
+  await expect(gateLine(page)).toHaveText(t('access.denied'))
+  await page
+    .getByTestId('library-gate')
+    .getByRole('button', { name: t('action.tryAgain') })
+    .click()
+  await expect.poll(() => proxy.requests((p) => p === '/api/me').length).toBe(before + 1)
+  expect(await libraryStores(page, ALICE_LIBRARY)).toBeNull()
+})
+
 test('E8. retries: two one-shot 503s recover; an outage ends on the unreachable line, never sign-in', async () => {
   const firstPage = (p: string) => isSnapshot(p) && !p.includes('after=')
   proxy.fault(

@@ -8,7 +8,7 @@ import { libraryDbName } from '@/db/names'
 import type { ManagedDatabase } from '@/db/open'
 import { readActiveProfile } from '@/db/profiles'
 import { libraryTables } from '@/db/records'
-import { accountNotice } from '@/readiness/copy-map'
+import { accountNotice, songbookEntry } from '@/readiness/copy-map'
 
 import { ALICE, BOB, CAROL, envelope, fakeApi, once, type FakeApi } from '../../support/fake-api'
 import { databaseNames, freshIndexedDb, rawDelete, type TestIndexedDb } from '../../support/idb'
@@ -590,6 +590,193 @@ describe('AccountRuntime review fixes (PR #5)', () => {
     await tab.runtime.run('try-again')
     expect(tab.state.session).toBe('unreachable')
     expect(api.requests.filter((request) => request === 'GET /api/me').length - before).toBe(3)
+    close(tab)
+  })
+})
+
+describe('AccountRuntime review fixes (PR #5 round 3)', () => {
+  it.each([
+    ['denied', () => envelope('ACCESS_DENIED', 403), 'try-again'],
+    [
+      'blocked',
+      () =>
+        new Response('<p>blocked</p>', { status: 403, headers: { 'Content-Type': 'text/html' } }),
+      'sign-in',
+    ],
+  ] as const)(
+    '%s outlasts going offline: back online, its line and action are there and nothing runs',
+    async (session, response, action) => {
+      const idb = freshIndexedDb()
+      const api = fakeApi()
+      api.faults = [(path) => (path === '/api/me' ? response() : null)]
+      let clock = 1_000_000
+      const tab = await openTab(idb, api, browser(), undefined, () => clock)
+      await tab.runtime.run('launch')
+      expect(tab.state.session).toBe(session)
+      const before = api.requests.length
+      api.online = false
+      await tab.runtime.run('visible')
+      expect(tab.state.session).toBe(session)
+      api.online = true
+      clock += 60 * 60_000
+      await tab.runtime.run('online')
+      expect(api.requests.length).toBe(before)
+      const signals = { ...tab.state, ownerEmail: null }
+      expect(tab.state.library).toBe('absent')
+      expect(songbookEntry('absent', signals, true)).toEqual({ body: 'access.denied', action })
+      close(tab)
+    },
+  )
+
+  it.each([
+    ['this tab', false],
+    ['another tab', true],
+  ] as const)(
+    'after a switch in %s, the new account never appears beside the old songbook\'s "complete"',
+    async (_where, otherTab) => {
+      const idb = freshIndexedDb()
+      const api = fakeApi()
+      const shared = browser()
+      const seen: { library: string; counts: unknown }[] = []
+      // Records what the UI would read at the moment the new account is published.
+      const watch = (state: AccountState) =>
+        new Proxy(state, {
+          set(target, key, value: unknown) {
+            Reflect.set(target, key, value)
+            if (key === 'profile' && (value as AccountState['profile'])?.userId === BOB.id) {
+              seen.push({ library: target.library, counts: target.counts })
+            }
+            return true
+          },
+        })
+      const one = await openTab(
+        idb,
+        api,
+        shared,
+        undefined,
+        undefined,
+        otherTab ? undefined : watch,
+      )
+      await one.runtime.run('launch')
+      const two = otherTab ? await openTab(idb, api, shared, undefined, undefined, watch) : one
+      expect(two.state.library).toBe('complete')
+      api.signedIn = BOB
+      await one.runtime.run('try-again')
+      await one.runtime.switchAccount(BOB.id)
+      await until(() => two.state.profile?.userId === BOB.id && two.state.library === 'complete')
+      expect(seen.length).toBeGreaterThan(0)
+      expect(seen[0]).toEqual({ library: 'unknown', counts: null })
+      expect(two.state.counts?.songs).toBe(2)
+      close(...(otherTab ? [one, two] : [one]))
+    },
+  )
+
+  it('an automatic run during a switch joins it: pagehide then aborts the switch, not a bystander', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    api.faults = [
+      once(
+        (path) => path === '/api/me',
+        () => {
+          // A reconnect lands mid-switch, then the page is hidden; a real fetch then rejects.
+          void tab.runtime.run('online')
+          tab.runtime.suspend()
+          throw new DOMException('aborted', 'AbortError')
+        },
+      ),
+    ]
+    await tab.runtime.switchAccount(BOB.id)
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    expect(await songsIn(idb, BOB.library)).toBeNull()
+    // The reconnect is not lost: it runs once the switch has settled.
+    await until(() => tab.state.session === 'signed-in')
+    expect(tab.state.mismatch).toEqual({ email: BOB.email, userId: BOB.id })
+    close(tab)
+  })
+
+  it('a retried switch that finds another account drops the outage line and offers that account', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    api.faults = [(path) => (path === '/api/me' ? new Response('down', { status: 503 }) : null)]
+    await tab.runtime.switchAccount(BOB.id)
+    expect(tab.state.bootstrap).toBe('unreachable')
+    api.faults = []
+    api.signedIn = CAROL
+    await tab.runtime.switchAccount(BOB.id)
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    expect(tab.state.bootstrap).toBe('idle')
+    expect(tab.state.session).toBe('signed-in')
+    expect(accountNotice({ ...tab.state, ownerEmail: ALICE.email }, true)).toEqual({
+      body: 'account.mismatch',
+      params: { current: CAROL.email, owner: ALICE.email },
+      action: 'switch',
+      actionParams: { current: CAROL.email },
+    })
+    close(tab)
+  })
+
+  it('a session check clears a failed switch: the mismatch and Switch remain, the outage line goes', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    api.faults = [(path) => (path === '/api/me' ? new Response('down', { status: 503 }) : null)]
+    await tab.runtime.switchAccount(BOB.id)
+    expect(tab.state.bootstrap).toBe('unreachable')
+    api.faults = []
+    await tab.runtime.run('try-again')
+    expect(tab.state.bootstrap).toBe('idle')
+    expect(tab.state.mismatch).toEqual({ email: BOB.email, userId: BOB.id })
+    expect(accountNotice({ ...tab.state, ownerEmail: ALICE.email }, true)?.body).toBe(
+      'account.mismatch',
+    )
+    close(tab)
+  })
+
+  it('the pre-commit recheck finds the songbook gone: "no songbook", and nothing is written', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    let meCalls = 0
+    api.faults = [
+      (path) => {
+        if (path !== '/api/me') return null
+        meCalls += 1
+        if (meCalls === 2) api.libraries.delete(ALICE.id)
+        return null
+      },
+    ]
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(meCalls).toBe(2)
+    expect(tab.state.bootstrap).toBe('no-library')
+    expect(tab.state.mismatch).toBeNull()
+    expect(await songsIn(idb, ALICE.library)).toBeNull()
+    close(tab)
+  })
+
+  it('a second "not found" in one run ends as failed, after exactly one recheck', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    api.faults = [
+      (path) => (path.startsWith('/api/sync/snapshot') ? envelope('LIBRARY_NOT_FOUND', 404) : null),
+    ]
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(tab.state.bootstrap).toBe('failed')
+    expect(tab.state.progress).toBeNull()
+    expect(api.requests.filter((request) => request === 'GET /api/me')).toHaveLength(2)
+    expect(snapshotRequests(api)).toBe(2)
+    expect(await songsIn(idb, ALICE.library)).toBeNull()
     close(tab)
   })
 })

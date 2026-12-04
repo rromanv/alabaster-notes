@@ -201,6 +201,14 @@ export class AccountRuntime {
       this.#state.progress = null
       this.#stopped = false
     }
+    if ((this.#state.profile?.libraryId ?? null) !== (profile?.libraryId ?? null)) {
+      // A new account's songbook is unknown until it opens: the previous one's "complete",
+      // counts and outbox must never show beside the new email (PR #5 round 3).
+      this.#state.library = 'unknown'
+      this.#state.libraryStorage = null
+      this.#state.counts = null
+      this.#state.outbox = 0
+    }
     this.#state.profile =
       profile === null
         ? null
@@ -308,7 +316,10 @@ export class AccountRuntime {
   run(trigger: Trigger): Promise<void> {
     if (this.#disposed) return Promise.resolve()
     if (!this.#deps.online()) {
-      this.#state.session = 'offline'
+      // Denied and blocked outlast going offline: back online, their line and Try Again or
+      // Sign In must still be there, because the stop keeps automatic runs from replacing them.
+      const { session } = this.#state
+      if (session !== 'denied' && session !== 'blocked') this.#state.session = 'offline'
       return Promise.resolve()
     }
     if (this.#running !== null) {
@@ -330,13 +341,19 @@ export class AccountRuntime {
     const run = this.#withLock(() => this.#run(abort.signal)).finally(() => {
       if (this.#running === run) this.#running = null
       if (this.#abort === abort) this.#abort = null
-      const resume = this.#resume
-      this.#resume = null
+      const resume = this.#takeResume()
       // run() re-checks the connection and the denied/blocked stop before it starts.
       if (resume !== null && this.#running === null) void this.run(resume)
     })
     this.#running = run
     return run
+  }
+
+  /** The pending resume, cleared. A call, so its value is read after any await. */
+  #takeResume(): Trigger | null {
+    const resume = this.#resume
+    this.#resume = null
+    return resume
   }
 
   /** Sign In: a top-level navigation to `/api/me`, which Access fronts and answers with 303. */
@@ -673,16 +690,41 @@ export class AccountRuntime {
    * The previous library database is never written or deleted.
    */
   async switchAccount(targetUserId: string): Promise<void> {
-    if (!this.#deps.online()) return
+    if (this.#disposed || !this.#deps.online()) return
     const from = this.#state.profile?.userId ?? null
     this.#channel.post({ type: 'abort-requested' })
+    // A pending resume belonged to the run being stopped; the switch runs afterwards anyway.
+    this.#resume = null
     this.#abort?.abort()
-    await this.#running?.catch(() => undefined)
-    // Its own run: pagehide (suspend) and stop() abort it like any other (PR #5 review).
+    const previous = this.#running
+    // The switch is the run in flight (single-flight): an automatic run meanwhile joins it rather
+    // than replacing its controller, so pagehide (suspend) and stop() abort the switch.
     const abort = new AbortController()
     this.#abort = abort
-    const { signal } = abort
-    const switched = await this.#withLock(async () => {
+    const switching =
+      previous === null
+        ? this.#switch(from, targetUserId, abort.signal)
+        : previous.catch(() => undefined).then(() => this.#switch(from, targetUserId, abort.signal))
+    const settled = switching.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.#running = settled
+    let switched = false
+    try {
+      switched = await switching
+    } finally {
+      if (this.#running === settled) this.#running = null
+      if (this.#abort === abort) this.#abort = null
+    }
+    // A reconnect or restored page may have arrived while the switch ran.
+    const resume = this.#takeResume()
+    if (switched) await this.run('switch')
+    else if (resume !== null) await this.run(resume)
+  }
+
+  #switch(from: string | null, targetUserId: string, signal: AbortSignal): Promise<boolean> {
+    return this.#withLock(async () => {
       const registry = this.#deps.registry.db
       if (registry === null) return false
       if ((await readActiveUserId(registry)) !== from) {
@@ -699,20 +741,18 @@ export class AccountRuntime {
       }
       if (me.data.user.id !== targetUserId) {
         // The signed-in account changed after the person confirmed: show who it is now and
-        // ask again. Consent names one account (AUTH-10, PR #5 review).
+        // ask again. Consent names one account (AUTH-10, PR #5 review). The server answered,
+        // so an outage line from an earlier try no longer applies.
         this.#state.mismatch = this.#mismatchWith(me.data)
+        this.#state.bootstrap = 'idle'
+        this.#state.session = 'signed-in'
         return false
       }
       return this.#activateFor(registry, me.data, from)
+    }).catch((error: unknown) => {
+      this.#onRegistryFailure(error)
+      return false
     })
-      .catch((error: unknown) => {
-        this.#onRegistryFailure(error)
-        return false
-      })
-      .finally(() => {
-        if (this.#abort === abort) this.#abort = null
-      })
-    if (switched) await this.run('switch')
   }
 
   async #activateFor(
