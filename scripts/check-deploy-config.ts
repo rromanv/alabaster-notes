@@ -253,12 +253,19 @@ function checkBootstrapEffective(root: string, bootstrap: string, out: string[])
  * in-memory SQLite schema so later statements are checked against the tables as they will be.
  *
  * Removing data on purpose (dropping or renaming a column, renaming or dropping a table, or a
- * rebuild that leaves a column out) needs a reviewed marker line in the same file:
+ * rebuild that leaves a column out) needs a reviewed marker line in the same file, and so does a
+ * rebuild that changes a copied column's type affinity (SQLite converts the stored values):
  *
  *   -- reviewed-removal: libraries.legacy_name
  *   -- reviewed-removal: old_table
+ *   -- reviewed-change: libraries.sort_key
  *
- * A marker that matches nothing is an error, so markers cannot be left lying around.
+ * A marker that matches nothing is an error, so markers cannot be left lying around. Names are
+ * compared case-insensitively, as SQLite resolves them. Comments are removed (outside quotes)
+ * before any statement is matched, so a comment cannot split or hide a keyword.
+ *
+ * Passing this guard does not prove a migration deploys: tests/worker/upgrade.test.ts applies
+ * each migration with Wrangler to seeded data and requires every existing value to survive.
  */
 
 const IDENT = String.raw`(?:` + '`' + String.raw`(\w+)` + '`' + String.raw`|"(\w+)"|(\w+))`
@@ -275,7 +282,7 @@ const CREATE_TABLE = new RegExp(
   String.raw`^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${IDENT}\s*\(`,
   'i',
 )
-/** A conflict clause can silently skip or replace rows while a rebuild copies them. */
+/** A conflict clause can silently skip or replace rows, in a rebuild or an added column. */
 const ON_CONFLICT = /\bON\s+CONFLICT\b/i
 const DROP_TABLE = new RegExp(String.raw`^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?${IDENT}$`, 'i')
 const ALTER_TABLE = new RegExp(String.raw`^ALTER\s+TABLE\s+${IDENT}\s+([\s\S]+)$`, 'i')
@@ -284,7 +291,7 @@ const ADD_COLUMN = /^ADD\s+(?:COLUMN\s+)?(?!(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|F
 const RENAME_TABLE = new RegExp(String.raw`^RENAME\s+TO\s+${IDENT}$`, 'i')
 const RENAME_COLUMN = new RegExp(String.raw`^RENAME\s+(?:COLUMN\s+)?${IDENT}\s+TO\s+${IDENT}$`, 'i')
 const DROP_COLUMN = new RegExp(String.raw`^DROP\s+(?:COLUMN\s+)?${IDENT}$`, 'i')
-const MARKER = /^--\s*reviewed-removal:\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*$/gm
+const MARKER = /^--\s*reviewed-(removal|change):\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*$/gim
 
 /** drizzle-kit's table rebuild: INSERT INTO `__new_t`(cols) SELECT cols FROM `t` (R2-11). */
 const REBUILD_INSERT =
@@ -292,32 +299,70 @@ const REBUILD_INSERT =
 const QUOTED_IDENTIFIER = /^(?:"[A-Za-z_]\w*"|`[A-Za-z_]\w*`)$/
 const REBUILD_PREFIX = '__new_'
 
-/** The first identifier captured by IDENT, starting at group `index`. */
+/** The first identifier captured by IDENT, starting at group `index`, as SQLite compares it. */
 function name(match: RegExpExecArray, index: number): string {
-  return match[index] ?? match[index + 1] ?? match[index + 2] ?? ''
+  return (match[index] ?? match[index + 1] ?? match[index + 2] ?? '').toLowerCase()
 }
 
-/** Removes comments before the first keyword, so a comment cannot hide a data statement. */
-function stripLeadingComments(statement: string): string {
-  let rest = statement.trimStart()
-  for (;;) {
-    if (rest.startsWith('--')) {
-      const end = rest.indexOf('\n')
-      rest = end === -1 ? '' : rest.slice(end + 1).trimStart()
-    } else if (rest.startsWith('/*')) {
-      const end = rest.indexOf('*/')
-      rest = end === -1 ? '' : rest.slice(end + 2).trimStart()
+/**
+ * The statement with every comment (outside quotes) replaced by a space, so no comment can hide a
+ * statement's first keyword or split one (an inline comment between ON and CONFLICT), and
+ * without its trailing semicolon.
+ */
+export function normalizeStatement(statement: string): string {
+  let out = ''
+  let i = 0
+  while (i < statement.length) {
+    const char = statement[i] ?? ''
+    if (char === "'" || char === '"' || char === '`' || char === '[') {
+      const close = char === '[' ? ']' : char
+      let end = i + 1
+      for (;;) {
+        end = statement.indexOf(close, end)
+        if (end === -1) {
+          end = statement.length
+          break
+        }
+        // A doubled quote is an escaped quote inside the same literal.
+        if (close !== ']' && statement[end + 1] === close) {
+          end += 2
+          continue
+        }
+        end += 1
+        break
+      }
+      out += statement.slice(i, end)
+      i = end
+    } else if (statement.startsWith('--', i)) {
+      const end = statement.indexOf('\n', i)
+      out += ' '
+      i = end === -1 ? statement.length : end + 1
+    } else if (statement.startsWith('/*', i)) {
+      const end = statement.indexOf('*/', i + 2)
+      out += ' '
+      i = end === -1 ? statement.length : end + 2
     } else {
-      // Wrangler's splitter keeps the last statement's own semicolon.
-      return rest.replace(/;\s*$/, '').trimEnd()
+      out += char
+      i += 1
     }
   }
+  return out.trim().replace(/;\s*$/, '').trimEnd()
 }
 
 function identifiers(list: string): string[] | null {
   const items = list.split(',').map((item) => item.trim())
   if (!items.every((item) => QUOTED_IDENTIFIER.test(item))) return null
-  return items.map((item) => item.slice(1, -1))
+  return items.map((item) => item.slice(1, -1).toLowerCase())
+}
+
+/** SQLite's column type affinity for a declared type (https://sqlite.org/datatype3.html §3.1). */
+function affinity(declared: string): string {
+  const type = declared.toUpperCase()
+  if (type.includes('INT')) return 'INTEGER'
+  if (type.includes('CHAR') || type.includes('CLOB') || type.includes('TEXT')) return 'TEXT'
+  if (type === '' || type.includes('BLOB')) return 'BLOB'
+  if (type.includes('REAL') || type.includes('FLOA') || type.includes('DOUB')) return 'REAL'
+  return 'NUMERIC'
 }
 
 /** The schema the migrations build, replayed statement by statement with no rows (§4). */
@@ -325,15 +370,16 @@ export function createSchemaDatabase(): DatabaseSync {
   return new DatabaseSync(':memory:')
 }
 
-function columnsOf(schema: DatabaseSync, table: string): string[] {
-  const rows = schema.prepare('SELECT name FROM pragma_table_info(?)').all(table)
-  return rows.map((row) => String(row.name))
+/** Each column's lower-cased name and declared type affinity. */
+function columnsOf(schema: DatabaseSync, table: string): Map<string, string> {
+  const rows = schema.prepare('SELECT name, type FROM pragma_table_info(?)').all(table)
+  return new Map(rows.map((row) => [String(row.name).toLowerCase(), affinity(String(row.type))]))
 }
 
 /** Tables whose foreign keys would delete or rewrite their rows if `table` lost its rows. */
 function cascadingChildren(schema: DatabaseSync, table: string): string[] {
   const tables = schema
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name <> ?")
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND lower(name) <> lower(?)")
     .all(table)
     .map((row) => String(row.name))
   return tables.filter((child) =>
@@ -342,30 +388,42 @@ function cascadingChildren(schema: DatabaseSync, table: string): string[] {
       .all(child)
       .some(
         (key) =>
-          String(key.table) === table &&
+          String(key.table).toLowerCase() === table.toLowerCase() &&
           ['CASCADE', 'SET NULL', 'SET DEFAULT'].includes(String(key.on_delete).toUpperCase()),
       ),
   )
 }
 
-/** One file's reviewed-removal markers, and which of them a statement has used. */
+export type MarkerKind = 'removal' | 'change'
+
+/** A file's reviewed markers as `kind:target`, lower-cased (`removal:libraries.legacy_name`). */
+export function reviewedMarkers(sql: string): Set<string> {
+  return new Set(
+    [...sql.matchAll(MARKER)].map(
+      (match) => `${(match[1] ?? '').toLowerCase()}:${(match[2] ?? '').toLowerCase()}`,
+    ),
+  )
+}
+
+/** One file's reviewed markers, and which of them a statement has used. */
 class Markers {
   readonly #declared: Set<string>
   readonly #used = new Set<string>()
 
   constructor(sql: string) {
-    this.#declared = new Set([...sql.matchAll(MARKER)].map((match) => match[1] ?? ''))
+    this.#declared = reviewedMarkers(sql)
   }
 
-  /** True, and recorded as used, when the file declares this removal. */
-  allows(target: string): boolean {
-    if (!this.#declared.has(target)) return false
-    this.#used.add(target)
+  /** True, and recorded as used, when the file declares this removal or change. */
+  allows(target: string, kind: MarkerKind = 'removal'): boolean {
+    const key = `${kind}:${target}`
+    if (!this.#declared.has(key)) return false
+    this.#used.add(key)
     return true
   }
 
   unused(): string[] {
-    return [...this.#declared].filter((target) => !this.#used.has(target))
+    return [...this.#declared].filter((key) => !this.#used.has(key))
   }
 }
 
@@ -402,21 +460,33 @@ function apply(state: FileState, statement: string): void {
 function checkRebuildCopy(state: FileState, statement: string): boolean {
   const match = REBUILD_INSERT.exec(statement)
   if (match === null) return false
-  const [, target, into, select, source] = match
+  const target = match[1]?.toLowerCase()
+  const source = match[4]?.toLowerCase()
   if (source === undefined || target !== source) return false
-  const columns = identifiers(into ?? '')
-  const copied = identifiers(select ?? '')
+  const columns = identifiers(match[2] ?? '')
+  const copied = identifiers(match[3] ?? '')
   if (columns === null || copied === null || columns.join(',') !== copied.join(',')) return false
   const original = columnsOf(state.schema, source)
-  const rebuilt = new Set(columnsOf(state.schema, `${REBUILD_PREFIX}${source}`))
-  if (!copied.every((column) => original.includes(column) && rebuilt.has(column))) return false
-  const left = original.filter((column) => !copied.includes(column))
+  const rebuilt = columnsOf(state.schema, `${REBUILD_PREFIX}${source}`)
+  if (!copied.every((column) => original.has(column) && rebuilt.has(column))) return false
+  const left = [...original.keys()].filter((column) => !copied.includes(column))
   const unreviewed = left.filter((column) => !state.markers.allows(`${source}.${column}`))
   if (unreviewed.length > 0) {
     fail(
       state,
       `the rebuild of ${source} does not copy ${unreviewed.join(', ')}; copy every column, or mark each removal "-- reviewed-removal: ${source}.<column>".`,
     )
+  }
+  // A new type affinity converts the stored values on copy (text '001' becomes 1 as NUMERIC).
+  for (const column of copied) {
+    const before = original.get(column)
+    const after = rebuilt.get(column)
+    if (before !== after && !state.markers.allows(`${source}.${column}`, 'change')) {
+      fail(
+        state,
+        `the rebuild of ${source} changes ${column} from ${before ?? '?'} to ${after ?? '?'} affinity; mark it "-- reviewed-change: ${source}.${column}".`,
+      )
+    }
   }
   state.copied.add(source)
   return true
@@ -473,16 +543,17 @@ function checkAlterTable(state: FileState, table: string, change: string, statem
 }
 
 function checkStatement(state: FileState, statement: string): void {
+  // Anywhere it appears (CREATE TABLE, ADD COLUMN, …): it can skip or replace rows silently.
+  if (ON_CONFLICT.test(statement)) {
+    fail(state, `ON CONFLICT clauses are not allowed (${statement.slice(0, 40)}…).`)
+    return
+  }
   if (SCHEMA_ONLY.some((pattern) => pattern.test(statement))) {
     apply(state, statement)
     return
   }
   if (CREATE_TABLE.test(statement)) {
-    if (ON_CONFLICT.test(statement)) {
-      fail(state, `ON CONFLICT clauses are not allowed (${statement.slice(0, 40)}…).`)
-    } else {
-      apply(state, statement)
-    }
+    apply(state, statement)
     return
   }
   const drop = DROP_TABLE.exec(statement)
@@ -520,7 +591,7 @@ export function checkMigrationSql(
   if (sql.includes(MOCK_ISSUER)) fail(state, 'migrations must not mention the mock issuer.')
   // Wrangler's own splitter, which understands quotes and comments, as `d1 migrations apply`.
   for (const raw of unstable_splitSqlQuery(sql)) {
-    const statement = stripLeadingComments(raw)
+    const statement = normalizeStatement(raw)
     if (statement !== '') checkStatement(state, statement)
   }
   for (const table of [...state.copied, ...state.awaitingRename]) {
@@ -529,8 +600,12 @@ export function checkMigrationSql(
       `the rebuild of ${table} is unfinished; drop ${table} and rename ${REBUILD_PREFIX}${table} back.`,
     )
   }
-  for (const target of state.markers.unused()) {
-    fail(state, `"-- reviewed-removal: ${target}" matches no removal in this file.`)
+  for (const key of state.markers.unused()) {
+    const [kind, target] = key.split(':')
+    fail(
+      state,
+      `"-- reviewed-${kind ?? ''}: ${target ?? ''}" matches no ${kind ?? ''} in this file.`,
+    )
   }
   return state.out
 }

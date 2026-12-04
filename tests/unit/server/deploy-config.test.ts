@@ -9,6 +9,7 @@ import {
   checkMigrationSql,
   createSchemaDatabase,
   DEFAULT_PATHS,
+  normalizeStatement,
 } from '../../../scripts/check-deploy-config'
 
 type Json = Record<string, unknown>
@@ -611,6 +612,104 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
       )
     },
   )
+
+  // Round 5: conflict clauses anywhere, comments that split keywords, affinity, and case.
+  it.each([
+    [
+      'on an added column before the copy',
+      REBUILD_LIBRARIES.replace(
+        /^INSERT INTO/m,
+        'ALTER TABLE `__new_libraries` ADD `flag` integer NOT NULL ON CONFLICT IGNORE DEFAULT 0;--> statement-breakpoint\nINSERT INTO',
+      ),
+    ],
+    [
+      'split by a block comment',
+      REBUILD_LIBRARIES.replace(
+        '`deleted_at` integer,',
+        '`deleted_at` integer NOT NULL ON/**/CONFLICT IGNORE,',
+      ),
+    ],
+    [
+      'split by a line comment',
+      REBUILD_LIBRARIES.replace(
+        '`deleted_at` integer,',
+        '`deleted_at` integer NOT NULL ON--x\nCONFLICT IGNORE,',
+      ),
+    ],
+    [
+      'on a plain added column',
+      'ALTER TABLE `libraries` ADD `flag` integer UNIQUE ON CONFLICT REPLACE;',
+    ],
+  ])('rejects ON CONFLICT %s', (_name, sql) => {
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toContainEqual(
+      expect.stringMatching(/ON CONFLICT clauses are not allowed/),
+    )
+  })
+
+  it('keeps comment-like text inside quotes when stripping comments', () => {
+    expect(
+      normalizeStatement(
+        "CREATE TABLE t (a text DEFAULT '--not a comment', b text DEFAULT '/* nor this */', `c--d` text) -- tail\n;",
+      ),
+    ).toBe(
+      "CREATE TABLE t (a text DEFAULT '--not a comment', b text DEFAULT '/* nor this */', `c--d` text)",
+    )
+    expect(normalizeStatement("/* lead */ UPDATE t SET a = 'it''s -- fine';")).toBe(
+      "UPDATE t SET a = 'it''s -- fine'",
+    )
+  })
+
+  const TEXT_TO_NUMERIC = REBUILD_LIBRARIES.replace(
+    '`name` text NOT NULL,',
+    '`name` numeric NOT NULL,',
+  )
+
+  it('rejects a rebuild that changes a copied column’s type affinity', () => {
+    expect(checkMigrationSql('0001_bad.sql', TEXT_TO_NUMERIC, initSchema())).toEqual([
+      expect.stringMatching(
+        /changes name from TEXT to NUMERIC affinity; mark it "-- reviewed-change: libraries.name"/,
+      ),
+    ])
+  })
+
+  it('allows an affinity change the file marks as reviewed', () => {
+    const sql = `-- reviewed-change: libraries.name\n${TEXT_TO_NUMERIC}`
+    expect(checkMigrationSql('0001_ok.sql', sql, initSchema())).toEqual([])
+    expect(
+      checkMigrationSql(
+        '0001_bad.sql',
+        `-- reviewed-change: libraries.name\n${REBUILD_LIBRARIES}`,
+        initSchema(),
+      ),
+    ).toEqual([expect.stringMatching(/"-- reviewed-change: libraries.name" matches no change/)])
+  })
+
+  it('treats a different-case spelling of a type as the same affinity', () => {
+    const sql = REBUILD_LIBRARIES.replace('`name` text NOT NULL,', '`name` VARCHAR(120) NOT NULL,')
+    expect(checkMigrationSql('0001_ok.sql', sql, initSchema())).toEqual([])
+  })
+
+  it.each([
+    ['a child that names the parent in upper case', 'LIBRARIES', REBUILD_LIBRARIES],
+    [
+      'a rebuild that names the parent in mixed case',
+      'libraries',
+      REBUILD_LIBRARIES.replace('DROP TABLE `libraries`;', 'DROP TABLE `Libraries`;'),
+    ],
+  ])('rejects a cascading drop through %s', (_name, parent, sql) => {
+    const schema = initSchema()
+    const child = `CREATE TABLE \`notes\` (\`id\` text PRIMARY KEY NOT NULL, \`library_id\` text NOT NULL, FOREIGN KEY (\`library_id\`) REFERENCES \`${parent}\`(\`id\`) ON DELETE cascade);`
+    expect(checkMigrationSql('0001_child.sql', child, schema)).toEqual([])
+    expect(checkMigrationSql('0002_bad.sql', sql, schema)).toContainEqual(
+      expect.stringMatching(/DROP TABLE libraries would cascade into notes/),
+    )
+  })
+
+  it('matches reviewed markers case-insensitively, as SQLite matches names', () => {
+    const sql =
+      '-- Reviewed-Removal: LIBRARIES.Updated_At\nALTER TABLE `libraries` DROP COLUMN `updated_at`;'
+    expect(checkMigrationSql('0001_ok.sql', sql, initSchema())).toEqual([])
+  })
 
   it.each([
     'ALTER TABLE `libraries` ADD CONSTRAINT x CHECK (1);',

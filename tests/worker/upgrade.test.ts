@@ -1,130 +1,161 @@
-import { randomUUID } from 'node:crypto'
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { afterAll, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import { checkMigrationSql, createSchemaDatabase } from '../../scripts/check-deploy-config'
-import { COMPATIBILITY_DATE, ROOT, wrangler } from './support/paths'
-import { currentRun } from './support/run'
+import { ROOT } from './support/paths'
+import { checkUpgrade, type MigrationFile } from './support/upgrade'
 
 /**
- * Upgrades, not just clean installs (PLAN.md §4, PRD §6.3): a database seeded on the committed
- * schema keeps every library row and tombstone through a drizzle-kit table rebuild, applied by
- * the Wrangler CLI exactly as `d1 migrations apply` would on a remote database.
+ * Upgrades, not just clean installs (PLAN.md §4, PRD §6.3). The static guard refuses SQL that
+ * could remove data; this suite applies migrations with the Wrangler CLI to seeded databases and
+ * requires every existing value to survive, whatever the SQL looks like.
  */
-const INIT = readFileSync(join(ROOT, 'drizzle/0000_init.sql'), 'utf8')
+const MIGRATIONS_DIR = join(ROOT, 'drizzle')
+const SEEDS_DIR = join(ROOT, 'tests/fixtures/d1/upgrade-seed')
+
+const committed: MigrationFile[] = readdirSync(MIGRATIONS_DIR)
+  .filter((file) => file.endsWith('.sql'))
+  .sort()
+  .map((name) => ({ name, sql: readFileSync(join(MIGRATIONS_DIR, name), 'utf8') }))
+
+function seedFor(migration: string): string {
+  return readFileSync(join(SEEDS_DIR, migration), 'utf8')
+}
+
+const INIT = committed[0] ?? { name: '0000_init.sql', sql: '' }
+const INIT_SEED = seedFor(INIT.name)
 const REBUILD = readFileSync(join(ROOT, 'tests/fixtures/d1/rebuild-libraries.sql'), 'utf8')
-const COPYLESS = REBUILD.replace(/^INSERT INTO `__new_libraries`.*$/m, '')
-/** Round 4: leave deleted_at out of the rebuild, then add it back empty afterwards. */
-const OMIT_AND_READD =
-  REBUILD.replace(/"deleted_at", |, "deleted_at"/g, '')
-    .replace('`deleted_at` integer,\n', '')
-    .replace(/\nCREATE INDEX[^\n]*\n?$/, '') +
-  '\n--> statement-breakpoint\nALTER TABLE `libraries` ADD `deleted_at` integer;' +
-  '\n--> statement-breakpoint\nCREATE INDEX `libraries_owner_deleted_idx` ON `libraries` (`owner_user_id`,`deleted_at`);'
-const SEED = join(ROOT, 'tests/fixtures/d1/seed-local.sql')
 
-interface Library {
-  id: string
-  owner_user_id: string
-  name: string
-  deleted_at: number | null
-}
-
-const dirs: string[] = []
-
-/** A throwaway Wrangler project whose only migration so far is the committed 0000_init.sql. */
-function project(): { dir: string; run: (args: string[]) => string } {
-  const dir = join(currentRun().instancesDir, `upgrade-${randomUUID()}`)
-  dirs.push(dir)
-  mkdirSync(join(dir, 'migrations'), { recursive: true })
-  copyFileSync(join(ROOT, 'drizzle/0000_init.sql'), join(dir, 'migrations/0000_init.sql'))
-  writeFileSync(
-    join(dir, 'wrangler.json'),
-    JSON.stringify({
-      name: 'upgrade-test',
-      compatibility_date: COMPATIBILITY_DATE,
-      d1_databases: [
-        {
-          binding: 'DB',
-          database_name: 'upgrade-test',
-          database_id: randomUUID(),
-          migrations_dir: 'migrations',
-        },
-      ],
-    }),
-  )
-  const base = ['-c', join(dir, 'wrangler.json'), '--local', '--persist-to', join(dir, 'd1')]
-  return {
-    dir,
-    run: (args) => wrangler(['d1', ...args, ...base]).stdout,
-  }
-}
-
-function libraries(run: (args: string[]) => string): Library[] {
-  const out = run([
-    'execute',
-    'DB',
-    '--json',
-    '--command',
-    'SELECT id, owner_user_id, name, deleted_at FROM libraries ORDER BY id',
-  ])
-  return (JSON.parse(out) as { results: Library[] }[])[0]?.results ?? []
-}
-
-/** Builds 0000_init, seeds it, adds `next` as 0001, applies it, and returns rows before/after. */
-function upgrade(next: string): { before: Library[]; after: Library[] } {
-  const { dir, run } = project()
-  run(['migrations', 'apply', 'DB'])
-  run(['execute', 'DB', '--file', SEED])
-  const before = libraries(run)
-  writeFileSync(join(dir, 'migrations/0001_rebuild_libraries.sql'), next)
-  run(['migrations', 'apply', 'DB'])
-  return { before, after: libraries(run) }
-}
-
-function guard(next: string): string[] {
+/** The static guard's verdict on `next` after `previous`. */
+function guard(previous: readonly MigrationFile[], next: MigrationFile): string[] {
   const schema = createSchemaDatabase()
-  const out = [
-    ...checkMigrationSql('0000_init.sql', INIT, schema),
-    ...checkMigrationSql('0001_rebuild_libraries.sql', next, schema),
-  ]
+  const out = [...previous, next].flatMap((file) => checkMigrationSql(file.name, file.sql, schema))
   schema.close()
   return out
 }
 
-afterAll(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+const next = (sql: string): MigrationFile => ({ name: '0001_next.sql', sql })
+
+describe('committed migrations keep every seeded value (PLAN.md §4)', () => {
+  it('every committed migration has an upgrade seed for the schema it builds', () => {
+    const seeds = readdirSync(SEEDS_DIR).filter((file) => file.endsWith('.sql'))
+    expect(seeds.sort()).toEqual(committed.map((file) => file.name))
+  })
+
+  it.each(committed.slice(1).map((file, index) => [file.name, index + 1] as const))(
+    '%s keeps every value seeded on the schema before it',
+    (_name, index) => {
+      const previous = committed.slice(0, index)
+      const migration = committed[index]
+      const seed = previous.at(-1)
+      if (migration === undefined || seed === undefined) throw new Error('no migration')
+      expect(checkUpgrade(previous, migration, seedFor(seed.name))).toEqual({
+        applied: true,
+        problems: [],
+      })
+    },
+  )
 })
 
-describe('upgrading a seeded database (PLAN.md §4)', () => {
-  it('a drizzle-kit rebuild passes the guard and keeps every library and tombstone', () => {
-    expect(guard(REBUILD)).toEqual([])
-    const { before, after } = upgrade(REBUILD)
-    expect(before.length).toBeGreaterThan(0)
-    expect(before.some((library) => library.deleted_at !== null)).toBe(true)
-    expect(after).toEqual(before)
+describe('the data check catches what the static guard is for (PLAN.md §4)', () => {
+  it('a drizzle-kit rebuild keeps every row, value and tombstone', () => {
+    expect(guard([INIT], next(REBUILD))).toEqual([])
+    expect(checkUpgrade([INIT], next(REBUILD), INIT_SEED)).toEqual({ applied: true, problems: [] })
   })
 
-  it('the same rebuild without its copy is refused by the guard, and would erase the rows', () => {
-    expect(guard(COPYLESS)).toContainEqual(
-      expect.stringMatching(/DROP TABLE libraries would erase its rows/),
-    )
-    // What the guard prevents: Wrangler applies it without complaint and every row is gone.
-    const { before, after } = upgrade(COPYLESS)
-    expect(before.length).toBeGreaterThan(0)
-    expect(after).toEqual([])
+  it('a removal marked as reviewed is exempt from the comparison', () => {
+    const sql =
+      '-- reviewed-removal: libraries.updated_at\nALTER TABLE `libraries` DROP COLUMN `updated_at`;'
+    expect(guard([INIT], next(sql))).toEqual([])
+    expect(checkUpgrade([INIT], next(sql), INIT_SEED)).toEqual({ applied: true, problems: [] })
   })
 
-  it('a rebuild that drops deleted_at and adds it back is refused, and would revive tombstones', () => {
-    expect(guard(OMIT_AND_READD)).toEqual([
-      expect.stringMatching(/the rebuild of libraries does not copy deleted_at/),
+  const omitDeletedAt = (sql: string) =>
+    sql
+      .replace(/"deleted_at", |, "deleted_at"/g, '')
+      .replace('`deleted_at` integer,\n', '')
+      .replace(/\nCREATE INDEX[^\n]*\n?$/, '')
+
+  it.each<[string, string, RegExp]>([
+    [
+      'a rebuild without its copy (Round 3)',
+      REBUILD.replace(/^INSERT INTO `__new_libraries`.*$/m, ''),
+      /DROP TABLE libraries would erase its rows/,
+    ],
+    [
+      'a rebuild that drops deleted_at and adds it back (Round 4)',
+      `${omitDeletedAt(REBUILD)}\n--> statement-breakpoint\nALTER TABLE \`libraries\` ADD \`deleted_at\` integer;`,
+      /does not copy deleted_at/,
+    ],
+    [
+      'an ON CONFLICT IGNORE column added before the copy (Round 5)',
+      REBUILD.replace('`deleted_at` integer,\n', '').replace(
+        /^INSERT INTO/m,
+        'ALTER TABLE `__new_libraries` ADD `deleted_at` integer NOT NULL ON CONFLICT IGNORE DEFAULT 0;--> statement-breakpoint\nINSERT INTO',
+      ),
+      /ON CONFLICT clauses are not allowed/,
+    ],
+    [
+      'an ON CONFLICT clause split by a comment (Round 5)',
+      REBUILD.replace(
+        '`deleted_at` integer,',
+        '`deleted_at` integer NOT NULL ON/**/CONFLICT IGNORE,',
+      ),
+      /ON CONFLICT clauses are not allowed/,
+    ],
+    [
+      'a rebuild that turns name into a NUMERIC column (Round 5)',
+      REBUILD.replace('`name` text NOT NULL,', '`name` numeric NOT NULL,'),
+      /changes name from TEXT to NUMERIC affinity/,
+    ],
+  ])('%s: refused by the guard, and the data check sees the loss', (_name, sql, refusal) => {
+    expect(guard([INIT], next(sql))).toContainEqual(expect.stringMatching(refusal))
+    const result = checkUpgrade([INIT], next(sql), INIT_SEED)
+    expect(result.applied).toBe(true)
+    expect(result.problems).toContainEqual(expect.stringMatching(/libraries/))
+  })
+
+  it('compares values with their types, so text "42" becoming the integer 42 is a change', () => {
+    // Only the storage type changes here, so a text-only comparison would miss it.
+    const seed = [
+      "INSERT INTO users (id, email, status, created_at, updated_at) VALUES ('a1', 'n@example.test', 'active', 0, 0);",
+      "INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at) VALUES ('b1', 'a1', '42', 0, 0);",
+    ].join('\n')
+    const sql = REBUILD.replace('`name` text NOT NULL,', '`name` numeric NOT NULL,')
+    expect(checkUpgrade([INIT], next(sql), seed).problems).toEqual([
+      expect.stringMatching(/1 libraries row\(s\) lost or changed/),
     ])
-    // What the guard prevents: every row survives, but every tombstone is gone (PRD §6.3).
-    const { before, after } = upgrade(OMIT_AND_READD)
-    expect(after.map((library) => library.id)).toEqual(before.map((library) => library.id))
-    expect(before.filter((library) => library.deleted_at !== null)).not.toEqual([])
-    expect(after.filter((library) => library.deleted_at !== null)).toEqual([])
+  })
+
+  it('a parent rebuild that cascades into a child named in another case (Round 5)', () => {
+    const child: MigrationFile = {
+      name: '0001_notes.sql',
+      sql: 'CREATE TABLE `notes` (`id` text PRIMARY KEY NOT NULL, `library_id` text NOT NULL, FOREIGN KEY (`library_id`) REFERENCES `LIBRARIES`(`id`) ON DELETE cascade);',
+    }
+    const seed = `${INIT_SEED}INSERT INTO notes (id, library_id) VALUES ('n1', 'b0000000-0000-4000-8000-000000000001'), ('n2', 'b0000000-0000-4000-8000-000000000002');\n`
+    const rebuild = { name: '0002_next.sql', sql: REBUILD }
+    expect(guard([INIT, child], rebuild)).toContainEqual(
+      expect.stringMatching(/DROP TABLE libraries would cascade into notes/),
+    )
+    const result = checkUpgrade([INIT, child], rebuild, seed)
+    expect(result.problems).toContainEqual(expect.stringMatching(/notes had 2 rows and now has 0/))
+  })
+
+  it('a users rebuild the guard accepts is refused by D1 on seeded data, so CI fails', () => {
+    // Children reference users with RESTRICT; D1 enforces it at DROP TABLE and rolls back.
+    const sql = [
+      'PRAGMA foreign_keys=OFF;--> statement-breakpoint',
+      "CREATE TABLE `__new_users` (`id` text PRIMARY KEY NOT NULL, `email` text NOT NULL, `status` text DEFAULT 'active' NOT NULL, `created_at` integer NOT NULL, `updated_at` integer NOT NULL, `nickname` text);--> statement-breakpoint",
+      'INSERT INTO `__new_users`("id", "email", "status", "created_at", "updated_at") SELECT "id", "email", "status", "created_at", "updated_at" FROM `users`;--> statement-breakpoint',
+      'DROP TABLE `users`;--> statement-breakpoint',
+      'ALTER TABLE `__new_users` RENAME TO `users`;--> statement-breakpoint',
+      'PRAGMA foreign_keys=ON;',
+    ].join('\n')
+    expect(guard([INIT], next(sql))).toEqual([])
+    const result = checkUpgrade([INIT], next(sql), INIT_SEED)
+    expect(result.applied).toBe(false)
+    expect(result.problems).toEqual([expect.stringMatching(/does not apply to the seeded data/)])
   })
 })
