@@ -1,3 +1,4 @@
+import { base64url } from 'jose'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { LibraryResponseSchema } from '../../src/shared/api/library'
@@ -42,6 +43,11 @@ const CROSS_SITE_IMAGE = {
   'Sec-Fetch-Site': 'cross-site',
   'Sec-Fetch-Mode': 'no-cors',
   'Sec-Fetch-Dest': 'image',
+}
+
+/** A base64url modulus of `length` bytes whose first byte is `first`. */
+function modulus(first: number, length: number): string {
+  return base64url.encode(Uint8Array.from([first, ...new Uint8Array(length - 1).fill(0xc1)]))
 }
 
 export function expectApiHeaders(response: Response): void {
@@ -151,26 +157,46 @@ describe.each<Environment>(['production', 'preview'])('Worker with %s bindings',
     })
   })
 
-  describe('3. mock auth is never active with remote bindings', () => {
+  describe('3. mock auth needs both local flags (tested on loopback, where the host gate passes)', () => {
     it.each<[string, Record<string, string>]>([
-      ['ALLOW_MOCK_AUTH=true', { ALLOW_MOCK_AUTH: 'true' }],
+      [`ALLOW_MOCK_AUTH=true with ENVIRONMENT=${environment}`, { ALLOW_MOCK_AUTH: 'true' }],
       ['ENVIRONMENT=local without the flag', { ENVIRONMENT: 'local' }],
-    ])('%s still uses JWT validation', async (_name, vars) => {
+    ])('%s ignores the mock header and still validates JWTs', async (_name, vars) => {
       const variant = await startWorker({
         environment,
         vars,
         certs: () => Response.json(keySet(current)),
       })
       try {
-        const mock = await variant.fetch(`${REMOTE_ORIGIN}/api/me`, {
+        for (const origin of ['http://localhost', 'http://127.0.0.1', REMOTE_ORIGIN]) {
+          const mock = await variant.fetch(`${origin}/api/me`, {
+            headers: { 'X-Test-Identity': 'alice' },
+          })
+          expect(await errorCode(mock)).toBe('AUTH_REQUIRED')
+        }
+        const jwt = await signAccessToken(current, { aud: [aud] })
+        for (const origin of ['http://localhost', REMOTE_ORIGIN]) {
+          const real = await variant.fetch(`${origin}/api/me`, {
+            headers: { 'Cf-Access-Jwt-Assertion': jwt },
+          })
+          expect(real.status).toBe(200)
+        }
+      } finally {
+        await variant.dispose()
+      }
+    })
+
+    it('positive control: both flags on loopback do honor the mock header', async () => {
+      const variant = await startWorker({
+        environment,
+        vars: { ENVIRONMENT: 'local', ALLOW_MOCK_AUTH: 'true' },
+        certs: () => Response.json(keySet(current)),
+      })
+      try {
+        const mock = await variant.fetch('http://localhost/api/me', {
           headers: { 'X-Test-Identity': 'alice' },
         })
-        expect(await errorCode(mock)).toBe('AUTH_REQUIRED')
-        const jwt = await signAccessToken(current, { aud: [aud] })
-        const real = await variant.fetch(`${REMOTE_ORIGIN}/api/me`, {
-          headers: { 'Cf-Access-Jwt-Assertion': jwt },
-        })
-        expect(real.status).toBe(200)
+        expect(mock.status).toBe(200)
       } finally {
         await variant.dispose()
       }
@@ -335,6 +361,24 @@ describe.each<Environment>(['production', 'preview'])('Worker with %s bindings',
       ],
       ['an empty key entry', () => Response.json({ keys: [{}] })],
       ['a short modulus', () => Response.json({ keys: [{ ...current.publicJwk, n: 'AAAA' }] })],
+      [
+        // workerd reports this 2047-bit key as modulusLength 2048, so only the validator stops it.
+        'a 2047-bit key next to the signing key',
+        () =>
+          Response.json({
+            keys: [current.publicJwk, { ...previous.publicJwk, n: modulus(0x7f, 256) }],
+          }),
+      ],
+      [
+        // Passes the validator but fails import in workerd (BoringSSL caps the modulus size).
+        'a modulus workerd cannot import',
+        () => Response.json({ keys: [{ ...current.publicJwk, n: modulus(0xc1, 4096) }] }),
+      ],
+      [
+        // Passes the validator (odd, ≥ 3, ≤ 8 bytes) but workerd accepts only 3 or 65537.
+        'an exponent workerd cannot import',
+        () => Response.json({ keys: [{ ...current.publicJwk, e: 'AQAAAAE' }] }),
+      ],
     ])('%s on a cold cache → 503 AUTH_UNAVAILABLE with Retry-After', async (_name, reply) => {
       const keys = await startWorker({ environment, certs: reply })
       try {

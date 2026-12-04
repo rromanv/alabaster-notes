@@ -11,13 +11,19 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { unstable_readConfig } from 'wrangler'
+import { unstable_readConfig, unstable_splitSqlQuery } from 'wrangler'
 
 export const MOCK_ISSUER = 'urn:alabaster:local-mock'
 export const WORKER_NAMES = { production: 'alabaster-notes', preview: 'alabaster-notes-preview' }
 export const RUN_WORKER_FIRST = ['/api', '/api/*', '/cdn-cgi', '/cdn-cgi/*']
 const TEAM_DOMAIN = /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/
 const AUD = /^[0-9a-f]{64}$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** The committed stand-ins; real IDs replace them in the owner's config PR (§12 step 8). */
+export const PLACEHOLDER_DATABASE_IDS: ReadonlySet<string> = new Set([
+  '00000000-0000-0000-0000-000000000000',
+  '00000000-0000-0000-0000-000000000001',
+])
 
 const APP_TOP_KEYS = [
   'name',
@@ -77,6 +83,11 @@ function exactKeys(value: unknown, keys: readonly string[], where: string, out: 
   }
 }
 
+/** Exactly `{ "enabled": false }`: nothing that switches logs or traces back on. */
+function isObservabilityOff(value: unknown): boolean {
+  return isRecord(value) && Object.keys(value).join() === 'enabled' && value.enabled === false
+}
+
 function sameList(a: unknown, b: readonly string[]): boolean {
   return Array.isArray(a) && a.length === b.length && a.every((item, index) => item === b[index])
 }
@@ -85,11 +96,7 @@ function checkAppRaw(raw: unknown, out: string[]): void {
   exactKeys(raw, APP_TOP_KEYS, 'wrangler.json', out)
   if (!isRecord(raw)) return
   exactKeys(raw.assets, ASSET_KEYS, 'wrangler.json assets', out)
-  if (
-    !isRecord(raw.observability) ||
-    Object.keys(raw.observability).join() !== 'enabled' ||
-    raw.observability.enabled !== false
-  ) {
+  if (!isObservabilityOff(raw.observability)) {
     out.push('wrangler.json observability must be exactly { "enabled": false }.')
   }
   exactKeys(raw.env, ['preview'], 'wrangler.json env', out)
@@ -113,6 +120,9 @@ function checkAppRaw(raw: unknown, out: string[]): void {
 function checkBootstrapRaw(raw: unknown, out: string[]): void {
   exactKeys(raw, BOOTSTRAP_TOP_KEYS, 'bootstrap/wrangler.json', out)
   if (!isRecord(raw)) return
+  if (!isObservabilityOff(raw.observability)) {
+    out.push('bootstrap/wrangler.json observability must be exactly { "enabled": false }.')
+  }
   exactKeys(raw.env, ['preview'], 'bootstrap/wrangler.json env', out)
   exactKeys(
     isRecord(raw.env) ? raw.env.preview : undefined,
@@ -164,6 +174,9 @@ function checkAppEffective(root: string, app: string, out: string[]): void {
     const vars: Record<string, unknown> = effective.vars
     if (vars.ENVIRONMENT !== environment) out.push(`${where}: ENVIRONMENT must be ${environment}.`)
     if ('ALLOW_MOCK_AUTH' in vars) out.push(`${where}: ALLOW_MOCK_AUTH must never be configured.`)
+    if (typeof vars.ACCESS_TEAM_DOMAIN !== 'string' || typeof vars.ACCESS_AUD !== 'string') {
+      out.push(`${where}: ACCESS_TEAM_DOMAIN and ACCESS_AUD must be strings.`)
+    }
     const team = typeof vars.ACCESS_TEAM_DOMAIN === 'string' ? vars.ACCESS_TEAM_DOMAIN : ''
     const aud = typeof vars.ACCESS_AUD === 'string' ? vars.ACCESS_AUD : ''
     if (team !== '' && !TEAM_DOMAIN.test(team))
@@ -199,7 +212,15 @@ function checkAppEffective(root: string, app: string, out: string[]): void {
     if (database.binding !== 'DB') out.push(`${where}: the D1 binding must be DB.`)
     if (database.migrations_dir !== 'drizzle') out.push(`${where}: migrations_dir must be drizzle.`)
     if (database.database_name !== undefined) names.push(database.database_name)
-    if (database.database_id !== undefined) ids.push(database.database_id)
+    const id = database.database_id
+    if (id === undefined || !UUID.test(id)) {
+      out.push(`${where}: database_id must be a lowercase D1 UUID.`)
+    } else {
+      ids.push(id)
+      if (effective.workers_dev !== false && PLACEHOLDER_DATABASE_IDS.has(id)) {
+        out.push(`${where}: workers_dev must stay false until the real database_id is set.`)
+      }
+    }
   }
   if (new Set(auds).size !== auds.length)
     out.push('wrangler.json: the two environments must use different ACCESS_AUD values.')
@@ -220,32 +241,71 @@ function checkBootstrapEffective(root: string, bootstrap: string, out: string[])
     if (effective.assets !== undefined) out.push(`${where}: assets are not allowed.`)
     if (Object.keys(effective.vars).length > 0) out.push(`${where}: vars are not allowed.`)
     if (effective.d1_databases.length > 0) out.push(`${where}: bindings are not allowed.`)
+    // The placeholder must be reachable so the owner can check that Access is in front (§12 step 5).
+    if (effective.workers_dev !== true) out.push(`${where}: workers_dev must be true.`)
   }
 }
 
-/** drizzle-kit's table rebuild: INSERT INTO `__new_t`(cols) SELECT cols FROM `t` (§17, R2-11). */
-const REBUILD_INSERT = /^INSERT INTO `__new_(\w+)`\s*\([^)]*\)\s*SELECT\s[\s\S]+\sFROM\s`\1`$/i
+/** Statement starts a migration may use: schema changes only (PLAN.md §4). */
+const ALLOWED_STATEMENT = [
+  /^CREATE\s+(UNIQUE\s+)?INDEX\b/i,
+  /^CREATE\s+TABLE\b/i,
+  /^DROP\s+(TABLE|INDEX)\b/i,
+  /^ALTER\s+TABLE\b/i,
+  /^PRAGMA\s+foreign_keys\s*=\s*(ON|OFF)$/i,
+]
+
+/** drizzle-kit's table rebuild: INSERT INTO `__new_t`(cols) SELECT cols FROM `t` (R2-11). */
+const REBUILD_INSERT =
+  /^INSERT\s+INTO\s+`__new_(\w+)`\s*\(([^)]*)\)\s*SELECT\s+([\s\S]+?)\s+FROM\s+`(\w+)`$/i
+const QUOTED_IDENTIFIER = /^(?:"[A-Za-z_]\w*"|`[A-Za-z_]\w*`)$/
+
+/** Removes comments before the first keyword, so a comment cannot hide a data statement. */
+function stripLeadingComments(statement: string): string {
+  let rest = statement.trimStart()
+  for (;;) {
+    if (rest.startsWith('--')) {
+      const end = rest.indexOf('\n')
+      rest = end === -1 ? '' : rest.slice(end + 1).trimStart()
+    } else if (rest.startsWith('/*')) {
+      const end = rest.indexOf('*/')
+      rest = end === -1 ? '' : rest.slice(end + 2).trimStart()
+    } else {
+      // Wrangler's splitter keeps the last statement's own semicolon.
+      return rest.replace(/;\s*$/, '').trimEnd()
+    }
+  }
+}
+
+function identifiers(list: string): string[] | null {
+  const items = list.split(',').map((item) => item.trim().replaceAll('`', '"'))
+  return items.every((item) => QUOTED_IDENTIFIER.test(item)) ? items : null
+}
+
+/** A rebuild copies exactly the same ordered columns from the original table, nothing else. */
+function isRebuildInsert(statement: string): boolean {
+  const match = REBUILD_INSERT.exec(statement)
+  if (match === null) return false
+  const [, target, into, select, source] = match
+  if (target === undefined || into === undefined || select === undefined || target !== source) {
+    return false
+  }
+  const columns = identifiers(into)
+  const copied = identifiers(select)
+  return columns !== null && copied !== null && columns.join(',') === copied.join(',')
+}
 
 /** Returns failure messages for one migration file's SQL. */
 export function checkMigrationSql(name: string, sql: string): string[] {
   const out: string[] = []
   if (sql.includes(MOCK_ISSUER)) out.push(`${name}: migrations must not mention the mock issuer.`)
-  const statements = sql
-    .split('\n')
-    .filter((line) => !line.trimStart().startsWith('--'))
-    .join('\n')
-    .replaceAll('--> statement-breakpoint', '')
-    .split(';')
-    .map((statement) => statement.trim())
-    .filter((statement) => statement !== '')
-  for (const statement of statements) {
-    if (/^(UPDATE|DELETE|REPLACE|WITH)\b/i.test(statement)) {
-      out.push(`${name}: data statements are not allowed (${statement.slice(0, 40)}…).`)
-    } else if (/^INSERT\b/i.test(statement) && !REBUILD_INSERT.test(statement)) {
-      out.push(
-        `${name}: only drizzle-kit table-rebuild INSERTs are allowed (${statement.slice(0, 40)}…).`,
-      )
-    }
+  // Wrangler's own splitter, which understands quotes and comments, as `d1 migrations apply`.
+  for (const raw of unstable_splitSqlQuery(sql)) {
+    const statement = stripLeadingComments(raw)
+    if (statement === '') continue
+    if (ALLOWED_STATEMENT.some((pattern) => pattern.test(statement))) continue
+    if (/^INSERT\b/i.test(statement) && isRebuildInsert(statement)) continue
+    out.push(`${name}: only schema statements are allowed (${statement.slice(0, 40)}…).`)
   }
   return out
 }

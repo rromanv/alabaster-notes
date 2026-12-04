@@ -89,6 +89,31 @@ describe('verifyAccessJwt', () => {
     expect(await verify(await make())).toBe('AUTH_REQUIRED')
   })
 
+  it.each<[string, () => Promise<string>]>([
+    ['a five-segment token', () => signAccessToken(key).then((token) => `${token}.x.y`)],
+    [
+      'an empty signature segment',
+      () => signAccessToken(key).then((token) => token.replace(/\.[^.]+$/, '.')),
+    ],
+    ['a numeric kid', () => signRawPayload(key, JSON.stringify(basePayload()), { kid: 123 })],
+    ['an empty kid', () => signRawPayload(key, JSON.stringify(basePayload()), { kid: '' })],
+    [
+      'an over-long kid',
+      () => signRawPayload(key, JSON.stringify(basePayload()), { kid: 'k'.repeat(257) }),
+    ],
+  ])('rejects %s with AUTH_REQUIRED before any key lookup', async (_name, make) => {
+    let lookups = 0
+    const counting: KeySource = {
+      get: () => {
+        lookups += 1
+        return Promise.resolve({ status: 'unavailable' })
+      },
+    }
+    const result = await verifyAccessJwt(await make(), counting, settings)
+    expect(result).toEqual({ ok: false, code: 'AUTH_REQUIRED' })
+    expect(lookups).toBe(0)
+  })
+
   it('accepts tokens within the clock tolerance', async () => {
     expect(await verify(await signAccessToken(key, { expiresIn: -10 }))).toMatch(/^ok:/)
   })

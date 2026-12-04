@@ -39,8 +39,11 @@ describe('src/shared stays runtime-neutral', () => {
     "import { x } from '../client/db/records'",
     "import { x } from '@/db/records'",
     "import { x } from '../server/env'",
+    "import { Miniflare } from 'miniflare'",
+    "import { cva } from 'class-variance-authority'",
+    "import { ChevronLeft } from '@lucide/vue'",
   ])('rejects `%s`', (code) => {
-    expect(violations(code, sharedBoundary)).toBe(1)
+    expect(violations(code, sharedBoundary)).toBeGreaterThan(0)
   })
 
   it.each(["import { z } from 'zod'", "import { IdSchema } from '../ids'"])(

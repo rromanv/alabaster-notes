@@ -4,18 +4,34 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
-export const TEST_ROOT = join(ROOT, '.wrangler', 'test')
-export const BUILD_DIR = join(TEST_ROOT, 'build')
-export const BUNDLE = join(BUILD_DIR, 'index.js')
-export const BOOTSTRAP_BUILD_DIR = join(TEST_ROOT, 'bootstrap-build')
-export const EMPTY_ASSETS_DIR = join(TEST_ROOT, 'assets')
-export const INSTANCES_DIR = join(TEST_ROOT, 'instances')
-export const TEMPLATE_DIRS = {
-  production: join(TEST_ROOT, 'd1-production'),
-  preview: join(TEST_ROOT, 'd1-preview'),
-} as const
+/** Each test run gets its own directory here, so overlapping runs cannot clobber each other. */
+export const RUNS_DIR = join(ROOT, '.wrangler', 'test')
 
-export type Environment = keyof typeof TEMPLATE_DIRS
+export type Environment = 'production' | 'preview'
+
+export interface RunPaths {
+  readonly root: string
+  readonly buildDir: string
+  readonly bundle: string
+  readonly bootstrapBuildDir: string
+  readonly emptyAssetsDir: string
+  readonly instancesDir: string
+  readonly templateDirs: Readonly<Record<Environment, string>>
+}
+
+/** Every directory one test run uses, under its own root. */
+export function runPaths(root: string): RunPaths {
+  const buildDir = join(root, 'build')
+  return {
+    root,
+    buildDir,
+    bundle: join(buildDir, 'index.js'),
+    bootstrapBuildDir: join(root, 'bootstrap-build'),
+    emptyAssetsDir: join(root, 'assets'),
+    instancesDir: join(root, 'instances'),
+    templateDirs: { production: join(root, 'd1-production'), preview: join(root, 'd1-preview') },
+  }
+}
 
 /** Child-process env with CLOUDFLARE_ENV cleared, so `--env` alone picks the target (§17 B1). */
 export function cleanEnv(): NodeJS.ProcessEnv {

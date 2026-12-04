@@ -8,6 +8,9 @@ export const ACCESS_JWT_HEADER = 'Cf-Access-Jwt-Assertion'
 export const MAX_TOKEN_LENGTH = 8 * 1024
 export const CLOCK_TOLERANCE_SECONDS = 30
 
+/** Three non-empty base64url segments (a signed compact JWS). */
+const COMPACT_JWS = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/
+
 export interface VerifiedIdentity {
   readonly issuer: string
   readonly subject: string
@@ -61,11 +64,17 @@ export async function verifyAccessJwt(
   keys: KeySource,
   settings: AccessSettings,
 ): Promise<VerifyResult> {
-  if (token === null || token === undefined || token === '' || token.length > MAX_TOKEN_LENGTH) {
+  // Anything that cannot be a compact JWS is a bad token: no key lookup, no retry hint.
+  if (
+    token === null ||
+    token === undefined ||
+    token.length > MAX_TOKEN_LENGTH ||
+    !COMPACT_JWS.test(token)
+  ) {
     return { ok: false, code: 'AUTH_REQUIRED' }
   }
 
-  let kid: string | undefined
+  let kid: unknown
   try {
     const header = decodeProtectedHeader(token)
     // Access never sends `crit`; rejecting it here means a later JOSENotSupported can only come
@@ -76,7 +85,9 @@ export async function verifyAccessJwt(
   } catch {
     return { ok: false, code: 'AUTH_REQUIRED' }
   }
-  if (kid === undefined || kid === '') return { ok: false, code: 'AUTH_REQUIRED' }
+  if (typeof kid !== 'string' || kid === '' || kid.length > 256) {
+    return { ok: false, code: 'AUTH_REQUIRED' }
+  }
 
   const lookup = await keys.get(kid)
   if (lookup.status === 'unknown') return { ok: false, code: 'AUTH_REQUIRED' }

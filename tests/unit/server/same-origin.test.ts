@@ -116,6 +116,8 @@ describe('mayLink (PLAN.md §5.4, §17 B5)', () => {
     ['same-origin with a mismatched Origin', { 'Sec-Fetch-Site': 'same-origin', Origin: OTHER }],
     ['no Fetch Metadata but an Origin', { Origin: SELF }],
     ['mode without site', { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' }],
+    ['only Sec-Fetch-User', { 'Sec-Fetch-User': '?1' }],
+    ['only Sec-Fetch-Storage-Access', { 'Sec-Fetch-Storage-Access': 'none' }],
     [
       'unknown site value',
       { 'Sec-Fetch-Site': 'weird', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' },

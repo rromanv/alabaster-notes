@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { BOOTSTRAP_BUILD_DIR, COMPATIBILITY_DATE } from './support/paths'
+import { COMPATIBILITY_DATE } from './support/paths'
+import { currentRun } from './support/run'
 
 /** The Wrangler-bundled bootstrap Worker in workerd (PLAN.md §4, §12 B). */
 describe('bootstrap Worker in workerd', () => {
@@ -16,7 +17,7 @@ describe('bootstrap Worker in workerd', () => {
           {
             name: 'bootstrap',
             modules: true,
-            scriptPath: join(BOOTSTRAP_BUILD_DIR, 'index.js'),
+            scriptPath: join(currentRun().bootstrapBuildDir, 'index.js'),
             compatibilityDate: COMPATIBILITY_DATE,
           },
         ],

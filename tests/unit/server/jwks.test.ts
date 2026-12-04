@@ -24,16 +24,19 @@ type Reply = () => Response | Promise<Response>
 function stubFetch(initial: Reply) {
   let reply = initial
   const calls: { url: string; redirect: RequestInit['redirect'] }[] = []
+  const signals: (AbortSignal | null | undefined)[] = []
   const fetchImpl: typeof fetch = async (input, init) => {
     calls.push({
       url: input instanceof Request ? input.url : String(input),
       redirect: init?.redirect,
     })
+    signals.push(init?.signal)
     return reply()
   }
   return {
     fetch: fetchImpl,
     calls,
+    signals,
     set(next: Reply) {
       reply = next
     },
@@ -79,6 +82,11 @@ function source(reply: Reply) {
   return { stub, time, keys }
 }
 
+/** A 256-byte modulus whose first byte sets its significant bit length. */
+function bits(first: number): string {
+  return base64url.encode(Uint8Array.from([first, ...new Uint8Array(255).fill(0xc1)]))
+}
+
 describe('hasUsableKeyMaterial (§17 B3)', () => {
   const e = 'AQAB'
   const n2048 = base64url.encode(new Uint8Array(256).fill(0xc1))
@@ -87,7 +95,14 @@ describe('hasUsableKeyMaterial (§17 B3)', () => {
     expect(hasUsableKeyMaterial({ n: n2048, e })).toBe(true)
   })
 
+  it('accepts exactly 2048 significant bits', () => {
+    const n = base64url.encode(Uint8Array.from([0x80, ...new Uint8Array(255).fill(0xc1)]))
+    expect(hasUsableKeyMaterial({ n, e })).toBe(true)
+  })
+
   it.each([
+    ['2047-bit modulus in 256 bytes', bits(0x7f), e],
+    ['2041-bit modulus in 256 bytes', bits(0x01), e],
     ['empty-ish modulus', 'AA', e],
     ['short modulus', 'AAAA', e],
     ['1024-bit modulus', base64url.encode(new Uint8Array(128).fill(0xc1)), e],
@@ -135,6 +150,11 @@ describe('parseKeySet', () => {
     expect((await parseKeySet({ keys: [current.publicJwk, short] })).ok).toBe(false)
   })
 
+  it('rejects a set holding a 2047-bit key next to a good one', async () => {
+    const weak = { ...previous.publicJwk, n: bits(0x7f) }
+    expect((await parseKeySet({ keys: [current.publicJwk, weak] })).ok).toBe(false)
+  })
+
   it('rejects a 1024-bit key', async () => {
     const weak = await createTestKey('weak', 1024)
     expect((await parseKeySet(keySet(weak))).ok).toBe(false)
@@ -147,6 +167,32 @@ describe('parseKeySet', () => {
 })
 
 describe('createKeySource fetching', () => {
+  it('passes an abort signal and reports a timed-out fetch as unavailable', async () => {
+    const signals: (AbortSignal | null | undefined)[] = []
+    const hanging: typeof fetch = (_input, init) => {
+      signals.push(init?.signal)
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('timed out', 'TimeoutError'))
+        })
+      })
+    }
+    const keys = createKeySource({
+      teamDomain: TEST_TEAM_DOMAIN,
+      fetch: hanging,
+      now: () => 0,
+      timeoutMs: 20,
+    })
+    expect(statusOf(await keys.get('current'))).toBe('unavailable')
+    expect(signals[0]).toBeInstanceOf(AbortSignal)
+  })
+
+  it('uses a timeout signal on every fetch', async () => {
+    const { stub, keys } = source(json(keySet(current)))
+    await keys.get('current')
+    expect(stub.signals[0]).toBeInstanceOf(AbortSignal)
+  })
+
   it('fetches the team certs URL without following redirects (§17 B2)', async () => {
     const { stub, keys } = source(json(keySet(current)))
     expect(statusOf(await keys.get('current'))).toBe('key')
@@ -267,6 +313,28 @@ describe('createKeySource cache, cooldown and rotation (§17 B4)', () => {
     stub.set(fail)
     time.advance(KEY_STALE_MAX_MS)
     expect(statusOf(await keys.get('current'))).toBe('unavailable')
+  })
+
+  it('answers a rotated kid retryably, not as a bad token, while a refresh is in flight', async () => {
+    const { stub, keys, time } = source(json(keySet(current)))
+    await keys.get('current')
+    let release: (() => void) | undefined
+    stub.set(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = () => {
+            resolve(Response.json(keySet(rotated, current)))
+          }
+        }),
+    )
+    time.advance(REFETCH_COOLDOWN_MS)
+    const initiating = keys.get('rotated')
+    expect(statusOf(await keys.get('rotated'))).toBe('unavailable')
+    // Known keys keep answering during the refresh.
+    expect(statusOf(await keys.get('current'))).toBe('key')
+    release?.()
+    expect(statusOf(await initiating)).toBe('key')
+    expect(statusOf(await keys.get('rotated'))).toBe('key')
   })
 
   it('never makes a second request wait on another request’s fetch', async () => {

@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { startWorker, type TestWorker } from './support/harness'
-import { INSTANCES_DIR, MIGRATION_FILES, wrangler } from './support/paths'
+import { MIGRATION_FILES, wrangler } from './support/paths'
+import { currentRun } from './support/run'
 
 /** Rows from `wrangler d1 execute --json`. */
 function query<T>(dir: string, sql: string): T[] {
@@ -26,7 +27,7 @@ function query<T>(dir: string, sql: string): T[] {
 }
 
 describe('migrations applied by the Wrangler CLI (PLAN.md §10.4)', () => {
-  const dir = join(INSTANCES_DIR, `migrations-${randomUUID()}`)
+  const dir = join(currentRun().instancesDir, `migrations-${randomUUID()}`)
   let firstApply: string
 
   beforeAll(() => {
@@ -62,9 +63,11 @@ describe('migrations applied by the Wrangler CLI (PLAN.md §10.4)', () => {
   })
 
   it('marks columns NOT NULL as PLAN.md §8 says', () => {
+    // The real NOT NULL bit for every column, `id` included (SQLite allows NULL in a TEXT
+    // primary key unless it is declared NOT NULL).
     const notNull = (table: string) =>
       query<{ name: string; notnull: number }>(dir, `PRAGMA table_info(${table})`)
-        .filter((column) => column.notnull === 1 || column.name === 'id')
+        .filter((column) => column.notnull === 1)
         .map((column) => column.name)
         .sort()
     expect(notNull('users')).toEqual(['created_at', 'email', 'id', 'status', 'updated_at'])
@@ -178,6 +181,18 @@ describe('D1 enforces the §8 constraints', () => {
 
   it.each<[string, () => Promise<unknown>, RegExp]>([
     ['a duplicate email', () => user('alice@example.test'), UNIQUE],
+    [
+      'a null user id',
+      () =>
+        run(
+          'INSERT INTO users (id, email, status, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?)',
+          'nullid@example.test',
+          'active',
+          now,
+          now,
+        ),
+      NOT_NULL,
+    ],
     ['an uppercase email', () => user('Upper@example.test'), CHECK],
     ['an unknown status', () => user('status@example.test', 'banned'), CHECK],
     ['an empty subject', () => identity(ALICE, 'https://a.cloudflareaccess.com', ''), CHECK],

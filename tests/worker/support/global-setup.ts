@@ -3,22 +3,20 @@
  * environment with the Wrangler CLI (PLAN.md §10.2). Suites copy a template, so every instance
  * starts from the same Wrangler-applied state without re-running the CLI.
  */
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 
-import {
-  BOOTSTRAP_BUILD_DIR,
-  BUILD_DIR,
-  EMPTY_ASSETS_DIR,
-  TEMPLATE_DIRS,
-  TEST_ROOT,
-  wrangler,
-} from './paths'
+import type { TestProject } from 'vitest/node'
 
-export default function setup(): void {
-  rmSync(TEST_ROOT, { recursive: true, force: true })
-  mkdirSync(EMPTY_ASSETS_DIR, { recursive: true })
+import { RUNS_DIR, runPaths, wrangler } from './paths'
+
+export default function setup(project: TestProject): () => void {
+  const run = runPaths(join(RUNS_DIR, randomUUID()))
+  const { bootstrapBuildDir, buildDir, emptyAssetsDir, templateDirs } = run
+  mkdirSync(emptyAssetsDir, { recursive: true })
   // An empty assets directory: `pnpm test` runs before `pnpm build`, so dist/ may not exist.
-  wrangler(['deploy', '--dry-run', '--env=', '--assets', EMPTY_ASSETS_DIR, '--outdir', BUILD_DIR])
+  wrangler(['deploy', '--dry-run', '--env=', '--assets', emptyAssetsDir, '--outdir', buildDir])
   // The deny-all bootstrap Worker, bundled exactly as the owner's first deploy would be (§12 B).
   wrangler([
     'deploy',
@@ -27,9 +25,9 @@ export default function setup(): void {
     'bootstrap/wrangler.json',
     '--env=',
     '--outdir',
-    BOOTSTRAP_BUILD_DIR,
+    bootstrapBuildDir,
   ])
-  for (const [environment, dir] of Object.entries(TEMPLATE_DIRS)) {
+  for (const [environment, dir] of Object.entries(templateDirs)) {
     const env = environment === 'preview' ? '--env=preview' : '--env='
     wrangler(['d1', 'migrations', 'apply', 'DB', '--local', env, '--persist-to', dir])
     wrangler([
@@ -43,5 +41,10 @@ export default function setup(): void {
       '--file',
       'tests/fixtures/d1/seed-local.sql',
     ])
+  }
+  project.provide('a2TestRoot', run.root)
+  // Only this run's directory is removed; a concurrent run keeps its own.
+  return () => {
+    rmSync(run.root, { recursive: true, force: true })
   }
 }

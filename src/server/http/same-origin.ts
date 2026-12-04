@@ -5,6 +5,11 @@
 
 const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS'])
 
+function hasAnyFetchMetadata(headers: Headers): boolean {
+  for (const name of headers.keys()) if (name.startsWith('sec-fetch-')) return true
+  return false
+}
+
 function sameOrigin(origin: string, url: URL): boolean {
   return origin === url.origin
 }
@@ -32,7 +37,7 @@ export function isCrossSiteBlocked(method: string, url: URL, headers: Headers): 
  * - typed URLs and bookmarks (`none`);
  * - top-level navigations from any site (`navigate` + `document`), which covers the redirect
  *   back from Access sign-in (owner decision (b); the only GET that may write, §17 B11);
- * - non-browser clients that send no Fetch Metadata and no `Origin`.
+ * - non-browser clients that send no `Sec-Fetch-*` header at all and no `Origin`.
  * A present `Origin` must always match.
  */
 export function mayLink(method: string, url: URL, headers: Headers): boolean {
@@ -43,7 +48,8 @@ export function mayLink(method: string, url: URL, headers: Headers): boolean {
   const site = headers.get('Sec-Fetch-Site')
   const mode = headers.get('Sec-Fetch-Mode')
   const dest = headers.get('Sec-Fetch-Dest')
-  if (site === null) return mode === null && dest === null && origin === null
+  // The non-browser fallback needs no Fetch Metadata at all: partial metadata is refused.
+  if (site === null) return origin === null && !hasAnyFetchMetadata(headers)
 
   switch (site) {
     case 'same-origin':

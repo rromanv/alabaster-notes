@@ -48,10 +48,22 @@ function check(app: Json = committedApp, bootstrap: Json = committedBootstrap): 
   }
 }
 
-function withAccess(config: Json, previewAud = AUD_B): Json {
+const REAL_ID_PRODUCTION = '3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b'
+const REAL_ID_PREVIEW = '7e6d5c4b-3a29-4f18-8e07-f6e5d4c3b2a1'
+
+function database(config: Json): Json {
+  return (config.d1_databases as Json[])[0] as Json
+}
+
+/** The owner's config PR (§12 step 8): Access values and real database IDs. */
+function withAccess(config: Json, previewAud = AUD_B, realIds = true): Json {
   const next = clone(config)
   next.vars = { ENVIRONMENT: 'production', ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD_A }
   preview(next).vars = { ENVIRONMENT: 'preview', ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: previewAud }
+  if (realIds) {
+    database(next).database_id = REAL_ID_PRODUCTION
+    database(preview(next)).database_id = REAL_ID_PREVIEW
+  }
   return next
 }
 
@@ -60,7 +72,20 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
     expect(checkDeployConfig(DEFAULT_PATHS)).toEqual([])
   })
 
-  it('passes workers_dev: true once both environments have distinct Access values', () => {
+  it('fails workers_dev: true while the placeholder database IDs remain', () => {
+    const next = withAccess(committedApp, AUD_B, false)
+    next.workers_dev = true
+    preview(next).workers_dev = true
+    const failures = check(next)
+    expect(failures).toContain(
+      'wrangler.json (production): workers_dev must stay false until the real database_id is set.',
+    )
+    expect(failures).toContain(
+      'wrangler.json (preview): workers_dev must stay false until the real database_id is set.',
+    )
+  })
+
+  it('passes workers_dev: true once both environments have Access values and real database IDs', () => {
     const next = withAccess(committedApp)
     next.workers_dev = true
     preview(next).workers_dev = true
@@ -172,6 +197,52 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
       (c) => ((c.env as Json).staging = {}),
       /wrangler\.json env must have exactly the keys preview/,
     ],
+    [
+      'top-level preview_urls: true',
+      (c) => (c.preview_urls = true),
+      /\(production\): preview_urls must be false/,
+    ],
+    [
+      'preview preview_urls: true',
+      (c) => (preview(c).preview_urls = true),
+      /\(preview\): preview_urls must be false/,
+    ],
+    [
+      'a different top-level main',
+      (c) => (c.main = 'src/server/bootstrap/index.ts'),
+      /main must be src\/server\/index\.ts/,
+    ],
+    [
+      'a malformed ACCESS_AUD',
+      (c) => ((c.vars as Json).ACCESS_AUD = 'xyz'),
+      /ACCESS_AUD is not a 64-hex AUD tag/,
+    ],
+    ['a non-string ACCESS_AUD', (c) => ((c.vars as Json).ACCESS_AUD = 42), /must be strings/],
+    [
+      'a different D1 binding',
+      (c) => (database(c).binding = 'DATABASE'),
+      /the D1 binding must be DB/,
+    ],
+    [
+      'a different migrations_dir',
+      (c) => (database(c).migrations_dir = 'migrations'),
+      /migrations_dir must be drizzle/,
+    ],
+    [
+      'a shared database_name',
+      (c) => (database(preview(c)).database_name = 'alabaster-notes'),
+      /different D1 database_name/,
+    ],
+    [
+      'an empty database_id',
+      (c) => (database(preview(c)).database_id = ''),
+      /database_id must be a lowercase D1 UUID/,
+    ],
+    [
+      'an uppercase database_id',
+      (c) => (database(c).database_id = REAL_ID_PRODUCTION.toUpperCase()),
+      /database_id must be a lowercase D1 UUID/,
+    ],
   ]
 
   it.each(appMutations)('fails on %s', (_name, mutate, message) => {
@@ -222,6 +293,18 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
       (c) => (c.main = '../src/server/index.ts'),
       /main must be src\/server\/bootstrap\/index\.ts/,
     ],
+    ['preview_urls: true', (c) => (c.preview_urls = true), /preview_urls must be false/],
+    [
+      'observability enabled',
+      (c) => (c.observability = { enabled: true }),
+      /bootstrap\/wrangler\.json observability must be exactly/,
+    ],
+    [
+      'observability that switches traces back on',
+      (c) => (c.observability = { enabled: false, traces: { enabled: true } }),
+      /bootstrap\/wrangler\.json observability must be exactly/,
+    ],
+    ['workers_dev: false', (c) => (c.workers_dev = false), /workers_dev must be true/],
   ]
 
   it.each(bootstrapMutations)('fails on a bootstrap config with %s', (_name, mutate, message) => {
@@ -242,6 +325,19 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
     ['an update', "UPDATE users SET status = 'disabled';"],
     ['a delete', 'DELETE FROM users;'],
     ['the mock issuer', "CREATE TABLE t (x text DEFAULT 'urn:alabaster:local-mock');"],
+    ['an update after a line comment', "-- harmless\nUPDATE users SET status = 'disabled';"],
+    ['an insert after a block comment', "/* seed */ INSERT INTO users VALUES ('x');"],
+    ['an update right after an empty block comment', "/**/UPDATE users SET status = 'active';"],
+    ['a trigger', 'CREATE TRIGGER t AFTER INSERT ON users BEGIN DELETE FROM users; END;'],
+    ['a view', 'CREATE VIEW v AS SELECT * FROM users;'],
+    [
+      'a rebuild that selects a literal',
+      'INSERT INTO `__new_users`("id", "email") SELECT "id", \'x@example.test\' FROM `users`;',
+    ],
+    [
+      'a rebuild that reorders columns',
+      'INSERT INTO `__new_users`("id", "email") SELECT "email", "id" FROM `users`;',
+    ],
   ])('rejects %s', (_name, sql) => {
     expect(checkMigrationSql('9999_test.sql', sql)).not.toEqual([])
   })

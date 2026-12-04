@@ -45,6 +45,11 @@ export const sharedBoundary: ImportBoundary = {
     { name: 'dexie', message: BROWSER_ONLY },
   ],
   patterns: [
+    // Allowlist: zod and relative src/shared modules only (PLAN.md §2).
+    {
+      regex: '^(?!zod(?:/|$))(?!\\.{1,2}/)',
+      message: 'src/shared may import only zod and other src/shared modules.',
+    },
     CLIENT_CODE,
     { group: ['**/server/**'], message: 'src/shared must not import src/server.' },
     { group: ['node:*', 'cloudflare:*'], message: 'src/shared must stay runtime-neutral.' },

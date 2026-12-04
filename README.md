@@ -60,7 +60,7 @@ pnpm dev:api
 curl -H 'X-Test-Identity: alice' http://localhost:8787/api/me
 ```
 
-The test sign-in works only when `ENVIRONMENT=local` and `ALLOW_MOCK_AUTH=true` are both set, and only for local loopback requests (`localhost`, `127.0.0.1`, or `[::1]`). Neither setting belongs in `wrangler.json`, and `pnpm check:deploy-config` fails if either is added.
+The test sign-in works only when `ENVIRONMENT=local` and `ALLOW_MOCK_AUTH=true` are both set, and only for local loopback requests (`localhost`, `127.0.0.1`, or `[::1]`). Neither `ENVIRONMENT=local` nor `ALLOW_MOCK_AUTH` belongs in `wrangler.json`, and `pnpm check:deploy-config` fails if either is added.
 
 ## Checks
 

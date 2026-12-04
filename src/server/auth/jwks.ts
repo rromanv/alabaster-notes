@@ -28,6 +28,8 @@ export interface KeySourceOptions {
   readonly teamDomain: string
   readonly fetch: typeof fetch
   readonly now: () => number
+  /** Abort the certs fetch after this long; defaults to FETCH_TIMEOUT_MS. */
+  readonly timeoutMs?: number
 }
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/
@@ -46,7 +48,14 @@ const RsaJwkSchema = z.object({
 
 type RsaJwk = z.infer<typeof RsaJwkSchema>
 
-/** Modulus ≥ 2048 bits with no leading zero byte; exponent an odd integer ≥ 3 (§17 B3). */
+/** Significant bits in a big-endian unsigned integer with no leading zero byte. */
+function bitLength(bytes: Uint8Array): number {
+  const first = bytes[0]
+  if (first === undefined || first === 0) return 0
+  return (bytes.length - 1) * 8 + (32 - Math.clz32(first))
+}
+
+/** Modulus ≥ 2048 significant bits with no leading zero byte; exponent odd and ≥ 3 (§17 B3). */
 export function hasUsableKeyMaterial(jwk: Pick<RsaJwk, 'n' | 'e'>): boolean {
   let n: Uint8Array
   let e: Uint8Array
@@ -56,7 +65,7 @@ export function hasUsableKeyMaterial(jwk: Pick<RsaJwk, 'n' | 'e'>): boolean {
   } catch {
     return false
   }
-  if (n.length * 8 < MIN_MODULUS_BITS || n[0] === 0) return false
+  if (bitLength(n) < MIN_MODULUS_BITS) return false
   if (e.length === 0 || e.length > 8 || e[0] === 0) return false
   let exponent = 0n
   for (const byte of e) exponent = (exponent << 8n) | BigInt(byte)
@@ -97,13 +106,15 @@ export function createKeySource(options: KeySourceOptions): KeySource {
   let fetchedAt = 0
   let lastAttemptAt: number | null = null
   let lastAttemptFailed = false
+  /** Refreshes in flight (owned by the requests that started them; never awaited by others). */
+  let refreshing = 0
 
   async function load(): Promise<LoadResult> {
     try {
       const response = await options.fetch(url, {
         redirect: 'manual',
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(options.timeoutMs ?? FETCH_TIMEOUT_MS),
       })
       if (response.status !== 200) return { ok: false }
       const body: unknown = await response.json()
@@ -118,7 +129,10 @@ export function createKeySource(options: KeySourceOptions): KeySource {
     const age = options.now() - fetchedAt
     const key = keys.get(kid)
     if (age < KEY_TTL_MS && !lastAttemptFailed) {
-      return key === undefined ? { status: 'unknown' } : { status: 'key', key }
+      if (key !== undefined) return { status: 'key', key }
+      // While a refresh is in flight the cached set is not conclusive: the missing kid may be
+      // a newly rotated key, so answer retryably instead of asking the user to sign in again.
+      return refreshing > 0 ? { status: 'unavailable' } : { status: 'unknown' }
     }
     // Either the last refresh failed, or the set is past its TTL: known keys may still answer
     // within the stale bound; nothing else can be decided until a refresh succeeds.
@@ -137,7 +151,13 @@ export function createKeySource(options: KeySourceOptions): KeySource {
         // Set before awaiting, so concurrent requests see the cooldown immediately. The pending
         // fetch belongs to this request only; it is never shared across requests (§17 B4).
         lastAttemptAt = now
-        const result = await load()
+        refreshing += 1
+        let result: LoadResult
+        try {
+          result = await load()
+        } finally {
+          refreshing -= 1
+        }
         if (result.ok) {
           keys = result.keys
           fetchedAt = options.now()
