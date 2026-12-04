@@ -46,6 +46,14 @@ describe('A8 and A5 syntax bans (lint/restrictions.ts)', () => {
     ['testCreationCapability', 'const capability = TEST_LIBRARY_CREATION'],
     ['swRegister', "void navigator.serviceWorker.register('/sw.js')"],
     ['swRegister', "void container.register('/sw.js')"],
+    ['bootstrapCreationCapability', 'const capability = BOOTSTRAP_LIBRARY_CREATION'],
+    ['identityHeader', "headers.set('X-Test-Identity', 'alice')"],
+    ['identityHeader', 'const name = `cf-access-jwt-assertion`'],
+    ['identityHeader', "const h = { 'Cf-Access-Authenticated-User-Email': e }"],
+    ['fetchCall', "void fetch('/api/me')"],
+    ['fetchCall', "void window.fetch('/api/me')"],
+    ['fetchCall', "void globalThis['fetch']('/api/me')"],
+    ['fetchCall', "void self.fetch('/api/me')"],
   ])('%s catches `%s`', (name, code) => {
     expect(violations(code)).toContain(ban[name].message)
     // The module allowed to use it is not flagged for that ban.
@@ -60,6 +68,8 @@ describe('A8 and A5 syntax bans (lint/restrictions.ts)', () => {
     'db.close({ disableAutoOpen: true })',
     "const mode = 'open-existing'",
     'registration.update()',
+    "const header = 'X-Request-Id'",
+    'const fetched = cache.fetched',
   ])('allows `%s`', (code) => {
     expect(violations(code)).toEqual([])
   })

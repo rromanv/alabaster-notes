@@ -3,7 +3,7 @@
  * through `t(key)`; templates never contain raw text.
  *
  * - `approved` values are copied verbatim from COPY.md (tests enforce this).
- * - `proposed` values are new in Slice A1 and await owner approval in the PR.
+ * - `proposed` values are new (Slices A1 and A3) and await owner approval in the PR.
  */
 export const approved = {
   'app.name': 'Alabaster Notes',
@@ -20,15 +20,16 @@ export const approved = {
     'Your library is saved on this device and ready for rehearsal or service, even in airplane mode.',
   'readiness.incompleteSetup':
     'Connect to the internet to finish preparing your songbook for offline use.',
+  'readiness.downloading': 'Bringing your songs to this device…',
 
+  'access.denied':
+    'This account hasn’t been invited to Alabaster Notes. Contact the person who invited you.',
+
+  // COPY.md's empty-state supporting lines invite New Song, Import and Create Setlist; they return
+  // with those actions (B2, C1). Until then A3 shows its own bodies below (A3 PLAN.md §15 C6).
   'empty.library.headline': 'Your songbook is empty.',
-  'empty.library.body': 'Start a new song from scratch, or bring in charts you already have.',
   'empty.setlists.headline': 'No setlists yet.',
-  'empty.setlists.body':
-    'Gather songs for your next rehearsal or service, each in the key that fits.',
   'empty.drafts.headline': 'No drafts in progress.',
-  'empty.drafts.body':
-    'Unfinished ideas live here until you’re ready to bring them into your main library.',
 } as const
 
 export const proposed = {
@@ -69,6 +70,53 @@ export const proposed = {
   'settings.aboutHeading': 'About',
   'settings.version': 'Version',
 
+  // Slice A3 (A3 PLAN.md §6, §15 C6).
+  'action.signIn': 'Sign In',
+  'action.cancel': 'Cancel',
+
+  'enroll.signInToFinish': 'Sign in to finish bringing your songbook to this device.',
+  'enroll.noLibrary':
+    'This account doesn’t have a songbook yet. Contact the person who invited you.',
+  'enroll.unreachable':
+    'Alabaster Notes can’t reach your songbook online right now. Try again in a moment.',
+  'enroll.serverError':
+    'Something went wrong on our side while bringing your songbook to this device. Try again in a moment.',
+  'enroll.failed':
+    'Your songbook couldn’t be brought to this device, so nothing was saved yet. Try again.',
+  'enroll.storageFull':
+    'This device doesn’t have enough free storage for your songbook. Free up some space, then try again.',
+
+  'account.heading': 'Account',
+  'account.owner': 'This device’s songbook: {email}',
+  'account.support': 'For support',
+  'account.id': 'Account ID',
+  'account.safe': 'Your songbook stays saved on this device.',
+  'account.signedOut': 'You’re signed out on this device for now.',
+  'account.mismatch':
+    'You’re signed in as {current}. The songbook saved on this device belongs to {owner}.',
+  'account.mismatchIncomplete':
+    'You’re signed in as {current}. This device started setting up {owner}’s songbook, but it isn’t downloaded yet.',
+  'account.switchAction': 'Switch to {current}',
+  'account.switch.title': 'Switch this device to {current}?',
+  'account.switch.body':
+    '{owner}’s songbook stays saved on this device and won’t change. To use it again, sign in as {owner} and switch back.',
+  'account.switch.bodyIncomplete':
+    '{owner}’s songbook hasn’t been downloaded to this device yet. You can switch back later by signing in as {owner}.',
+  'account.switch.unsynced': '{owner} has edits that haven’t synced yet. They stay on this device.',
+  'account.switch.confirm': 'Switch Account',
+
+  'saved.songs.one': '1 song is saved on this device.',
+  'saved.songs.other': '{count} songs are saved on this device.',
+  'saved.drafts.one': '1 draft is saved on this device.',
+  'saved.drafts.other': '{count} drafts are saved on this device.',
+  'saved.setlists.one': '1 setlist is saved on this device.',
+  'saved.setlists.other': '{count} setlists are saved on this device.',
+
+  // A3 empty states: A1's approved bodies invite actions that arrive in B2/C1.
+  'empty.library.bodyNow': 'There are no songs in this songbook yet.',
+  'empty.drafts.bodyNow': 'There are no drafts in this songbook yet.',
+  'empty.setlists.bodyNow': 'There are no setlists in this songbook yet.',
+
   'notFound.title': 'This page isn’t here.',
   'notFound.body': 'That link may be outdated or mistyped. Head back to Library to continue.',
   'notFound.action': 'Go to Library',
@@ -80,6 +128,28 @@ export type CopyKey = keyof typeof catalog
 
 export function t(key: CopyKey): string {
   return catalog[key]
+}
+
+export type CopyParams = Readonly<Record<string, string | number>>
+
+const PLACEHOLDER = /\{([a-zA-Z]+)\}/g
+
+/** The placeholder names in a catalog string, in order. */
+export function placeholders(key: CopyKey): string[] {
+  return [...catalog[key].matchAll(PLACEHOLDER)].map((match) => match[1] ?? '')
+}
+
+/**
+ * Fills `{name}` placeholders. Every placeholder needs a value and every value a placeholder, so
+ * a missing or stray parameter is a bug, not a silent blank (tests check each key).
+ */
+export function format(key: CopyKey, params: CopyParams = {}): string {
+  const names = placeholders(key)
+  const given = Object.keys(params)
+  if (names.some((name) => !(name in params)) || given.some((name) => !names.includes(name))) {
+    throw new Error(`Copy "${key}" expects {${names.join(', ')}}, got {${given.join(', ')}}.`)
+  }
+  return catalog[key].replace(PLACEHOLDER, (_match, name: string) => String(params[name]))
 }
 
 /** Joins a screen name with the app name for `document.title`. */

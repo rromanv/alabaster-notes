@@ -1,0 +1,393 @@
+import { describe, expect, it } from 'vitest'
+
+import { AccountRuntime, type AccountState } from '@/bootstrap/runner'
+import { createDeviceRegistry } from '@/db/device-db'
+import { openExistingLibrary } from '@/db/library-schema'
+import { libraryDbName } from '@/db/names'
+import type { ManagedDatabase } from '@/db/open'
+import { readActiveProfile } from '@/db/profiles'
+import { libraryTables } from '@/db/records'
+
+import { ALICE, BOB, envelope, fakeApi, once, type FakeApi } from '../../support/fake-api'
+import { databaseNames, freshIndexedDb, rawDelete, type TestIndexedDb } from '../../support/idb'
+
+/**
+ * The enrollment runner (A3 PLAN.md §4.3–4.5, §15 C1, C4, C5, C8) over fake-indexeddb and an
+ * in-memory API. Two runtimes on one IndexedDB factory stand in for two tabs.
+ */
+function freshState(): AccountState {
+  return {
+    profile: null,
+    session: 'unknown',
+    bootstrap: 'idle',
+    progress: null,
+    mismatch: null,
+    counts: null,
+    outbox: 0,
+    library: 'unknown',
+    libraryStorage: null,
+  }
+}
+
+/** One BroadcastChannel bus and one Web Lock shared by every tab in a test. */
+function browser() {
+  const listeners = new Map<string, Set<(event: MessageEvent<unknown>) => void>>()
+  let tail: Promise<unknown> = Promise.resolve()
+  return {
+    locks: {
+      request<T>(_name: string, callback: () => Promise<T>): Promise<T> {
+        const run = tail.then(callback, callback)
+        tail = run.catch(() => undefined)
+        return run
+      },
+    },
+    createChannel(name: string): BroadcastChannel {
+      const own = new Set<(event: MessageEvent<unknown>) => void>()
+      const all = listeners.get(name) ?? new Set()
+      listeners.set(name, all)
+      const channel = {
+        addEventListener: (_type: string, listener: (event: MessageEvent<unknown>) => void) => {
+          own.add(listener)
+          all.add(listener)
+        },
+        postMessage: (data: unknown) => {
+          for (const listener of all) {
+            if (!own.has(listener))
+              queueMicrotask(() => {
+                listener({ data } as MessageEvent)
+              })
+          }
+        },
+        close: () => {
+          for (const listener of own) all.delete(listener)
+        },
+      }
+      return channel as unknown as BroadcastChannel
+    },
+  }
+}
+
+interface Tab {
+  readonly runtime: AccountRuntime
+  readonly state: AccountState
+  readonly registry: ManagedDatabase
+  readonly navigations: string[]
+}
+
+async function openTab(
+  idb: TestIndexedDb,
+  api: FakeApi,
+  shared = browser(),
+  ids: () => string = () => crypto.randomUUID(),
+): Promise<Tab> {
+  const registry = createDeviceRegistry(idb.deps)
+  expect(await registry.open()).toBe('open')
+  const state = freshState()
+  const navigations: string[] = []
+  const runtime = new AccountRuntime({
+    state,
+    registry,
+    indexedDb: idb.deps,
+    http: api.http,
+    label: 'Test',
+    online: () => api.online,
+    navigate: (path) => {
+      navigations.push(path)
+    },
+    locks: shared.locks,
+    createChannel: (name) => shared.createChannel(name),
+    sleep: () => Promise.resolve(),
+    random: () => 0,
+    newId: ids,
+  })
+  await runtime.refresh()
+  return { runtime, state, registry, navigations }
+}
+
+function close(...tabs: Tab[]): void {
+  for (const tab of tabs) {
+    tab.runtime.stop()
+    tab.registry.dispose()
+  }
+}
+
+async function songsIn(idb: TestIndexedDb, libraryId: string): Promise<number | null> {
+  const handle = openExistingLibrary(libraryId, idb.deps)
+  try {
+    if ((await handle.open()) !== 'open' || handle.db === null) return null
+    return await libraryTables(handle.db).songs.count()
+  } finally {
+    handle.dispose()
+  }
+}
+
+const snapshotRequests = (api: FakeApi) =>
+  api.requests.filter((request) => request.includes('/api/sync/snapshot')).length
+
+async function until(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 5))
+  expect(check()).toBe(true)
+}
+
+describe('AccountRuntime enrollment', () => {
+  it('enrolls a fresh device: profile, device, snapshot, one commit, complete', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    expect(tab.state.library).toBe('absent')
+    await tab.runtime.run('launch')
+    expect(tab.state.library).toBe('complete')
+    expect(tab.state.counts).toEqual({ songs: 5, drafts: 2, setlists: 1 })
+    expect(tab.state.profile).toEqual({
+      userId: ALICE.id,
+      email: ALICE.email,
+      libraryId: ALICE.library,
+    })
+    expect(api.devices).toHaveLength(1)
+    expect(api.requests).toContain('POST /api/devices')
+    expect(snapshotRequests(api)).toBeGreaterThanOrEqual(2)
+    const registry = tab.registry.db
+    expect(registry === null ? null : (await readActiveProfile(registry))?.deviceRegisteredAt).toBe(
+      5,
+    )
+    close(tab)
+  })
+
+  it('never runs offline, and a later online run completes', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    api.online = false
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(api.requests).toEqual([])
+    expect(tab.state.session).toBe('offline')
+    api.online = true
+    await tab.runtime.run('online')
+    expect(tab.state.library).toBe('complete')
+    close(tab)
+  })
+
+  it('a signed-out session writes nothing and asks to sign in; Sign In navigates to /api/me', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    api.signedIn = null
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(tab.state.session).toBe('signed-out')
+    expect(tab.state.library).toBe('absent')
+    expect(await databaseNames(idb.raw)).toEqual(['alabaster-device'])
+    tab.runtime.signIn()
+    expect(tab.navigations).toEqual(['/api/me'])
+    close(tab)
+  })
+
+  it.each([
+    ['denied', () => envelope('ACCESS_DENIED', 403)],
+    [
+      'blocked',
+      () =>
+        new Response('<p>blocked</p>', { status: 403, headers: { 'Content-Type': 'text/html' } }),
+    ],
+  ] as const)('%s stops automatic runs until Try Again (§15 C4)', async (session, response) => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    api.faults = [(path) => (path === '/api/me' ? response() : null)]
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(tab.state.session).toBe(session)
+    const before = api.requests.length
+    await tab.runtime.run('online')
+    await tab.runtime.run('visible')
+    expect(api.requests.length).toBe(before)
+    await tab.runtime.run('try-again')
+    expect(api.requests.length).toBe(before + 1)
+    close(tab)
+  })
+
+  it('bounded retries on 503, then the unreachable state; nothing written', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    api.faults = [
+      (path) =>
+        path.startsWith('/api/sync/snapshot') ? new Response('down', { status: 503 }) : null,
+    ]
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(tab.state.bootstrap).toBe('unreachable')
+    expect(snapshotRequests(api)).toBe(3)
+    expect(await songsIn(idb, ALICE.library)).toBeNull()
+    close(tab)
+  })
+
+  it('recovers from two one-shot 503s', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const snapshot = (path: string) => path.startsWith('/api/sync/snapshot')
+    api.faults = [
+      once(snapshot, () => envelope('SERVICE_UNAVAILABLE', 503, { 'Retry-After': '0' })),
+      once(snapshot, () => envelope('SERVICE_UNAVAILABLE', 503, { 'Retry-After': '0' })),
+    ]
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(tab.state.library).toBe('complete')
+    close(tab)
+  })
+
+  it('an identity change during the download commits nothing', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    let meCalls = 0
+    api.faults = [
+      (path) => {
+        if (path !== '/api/me') return null
+        meCalls += 1
+        if (meCalls === 2) api.signedIn = BOB
+        return null
+      },
+    ]
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(await songsIn(idb, ALICE.library)).toBeNull()
+    expect(tab.state.library).toBe('incomplete')
+    close(tab)
+  })
+
+  it('a persisted pagehide aborts the run and nothing is committed', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    let tab: Tab | null = null
+    api.faults = [
+      (path) => {
+        if (path.includes('after=')) tab?.runtime.suspend()
+        return null
+      },
+    ]
+    tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    expect(await songsIn(idb, ALICE.library)).toBeNull()
+    close(tab)
+  })
+
+  it('recovery: a profile whose library is gone downloads again without a second device', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const first = await openTab(idb, api)
+    await first.runtime.run('launch')
+    close(first)
+    await rawDelete(idb.raw, libraryDbName(ALICE.library))
+    const second = await openTab(idb, api)
+    expect(second.state.library).toBe('incomplete')
+    await second.runtime.run('launch')
+    expect(second.state.library).toBe('complete')
+    expect(api.devices).toHaveLength(1)
+    close(second)
+  })
+
+  it('a library database that cannot open is a storage error, starts no run, and Try Again recovers (§15 C5)', async () => {
+    let failLibrary = true
+    const idb = freshIndexedDb((raw) => ({
+      open: (name, version) => {
+        if (failLibrary && name.startsWith('alabaster-library-')) {
+          throw new DOMException('unavailable', 'UnknownError')
+        }
+        return raw.open(name, version)
+      },
+    }))
+    const api = fakeApi()
+    const setup = await openTab(idb, api)
+    failLibrary = false
+    await setup.runtime.run('launch')
+    close(setup)
+
+    failLibrary = true
+    const tab = await openTab(idb, api)
+    expect(tab.state.libraryStorage).toBe('unavailable')
+    const before = api.requests.length
+    await tab.runtime.run('launch')
+    expect(api.requests.length).toBe(before)
+    failLibrary = false
+    await tab.runtime.retryLibrary()
+    expect(tab.state.libraryStorage).toBeNull()
+    expect(tab.state.library).toBe('complete')
+    close(tab)
+  })
+})
+
+describe('AccountRuntime accounts and tabs', () => {
+  it('another account signed in is a mismatch: nothing is downloaded or written', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    const before = snapshotRequests(api)
+    await tab.runtime.run('try-again')
+    expect(tab.state.mismatch).toEqual({ email: BOB.email })
+    expect(snapshotRequests(api)).toBe(before)
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    expect(await songsIn(idb, BOB.library)).toBeNull()
+    close(tab)
+  })
+
+  it('a confirmed switch enrolls the new account into its own database and keeps the old one', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    await tab.runtime.switchAccount()
+    expect(tab.state.profile?.userId).toBe(BOB.id)
+    expect(tab.state.library).toBe('complete')
+    expect(await songsIn(idb, BOB.library)).toBe(2)
+    expect(await songsIn(idb, ALICE.library)).toBe(5)
+
+    // Switching back to a complete profile downloads nothing.
+    api.signedIn = ALICE
+    await tab.runtime.run('try-again')
+    expect(tab.state.mismatch).toEqual({ email: ALICE.email })
+    const before = snapshotRequests(api)
+    await tab.runtime.switchAccount()
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    expect(tab.state.library).toBe('complete')
+    expect(snapshotRequests(api)).toBe(before)
+    close(tab)
+  })
+
+  it('two tabs: a switch and its download reach the other tab, and bob downloads once (§15 C1)', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const shared = browser()
+    const one = await openTab(idb, api, shared)
+    await one.runtime.run('launch')
+    const two = await openTab(idb, api, shared)
+    expect(two.state.library).toBe('complete')
+
+    api.signedIn = BOB
+    await one.runtime.run('try-again')
+    const before = snapshotRequests(api)
+    await one.runtime.switchAccount()
+    await until(() => two.state.profile?.userId === BOB.id && two.state.library === 'complete')
+    expect(two.state.counts?.songs).toBe(2)
+    // Tab two re-checks under the lock and finds bob complete: no second download.
+    await two.runtime.run('try-again')
+    const bobPages = snapshotRequests(api) - before
+    // Six items in pages of four: two pages, downloaded once.
+    expect(bobPages).toBe(2)
+    expect(await songsIn(idb, ALICE.library)).toBe(5)
+    close(one, two)
+  })
+
+  it('a second tab waiting for the lock finds the library complete and downloads nothing', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const shared = browser()
+    const one = await openTab(idb, api, shared)
+    const two = await openTab(idb, api, shared)
+    await Promise.all([one.runtime.run('launch'), two.runtime.run('launch')])
+    // Five songs plus arrangements and a setlist in pages of four: three pages, once.
+    expect(snapshotRequests(api)).toBe(3)
+    await until(() => one.state.library === 'complete' && two.state.library === 'complete')
+    close(one, two)
+  })
+})

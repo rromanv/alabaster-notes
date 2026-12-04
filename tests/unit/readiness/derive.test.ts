@@ -16,6 +16,7 @@ import {
   type DeviceDatabaseState,
   type LibraryState,
   type ShellState,
+  type StorageErrorReason,
 } from '@/readiness/derive'
 
 const SHELLS: readonly ShellState[] = [
@@ -194,8 +195,11 @@ describe('copy maps', () => {
 })
 
 describe('LibraryGate derivation', () => {
-  it('ignores the shell entirely: its only inputs are the database and library', () => {
-    expectTypeOf(deriveLibraryGate).parameters.toEqualTypeOf<[DeviceDatabaseState, LibraryState]>()
+  // A3 adds the active library database's storage error as an input; the shell is still not one.
+  it('ignores the shell entirely: its only inputs are the databases and library', () => {
+    expectTypeOf(deriveLibraryGate).parameters.toEqualTypeOf<
+      [DeviceDatabaseState, LibraryState, (StorageErrorReason | null)?]
+    >()
     for (const { shell, database, library } of everySignal()) {
       // A slow or failed worker never changes or delays what the gate shows.
       const gate = deriveLibraryGate(database, library)

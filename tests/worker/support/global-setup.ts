@@ -41,6 +41,18 @@ export default function setup(project: TestProject): () => void {
       '--file',
       'tests/fixtures/d1/seed-local.sql',
     ])
+    // Songbook content for the snapshot suites (A3 PLAN.md §9.2).
+    wrangler([
+      'd1',
+      'execute',
+      'DB',
+      '--local',
+      env,
+      '--persist-to',
+      dir,
+      '--file',
+      'tests/fixtures/d1/seed-content.sql',
+    ])
   }
   project.provide('a2TestRoot', run.root)
   // Only this run's directory is removed; a concurrent run keeps its own.

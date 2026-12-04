@@ -62,3 +62,17 @@ export function mayLink(method: string, url: URL, headers: Headers): boolean {
       return false
   }
 }
+
+/**
+ * A top-level browser navigation to this URL (A3 PLAN.md §3.4, §15 C2): `navigate` + `document`,
+ * with no `Origin` or a matching one. Only `GET /api/me` uses it, to send the browser back to the
+ * app instead of showing JSON.
+ */
+export function isDocumentNavigation(method: string, url: URL, headers: Headers): boolean {
+  if (method.toUpperCase() !== 'GET') return false
+  const origin = headers.get('Origin')
+  if (origin !== null && !sameOrigin(origin, url)) return false
+  return (
+    headers.get('Sec-Fetch-Mode') === 'navigate' && headers.get('Sec-Fetch-Dest') === 'document'
+  )
+}

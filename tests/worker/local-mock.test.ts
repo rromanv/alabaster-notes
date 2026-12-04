@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { DeviceResponseSchema } from '../../src/shared/api/devices'
 import { MeResponseSchema } from '../../src/shared/api/me'
+import { SnapshotPageSchema } from '../../src/shared/api/snapshot'
 import { ErrorEnvelopeSchema } from '../../src/shared/errors'
 import { LOCAL_ORIGIN, REMOTE_ORIGIN, startWorker, type TestWorker } from './support/harness'
 import { createTestKey, keySet, signAccessToken, TEST_AUD } from './support/tokens'
@@ -88,7 +90,29 @@ describe('local mock auth (ENVIRONMENT=local, ALLOW_MOCK_AUTH=true)', () => {
     expect(worker.certsFetches()).toBe(1)
   })
 
-  it('the mock path wrote nothing', async () => {
+  // A3 PLAN.md §9.3: the enrollment calls work for a mock identity, still scoped to its user.
+  it('alice registers a device and reads her snapshot', async () => {
+    const device = await worker.fetch(`${LOCAL_ORIGIN}/api/devices`, {
+      method: 'POST',
+      headers: {
+        'X-Test-Identity': 'alice',
+        'Sec-Fetch-Site': 'same-origin',
+        Origin: LOCAL_ORIGIN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ deviceId: 'dddddddd-0000-4000-8000-00000000000a', label: 'Test' }),
+    })
+    expect(device.status).toBe(200)
+    DeviceResponseSchema.parse(await device.json())
+    const page = await mock('alice', `/api/sync/snapshot?libraryId=${ALICE_LIBRARY}`)
+    expect(page.status).toBe(200)
+    expect(SnapshotPageSchema.parse(await page.json()).totals?.song).toBe(150)
+    expect(await code(await mock('alice', `/api/sync/snapshot?libraryId=${BOB_LIBRARY}`))).toBe(
+      'LIBRARY_NOT_FOUND',
+    )
+  })
+
+  it('the mock path wrote no users or identities', async () => {
     expect(await tableCounts(worker)).toBe(before)
   })
 })

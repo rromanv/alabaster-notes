@@ -11,6 +11,10 @@ export const ERRORS = {
   VALIDATION_FAILED: { status: 400, message: 'The request is not valid.' },
   NOT_FOUND: { status: 404, message: 'Not found.' },
   LIBRARY_NOT_FOUND: { status: 404, message: 'Library not found.' },
+  SNAPSHOT_EXPIRED: {
+    status: 410,
+    message: 'The library changed while its snapshot was read. Start again.',
+  },
   AUTH_UNAVAILABLE: {
     status: 503,
     message: 'Sign-in cannot be checked right now. Try again shortly.',

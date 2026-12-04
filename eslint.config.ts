@@ -14,7 +14,7 @@ import {
   serverOutsideDataBoundary,
   sharedBoundary,
 } from './lint/boundaries.ts'
-import { restrictedSyntax } from './lint/restrictions.ts'
+import { ban, restrictedSyntax } from './lint/restrictions.ts'
 import { appLocalPlugin } from './lint/shared-imports.ts'
 
 configureVueProject({ tsSyntaxInTemplates: true, scriptLangs: ['ts'] })
@@ -42,6 +42,8 @@ const forbiddenEverywhereInClient = {
 }
 
 const noDexieOutsideDb = { name: 'dexie', message: 'Only src/client/db/** talks to Dexie.' }
+
+const FETCH_ONLY_IN_HTTP = 'Network calls go through src/client/api/http.ts only (A3 PLAN.md §4.1).'
 
 /** Page code (everything in src/client outside sw/) never imports worker modules. */
 const pageImportBoundaries = {
@@ -96,6 +98,7 @@ export default defineConfigWithVueTs(
       'vue/no-v-html': 'error',
       'vue/no-bare-strings-in-template': 'error',
       'no-restricted-syntax': restrictedSyntax(),
+      'no-restricted-globals': ['error', { name: 'fetch', message: FETCH_ONLY_IN_HTTP }],
       'no-restricted-imports': [
         'error',
         {
@@ -116,13 +119,34 @@ export default defineConfigWithVueTs(
     name: 'app/client-db-factory',
     files: ['src/client/db/factory.ts'],
     rules: {
-      'no-restricted-syntax': restrictedSyntax('newDexie', 'createMode', 'testCreationCapability'),
+      'no-restricted-syntax': restrictedSyntax(
+        'newDexie',
+        'createMode',
+        'testCreationCapability',
+        'bootstrapCreationCapability',
+      ),
     },
   },
   {
     name: 'app/client-db-create-mode',
     files: ['src/client/db/open.ts', 'src/client/db/device-db.ts'],
     rules: { 'no-restricted-syntax': restrictedSyntax('createMode') },
+  },
+  {
+    // The enrollment commit: the only runtime code that creates a library (A3 PLAN.md §4.2).
+    name: 'app/client-db-bootstrap-commit',
+    files: ['src/client/db/bootstrap-commit.ts'],
+    rules: {
+      'no-restricted-syntax': restrictedSyntax('createMode', 'bootstrapCreationCapability'),
+    },
+  },
+  {
+    name: 'app/client-http',
+    files: ['src/client/api/http.ts'],
+    rules: {
+      'no-restricted-syntax': restrictedSyntax('fetchCall'),
+      'no-restricted-globals': 'off',
+    },
   },
   {
     name: 'app/client-register',
@@ -138,6 +162,9 @@ export default defineConfigWithVueTs(
     name: 'app/service-worker',
     files: ['src/client/sw/**/*.ts'],
     rules: {
+      // The worker fetches app files itself; it never calls the API (A1 RESERVED).
+      'no-restricted-syntax': restrictedSyntax('fetchCall'),
+      'no-restricted-globals': 'off',
       'no-restricted-imports': [
         'error',
         {
@@ -175,6 +202,7 @@ export default defineConfigWithVueTs(
     plugins: { 'app-local': appLocalPlugin },
     rules: {
       'no-restricted-imports': restrictImports(sharedBoundary),
+      'no-restricted-syntax': ['error', ban.identityHeader],
       'app-local/shared-relative-imports': 'error',
       'app-local/no-dynamic-import': 'error',
     },

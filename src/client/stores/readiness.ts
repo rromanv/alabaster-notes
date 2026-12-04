@@ -7,6 +7,7 @@ import {
   type DeviceDatabaseState,
   type LibraryState,
   type ShellState,
+  type StorageErrorReason,
 } from '@/readiness/derive'
 import type { StorageEstimateResult } from '@/readiness/storage'
 
@@ -26,6 +27,8 @@ export const useReadinessStore = defineStore('readiness', () => {
   const shell = ref<ShellState>('checking')
   const database = ref<DeviceDatabaseState>('opening')
   const library = ref<LibraryState>('unknown')
+  /** The active library database's storage error (A3 PLAN.md §4.2). */
+  const libraryStorage = ref<StorageErrorReason | null>(null)
   const online = ref(true)
   const recovery = ref<RecoveryState>(null)
   /** Informational only (PLAN.md §6.1): never a gate, and not shown in A1. */
@@ -34,9 +37,16 @@ export const useReadinessStore = defineStore('readiness', () => {
   let services: ReadinessServices | null = null
 
   const readiness = computed(() =>
-    deriveReadiness({ shell: shell.value, database: database.value, library: library.value }),
+    deriveReadiness({
+      shell: shell.value,
+      database: database.value,
+      library: library.value,
+      libraryStorage: libraryStorage.value,
+    }),
   )
-  const gate = computed(() => deriveLibraryGate(database.value, library.value))
+  const gate = computed(() =>
+    deriveLibraryGate(database.value, library.value, libraryStorage.value),
+  )
 
   function connect(next: ReadinessServices): void {
     services = next
@@ -62,6 +72,7 @@ export const useReadinessStore = defineStore('readiness', () => {
     shell,
     database,
     library,
+    libraryStorage,
     online,
     recovery,
     persisted,

@@ -5,6 +5,7 @@ import {
   checkIndexHtml,
   checkWebManifest,
   decodeEntities,
+  identityHeaderMentions,
   isForeignUrl,
   isSameOriginUrl,
   scanTags,
@@ -229,5 +230,22 @@ describe('index.html and CSS URLs use the same resolution (PR Council R2)', () =
     'java\tscript:alert(1)',
   ])('treats %s as foreign', (value) => {
     expect(isForeignUrl(value)).toBe(true)
+  })
+})
+
+describe('identityHeaderMentions (A3 PLAN.md §7)', () => {
+  it.each([
+    ['x.headers.set("X-Test-Identity","alice")', ['x-test-identity']],
+    ['h["Cf-Access-Jwt-Assertion"]=t', ['cf-access-jwt-assertion']],
+    ['a="CF-ACCESS-AUTHENTICATED-USER-EMAIL"', ['cf-access-authenticated-user-email']],
+    ['x-test-identity;X-TEST-IDENTITY', ['x-test-identity']],
+  ])('finds the header in %s', (text, expected) => {
+    expect(identityHeaderMentions(text)).toEqual(expected)
+  })
+
+  it('finds nothing in an ordinary bundle', () => {
+    expect(
+      identityHeaderMentions('fetch("/api/me",{headers:{Accept:"application/json"}})'),
+    ).toEqual([])
   })
 })

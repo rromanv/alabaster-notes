@@ -192,23 +192,38 @@ export interface DexieHandle {
 }
 
 /**
- * Test-only capability: library databases are created by A3's creation flow, or by
- * tests (PLAN.md §17 A5). Lint bans this name anywhere else in `src/`.
+ * Test-only capability: library databases are created by the enrollment commit, or by
+ * tests (A1 PLAN.md §17 A5). Lint bans this name anywhere else in `src/`.
  */
 export const TEST_LIBRARY_CREATION: unique symbol = Symbol('alabaster.test-library-creation')
 
-/** Refuses create mode for library databases unless a test holds the capability. */
+/**
+ * Runtime capability: only the enrollment commit (db/bootstrap-commit.ts) creates a library
+ * database, after the whole snapshot validated (A3 PLAN.md §4.2). Lint confines this name to
+ * src/client/db/{factory,open,bootstrap-commit}.ts.
+ */
+export const BOOTSTRAP_LIBRARY_CREATION: unique symbol = Symbol(
+  'alabaster.bootstrap-library-creation',
+)
+
+export type LibraryCreationCapability =
+  typeof TEST_LIBRARY_CREATION | typeof BOOTSTRAP_LIBRARY_CREATION
+
+/** Refuses create mode for library databases unless the caller holds a creation capability. */
 export function assertCreationAllowed(
   name: string,
   mode: OpenMode,
-  capability?: typeof TEST_LIBRARY_CREATION,
+  capability?: LibraryCreationCapability,
 ): void {
   if (
     mode === 'create-or-open' &&
     name.startsWith(LIBRARY_DB_PREFIX) &&
-    capability !== TEST_LIBRARY_CREATION
+    capability !== TEST_LIBRARY_CREATION &&
+    capability !== BOOTSTRAP_LIBRARY_CREATION
   ) {
-    throw new CreationForbidden(`"${name}" is a library database; A1 never creates one.`)
+    throw new CreationForbidden(
+      `"${name}" is a library database; only the enrollment commit creates one.`,
+    )
   }
 }
 
@@ -222,7 +237,7 @@ export function createDexie(
   schema: readonly SchemaVersion[],
   mode: OpenMode,
   deps: IndexedDbDeps,
-  capability?: typeof TEST_LIBRARY_CREATION,
+  capability?: LibraryCreationCapability,
 ): DexieHandle {
   assertCreationAllowed(name, mode, capability)
   const nativeVersion = nativeVersionOf(schema)

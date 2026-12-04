@@ -1,8 +1,16 @@
 import { sql } from 'drizzle-orm'
-import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import {
+  check,
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core'
 
 /**
- * A2 server tables (PLAN.md §8). IDs are lowercase UUIDs; timestamps are integer milliseconds.
+ * Server tables (A2 PLAN.md §8; A3 PLAN.md §3.1). IDs are lowercase UUIDs; timestamps are integer milliseconds.
  * Every column is NOT NULL unless stated.
  */
 
@@ -66,5 +74,83 @@ export const libraries = sqliteTable(
   (table) => [
     index('libraries_owner_deleted_idx').on(table.ownerUserId, table.deletedAt),
     check('libraries_name_check', sql`length(${table.name}) BETWEEN 1 AND 120`),
+  ],
+)
+
+/** The `entity_type` values the client syncs (src/shared/entities.ts ENTITY_TYPES). */
+const ENTITY_TYPE_CHECK = sql.raw(
+  `IN ('song', 'arrangement', 'setlist', 'setlistEntry', 'tag', 'songTag')`,
+)
+
+/** Enrolled devices. Device IDs are scoped to their user, so they can never collide across users. */
+export const devices = sqliteTable(
+  'devices',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    id: text('id').notNull(),
+    label: text('label').notNull(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    /** Nullable: set by sync (C3). */
+    lastSyncAt: integer('last_sync_at'),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.id] }),
+    check('devices_label_check', sql`length(${table.label}) BETWEEN 1 AND 60`),
+  ],
+)
+
+/**
+ * Every synced library entity, one row each. `data` is the body as JSON text, validated by shared
+ * Zod where it is written and where it is read; the server never queries its fields.
+ */
+export const entities = sqliteTable(
+  'entities',
+  {
+    libraryId: text('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'restrict' }),
+    entityId: text('entity_id').notNull(),
+    entityType: text('entity_type').notNull(),
+    revision: integer('revision').notNull(),
+    data: text('data').notNull(),
+    /** The `sync_changes.seq` of this entity's latest change. */
+    changedSeq: integer('changed_seq').notNull(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    /** Nullable: tombstone time. */
+    deletedAt: integer('deleted_at'),
+  },
+  (table) => [
+    primaryKey({ columns: [table.libraryId, table.entityId] }),
+    check('entities_type_check', sql`${table.entityType} ${ENTITY_TYPE_CHECK}`),
+    check('entities_revision_check', sql`${table.revision} >= 1 AND ${table.changedSeq} >= 1`),
+    check(
+      'entities_data_check',
+      sql`length(CAST(${table.data} AS BLOB)) BETWEEN 2 AND 65536 AND json_valid(${table.data}) AND json_type(${table.data}) = 'object'`,
+    ),
+  ],
+)
+
+/** The library change log. `seq` is the sync cursor; AUTOINCREMENT keeps it monotonic. */
+export const syncChanges = sqliteTable(
+  'sync_changes',
+  {
+    seq: integer('seq').primaryKey({ autoIncrement: true }),
+    libraryId: text('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'restrict' }),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    revision: integer('revision').notNull(),
+    changeType: text('change_type', { enum: ['upsert', 'delete'] }).notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [
+    index('sync_changes_library_seq_idx').on(table.libraryId, table.seq),
+    check('sync_changes_type_check', sql`${table.entityType} ${ENTITY_TYPE_CHECK}`),
+    check('sync_changes_change_check', sql`${table.changeType} IN ('upsert', 'delete')`),
   ],
 )

@@ -138,9 +138,15 @@ export function libraryTables(db: Dexie): {
 
 // Device registry records -------------------------------------------------------
 
+/** One enrolled account on this device (A3 PLAN.md §4.2); validated by db/profiles.ts on read. */
 export interface ProfileRecord {
   readonly userId: string
   readonly libraryId: string
+  email: string
+  libraryName: string
+  readonly deviceId: string
+  readonly enrolledAt: number
+  deviceRegisteredAt: number | null
   lastActiveAt: number
 }
 
@@ -154,7 +160,7 @@ export type ActiveUserIdRecord = z.infer<typeof activeUserIdRecord>
 
 export function deviceTables(db: Dexie): {
   profiles: Table<ProfileRecord, string>
-  deviceState: Table<{ key: string }, string>
+  deviceState: Table<{ key: string; userId?: string | null }, string>
 } {
   return { profiles: db.table('profiles'), deviceState: db.table('deviceState') }
 }

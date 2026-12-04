@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { LibraryResponseSchema } from '../../src/shared/api/library'
 import { MeResponseSchema } from '../../src/shared/api/me'
 import { ErrorEnvelopeSchema } from '../../src/shared/errors'
+import { expectApiHeaders } from './support/api-headers'
 import { identityCount, REMOTE_ORIGIN, startWorker, type TestWorker } from './support/harness'
 import type { Environment } from './support/paths'
 import { EXPECTED_STATUS } from './support/statuses'
@@ -49,15 +50,6 @@ const CROSS_SITE_IMAGE = {
 /** A base64url modulus of `length` bytes whose first byte is `first`. */
 function modulus(first: number, length: number): string {
   return base64url.encode(Uint8Array.from([first, ...new Uint8Array(length - 1).fill(0xc1)]))
-}
-
-export function expectApiHeaders(response: Response): void {
-  expect(response.headers.get('Content-Type')).toBe('application/json; charset=utf-8')
-  expect(response.headers.get('Cache-Control')).toBe('no-store')
-  expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
-  expect(response.headers.get('Referrer-Policy')).toBe('no-referrer')
-  expect(response.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin')
-  expect(response.headers.get('Set-Cookie')).toBeNull()
 }
 
 /** The envelope's code, after checking the headers and that the status matches the code. */
@@ -210,10 +202,17 @@ describe.each<Environment>(['production', 'preview'])('Worker with %s bindings',
   describe('4–6. first link', () => {
     it('dave links on the Access sign-in redirect, then reuses the link without writing', async () => {
       expect(await identityCount(worker.db, 'dave@example.test')).toBe(0)
+      // A3 PLAN.md §3.4: the sign-in redirect's navigation now returns to the app with 303
+      // after linking; the app then reads the same JSON with fetch.
       const first = await get('/api/me', await forUser('dave'), ACCESS_REDIRECT)
-      expect(first.status).toBe(200)
-      expectApiHeaders(first)
-      const me = MeResponseSchema.parse(await first.json())
+      expect(first.status).toBe(303)
+      expect(first.headers.get('Location')).toBe('/library')
+      expect(first.headers.get('Cache-Control')).toBe('no-store')
+      expect(await identityCount(worker.db, 'dave@example.test')).toBe(1)
+      const fetched = await get('/api/me', await forUser('dave'), APP_FETCH)
+      expect(fetched.status).toBe(200)
+      expectApiHeaders(fetched)
+      const me = MeResponseSchema.parse(await fetched.json())
       expect(me.user.email).toBe('dave@example.test')
       expect(await identityCount(worker.db, 'dave@example.test')).toBe(1)
       const again = await get('/api/me', await forUser('dave'), CROSS_SITE_FETCH)

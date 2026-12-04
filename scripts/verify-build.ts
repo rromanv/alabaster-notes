@@ -7,7 +7,12 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 
 import { CONTENT_SECURITY_POLICY, renderHeadersFile } from './csp.ts'
-import { checkIndexHtml, checkWebManifest, isForeignUrl } from './html-checks.ts'
+import {
+  checkIndexHtml,
+  checkWebManifest,
+  identityHeaderMentions,
+  isForeignUrl,
+} from './html-checks.ts'
 
 // `_headers` is Cloudflare static-asset configuration (PLAN.md §7), never served or precached.
 const NOT_PRECACHED = new Set(['sw.js', 'robots.txt', '_headers'])
@@ -153,6 +158,14 @@ async function verifyHeadersFile(dist: string): Promise<void> {
   }
 }
 
+/** No emitted file may name an identity header (A3 PLAN.md §7). */
+async function verifyNoIdentityHeaders(dist: string, files: string[]): Promise<void> {
+  for (const file of files) {
+    const text = await readFile(join(dist, file), 'latin1')
+    for (const name of identityHeaderMentions(text)) fail(`${file} mentions the ${name} header.`)
+  }
+}
+
 async function main(): Promise<void> {
   const dist = process.argv[2] ?? 'dist'
   const files = await listFiles(dist)
@@ -167,6 +180,7 @@ async function main(): Promise<void> {
   await verifyWebManifest(dist, files)
   await verifyCss(dist, files)
   await verifyHeadersFile(dist)
+  await verifyNoIdentityHeaders(dist, files)
 
   if (failures.length > 0) {
     process.stderr.write(`verify-build: ${dist} failed:\n- ${failures.join('\n- ')}\n`)
