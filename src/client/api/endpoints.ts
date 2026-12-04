@@ -1,5 +1,3 @@
-import { z } from 'zod'
-
 import {
   DeviceResponseSchema,
   type DeviceRegisterRequest,
@@ -8,8 +6,6 @@ import {
 import { MeResponseSchema, type MeResponse } from '../../shared/api/me'
 import { SnapshotPageSchema, type SnapshotPage } from '../../shared/api/snapshot'
 import { apiRequest, type ApiOutcome, type HttpDeps } from './http'
-
-z.config({ jitless: true })
 
 export function getMe(deps: HttpDeps, signal?: AbortSignal): Promise<ApiOutcome<MeResponse>> {
   return apiRequest(deps, '/api/me', MeResponseSchema, { signal })

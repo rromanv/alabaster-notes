@@ -9,7 +9,8 @@ import { RESERVED } from '../../../src/client/sw/reserved.ts'
  * A static server that mimics Cloudflare static assets (PLAN.md §12 E2E):
  * - `/index.html` answers 307 → `/`;
  * - SPA fallback for navigations, except RESERVED paths, which always get a
- *   distinct fixture response and are logged;
+ *   distinct response (`/api/*` a signed-out 401 envelope, `/cdn-cgi/*` a fixture) and
+ *   are logged;
  * - correct media types; `Cache-Control: no-cache` on `/`, `sw.js` and the manifest;
  * - `Vary: Accept` on every file response, so offline tests prove the worker's
  *   lookups ignore request headers;
@@ -26,6 +27,8 @@ const MEDIA_TYPES: Readonly<Record<string, string>> = {
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
 }
+
+export const SIGNED_OUT_API = '{"error":{"code":"AUTH_REQUIRED","message":"Sign-in required."}}'
 
 const NO_CACHE = new Set(['/', '/index.html', '/sw.js', '/manifest.webmanifest'])
 
@@ -190,6 +193,16 @@ export class StaticServer {
     const fault = this.#faults.get(url.pathname)
     if (fault !== undefined && (await fault(request, url, response))) return
 
+    // `/api/*` answers like a signed-out API (A3 PLAN.md §15 C7): the A3 app calls `/api/me`
+    // at launch, and a fixed 401 envelope keeps these specs about the shell, not sign-in.
+    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+      response.writeHead(401, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+      })
+      response.end(SIGNED_OUT_API)
+      return
+    }
     if (RESERVED.test(url.pathname)) {
       response.writeHead(200, {
         'content-type': 'application/json',

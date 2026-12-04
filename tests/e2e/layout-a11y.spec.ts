@@ -112,6 +112,10 @@ test('10. no serious accessibility issues in light or dark, and zero CSP violati
         'data-state',
         /checking|setup-incomplete/,
       )
+      if (path === '/library') {
+        // A3: the static server answers /api signed out, so this is the sign-in state.
+        await expect(page.getByTestId('library-gate')).toContainText(t('enroll.signInToFinish'))
+      }
       const results = await new AxeBuilder({ page }).analyze()
       const serious = results.violations.filter(
         (violation) => violation.impact === 'serious' || violation.impact === 'critical',
