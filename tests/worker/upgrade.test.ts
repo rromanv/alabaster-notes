@@ -196,6 +196,18 @@ describe('the data check catches what the static guard is for (PLAN.md §4)', ()
     )
   })
 
+  it('a marker indented with a non-breaking space exempts nothing from either check (Round 7)', () => {
+    // SQLite reads U+00A0 as part of the SQL, not as whitespace, so this is not a comment line.
+    const sql = resetUpdatedAt('\u00a0-- reviewed-removal: libraries.updated_at')
+    expect(guard([INIT], next(sql))).toContainEqual(
+      expect.stringMatching(/does not copy updated_at/),
+    )
+    const result = checkUpgrade([INIT], next(sql), INIT_SEED)
+    expect(result.problems).toContainEqual(
+      expect.stringMatching(/libraries row\(s\) lost or changed/),
+    )
+  })
+
   it('the same reset with a real marker is exempt from both checks', () => {
     const sql = resetUpdatedAt('-- reviewed-removal: libraries.updated_at')
     expect(guard([INIT], next(sql))).toEqual([])
@@ -234,6 +246,47 @@ describe('the data check catches what the static guard is for (PLAN.md §4)', ()
     expect(checkUpgrade([INIT, create], drop, seed).problems).toEqual([])
     const unmarked = { name: '0002_next.sql', sql: 'DROP TABLE `acfx`;' }
     expect(checkUpgrade([INIT, create], unmarked, seed).problems).toEqual(['table acfx is gone'])
+  })
+
+  it('an AUTOINCREMENT rebuild that would reuse IDs is refused, and the sequence drop is seen', () => {
+    const create: MigrationFile = {
+      name: '0001_events.sql',
+      sql: 'CREATE TABLE `events` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `kind` text NOT NULL);',
+    }
+    // ID 3 was issued and then deleted: the sequence (3) is above the highest remaining ID (2).
+    const seed = `${INIT_SEED}INSERT INTO events (id, kind) VALUES (1, 'a'), (2, 'b'), (3, 'c');\nDELETE FROM events WHERE id = 3;\n`
+    const rebuild: MigrationFile = {
+      name: '0002_next.sql',
+      sql: [
+        'PRAGMA foreign_keys=OFF;--> statement-breakpoint',
+        'CREATE TABLE `__new_events` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `kind` text NOT NULL, `note` text);--> statement-breakpoint',
+        'INSERT INTO `__new_events`("id", "kind") SELECT "id", "kind" FROM `events`;--> statement-breakpoint',
+        'DROP TABLE `events`;--> statement-breakpoint',
+        'ALTER TABLE `__new_events` RENAME TO `events`;--> statement-breakpoint',
+        'PRAGMA foreign_keys=ON;',
+      ].join('\n'),
+    }
+    expect(guard([INIT, create], rebuild)).toContainEqual(
+      expect.stringMatching(/rebuilding events would reset its AUTOINCREMENT sequence/),
+    )
+    expect(checkUpgrade([INIT, create], rebuild, seed).problems).toContainEqual(
+      expect.stringMatching(/sqlite_sequence row\(s\) lost or changed/),
+    )
+  })
+
+  it('a rebuild that copies its rows twice is refused, and the duplicates are seen', () => {
+    const copy = /^INSERT INTO `__new_libraries`.*$/m.exec(REBUILD)?.[0] ?? ''
+    // Without a primary key on the copy, every row lands twice.
+    const sql = REBUILD.replace('`id` text PRIMARY KEY NOT NULL,', '`id` text NOT NULL,').replace(
+      copy,
+      `${copy}\n${copy}`,
+    )
+    expect(guard([INIT], next(sql))).toContainEqual(
+      expect.stringMatching(/copies its rows more than once/),
+    )
+    expect(checkUpgrade([INIT], next(sql), INIT_SEED).problems).toContainEqual(
+      'libraries had 8 rows and now has 16',
+    )
   })
 
   it('compares stored generated columns too', () => {

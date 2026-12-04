@@ -291,7 +291,10 @@ const ADD_COLUMN = /^ADD\s+(?:COLUMN\s+)?(?!(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|F
 const RENAME_TABLE = new RegExp(String.raw`^RENAME\s+TO\s+${IDENT}$`, 'i')
 const RENAME_COLUMN = new RegExp(String.raw`^RENAME\s+(?:COLUMN\s+)?${IDENT}\s+TO\s+${IDENT}$`, 'i')
 const DROP_COLUMN = new RegExp(String.raw`^DROP\s+(?:COLUMN\s+)?${IDENT}$`, 'i')
-const MARKER = /^--\s*reviewed-(removal|change):\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*$/i
+/** SQLite's whitespace (tokenize.c): nothing else, not even a non-breaking space, separates tokens. */
+const SQL_WHITESPACE = new Set([' ', '\t', '\n', '\f', '\r'])
+const MARKER =
+  /^--[ \t\f\r]*reviewed-(removal|change):[ \t\f\r]*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)[ \t\f\r]*$/i
 
 /** drizzle-kit's table rebuild: INSERT INTO `__new_t`(cols) SELECT cols FROM `t` (R2-11). */
 const REBUILD_INSERT =
@@ -368,7 +371,7 @@ function scanSql(sql: string): Segment[] {
     } else {
       code += char
       if (char === '\n') lineStart = true
-      else if (char.trim() !== '') lineStart = false
+      else if (!SQL_WHITESPACE.has(char)) lineStart = false
       i += 1
     }
   }
@@ -455,7 +458,7 @@ export function reviewedMarkers(sql: string): Set<string> {
   const markers = new Set<string>()
   for (const segment of scanSql(sql)) {
     if (segment.kind !== 'line-comment' || !segment.ownLine) continue
-    const match = MARKER.exec(segment.text.trim())
+    const match = MARKER.exec(segment.text)
     if (match !== null) {
       markers.add(`${(match[1] ?? '').toLowerCase()}:${(match[2] ?? '').toLowerCase()}`)
     }
@@ -513,8 +516,9 @@ function apply(state: FileState, statement: string): boolean {
 }
 
 /**
- * Generated columns are invisible to `pragma_table_info` and are not copied by a rebuild, so
- * neither check can follow their values; refuse them until the checks support them.
+ * Generated columns are invisible to `pragma_table_info` and are recomputed, not copied, by a
+ * rebuild. The data check compares their values, but this guard cannot yet follow their
+ * expressions across a rebuild, so it refuses them for now.
  */
 function refuseGeneratedColumns(state: FileState, table: string): void {
   const generated = state.schema
@@ -526,6 +530,14 @@ function refuseGeneratedColumns(state: FileState, table: string): void {
   }
 }
 
+/** True when the table's definition uses AUTOINCREMENT (outside quotes and comments). */
+function usesAutoincrement(schema: DatabaseSync, table: string): boolean {
+  return schema
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND lower(name) = lower(?)")
+    .all(table)
+    .some((row) => /\bAUTOINCREMENT\b/i.test(keywordText(String(row.sql))))
+}
+
 /** The column that aliases the rowid (`INTEGER PRIMARY KEY`), if any. */
 function rowidAlias(schema: DatabaseSync, table: string): string | null {
   const withoutRowid = schema
@@ -533,6 +545,11 @@ function rowidAlias(schema: DatabaseSync, table: string): string | null {
     .all(table)
     .some((row) => Number(row.wr) === 1)
   if (withoutRowid) return null
+  // SQLite quirk: an inline `INTEGER PRIMARY KEY DESC` gets its own index and is not the rowid.
+  const separateKeyIndex = schema
+    .prepare("SELECT 1 FROM pragma_index_list(?) WHERE origin = 'pk'")
+    .all(table)
+  if (separateKeyIndex.length > 0) return null
   const keys = schema.prepare('SELECT name, type FROM pragma_table_info(?) WHERE pk > 0').all(table)
   const [key] = keys
   if (keys.length !== 1 || key === undefined) return null
@@ -554,6 +571,16 @@ function checkRebuildCopy(state: FileState, statement: string): boolean {
   const columns = identifiers(match[2] ?? '')
   const copied = identifiers(match[3] ?? '')
   if (columns === null || copied === null || columns.join(',') !== copied.join(',')) return false
+  if (state.copied.has(source) || state.awaitingRename.has(source)) {
+    fail(state, `the rebuild of ${source} copies its rows more than once.`)
+    return true
+  }
+  if (usesAutoincrement(state.schema, source)) {
+    fail(
+      state,
+      `rebuilding ${source} would reset its AUTOINCREMENT sequence, so old IDs could be reused; this is not supported.`,
+    )
+  }
   const original = columnsOf(state.schema, source)
   const rebuilt = columnsOf(state.schema, `${REBUILD_PREFIX}${source}`)
   if (!copied.every((column) => original.has(column) && rebuilt.has(column))) return false

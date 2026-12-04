@@ -78,9 +78,10 @@ function query<T>(run: (args: string[]) => string, sql: string): T[][] {
 function snapshot(run: (args: string[]) => string): Snapshot {
   // GLOB, not LIKE: in LIKE, `_` matches any character, which would also skip a table like
   // `acfx`. table_xinfo, not table_info: generated columns are listed too (hidden 2 and 3).
+  // sqlite_sequence is compared too, so a rebuild cannot lower an AUTOINCREMENT high-water mark.
   const [listing = []] = query<{ t: string; c: string }>(
     run,
-    "SELECT m.name AS t, p.name AS c FROM sqlite_master m, pragma_table_xinfo(m.name) p WHERE m.type = 'table' AND m.name NOT GLOB 'sqlite_*' AND m.name NOT GLOB '_cf_*' AND m.name <> 'd1_migrations' AND p.hidden IN (0, 2, 3) ORDER BY m.name, p.cid",
+    "SELECT m.name AS t, p.name AS c FROM sqlite_master m, pragma_table_xinfo(m.name) p WHERE m.type = 'table' AND (m.name NOT GLOB 'sqlite_*' OR m.name = 'sqlite_sequence') AND m.name NOT GLOB '_cf_*' AND m.name <> 'd1_migrations' AND p.hidden IN (0, 2, 3) ORDER BY m.name, p.cid",
   )
   const columns = new Map<string, string[]>()
   for (const { t, c } of listing) columns.set(t, [...(columns.get(t) ?? []), c])
@@ -89,7 +90,9 @@ function snapshot(run: (args: string[]) => string): Snapshot {
     const list = (columns.get(table) ?? [])
       .map((column) => `quote(${quoteIdentifier(column)}) AS ${quoteIdentifier(column)}`)
       .join(', ')
-    return `SELECT ${list} FROM ${quoteIdentifier(table)}`
+    // d1_migrations is D1's own AUTOINCREMENT ledger; its sequence moves with every migration.
+    const own = table === 'sqlite_sequence' ? " WHERE name <> 'd1_migrations'" : ''
+    return `SELECT ${list} FROM ${quoteIdentifier(table)}${own}`
   })
   const results = selects.length === 0 ? [] : query<Record<string, string>>(run, selects.join('; '))
   return new Map(
@@ -150,6 +153,8 @@ function compare(before: Snapshot, after: Snapshot, markers: ReadonlySet<string>
 function coverage(tables: Snapshot): string[] {
   const gaps: string[] = []
   for (const [table, { columns, rows }] of tables) {
+    // SQLite fills sqlite_sequence itself, and only for AUTOINCREMENT tables.
+    if (table === 'sqlite_sequence') continue
     if (rows.length === 0) {
       gaps.push(`the seed leaves ${table} empty`)
       continue

@@ -746,6 +746,62 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
     }
   })
 
+  // Round 7: SQLite's own whitespace; DESC keys; double copies; AUTOINCREMENT.
+  it.each([
+    ['a non-breaking space', '\u00a0'],
+    ['a vertical tab', '\v'],
+    ['an em space', '\u2003'],
+  ])('does not count a marker indented with %s, which SQLite reads as a token', (_name, indent) => {
+    const sql = `${indent}-- reviewed-removal: libraries.updated_at\n${DROP_UPDATED_AT}`
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toContainEqual(
+      expect.stringMatching(/dropping libraries.updated_at needs/),
+    )
+  })
+
+  it('counts a marker indented with SQLite whitespace (space, tab, form feed, CRLF)', () => {
+    const sql = ` \t\f-- reviewed-removal: libraries.updated_at\r\n${DROP_UPDATED_AT}`
+    expect(checkMigrationSql('0001_ok.sql', sql, initSchema())).toEqual([])
+  })
+
+  it('rejects a rebuild that copies the same rows twice', () => {
+    const copy = /^INSERT INTO `__new_libraries`.*$/m.exec(REBUILD_LIBRARIES)?.[0] ?? ''
+    const sql = REBUILD_LIBRARIES.replace(copy, `${copy}\n${copy}`)
+    expect(checkMigrationSql('0001_bad.sql', sql, initSchema())).toContainEqual(
+      expect.stringMatching(/the rebuild of libraries copies its rows more than once/),
+    )
+  })
+
+  it('rejects rebuilding an AUTOINCREMENT table, which resets its ID sequence', () => {
+    const schema = createSchemaDatabase()
+    expect(
+      checkMigrationSql(
+        '0000_events.sql',
+        'CREATE TABLE `events` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `kind` text NOT NULL);',
+        schema,
+      ),
+    ).toEqual([])
+    const sql = [
+      'CREATE TABLE `__new_events` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `kind` text NOT NULL, `note` text);--> statement-breakpoint',
+      'INSERT INTO `__new_events`("id", "kind") SELECT "id", "kind" FROM `events`;--> statement-breakpoint',
+      'DROP TABLE `events`;--> statement-breakpoint',
+      'ALTER TABLE `__new_events` RENAME TO `events`;',
+    ].join('\n')
+    expect(checkMigrationSql('0001_bad.sql', sql, schema)).toEqual([
+      expect.stringMatching(/rebuilding events would reset its AUTOINCREMENT sequence/),
+    ])
+  })
+
+  it('does not read AUTOINCREMENT inside a quoted default as the keyword', () => {
+    const schema = counters("`id` text NOT NULL, `n` integer DEFAULT 'autoincrement'")
+    expect(
+      checkMigrationSql(
+        '0001_ok.sql',
+        rebuildCounters("`id` text NOT NULL, `n` integer DEFAULT 'autoincrement'"),
+        schema,
+      ),
+    ).toEqual([])
+  })
+
   it('does not read ON CONFLICT inside a quoted default as a clause', () => {
     const sql = "ALTER TABLE `libraries` ADD `note` text DEFAULT 'On conflict, keep both';"
     expect(checkMigrationSql('0001_ok.sql', sql, initSchema())).toEqual([])
@@ -798,6 +854,37 @@ describe('checkMigrationSql (PLAN.md §4)', () => {
     ])
     const marked = `-- reviewed-change: counters.n\n${rebuildCounters(after)}`
     expect(checkMigrationSql('0001_ok.sql', marked, counters(before))).toEqual([])
+  })
+
+  it.each([
+    [
+      'inline DESC to a rowid alias',
+      '`id` text NOT NULL, `n` integer PRIMARY KEY DESC',
+      '`id` text NOT NULL, `n` integer PRIMARY KEY',
+    ],
+    [
+      'a rowid alias to inline DESC',
+      '`id` text NOT NULL, `n` integer PRIMARY KEY',
+      '`id` text NOT NULL, `n` integer PRIMARY KEY DESC',
+    ],
+  ])(
+    'rejects a rebuild from %s (SQLite gives inline DESC its own index)',
+    (_name, before, after) => {
+      expect(checkMigrationSql('0001_bad.sql', rebuildCounters(after), counters(before))).toEqual([
+        expect.stringMatching(/changes whether n is the INTEGER PRIMARY KEY \(rowid\)/),
+      ])
+    },
+  )
+
+  it('treats a table-level PRIMARY KEY (n DESC) as the rowid alias, as SQLite does', () => {
+    const schema = counters('`id` text NOT NULL, `n` integer, PRIMARY KEY (`n` DESC)')
+    expect(
+      checkMigrationSql(
+        '0001_ok.sql',
+        rebuildCounters('`id` text NOT NULL, `n` integer PRIMARY KEY'),
+        schema,
+      ),
+    ).toEqual([])
   })
 
   it('does not treat a text or composite primary key as the rowid', () => {
