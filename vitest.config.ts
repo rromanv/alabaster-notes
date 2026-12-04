@@ -22,6 +22,17 @@ export default defineConfig({
         },
       },
       {
+        test: {
+          name: 'worker',
+          environment: 'node',
+          include: ['tests/worker/**/*.test.ts'],
+          // Builds the Worker and prepares Wrangler-migrated D1 templates once (PLAN.md §10.2).
+          globalSetup: ['tests/worker/support/global-setup.ts'],
+          testTimeout: 60_000,
+          hookTimeout: 120_000,
+        },
+      },
+      {
         plugins: [vue()],
         resolve: { alias },
         define,

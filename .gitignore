@@ -8,3 +8,6 @@ coverage
 .env*
 .dev.vars
 .DS_Store
+.wrangler
+.dev.vars.*
+**/.check-deploy-*.json

@@ -1,0 +1,18 @@
+-- Seed for the schema after 0000_init.sql, used by tests/worker/upgrade.test.ts to check that
+-- the next migration keeps every value. Values are chosen to expose silent conversions: text
+-- that looks numeric, padding, quotes, Unicode, extreme integers, NULLs, and tombstones.
+INSERT INTO users (id, email, status, created_at, updated_at) VALUES ('a0000000-0000-4000-8000-000000000001', 'ana@example.test', 'active', 0, 0);
+INSERT INTO users (id, email, status, created_at, updated_at) VALUES ('a0000000-0000-4000-8000-000000000002', 'beto@example.test', 'disabled', 1767225600000, 1767225600001);
+INSERT INTO users (id, email, status, created_at, updated_at) VALUES ('a0000000-0000-4000-8000-000000000003', '001@example.test', 'active', 9007199254740991, 9007199254740991);
+INSERT INTO users (id, email, status, created_at, updated_at) VALUES ('a0000000-0000-4000-8000-000000000004', 'x@y.z', 'active', -1, -1);
+INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000001', '001', 0, 0, NULL);
+INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000001', '1e3', 1, 2, 3);
+INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-000000000002', '0x10', 1767225600000, 1767225600000, NULL);
+INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-000000000002', ' padded ', 5, 6, 9007199254740991);
+INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000005', 'a0000000-0000-4000-8000-000000000003', 'Canción de Ñandú — it''s 🎸', 7, 8, NULL);
+INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000006', 'a0000000-0000-4000-8000-000000000003', 'NULL', 9, 10, 0);
+INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000007', 'a0000000-0000-4000-8000-000000000004', 'LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL', 11, 12, -1);
+INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000008', 'a0000000-0000-4000-8000-000000000004', '  ', 13, 14, NULL);
+INSERT INTO user_identities (id, user_id, issuer, subject, email, created_at) VALUES ('c0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000001', 'https://alabaster.cloudflareaccess.com', '001', 'ana@example.test', 0);
+INSERT INTO user_identities (id, user_id, issuer, subject, email, created_at) VALUES ('c0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000002', 'https://alabaster.cloudflareaccess.com', 'sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss', 'beto@example.test', 1767225600000);
+INSERT INTO user_identities (id, user_id, issuer, subject, email, created_at) VALUES ('c0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-000000000003', 'https://other.cloudflareaccess.com', 'Ñ-sub', '001@example.test', 9007199254740991);

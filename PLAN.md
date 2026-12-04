@@ -1,877 +1,554 @@
-# PLAN.md — Slice A1: PWA shell + local schema
+# PLAN.md — Slice A2: API + D1 + auth
 
 | Field | Value |
 | --- | --- |
-| Slice | A1 — PWA shell + local schema (Milestone A, P0). One slice, one Draft PR. |
-| Branch | `feat/a1-pwa-foundation`, from `main` |
-| Authority | `PRD.md` v1.2, `AGENTS.md`, `COPY.md`, Council skill. This plan edits none of them. |
-| Revision | 4. The owner approved a scope trim and a fourth plan round on 2026-12-02. Earlier rounds reviewed rev 1 `1098b5ea…`, rev 2 `dfcd211e…` and rev 3 `d5cb156b…`. Dispositions are in §14. |
-| Human Gate | **Not required for A1.** A1 adds no deployment configuration. Physical iOS/iPadOS and live Access checks remain A2/A3 gates. |
+| Slice | A2 — API + D1 + auth (Milestone A, P0). One slice, one Draft PR. |
+| Branch | `feat/a2-api-auth`, from `main` at `00886cf` (A1 and PR #2 merged) |
+| Authority | `PRD.md` v1.2, `AGENTS.md`, `COPY.md`, Council skill. This plan edits none of them and deviates from none of them (§15 records how Round 1 conflicts were resolved by conforming). |
+| Revision | 3. Round 1 reviewed rev 1 `498b227e…` (Sol 6, Neon 7, Opus 7); Round 2 reviewed rev 2 `1437ccf9…` (Sol 7, Neon 8, Opus 8); all REVISE. On 2026-12-03 the owner approved a third plan round and chose option (b) for first-link (§16). Dispositions are in §15 and §16. |
+| Human Gate | **`[Human Gate] A2` — Pending.** Live Cloudflare Access, identity providers, allowlist and route protection are owner steps (§12). They do not block the code PR. |
 
 ## 1. Requirements covered
 
-A1 is foundation work. "Partial" means A1 builds the part listed here, and the named slice finishes it.
+"Partial" means A2 builds the server side listed here and the named slice finishes it.
 
-| ID | A1 delivers | Finished by |
+| ID | A2 delivers | Finished by |
 | --- | --- | --- |
-| OFF-01 | Manifest, icons, a service worker that precaches every emitted runtime file into a per-build cache, each file bound to its build bytes by an integrity hash; no CDN or third-party runtime origin | Full for current bundles; later bundles covered by the build check (§7.2) |
-| OFF-02 | Dexie v1 schemas (device registry; per-library songs, arrangements, setlists, entries, tags, song–tag links, preferences, outbox, conflicts, meta), forward-only migrations | A3 (bootstrap, library creation), B2/C1 (writes) |
-| OFF-03 | Offline cold launch and deep-link navigation of the app shell | B2–C2 (data operations) |
-| OFF-04 | `navigator.storage.persist()` request; storage-open errors reported with non-destructive recovery | C2 (backup guidance) |
-| OFF-05 | Readiness states with explicit reasons, plus separate songbook and app lines: checking, setup incomplete, ready offline (unreachable in A1), storage errors | A3 (initial download, auth required), C3 (sync states) |
-| SYN-01, SYN-06 | Entities and outbox share one database (atomic transaction proven by test); `deletedAt` tombstones; `libraryId` on every record | B2, C3 |
-| PERF-08 (partial) | A1 never reloads a page and never activates a new worker while an app window is open (browser-default activation) | C1 (update prompt) |
-| PRD §5.2, §6.5, §6.6, §7 | Responsive navigation, safe areas, 44×44 targets, SW cache policy, baseline CSP, accessibility smoke tests | A2 (headers), A3, C1, D |
+| AUTH-01 (partial) | Worker config that routes `/api*` and `/cdn-cgi*` to the Worker before static assets; ships with **no public endpoint** (`workers_dev: false`, `preview_urls: false`, no routes); a separate preview Worker; a config check that fails CI on any unsafe or inconsistent deploy config; a deny-all bootstrap Worker so the first upload of each name contains no app files or data; an owner checklist that attaches Access and checks it before the app is deployed | `[Human Gate] A2` (live protection) |
+| AUTH-02 (partial) | A login alone never grants data: a verified email must match an owner-provisioned, active user | `[Human Gate] A2` (exact-email Access policy) |
+| AUTH-03 | Every `/api/*` request: Access JWT validation (signature, `iss`, `aud`, `exp`, `nbf`, algorithm, token type), resolution to an active internal user, server-side library ownership. Client identity headers and IDs are never trusted. Mock auth only with `ENVIRONMENT=local` **and** `ALLOW_MOCK_AUTH=true`; every other flag state uses JWT validation | Full |
+| AUTH-10 (partial) | `users` + `user_identities` with unique `(issuer, subject)` and at most one identity per user per issuer; a first verified login links only to a pre-provisioned active user with the same verified email, only on `GET /api/me` reached by the app itself, a typed URL or a top-level navigation (including the redirect back from Access sign-in); distinct accounts are never merged | A3 (device enrollment, client-side account isolation) |
+| AUTH-11 (partial) | `users.status = 'disabled'` denies online access on the next request, including for already-linked users; owner scripts for disable, re-enable and unlink; owner revocation checks in the checklist | `[Human Gate] A2` |
+| PRD §6.3 | Drizzle schema and the first committed D1 migration for `users`, `user_identities`, `libraries` | A3 (`devices`, the first content and change-log tables the snapshot needs), C3 (sync tables) |
+| PRD §6.4 | Hono skeleton: `GET /api/me`, `GET /api/libraries/:libraryId`, JSON error envelope, stable codes, `no-store` | A3 (`/api/devices`, `/api/sync/snapshot`), C3 (`/api/sync/changes`, `/api/sync/push`) |
+| PRD §6.6 | Access JWT checks, local-only mock auth rules, cross-site guard, no secrets in Git or the client, logs without tokens, emails or content | Full for A2's surface |
+| PRD §8 | D1 failures (outage, quota) surface as retryable `503`, not `500` | C3 (client retry) |
+| PRD §10 row 1 (partial) | Automated proof that production and preview reject mock headers and missing or invalid JWTs and enforce library ownership; mock auth works only with both local flags | Full for A2 |
 
-PRD A1 exit criteria map to §12:
+PRD A2 exit criteria → tests (§10):
 
 | Exit criterion | Covered by |
 | --- | --- |
-| Build, typecheck, lint | CI |
-| Local migration tests | Factory, open-protocol, schema and migration suites |
-| Cache and navigation tests | Service-worker suite and E2E 1, 2, 4–8 |
-| Browser offline launch smoke test | E2E 1 |
+| Local Wrangler integration tests | §10.2 (Wrangler-built bundle in workerd via Miniflare, on a D1 that the Wrangler CLI migrated and seeded) and §10.3 (real `wrangler dev`, both environments) |
+| Migration tests | §10.4 (Wrangler CLI apply/re-apply, constraint rejections) and §10.1 (immutability, drift) |
+| Invalid/missing JWT and spoofed-header rejection in production and preview modes | §10.2 matrix, run with production bindings and with preview bindings read from `wrangler.json`, each with its own audience |
+| Mock auth allowed only with both local flags | §10.1 truth table, §10.2 local suite, §10.3 |
+| Cross-library access denied | §10.2, §10.3 |
 
-## 2. Scope boundaries
+**Not in A2:** device registration, `/api/devices`, snapshot or any sync route (A3, C3); client sign-in UI, auth-required UI, client error mapping (A3); outbox processing (C3); content tables (A3/C3). No UI strings change. Nothing from P1 or P2. No R2, KV, Durable Objects or paid services.
 
-**Moved out of A1 by the owner's trim (2026-12-02), as PRD §9 assigns them:**
+## 2. Architecture and files
 
-| Moved to | What moves | Why |
+One pnpm package. The Vite build (A1) is unchanged; Wrangler serves `dist/` as Workers Static Assets and runs the Hono Worker for the reserved paths.
+
+**Why not `@cloudflare/vite-plugin`:** it rewrites the build pipeline that A1's integrity-hashed precache and `verify-build.ts` depend on. AGENTS.md allows "or equivalent Worker static-assets setup"; Wrangler `assets.directory` is that equivalent and leaves A1's bytes untouched (A1 handoff: no byte rewriting).
+
+**Why not `ctx.access`:** Cloudflare documents that Workers with Static Assets run behind an internal router that does not pass `ctx.access` to the user Worker. AGENTS.md also requires explicit validation. The Worker validates `Cf-Access-Jwt-Assertion` itself, following Cloudflare's reference (`jose`). The `CF_Authorization` cookie is never read.
+
+```
+wrangler.json                      # plain JSON so tests and the config check parse it without a JSONC parser
+drizzle.config.ts                  # drizzle-kit: dialect sqlite, schema src/server/db/schema.ts, out ./drizzle
+drizzle/0000_<name>.sql            # generated, committed, forward-only
+drizzle/meta/_journal.json, drizzle/meta/0000_snapshot.json   # generated; in .prettierignore
+public/_headers                    # static-asset security headers (§7)
+src/shared/                        # runtime-neutral: Zod + types only
+  ids.ts                           # IdSchema (lowercase UUID)
+  errors.ts                        # ERROR_CODES, status per code, ErrorEnvelopeSchema
+  api/me.ts                        # MeResponseSchema
+  api/library.ts                   # LibraryResponseSchema
+src/server/
+  index.ts                         # Worker entry: export default app
+  app.ts                           # root Hono app: headers on every response, /api sub-app, /cdn-cgi and fallback 404, onError
+  env.ts                           # Env binding types + parseServerConfig (Zod)
+  http/errors.ts                   # ApiError, errorResponse(code) — always sets §7 API headers
+  http/headers.ts                  # API response headers
+  http/same-origin.ts              # cross-site guard (safe-method allowlist) + mayLink (§5.4)
+  auth/access-jwt.ts               # verifyAccessJwt(token, keyGetter, config) → VerifiedIdentity
+  auth/jwks.ts                     # Access key source: own fetch, Zod + importJWK validation, cache, cooldown, injectable clock
+  auth/mock.ts                     # mockAuthActive(config, url); MOCK_ISSUER
+  auth/resolve-user.ts             # identity → active user (lookup; first link)
+  auth/middleware.ts               # requireUser: exactly one identity source
+  authz/library.ts                 # requireOwnedLibrary(db, userId, libraryId)
+  db/schema.ts                     # Drizzle tables (server-only)
+  db/client.ts                     # drizzle(env.DB); D1 errors → ApiError(SERVICE_UNAVAILABLE)
+  routes/me.ts, routes/libraries.ts
+  log.ts                           # logEvent({ code, status, method, route }) — nothing else
+scripts/
+  user-admin.ts                    # prints reviewed SQL: provision | disable | enable | unlink (§12)
+  check-deploy-config.ts           # exported checks over wrangler.json; also a CLI
+  check-migrations.ts              # drift check (§10.1); also a CLI
+tests/
+  unit/server/*.test.ts            # Node: config truth table, schemas, JWT verifier, guards, user-admin SQL, deploy config, migrations
+  worker/*.test.ts                 # new Vitest project "worker": Miniflare + Wrangler-built bundle + Wrangler-migrated D1
+  worker/support/global-setup.ts   # one Wrangler dry-run build with an empty assets dir
+  worker/support/harness.ts        # per-suite D1 (Wrangler CLI), Miniflare per env, JWKS stub, token factory
+  fixtures/d1/seed-local.sql       # mock identities (local only; never a migration)
+  fixtures/d1/migration-hashes.json
+  fixtures/drizzle/                # drift-check fixtures (renamed column, added column, broken snapshot)
+  e2e/api-local.spec.ts            # real `wrangler dev`
+  e2e/support/wrangler-dev.ts
+docs/cloudflare-access-setup.md    # [Human Gate] A2 owner checklist (§12)
+bootstrap/index.ts, bootstrap/wrangler.json   # deny-all Worker for each name's first deploy (§4, §12 B)
+```
+
+**tsconfig projects (all strict, `noUncheckedIndexedAccess`, no `any`):**
+- `tsconfig.shared.json` — `src/shared/**`, `lib: ["ES2023"]`, `types: []`. No DOM, Node or Workers globals, so a browser-only or server-only import fails to compile.
+- `tsconfig.server.json` — `src/server/**`, `src/shared/**`, `lib: ["ES2023"]`, `types: ["@cloudflare/workers-types"]`.
+- `tsconfig.server-test.json` — `tests/unit/server/**`, `tests/worker/**`, `src/server/**`, `src/shared/**`; `lib: ["ES2023"]`, `types: ["@cloudflare/workers-types", "node"]`, no DOM. `tsconfig.test.json` excludes `tests/unit/server/**` so Workers and DOM types never share a project.
+- `tsconfig.node.json` gains `drizzle.config.ts` and the three new scripts.
+- Root `tsconfig.json` references the new projects, so `pnpm typecheck` (`vue-tsc --build`) covers them.
+
+**ESLint boundaries (`no-restricted-imports`; selectors live in `lint/restrictions.ts`):**
+- `src/client/**`: existing bans stay (`drizzle-orm`, `drizzle-kit`, `hono`, `wrangler`, `cloudflare:*`, `src/server/**`); add `jose`, `miniflare`.
+- `src/shared/**`: only `zod` and relative `src/shared` imports. Bans `vue*`, `pinia`, `dexie`, `workbox-*`, `hono`, `jose`, `drizzle-*`, `cloudflare:*`, `node:*`, `src/client/**`, `src/server/**`.
+- `src/server/**`: bans `vue*`, `pinia`, `dexie`, `workbox-*`, `src/client/**`, `node:*`. `drizzle-orm` only in `src/server/db/**`, `src/server/auth/resolve-user.ts`, `src/server/authz/**`, `src/server/routes/**`.
+- `src/server/**`: `no-console` except `src/server/log.ts`.
+- `globalIgnores` gains `**/.wrangler/**`.
+- `tests/unit/build/lint-restrictions.test.ts` gains fixture snippets proving each new boundary fires.
+
+## 3. Tooling and dependencies
+
+**Pin rule (A1):** each dependency pinned to the newest version published at least 24 hours before install; exact versions; `pnpm-lock.yaml` committed; `--frozen-lockfile` in CI. The PR lists the resolved set. Expected on 2026-12-03:
+
+| Group | Package | Expected |
 | --- | --- | --- |
-| C1 ("non-disruptive updates") | In-app update prompt: COPY.md "Update Ready", Refresh, `skipWaiting`, multi-window activation rules, previous-build retention, reload arming, update-check scheduling, `performanceActive` gating | PRD §9 lists non-disruptive updates under C1 |
-| A3 ("identity mapping … account-switch isolation") | `createLibraryDb` and runtime opening of library databases; the ownership record and write guard; writing and reading the bootstrap marker; `profiles` writes | A1 has no signed-in identity to enforce |
+| Runtime (Worker bundle) | hono | 4.13.23 |
+| | jose | 6.2.19 |
+| | drizzle-orm | 0.45.4 |
+| Dev | wrangler | 4.170.0 (4.171.0 is under 24 h old) |
+| | miniflare | the exact version wrangler 4.170.0 depends on (5.20261129.0-beta), so tests and `wrangler dev` share one workerd and one storage format |
+| | drizzle-kit | 0.31.11 |
+| | @cloudflare/workers-types | newest ≥ 24 h old |
 
-**Handoff rules recorded for C1:**
-- Any `skipWaiting()` path must either keep the previous build's files for windows still running it, or activate only when one window is open.
-- Reload arming must be bound to the exact waiting worker and must expire.
-- The prompt is shown outside performance mode only.
+- **No `@cloudflare/vitest-pool-workers`.** Its latest release (0.23.0) peers on `vitest ^4.1`; the repo pins Vitest 5.1.2 (A1). Downgrading Vitest would reopen A1 tooling.
+- **Verified on 2026-12-03 in `/tmp` with the pinned versions** (Builder spike, and independently by Sol and Opus in Round 1):
+  - `wrangler deploy --dry-run --assets <empty dir> --outdir <dir>` exits 0 without `dist/` and keeps `run_worker_first`.
+  - The bundle runs in workerd through `new Miniflare({ ...convertV4MiniflareOptions({ workers: [{ modules, scriptPath, bindings, d1Databases, outboundService }] }), resourcePersistencePath: '<persist-to>/v3' })`, with the JWKS fetch intercepted and no network.
+  - With `resourcePersistencePath` and the same `database_id` Wrangler used, Miniflare reads the D1 that `wrangler d1 migrations apply --local --persist-to` created (`d1_migrations` lists the file). `d1Persist`/`defaultPersistRoot` are silently ignored by this Miniflare, so the harness asserts the ledger after start-up (§10.2).
+  - `wrangler dev` sends `/api` and `/api/*` to the Worker (JSON, never `index.html`) and applies `_headers` to assets.
+- **`allowBuilds`:** only packages whose install scripts are needed (expected: `esbuild`, `workerd`), each with a reason comment in `pnpm-workspace.yaml`.
+- **`compatibility_date`:** the newest date the pinned workerd supports, no later. No `nodejs_compat`.
+- **Scripts:**
+  - `build`: `vite build && node scripts/verify-build.ts dist && wrangler deploy --dry-run --outdir .wrangler/build` — proves the Worker bundles with the real assets; no Cloudflare login needed.
+  - `dev:api`: `wrangler dev --local --var ENVIRONMENT:local --var ALLOW_MOCK_AUTH:true --var ACCESS_TEAM_DOMAIN:https://alabaster-local.cloudflareaccess.com --var ACCESS_AUD:<64 zeros>`. Local only; needs `pnpm build` first so `dist/` exists (README says so). The Access values are syntactically valid placeholders, so requests without a mock header get 401.
+  - `db:migrate:local`, `db:seed:local`: `wrangler d1 migrations apply DB --local`, `wrangler d1 execute DB --local --file tests/fixtures/d1/seed-local.sql`.
+  - `db:generate`: `drizzle-kit generate`.
+  - `check:deploy-config`, `check:migrations`: the two scripts as CLIs (also run inside `pnpm test`).
+  - `typecheck`, `lint`, `format:check`, `test`, `test:e2e`, `verify` keep their A1 meaning; `test` now also runs the `worker` project and does not need `dist/`.
+- **CI** (`.github/workflows/ci.yml`) keeps its order; no deploy step, no Cloudflare credentials.
+- `.gitignore` gains `.wrangler` and `.dev.vars.*`. `.prettierignore` gains `.wrangler` and `drizzle/meta` (generated with `JSON.stringify(…, null, 2)`).
 
-**Handoff rules recorded for A3:**
-- Create-mode database handles are single-use: open, confirm `populate` ran, then close. Every query uses an open-existing handle, which can never create (§5.3).
-- The owner record is written only in `populate`.
-- The write guard covers every DBCore mutation type and calls `req.trans.abort()` on any violation.
-- A bootstrap marker counts only when it is bound to the owner and to the active profile.
+## 4. Configuration (`wrangler.json`)
 
-**Not in A1:** sign-in, enrollment and device registration (A3); ChordPro/Tonal (B1); song CRUD, search and import/export (B2); editors (B3); setlists and performance mode (C1); backup (C2); sync (C3); nothing from P1 or P2.
+```json
+{
+  "name": "alabaster-notes",
+  "main": "src/server/index.ts",
+  "compatibility_date": "<pinned>",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api", "/api/*", "/cdn-cgi", "/cdn-cgi/*"]
+  },
+  "vars": { "ENVIRONMENT": "production", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
+  "d1_databases": [{ "binding": "DB", "database_name": "alabaster-notes", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "drizzle" }],
+  "env": {
+    "preview": {
+      "name": "alabaster-notes-preview",
+      "workers_dev": false,
+      "preview_urls": false,
+      "vars": { "ENVIRONMENT": "preview", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
+      "d1_databases": [{ "binding": "DB", "database_name": "alabaster-notes-preview", "database_id": "00000000-0000-0000-0000-000000000001", "migrations_dir": "drizzle" }]
+    }
+  }
+}
+```
 
-**No deployment configuration.** A1 adds no `@cloudflare/vite-plugin`, no `wrangler.jsonc`, and no Hono, D1, Drizzle or `src/server/`; those come in A2. On 2026-12-02 the owner confirmed that no Cloudflare project connected to this repo auto-builds or deploys pushed branches, so this PR cannot produce an unprotected URL (AUTH-01).
+- **No public endpoint as committed.** `workers_dev: false`, `preview_urls: false` and no routes mean a deploy of this config creates the Worker but no reachable hostname. The owner turns `workers_dev` on only after Access protects the Worker (§12), in a separate reviewed PR after this one merges. Because Wrangler uploads a Worker before it applies hostname settings, the very first deploy of each name uses the deny-all bootstrap Worker below, never the app (Round 2, Sol).
+- `"observability": { "enabled": false }` is explicit (Cloudflare enables Workers Logs by default for new Workers; logs would record URLs and headers). `env.preview` inherits it; the check requires it in both environments.
+- `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are not secrets. They ship empty; empty fails closed (§5.1).
+- The two placeholder `database_id`s are distinct so local storage for the two environments never collides, and tests bind each environment to its own ID (§10.2).
+- `ALLOW_MOCK_AUTH` appears nowhere. `ENVIRONMENT` is `production` at the top level and `preview` in `env.preview`; there is no other env.
+- `run_worker_first` matches A1's `RESERVED` (`/^\/(?:api|cdn-cgi)(?:\/|$)/`), so none of these paths can ever receive the SPA `index.html`. On Cloudflare the edge answers `/cdn-cgi/access/*` before the Worker.
 
-**A2 handoff notes:**
-- The Worker handles `/api/*` and `/cdn-cgi/*` before static assets (`run_worker_first`).
-- HTML and JS byte rewriting stays off, because integrity hashes depend on exact bytes.
-- The CSP moves to response headers and gains `frame-ancestors 'none'`.
+**Bootstrap Worker (`bootstrap/index.ts`, `bootstrap/wrangler.json`).** Used only for the first deploy of each Worker name (§12 B). It has the same two names, `workers_dev: true`, `preview_urls: false`, observability off, **no assets and no bindings**, and answers every request with `403`, `Cache-Control: no-store` and the body `Not available.`. It holds nothing worth protecting, so its brief public window before Access is attached exposes nothing. Its own unit test proves it returns that response for every method and path. `tsconfig.server.json` and the lint rules cover it.
 
-**Other boundaries:**
-- `src/shared/` is not created; A2 introduces it.
-- Empty-state actions (`New Song`, `Import Charts`, `Create Setlist`, `Start a Draft`) are not rendered until the slice that implements them.
+**`scripts/check-deploy-config.ts`** (pure functions, unit-tested, also a CLI) checks `wrangler.json` **and** `bootstrap/wrangler.json` in two layers.
 
-## 3. Tooling — one pnpm-managed package
+*Layer 1 — exact keys in the raw file* (anything not listed fails, so `previews`, `access`, `routes`, `route`, `keep_vars`, `logpush`, `logfwdr`, `tail_consumers`, `streaming_tail_consumers`, `triggers`, other bindings and other envs cannot appear unreviewed):
+- `wrangler.json` top level: exactly `name`, `main`, `compatibility_date`, `workers_dev`, `preview_urls`, `assets`, `observability`, `vars`, `d1_databases`, `env`. `env`: exactly `preview`. `env.preview`: exactly `name`, `workers_dev`, `preview_urls`, `vars`, `d1_databases`.
+- `assets`: exactly `directory`, `not_found_handling`, `run_worker_first`. `observability`: exactly `{ "enabled": false }`. Each `vars`: exactly `ENVIRONMENT`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`. Each `d1_databases`: one entry with exactly `binding`, `database_name`, `database_id`, `migrations_dir`.
+- `bootstrap/wrangler.json` (§12 B): exactly `name`, `main`, `compatibility_date`, `workers_dev`, `preview_urls`, `observability`, `env`, with `env.preview` exactly `name`. No `assets`, `vars` or bindings of any kind.
 
-### Package configuration
+*Layer 2 — values in each environment's effective config*, read with Wrangler's own `unstable_readConfig({ config, env })` so inheritance is Wrangler's, not re-implemented (a Wrangler upgrade that changes this export fails the test loudly):
+- **Identity:** names are exactly `alabaster-notes` (top level) and `alabaster-notes-preview` (preview), in both files; `main` resolves (Wrangler returns an absolute path) to `<repo>/src/server/index.ts` (`<repo>/bootstrap/index.ts` for the bootstrap file) in both environments.
+- **Vars:** `ENVIRONMENT` is `production` / `preview`; a non-empty `ACCESS_TEAM_DOMAIN` matches `^https://[a-z0-9-]+\.cloudflareaccess\.com$`; a non-empty `ACCESS_AUD` matches `^[0-9a-f]{64}$`; the two environments' non-empty AUDs differ.
+- **Exposure:** `preview_urls` is `false`; in `wrangler.json`, `workers_dev` is `false` whenever that environment's `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is empty (the bootstrap Worker is exempt because it has no assets and no bindings, which Layer 1 enforces); no routes; observability disabled.
+- **Routing:** `run_worker_first` is exactly `["/api", "/api/*", "/cdn-cgi", "/cdn-cgi/*"]` (so `!` rules fail) and `not_found_handling` is `single-page-application`, in both environments.
+- **D1:** binding `DB`, `migrations_dir: "drizzle"`; the environments share neither `database_name` nor `database_id`.
+- **Migrations:** no `drizzle/*.sql` contains the mock issuer; `UPDATE` and `DELETE FROM` statements fail; an `INSERT` fails unless it is drizzle-kit's table-rebuild form ``INSERT INTO `__new_<t>`(<cols>) SELECT <cols> FROM `<t>`;`` (so literal rows never ship). `ON DELETE RESTRICT` is not a statement and passes.
 
-- **`package.json`:**
-  - `"packageManager": "pnpm@12.16.1"` (the locally installed version);
-  - `"type": "module"`;
-  - `engines.node: ">=26"`, with `.node-version` = `26`;
-  - exact versions only, with `pnpm-lock.yaml` committed.
-- **`pnpm-workspace.yaml` holds settings only, with no `packages:` globs.** pnpm 12 reads project settings only from this file, so the repo remains a single package. It contains:
-  - an explicit `allowBuilds` list, so no unreviewed build scripts run;
-  - pnpm's default `minimumReleaseAge` of 1440 minutes;
-  - no `minimumReleaseAgeExclude` entry unless a written reason sits next to it.
-- **Pin rule:** each dependency is pinned to the newest version published at least 24 hours before install. The PR lists the final resolved set.
+## 5. Authentication
 
-### Versions (resolved under the pin rule on 2026-12-02)
+### 5.1 Server config (`env.ts`)
 
-| Group | Packages |
+`parseServerConfig(env)` runs per request and returns either `{ ok: true, access: { teamDomain, aud }, mockAuth }` or `{ ok: false }`.
+
+- **Misconfigured (`ok: false`) only when real JWT validation cannot run:** `ACCESS_TEAM_DOMAIN` fails `^https://[a-z0-9-]+\.cloudflareaccess\.com$` or `ACCESS_AUD` fails `^[0-9a-f]{64}$` (including the committed empty defaults). Then every `/api/*` response is `500 SERVER_MISCONFIGURED`; nothing is ever allowed.
+- **`mockAuth` is `true` only when `ENVIRONMENT === 'local'` and `ALLOW_MOCK_AUTH === 'true'`** (exact strings). Every other state — either value missing, empty, `false`, `TRUE`, `1`, `Local`, `production`, `preview`, or anything unexpected — gives `mockAuth: false`, and the request uses JWT validation (PRD §6.6, AGENTS.md Auth 2). A remote config carrying the flag is caught by `check-deploy-config` in CI, not by a runtime outage.
+- `ENVIRONMENT` has no other runtime effect.
+
+### 5.2 Choosing the identity source (`auth/middleware.ts`)
+
+Exactly one source per request:
+1. **Mock**, only if `mockAuth` **and** the request URL hostname is exactly `localhost`, `127.0.0.1` or `[::1]` **and** an `X-Test-Identity` header is present. The hostname check only narrows: requests at Cloudflare's edge carry the routed hostname, so a mis-deployed flag still cannot reach the mock path. It never enables anything by itself.
+2. **Otherwise, Access JWT.** `X-Test-Identity`, `Cf-Access-Authenticated-User-Email` and every other identity-looking header are ignored. Tests prove these headers alone get `401`, and a valid JWT for user A plus a header naming user B acts as A.
+
+### 5.3 Access JWT (`auth/access-jwt.ts`, `auth/jwks.ts`)
+
+- Token from `Cf-Access-Jwt-Assertion` only. Missing, empty, or longer than 8 KiB → `401 AUTH_REQUIRED`.
+- `jwtVerify(token, keyGetter, { issuer: teamDomain, audience: aud, algorithms: ['RS256'], requiredClaims: ['exp', 'iat', 'nbf', 'sub', 'email'], clockTolerance: 30 })`.
+- Then a Zod check of the payload, matching the documented Access identity token exactly:
+  - `aud` is an **array** containing the AUD tag (a scalar `aud` is rejected even if it matches);
+  - `type === 'app'` (`org` rejected);
+  - `sub` a non-empty string ≤ 255 chars (service tokens carry `sub: ""` → rejected);
+  - `email` a valid address ≤ 254 chars, normalized with `trim().toLowerCase()`.
+- **Keys (`auth/jwks.ts`, own fetch and cache; jose only verifies).** `createKeySource({ teamDomain, fetch, now })`:
+  - fetches `new URL('/cdn-cgi/access/certs', teamDomain)` with a 5 s timeout, requires status 200 and a JSON body;
+  - validates it with Zod: `keys` is a non-empty array, and every entry used is `kty: 'RSA'`, a non-empty `kid`, base64url `n` and `e`, `alg` absent or `RS256`, `use` absent or `sig`. Each usable entry is imported with `importJWK(…, 'RS256')`. A set with no usable key, or an import failure, is **malformed key material**;
+  - builds a jose `createLocalJWKSet` from the usable keys and caches it per isolate, keyed by team domain, for 10 minutes;
+  - on an unknown `kid` with a cached set: refetches at most once per 30 s cooldown (measured with the injected `now`), so a burst of bad tokens cannot hammer Access. Within the cooldown, an unknown `kid` is `401` with no fetch.
+  `kid` matching handles rotation: Access publishes the current and previous key, and previous keys stay valid 7 days.
+- **Classification** (the key source reports which stage failed, so nothing is guessed from error class names):
+  - fetch failure, timeout, non-200, non-JSON, a body that is not a key set, or malformed key material, whenever no usable cached set can answer → `503 AUTH_UNAVAILABLE` with `Retry-After: 30`;
+  - an unknown `kid` in a healthy set (after any allowed refetch), and every signature or claim failure → `401 AUTH_REQUIRED`.
+- Nothing about the token, its claims or the email is logged.
+
+### 5.4 Resolving the user (`auth/resolve-user.ts`)
+
+Input: `{ issuer, subject, email }` (JWT) or `{ issuer: MOCK_ISSUER, subject }` (mock). `MOCK_ISSUER = 'urn:alabaster:local-mock'` can never equal a validated `https://…cloudflareaccess.com` issuer, so neither path can reach the other's identities.
+
+1. **Linked identity.** Look up `user_identities` by `(issuer, subject)` joined to `users`. If found:
+   - `users.status` must be `active`, else `403 ACCESS_DENIED`;
+   - on the JWT path, `users.email` must equal the verified email, else `403 ACCESS_DENIED` (log `IDENTITY_CONFLICT`). A mismatched or stale row never overrides the verified email.
+   - Otherwise authenticated.
+2. **Mock path stops here.** Unknown mock subject → `401 AUTH_REQUIRED`. The mock path never creates, links or updates rows.
+3. **JWT path, not linked.** Linking is allowed **only** for `GET` (not `HEAD`) `/api/me` where `mayLink(request)` holds (`http/same-origin.ts`):
+   - if an `Origin` header is present, it must equal the request URL's origin; and
+   - `Sec-Fetch-Site` is `same-origin` (the app's own `fetch`, A3) or `none` (typed URL, bookmark), **or** the request is a top-level navigation: `Sec-Fetch-Mode: navigate` **and** `Sec-Fetch-Dest: document`, from any site. This covers the redirect back from Access sign-in, which arrives as `cross-site` (Round 2, reproduced in Chromium by Opus);
+   - with no `Sec-Fetch-*` headers at all (non-browser clients such as `curl`), linking is allowed when `Origin` is absent.
+   Cross-site or same-site subresource and `fetch` requests (`Sec-Fetch-Dest` `image`, `script`, `empty`, `iframe`, …) are refused. Every refused request with an unlinked identity gets `403 ACCESS_DENIED` and writes nothing. A3's bootstrap calls `/api/me` first.
+   **Why navigations may write (owner decision, §16):** the link binds only the caller's own Access-verified `(issuer, subject)` to the active user the owner provisioned for that same verified email. A cross-site trigger therefore cannot choose, change or merge an identity; it can only do what the user's own first visit does. Embedded and scripted cross-site requests stay refused as defense in depth.
+4. **Link (one statement, race-safe):**
+   ```sql
+   INSERT INTO user_identities (id, user_id, issuer, subject, email, created_at)
+   SELECT ?, u.id, ?, ?, ?, ? FROM users u
+   WHERE u.email = ? AND u.status = 'active'
+     AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id AND i.issuer = ?)
+   ON CONFLICT DO NOTHING
+   ```
+   Untargeted `ON CONFLICT DO NOTHING` absorbs a lost race on either unique index. Then re-read by `(issuer, subject)` and apply step 1. If no row exists, decide the reason with one read, for logs only: no active user with that email → not provisioned; a different identity already exists for the user and issuer → `IDENTITY_CONFLICT`. Both answer `403 ACCESS_DENIED`.
+5. Not-provisioned, disabled and conflicting users get the same code and message, so the response does not reveal which emails exist.
+
+Access issues one `sub` per email per account, so Google, passkey and OTP logins for the same email resolve to the same identity and the same user. A `sub` that changes (user removed and re-added in Zero Trust) is a conflict the owner clears with `user-admin unlink` (§12); it is never merged silently.
+
+### 5.5 Library ownership (`authz/library.ts`)
+
+`requireOwnedLibrary(db, userId, libraryId)`:
+- `libraryId` parsed with the shared `IdSchema`; malformed → `400 VALIDATION_FAILED`.
+- `SELECT … FROM libraries WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL`. No row → `404 LIBRARY_NOT_FOUND`, identical for "does not exist", "deleted" and "belongs to someone else".
+- The user ID always comes from §5.4, never from the request.
+
+## 6. API
+
+**Root app (`app.ts`):**
+1. Root `app.use('*')`: §7 API headers on every Worker response, whatever the path. `errorResponse` also sets them, so errors thrown before or outside middleware still carry them.
+2. `/api` sub-app (below).
+3. `/cdn-cgi`, `/cdn-cgi/*` and any other path that reaches the Worker → `404 NOT_FOUND` JSON with the API headers, never `index.html`. (On Cloudflare the edge answers `/cdn-cgi/access/*` first; this is what the Worker returns if anything else arrives.)
+4. `onError` → `500 INTERNAL_ERROR`, logged as a code only; no stack or message in the response.
+
+**`/api` sub-app, in order:**
+1. Config parse → `500 SERVER_MISCONFIGURED` if not ok.
+2. Cross-site guard (`http/same-origin.ts`): methods other than `GET`, `HEAD` and `OPTIONS` require `Sec-Fetch-Site: same-origin`, and when an `Origin` header is present it must equal the request URL's origin; with `Sec-Fetch-Site` absent, `Origin` must be present and equal. Otherwise `403 CROSS_SITE_REQUEST`. A2 has no mutation routes; the guard is in place for A3/C3 and tested now (PRD §6.6).
+3. `requireUser` (§5.2–5.4) → `c.var.user = { id, email }`.
+4. Routes; unknown `/api/*` → `404 NOT_FOUND`.
+
+Unauthenticated requests to unknown `/api/*` paths get `401`, not `404`, so the route map is not exposed.
+
+**Routes**
+
+| Route | Response (validated against shared Zod in tests) |
 | --- | --- |
-| Runtime: framework | vue 3.5.46, vue-router 5.6.0, pinia 4.1.0, @vue/devtools-api 8.2.1 (a required pinia peer) |
-| Runtime: data | dexie 4.4.7, zod 4.6.7 |
-| Runtime: bundled into the worker | workbox-core, workbox-precaching and workbox-routing 7.4.1 |
-| Runtime: UI | reka-ui 2.12.0, class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3, @lucide/vue 1.85.0, plus @vueuse/core 15.1.0 only if the generated components need it |
-| Dev: TypeScript | typescript 6.0.3, vue-tsc 3.3.14, @vue/tsconfig 0.9.1, @types/node 26.6.11 |
-| Dev: build | vite 8.4.0, @vitejs/plugin-vue 6.1.0, vite-plugin-pwa 2.0.0, workbox-build 7.4.1, workbox-window 7.4.1 |
-| Dev: styling | tailwindcss and @tailwindcss/vite 4.3.5, tw-animate-css 1.4.0 |
-| Dev: lint and format | eslint 10.16.0, @eslint/js 10.0.1, typescript-eslint 8.74.0, eslint-plugin-vue 10.13.0, vue-eslint-parser 10.5.1, @vue/eslint-config-typescript 14.9.0, @vue/eslint-config-prettier 10.2.0, prettier 3.10.1, plus jiti 2.7.0 only if the ESLint TypeScript config needs it |
-| Dev: tests | vitest 5.1.2, jsdom 31.0.1, @vue/test-utils 2.6.0, fake-indexeddb 6.2.8, @playwright/test 1.65.2, @axe-core/playwright 4.14.1 |
+| `GET /api/me` | `200 { user: { id, email }, libraries: [{ id, name }] }` — only the user's own libraries, not deleted, ordered by `created_at`, at most 100. The only route that may link an identity (§5.4). |
+| `GET /api/libraries/:libraryId` | `200 { library: { id, name, createdAt } }` after `requireOwnedLibrary` |
 
-- workbox-build and workbox-window are peers of vite-plugin-pwa. The client does not import workbox-window; it uses the native Service Worker API (§8).
-- One-off CLIs run through `pnpm dlx` at exact versions and are not dependencies: shadcn-vue 2.9.0 and @vite-pwa/assets-generator 2.0.0.
-- **TypeScript 6.0.3, not 7.0.2.** TypeScript 7 is the native compiler and ships without the JS API that vue-tsc needs. typescript-eslint 8.74.0 also requires `typescript <6.1.0`.
+`/api/libraries/:libraryId` is not in PRD §6.4's outline. It is the smallest real route that exercises server-side ownership end to end, and A3's snapshot reuses `requireOwnedLibrary` (Round 1: all three reviewers accepted it).
 
-### Scripts
+**D1 failures (`db/client.ts`):** every D1 call goes through one wrapper. A thrown D1 error (outage, quota, timeout) becomes `503 SERVICE_UNAVAILABLE` with `Retry-After: 30`, logged as `D1_ERROR`. The link statement cannot raise a constraint error (§5.4), so constraint errors never masquerade as outages in A2.
 
-- `dev`, `preview`.
-- `build`: `vite build && node scripts/verify-build.ts dist`.
-- `typecheck`: `vue-tsc --build`.
-- `lint`: `eslint . --max-warnings=0`.
-- `format:check`.
-- `test`: `vitest run`.
-- `test:e2e`: `node scripts/build-e2e.ts && playwright test`.
-- `verify`: all of the above, in AGENTS.md order.
+**Error envelope and codes** (`src/shared/errors.ts`): `{"error":{"code":"…","message":"…"}}`. Messages are short, plain English and for logs and developers; the client will map codes to `COPY.md` strings in A3 and never show raw messages.
 
-Node 26 runs these erasable-syntax TypeScript scripts natively.
-
-### TypeScript
-
-- Project references: `app` (client, DOM), `sw` (WebWorker lib), `node` (configs and scripts), `test`.
-- `src/client/pwa/protocol.ts` uses no DOM-only or worker-only types, so both `app` and `sw` compile it.
-- Options: `strict`, `noUncheckedIndexedAccess`, `noImplicitOverride`, `verbatimModuleSyntax`.
-
-### ESLint
-
-- Vue and typescript-eslint type-checked presets.
-- `@typescript-eslint/no-explicit-any` is an error. `@ts-ignore` is banned, and `@ts-expect-error` needs a description.
-- `vue/no-v-html` and `vue/no-bare-strings-in-template`.
-- `no-console`, so no user content is logged.
-- `no-restricted-imports` stops `src/client/**` importing `drizzle-orm`, `drizzle-kit`, `hono`, `wrangler`, `cloudflare:*` or `src/server/**`.
-- Restricted calls:
-  - `Dexie.delete`, `indexedDB.deleteDatabase`, and `new Dexie(` anywhere outside `db/factory.ts`;
-  - `navigator.serviceWorker.register` outside `pwa/register.ts`;
-  - `location.reload` outside `lib/reload.ts`;
-  - `skipWaiting` anywhere in `src/` (C1 lifts this).
-- Prettier handles formatting.
-
-### CI
-
-`.github/workflows/ci.yml` runs on pull requests and on pushes to `main`, with `permissions: contents: read` and actions pinned to commit SHAs. The steps:
-
-1. pnpm/action-setup, which reads `packageManager`;
-2. setup-node, using `.node-version` and the pnpm cache;
-3. `pnpm install --frozen-lockfile`;
-4. typecheck;
-5. lint;
-6. format:check;
-7. test;
-8. build;
-9. `playwright install --with-deps chromium`;
-10. test:e2e;
-11. upload the Playwright report on failure.
-
-## 4. Files
-
-```
-src/client/
-  main.ts, App.vue, env.d.ts, styles/main.css  Tailwind v4 + shadcn-vue `stone` tokens (light/dark), system fonts only
-  copy/en.ts             typed catalog: `approved` + `proposed` groups, `CopyKey`, `t(key)` (§11)
-  router/index.ts        history mode; / → /library; /library /drafts /setlists /settings; catch-all not-found; lazy chunks; titles; focus (§10)
-  layouts/AppShell.vue   skip link, landmarks, sidebar / bottom tab bar from nav/items.ts (§10)
-  components/            LibraryGate, ReadinessNotice, StorageErrorNotice, RecoveryNotice, ui/button (shadcn-vue)
-  views/                 Library, Drafts, Setlists, Settings (readiness lines + actions; version + build id), NotFound
-  stores/                Pinia, transient only: readiness.ts
-  readiness/             derive.ts (pure), copy-map.ts (§6.3), shell.ts (registration tracking), storage.ts (persist/estimate)
-  db/                    factory.ts (guarded IDBFactory, permits, the only `new Dexie`), probe.ts, open.ts (protocol), device-db.ts,
-                         schema/ (device + library versions), library-schema.ts (declaration + open-existing, used by tests and A3), records.ts, names.ts
-  pwa/                   register.ts (native Service Worker API), protocol.ts (typed messages)
-  lib/                   reload.ts (the only reload call site, explicit user actions only)
-  sw/                    sw.ts, manifest-check.ts, install.ts (per-build cache install), precache-guard.ts, navigation.ts, reserved.ts, messages.ts
-scripts/                 verify-build.ts, build-e2e.ts
-public/                  icon.svg (text converted to paths) + committed generated icons; robots.txt `Disallow: /`
-tests/                   unit/, component/, e2e/ (+ support/static-server.ts), fixtures/db/*.stores.json
-.gitignore               node_modules, dist, .e2e, playwright-report, test-results, coverage, .env*, .dev.vars
-```
-
-## 5. Local data (Dexie)
-
-### 5.1 Databases and stores
-
-In Dexie's schema syntax, the first entry is the primary key and `&` marks a unique secondary index.
-
-**Device registry `alabaster-device` (v1).** This is opened at runtime in A1, in create-or-open mode.
-- `profiles: 'userId, &libraryId, lastActiveAt'` — the local enrollment record. The unique `libraryId` means one owner per library on this device. A3 writes it.
-- `deviceState: 'key'` — for example `{ key: 'activeUserId', userId: string | null }`. A3 writes it.
-- No tokens, cookies or credentials are stored anywhere.
-
-**One database per library, `alabaster-library-<libraryId>` (v1).** This is declared and migration-tested in A1. Runtime opening and creation belong to A3. `libraryId` must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` before it becomes part of a name.
-
-```
-songs:          'id, updatedAt, titleSort, isFavorite, isDraft, isArchived, language'
-arrangements:   'id, songId, updatedAt'
-setlists:       'id, updatedAt'
-setlistEntries: 'id, setlistId, [setlistId+position], arrangementId'
-tags:           'id, normalizedLabel'
-songTags:       'id, [songId+tagId], tagId'
-preferences:    'key'
-outbox:         '++seq, &opId, [entityType+entityId], status'
-conflicts:      'id, [entityType+entityId], status'
-meta:           'key'
-```
-
-Record rules:
-- **IDs.** Every synced entity, including `songTags`, has its own stable `id` (a UUID). Dexie can't change a primary key after release, so this is decided now. An outbox `entityId` is always that `id`.
-- **Sync fields.** Synced records carry `revision: number | null` (null means never synced), `updatedAt`, and `deletedAt: number | null` (a tombstone).
-- **Flags.** Indexed flags are `0 | 1`, because IndexedDB can't index booleans.
-- **Uniqueness.** IDs are the only unique keys, so offline edits on two devices can't collide on a label or on a song–tag pair.
-- **`libraryId` everywhere.** Every record in a library database carries `libraryId`.
-- **Outbox entries** hold:
-  - `opId` (a UUID), `userId`, `libraryId`, `entityType`, `entityId`, `baseRevision`, `mutation`, `status`, `attempts` and `createdAt`;
-  - optional non-indexed retry fields for C3: `lastAttemptAt`, `nextAttemptAt` and `lastErrorCode`.
-  - `++seq` keeps FIFO order.
-- **Conflicts** keep both versions and the base revision.
-- **Where the types live.** A1 record types sit in `src/client/db/records.ts`, because they include local-only sync metadata. A2 introduces shared domain and transport schemas in `src/shared/`, and these local records will then derive from them.
-
-### 5.2 Migrations: forward-only and strictly additive
-
-- **Declarations.** Each database declares an ordered list of `{ version, stores, upgrade? }`, where `stores` is that version's complete store map.
-- **Frozen fixtures.** Each version's map is frozen in `tests/fixtures/db/<db>-v<N>.stores.json`. A test fails if:
-  - a declaration differs from its fixture;
-  - a fixture has no declaration, meaning a past version was removed;
-  - a version number is skipped;
-  - a store is set to `null`.
-- **Retirements are prohibited.** Every version keeps every table, primary key and index of the version before it, and there is no retirement mechanism. Older code therefore always declares a subset of any newer installed schema.
-- **Data transforms** go in `upgrade()`. A failing upgrade aborts the version-change transaction, and the database stays at its previous version with its data intact.
-
-### 5.3 Opening protocol: never deletes, never patches a newer database, never reopens on its own
-
-Round 2 and 3 reviewers confirmed several Dexie 4.4.7 behaviors:
-- It retries a `VersionError` with an unversioned open.
-- It can patch an installed schema with a `+1` upgrade.
-- It reopens implicitly: when `autoOpen` is on, after an abnormal close, and around bfcache `pagehide`/`pageshow`.
-- Its `InvalidStateError` retry (`tempTransaction`, `enterTransactionScope`) calls `open()` directly, whatever `autoOpen` is set to.
-- `on('close')` fires on every close.
-
-The protocol is built around those behaviors:
-
-1. **Guarded factory with one-time permits (`db/factory.ts`).** This is the only place a Dexie instance is created. Each instance gets `{ indexedDB: guarded, IDBKeyRange, autoOpen: false }`, where `guarded` wraps the real `IDBFactory`. Its `open(name, version)`:
-   - throws `UnpermittedOpen` unless the protocol has granted a permit, and consumes the permit on success;
-   - throws `StaleOpenRejected` unless `version === latest × 10`, the single expected native version.
-
-   As a result, Dexie's unversioned retry, its schema-patch `+1` open and its `InvalidStateError` retry all reject synchronously without touching storage. Native opens happen only through this protocol. The guarded factory's `deleteDatabase` always throws `DeletionForbidden`, while `databases` and `cmp` pass through.
-2. **Open modes.**
-   - `create-or-open` is used only for the device registry, which may be created on first launch.
-   - `open-existing` is used for library databases in tests and later by A3. It registers a `populate` handler that throws. Any creation is therefore aborted inside the native version-change transaction, so neither an explicit open nor a retry can recreate a deleted library; `databases()` stays unchanged.
-   - A3's future create-only handles are single-use (§2).
-3. **Probe (`db/probe.ts`).** `indexedDB.databases()` is the only probe. If it is missing, the state is `unavailable`; every target browser ships it.
-   - If the installed version is above `latest × 10`, the result is `newer-version` (Reload), and the database is never opened.
-   - If the database is missing in `open-existing` mode, the result is `absent`, and nothing is opened.
-4. **Open.** Grant one permit, then call `db.open()` explicitly.
-   - `blocked` → state `blocked`, which clears automatically when other connections close.
-   - `StaleOpenRejected` → `newer-version`.
-   - The `populate` abort in `open-existing` mode → `absent`.
-   - An upgrade error or abort → `unavailable`.
-   - `QuotaExceededError`, `OpenFailedError`, `UnknownError`, `InvalidStateError` and `MissingAPIError` → `unavailable`, with a Try again action.
-   - A sticky `db.on('ready', fn, true)` handler re-checks that `backendDB().version === latest × 10` on every open, before any app query runs.
-5. **`versionchange`.** The handler sets `closingByApp`, calls `close({ disableAutoOpen: true })`, and returns `false`, so Dexie's default handler never runs.
-   - A `newVersion` above ours → `closed-by-newer-version`, with a Reload action.
-   - A `newVersion` of `null` means the database is being deleted elsewhere, for example because site data was cleared. The protocol re-runs once: the device registry is recreated empty, and a library database reads `absent`.
-6. **Closes, classified by cause** (`db.on('close')`):
-   - **Started by the app** (`closingByApp`): ignored.
-   - **After a `pagehide` with `persisted === true`** (Dexie's bfcache close): state `suspended`; the protocol re-runs on `pageshow`.
-   - **Any other close** (Dexie's `InvalidStateError` close, or a browser forced close):
-     - The state becomes `reconnecting`.
-     - The query that triggered the close fails, because Dexie's retry has no permit.
-     - The protocol re-runs automatically, at most once every 10 seconds and at most 3 times. It then ends `open`, or a classified state. After 3 failures the state is `unavailable`, with Try again.
-   - Reopening therefore only ever happens through this protocol: Try again, Reload, relaunch, `pageshow`, or the bounded automatic re-run.
-7. **No deletes.** No code calls `Dexie.delete`, `db.delete()` or `indexedDB.deleteDatabase`. Lint and the guarded factory enforce this, and a test spy confirms it.
-
-Stored state that is read back (`deviceState`) is validated with Zod. Anything invalid is treated as absent and is never rewritten automatically.
-
-## 6. Readiness
-
-### 6.1 Signals
-
-**`shell`** is derived in `readiness/shell.ts` from the registration. It is one of: `checking`, `unsupported`, `installing`, `verified`, `incomplete`, `outdated`, `error`.
-
-- No Service Worker API, or a dev build → `unsupported`.
-- `navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' })` rejects → `error`.
-- The registration resolves with no `installing`, `waiting` or `active` worker (an install that failed before listeners attached) → `error`.
-- The check target is `navigator.serviceWorker.controller ?? registration.active`. With a target, `CHECK_PRECACHE` runs over a `MessageChannel` with a nonce and a 5-second timeout:
-  - The reply's `buildId` differs from the page's `BUILD_ID` → `outdated`. The page is running a different build from the worker that holds the cache, so its own files are not known to be stored.
-  - `total > 0` and `missing = 0` → `verified`.
-  - `missing > 0` → `incomplete`.
-  - No reply, or a malformed reply → `error`.
-- With no target but an `installing` or `waiting` worker → `installing`. `statechange` is tracked:
-  - `activated` re-runs the check.
-  - `redundant` while `registration.active` is null → `error`.
-- **Try again** (shown with `error`) calls `register()` again and resets tracking.
-- The check re-runs at every launch and on `controllerchange`. Replies tied to an older target or nonce are discarded.
-
-**`database`** is the device registry's state, one of: `opening`, `open`, `reconnecting`, `suspended`, `blocked`, `newer-version`, `closed-by-newer-version`, `unavailable`. A3 extends this to "the worse of the device and active-library databases".
-
-**`library`** is `absent` when `deviceState.activeUserId` is null or missing, and `incomplete` otherwise. A1 cannot verify a library; A3 replaces this with the verified owner, profile and bootstrap read. `unknown` applies until the device registry is open.
-
-**`online`** comes from `navigator.onLine` and the `online`/`offline` events. It is used only to choose wording.
-
-**`storage`**: `navigator.storage.persist()` is requested once per launch until it is granted. The persisted flag and the estimate are informational, not a gate.
-
-### 6.2 Derivation
-
-`deriveReadiness(signals)` is pure. It returns a discriminated union:
-- `{ state: 'checking' }`
-- `{ state: 'ready-offline' }`
-- `{ state: 'storage-error', reason }`
-- `{ state: 'setup-incomplete', library: 'absent' | 'incomplete' | 'complete', shell: 'unsupported' | 'installing' | 'verified' | 'incomplete' | 'outdated' | 'error' }`
-
-The two lines exist only on `setup-incomplete`, so no copy branch is unreachable. The first matching rule wins:
-
-1. database `blocked` → `storage-error / blocked`
-2. database `newer-version` or `closed-by-newer-version` → `storage-error / reload-required`
-3. database `unavailable` → `storage-error / unavailable`
-4. database `opening`, `reconnecting` or `suspended`, library `unknown`, or shell `checking` → `checking`
-5. shell `verified` and library `complete` → `ready-offline`. This rule is the only path to ready-offline, and it implies database `open`. A1 can never reach it, because A1 never reports a library as `complete`.
-6. otherwise → `setup-incomplete`
-
-### 6.3 Copy maps
-
-Every map is declared with `satisfies Record<…, { online: CopyKey; offline: CopyKey }>`, so a missing entry fails typecheck. COPY.md's **Incomplete Setup** text appears only when offline, and only where connecting is actually the next step.
-
-| Overall state | Online | Offline |
+| Code | Status | Meaning |
 | --- | --- | --- |
-| checking | `readiness.checking` | same |
-| ready-offline | `readiness.readyOffline` (COPY.md) | same |
-| storage-error / blocked | `storage.blocked` | same |
-| storage-error / reload-required | `storage.reloadRequired` + Reload | same |
-| storage-error / unavailable | `storage.unavailable` + Try again | same |
+| `AUTH_REQUIRED` | 401 | Missing, invalid or expired Access token; unknown mock identity |
+| `ACCESS_DENIED` | 403 | Verified identity but no active provisioned user, not yet linked outside `/api/me`, or an identity conflict |
+| `CROSS_SITE_REQUEST` | 403 | Unsafe method from another site |
+| `VALIDATION_FAILED` | 400 | Malformed path or query parameter |
+| `NOT_FOUND` | 404 | Unknown route (after authentication), or a non-API path that reached the Worker |
+| `LIBRARY_NOT_FOUND` | 404 | Library missing, deleted or not owned |
+| `AUTH_UNAVAILABLE` | 503 | Access signing keys unreachable or unreadable; `Retry-After` set |
+| `SERVICE_UNAVAILABLE` | 503 | Database unavailable or over quota; `Retry-After` set |
+| `SERVER_MISCONFIGURED` | 500 | Access settings missing or invalid; fails closed |
+| `INTERNAL_ERROR` | 500 | Unexpected error |
 
-| Songbook line | Online | Offline |
+`IDENTITY_CONFLICT` and `D1_ERROR` are log codes only.
+
+## 7. Response headers
+
+- **Every Worker response:** `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-origin`. No `Set-Cookie`.
+- **Static assets (`public/_headers`, A1 handoff):** `/*` gets `Content-Security-Policy` = A1's `CONTENT_SECURITY_POLICY` plus `; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. The meta CSP from A1 stays (defense in depth; meta cannot express `frame-ancestors`). `_headers` sets no `Cache-Control`, so A1's caching is unchanged.
+- `verify-build.ts` adds `_headers` to `NOT_PRECACHED` and fails unless the file has exactly one `/*` block with exactly those three headers and values, and no `Cache-Control`. The service worker never precaches `_headers`.
+
+## 8. Data model and migrations
+
+`src/server/db/schema.ts` (Drizzle, SQLite dialect). IDs are lowercase UUIDs from `crypto.randomUUID()`. Timestamps are integer milliseconds. Every column is `NOT NULL` unless stated.
+
+| Table | Columns | Constraints and indexes |
 | --- | --- | --- |
-| absent | `readiness.notOnDevice` | same |
-| incomplete | `readiness.notOnDevice` | `readiness.incompleteSetup` (COPY.md) |
-| complete | `readiness.songbookSaved` | same |
+| `users` | `id` PK, `email`, `status` default `'active'`, `created_at`, `updated_at` | unique `email`; `CHECK (status IN ('active','disabled'))`; `CHECK (email = lower(email) AND length(email) BETWEEN 3 AND 254)` |
+| `user_identities` | `id` PK, `user_id` FK → `users.id` `ON DELETE RESTRICT`, `issuer`, `subject`, `email` (as verified when linked), `created_at` | unique `(issuer, subject)`; unique `(user_id, issuer)`; `CHECK (length(issuer) > 0 AND length(subject) BETWEEN 1 AND 255)` |
+| `libraries` | `id` PK, `owner_user_id` FK → `users.id` `ON DELETE RESTRICT`, `name`, `created_at`, `updated_at`, `deleted_at` **nullable** | index `(owner_user_id, deleted_at)`; `CHECK (length(name) BETWEEN 1 AND 120)` |
 
-| App line | Online | Offline |
-| --- | --- | --- |
-| verified | `readiness.appSaved` | same |
-| installing | `readiness.savingApp` | `readiness.incompleteSetup` |
-| incomplete | `readiness.appIncomplete` | `readiness.incompleteSetup` |
-| outdated | `readiness.appOutdated` + Reload | same |
-| error | `readiness.appError` + Try again | `readiness.incompleteSetup` |
-| unsupported | `readiness.offlineUnavailable` | same |
+- No per-request writes (no `last_seen_at`), to stay inside D1 free-tier write limits. The only A2 write is the one-time identity link.
+- `drizzle-kit generate` writes `drizzle/0000_*.sql` plus `drizzle/meta/*`. Wrangler applies only the `.sql` files in `migrations_dir` and records them in `d1_migrations`. Committed migrations are never edited; changes are new numbered files. No `drizzle-kit push`.
+- `tests/fixtures/d1/migration-hashes.json` records the SHA-256 of every committed migration (§10.1).
+- `tests/fixtures/d1/seed-local.sql` (never in `drizzle/`) seeds, all with `MOCK_ISSUER` identities: `alice` and `bob`, each with one library; `carol`, `status = 'disabled'`, with a library. It also seeds active users with a library and **no** identity, one per stateful JWT case so no case depends on another's leftovers: `dave` (first link, reuse, cross-site cases), `erin` (identical concurrent first logins), `frank` (competing subjects), `grace` (no-link refusals), `heidi` (disabled after linking), `ivan` (email mismatch). Finally `judy`, active with a library, is **pre-linked** to the test Access issuer (`https://alabaster-test.cloudflareaccess.com`, subject `judy-sub`) for cases that need an already-linked JWT user (header spoofing, ownership). The test issuer appears only in this fixture, never in `drizzle/`. All seed emails use `@example.test`.
 
-Where these appear:
-- **Settings** shows the overall message for `checking`, `ready-offline` and storage errors. For `setup-incomplete`, it shows both lines: songbook first, then app.
-- **LibraryGate** depends only on the database and library signals, never on the shell, so a slow worker never delays library content (PRD §7, cold launch). It shows:
-  - the storage message for storage errors;
-  - nothing while the database or library is still being checked;
-  - its content (COPY.md empty states in A1) when the library is `complete`;
-  - otherwise the songbook-line message.
-- An A1 build always reports songbook `absent`. It never shows "Ready offline", and it never tells someone who is online to connect.
-- vite-plugin-pwa's "offline ready" event is never shown to the user.
-- The readiness region exposes `data-state`, `data-shell` and `data-library` for tests. These are not user-facing text.
+## 9. Logging and privacy
 
-## 7. Service worker
+- `log.ts` writes one JSON line per handled error: `{ code, status, method, route }`, where `route` is the matched pattern (`/api/libraries/:libraryId`) or `unmatched`, never the raw URL. No tokens, claims, emails, IDs, headers or bodies.
+- `console` is banned elsewhere in `src/server`.
+- No analytics or telemetry: `wrangler.json` sets `observability.enabled: false` explicitly, and `check-deploy-config` requires it and bans `logpush`, `logfwdr`, `tail_consumers` and `streaming_tail_consumers` (§4). The owner confirms Observability shows disabled in the dashboard (§12).
 
-### 7.1 Build
+## 10. Tests
 
-- **vite-plugin-pwa 2.0.0 options:**
-  - `strategies: 'injectManifest'`, `srcDir: 'src/client/sw'`, `filename: 'sw.ts'`;
-  - `injectManifest.rollupFormat: 'iife'`, so the output is a classic worker;
-  - `registerType: 'prompt'`, `injectRegister: false`, `devOptions.enabled: false`;
-  - `useCredentials: true`, so the manifest link gets `crossorigin="use-credentials"` behind Access;
-  - `includeManifestIcons: false`, and `integration.beforeBuildServiceWorker` clears `injectManifest.additionalManifestEntries`. vite-plugin-pwa would otherwise append the web manifest and the icons after custom transforms, with no integrity hash. With both set, the glob is the only source of entries, one per file.
-- **What gets precached:**
-  - `injectManifest.globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest,woff2}']`.
-  - An explicit `maximumFileSizeToCacheInBytes` of 5 MiB. The plugin fails the build on a size warning.
-  - `build.assetsInlineLimit: 0` and `build.sourcemap: false`.
-- **`injectManifest.manifestTransforms`:**
-  1. Rewrite the `index.html` entry to `/`, because Cloudflare static assets' default `html_handling` answers `/index.html` with a 307 to `/`.
-  2. Add `integrity: 'sha384-…'`, computed from each emitted file's bytes.
-- **`NOT_PRECACHED = ['sw.js', 'robots.txt']`.** These are non-runtime files and the only allowed exceptions.
+### 10.1 Unit (Vitest `node` project; server tests typed by `tsconfig.server-test.json`)
 
-### 7.2 `verify-build.ts` (runs on every build, including the E2E builds)
+- **Config truth table** (`parseServerConfig`): `ENVIRONMENT` ∈ {`local`, `production`, `preview`, `LOCAL`, `dev`, empty, absent} × `ALLOW_MOCK_AUTH` ∈ {`true`, `TRUE`, `1`, `false`, empty, absent} × Access vars {valid, empty, malformed}. Expected: `ok: false` exactly when Access vars are empty or malformed; `mockAuth: true` exactly for `local` + `true` with valid Access vars; every other cell `mockAuth: false` with JWT validation.
+- **Mock hostname gate:** `localhost`, `127.0.0.1`, `[::1]` pass; `alabaster-notes.example.workers.dev`, `localhost.evil.test`, `127.0.0.1.nip.io`, `LOCALHOST.` do not.
+- **JWT verifier** (jose local keys): valid token; wrong signature; wrong `iss`; wrong `aud`; scalar `aud` equal to the tag (rejected); missing `nbf` (rejected); `nbf` in the future; expired beyond tolerance; missing `exp`/`sub`/`email`; `alg: none`; HS256 signed with the public key bytes; `type: 'org'`; service-token payload; oversize token; uppercase email normalized.
+- **Key source** (`createKeySource` with a stub `fetch` and an injected clock; no real waiting):
+  - unavailable (→ 503): timeout, network error, non-200, non-JSON, `{"keys":"x"}`, `{"keys":[]}`, `{"keys":[{}]}`, an RSA entry missing `n`, a `kty: "EC"`-only set, an `alg: "HS256"`-only set, and an entry whose `n` fails `importJWK`;
+  - a set mixing one unusable and one usable entry still verifies tokens for the usable `kid`;
+  - healthy set, unknown `kid`, within the 30 s cooldown → `AUTH_REQUIRED` with **zero** extra fetches; after advancing the clock past the cooldown → exactly one refetch; if the stub now publishes that `kid`, the token verifies (rotation); a burst of 50 unknown-`kid` tokens inside one cooldown causes at most one fetch;
+  - cache expiry after 10 minutes refetches; a refetch failure while no usable cached key can answer → unavailable.
+- **Shared schemas:** good and bad shapes for every schema; every `ERROR_CODES` entry has a status.
+- **Cross-site guard:** each method × `Sec-Fetch-Site` {same-origin, same-site, cross-site, none, absent} × `Origin` {match, mismatch, `null`, absent}. `mayLink` (§5.4): passes for `Sec-Fetch-Site` same-origin or none; for cross-site or same-site **with** `Sec-Fetch-Mode: navigate` + `Sec-Fetch-Dest: document`; and with no `Sec-Fetch-*` and no `Origin`. Fails for cross-site or same-site with `Sec-Fetch-Dest` `image`, `script`, `iframe` or `empty`, for `Sec-Fetch-Mode: cors` or `no-cors`, for any mismatched `Origin` (including with navigate/document), and for `HEAD`.
+- **Deploy config:** the committed `wrangler.json` and `bootstrap/wrangler.json` pass; one mutated copy per rule in §4 fails with that rule's message, including: `env.preview.name` set to `alabaster-notes`; `env.preview.main` overridden; a `previews` block with `vars.ALLOW_MOCK_AUTH`; `access` at top level and in `env.preview`; `logfwdr`, `tail_consumers`, `streaming_tail_consumers`, `logpush`, `keep_vars`, `routes`; `observability` missing or enabled; a negated `run_worker_first` rule; `remote: true`; shared AUDs; `workers_dev: true` with empty Access values; any key, var or binding added to the bootstrap config. Migration rule fixtures: a literal `INSERT INTO users VALUES …`, an `UPDATE`, a `DELETE FROM` and the mock issuer fail; drizzle-kit's `INSERT INTO \`__new_users\`(…) SELECT … FROM \`users\`;` rebuild and `ON DELETE RESTRICT` pass.
+- **Bootstrap Worker:** every method on `/`, `/api/me`, `/assets/x.js` and `/cdn-cgi/x` returns `403`, `no-store`, body `Not available.`.
+- **Migrations:**
+  - Hash manifest: fails if a recorded file changes or disappears, a migration lacks a recorded hash, or `_journal.json` and the `.sql` files disagree.
+  - Drift (`scripts/check-migrations.ts`): copies `drizzle/` and the schema into a fresh gitignored scratch directory **inside the repo** (`.wrangler/drift/<run>/`, so `drizzle-kit` and `drizzle-orm` resolve from the project's `node_modules`), runs the pinned `drizzle-kit generate` there with a relative `out`, non-interactively, and passes only when the exit code is 0, the output contains drizzle-kit's explicit no-change message (`No schema changes, nothing to migrate`), and no file was added or changed. Any other output fails. A positive control (the committed schema, unchanged) must pass; fixture schemas must fail for an added column, a renamed column (drizzle-kit prints a stack trace and still exits 0 without a TTY) and a corrupted snapshot.
+- **`user-admin.ts`:** each subcommand's SQL for valid input (fresh UUIDs, lowercase email, doubled single quotes, one transaction-safe statement group); rejects invalid emails, control characters, names over 120 chars, and unknown subcommands.
 
-The build fails unless all of the following hold.
+### 10.2 Worker integration (Vitest project `worker`, workerd)
 
-- **Injected manifest.**
-  - `dist/sw.js` contains exactly one JSON array that workbox-build injected with `fast-json-stable-stringify`. The script parses it.
-  - Each `{ url, revision, integrity }` tuple matches an entry computed independently from the bytes in `dist/`.
-  - No entry is missing, extra, duplicated or unsigned, and no integrity hash mismatches.
-  - Every revision is the MD5 of the file's bytes. The only exception is `null` for content-hashed `/assets/*` URLs.
-  - Every emitted file outside `NOT_PRECACHED` appears exactly once, with `index.html` appearing as `/`.
-- **`dist/index.html`.**
-  - The CSP `<meta>` is the first child of `<head>`.
-  - `<meta charset>` sits within the first 1024 bytes.
-  - It has `<html lang="en">`, a viewport with `viewport-fit=cover`, and a manifest link with `crossorigin="use-credentials"`.
-  - It has no inline script, `<style>` element or `style` attribute, and no `src` or `href` points to another origin.
-- **`dist/manifest.webmanifest`:** the required fields are present, every icon exists in `dist/`, and every URL is same-origin.
-- **CSS:** no `url()` or `@import` points to another origin.
+**Harness:**
+- `global-setup.ts` creates an empty `.wrangler/test-assets/` and runs `wrangler deploy --dry-run --assets .wrangler/test-assets --outdir .wrangler/test-build` once (no `dist/` needed; CI runs `pnpm test` before `pnpm build`).
+- Per suite, a fresh temporary `persist-to` directory; the Wrangler CLI runs `wrangler d1 migrations apply DB --local --persist-to <dir>` and then `wrangler d1 execute DB --local --persist-to <dir> --file tests/fixtures/d1/seed-local.sql`, with `--env preview` for preview suites and no `--env` for production and local suites.
+- Miniflare (Wrangler's version) loads the bundle with `resourcePersistencePath: <dir>/v3`, `d1Databases: { DB: <that environment's database_id from wrangler.json> }`, and `compatibility_date` and `vars` from the chosen environment in `wrangler.json`. Tests override only `ACCESS_TEAM_DOMAIN` (`https://alabaster-test.cloudflareaccess.com`), `ACCESS_AUD` (one 64-hex value for production, a different one for preview), and, in local suites, `ENVIRONMENT`/`ALLOW_MOCK_AUTH`.
+- **Before any test**, the harness asserts through the D1 binding that `d1_migrations` lists every committed migration and that the seed users exist. A silently ignored persistence option fails the suite instead of testing an empty database.
+- **Stateful cases** each use their own seed user (§8) and first assert that user's expected identity-row count (zero for every first-link case), then assert status, `user.id` and the row count afterwards. No case relies on another case having run.
+- `outboundService` answers only `https://alabaster-test.cloudflareaccess.com/cdn-cgi/access/certs` with the test key set (current and previous key) and counts fetches. Any other outbound request fails the test. Switches simulate an outage and malformed key material. Each key-behavior case starts a fresh Miniflare instance, so the per-isolate cache starts cold. (Timed cooldown and rotation run in §10.1 with an injected clock; workerd uses a real clock.)
+- A token factory signs Access-shaped tokens with the test keys, an unrelated key for forgery, and each environment's audience.
 
-### 7.3 Runtime (`sw.ts`)
+**Matrix, run with production bindings and again with preview bindings:**
+1. No token, malformed token, forged signature, wrong `iss`, wrong `aud`, the **other environment's** audience, scalar `aud`, expired, `nbf` future, missing `nbf`, `alg: none`, `type: 'org'`, service token → 401.
+2. `X-Test-Identity: alice` alone → 401. `Cf-Access-Authenticated-User-Email: alice@…` alone → 401. Valid JWT for judy + `X-Test-Identity: alice` → `/api/me` returns judy.
+3. Mock never active with the environment's own `wrangler.json` vars. Adding `ALLOW_MOCK_AUTH=true` to the production or preview bindings, or `ENVIRONMENT=local` without the flag, still leaves mock off: `X-Test-Identity` → 401, and a valid JWT for judy → 200.
+4. **First link (dave):** zero rows → valid JWT on `GET /api/me` with `Sec-Fetch-Site: cross-site`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document` (the shape of the Access sign-in redirect) → 200, one row; the next request (any `Sec-Fetch-*`, including a cross-site `fetch`) reuses it without writing.
+   **Identical concurrent first logins (erin):** zero rows → two concurrent `GET /api/me` with the same `sub` → both 200 with the same `user.id`, one row.
+5. **Refused links (grace):** zero rows → each of: a first request to `/api/libraries/:id`; `HEAD /api/me`; `GET /api/me` cross-site with `Sec-Fetch-Mode: cors` / `Sec-Fetch-Dest: empty`; cross-site with `Sec-Fetch-Dest: image`; a navigate/document request with a mismatched `Origin` → 403, still zero rows after all of them. Then a same-origin `GET /api/me` → 200 and one row (the refusals did not poison later linking).
+6. **Competing subjects (frank):** zero rows → two concurrent first requests with different `sub`s → exactly one 200 and one 403, one row, no 500.
+7. Unprovisioned email → 403; disabled `carol` (by email) → 403; identical bodies.
+8. **Disabled after linking (heidi):** link heidi, set `status = 'disabled'` through the binding → next request 403; set `active` → 200.
+9. **Email mismatch (ivan):** link ivan, change his `users.email` through the binding → the same token → 403, no new row.
+10. **Ownership (judy):** her library 200; alice's library 404 `LIBRARY_NOT_FOUND`; a deleted library of hers 404; random UUID 404; malformed ID 400; `/api/me` lists only her libraries.
+11. **Keys (fresh instance each):** cold-cache outage → 503 `AUTH_UNAVAILABLE` with `Retry-After`, then recovery → 200; `{"keys":[{}]}` and an RSA entry with broken `n` → 503; a set holding the current and previous keys verifies tokens signed by either with exactly one fetch; a token with an unknown `kid` right after warm-up (inside the cooldown) → 401 and no second fetch.
+12. **D1 failure:** covered in §10.1 (Miniflare cannot substitute a failing D1 binding without faking its type): the `db/client.ts` wrapper, given a fake `D1Database` whose `prepare(…).all/first/run` reject, makes `/api/me` (app built with that fake through `createApp`) answer 503 `SERVICE_UNAVAILABLE` with `Retry-After`; a non-D1 `TypeError` thrown by route code still answers 500 `INTERNAL_ERROR`.
+13. Empty `ACCESS_AUD` (the committed default) → 500 `SERVER_MISCONFIGURED` on every `/api` route, with or without any auth header, including `X-Test-Identity` in a local-flag configuration.
+14. Unknown route: unauthenticated → 401; authenticated → 404 `NOT_FOUND`. `/cdn-cgi/x` → 404 JSON. `POST /api/me` cross-site → 403 `CROSS_SITE_REQUEST`; same-origin → 404.
+15. Every response: body validates against the shared schemas; headers from §7; no `Set-Cookie`.
 
-**Manifest self-check (`manifest-check.ts`).** This runs when the worker script is evaluated. If `self.__WB_MANIFEST` has an entry with no `sha384-` integrity, a duplicate URL, or conflicting revisions, the script throws. Installation then fails, and the previous worker and its cache stay in place.
+**Local-mode suite** (`ENVIRONMENT=local`, `ALLOW_MOCK_AUTH=true`, valid test Access vars):
+- `X-Test-Identity: alice` on `http://localhost` → 200 as alice; bob's library → 404; `carol` → 403; unknown subject → 401; no header → JWT path → 401.
+- Same flags, request URL `http://alabaster-notes.example.workers.dev` → mock ignored → 401.
+- The mock path writes nothing: identity and user tables unchanged after the suite.
 
-**Per-build cache.**
-- The cache name is `alabaster-shell-<BUILD_ID>`.
-- `new PrecacheController({ cacheName, plugins: [precacheGuard] })` and `addToCacheList(manifest)` are used for bookkeeping only. `precache()`, `precacheAndRoute()`, `controller.install()`, `controller.activate()` and `cleanupOutdatedCaches()` are never called, so Workbox's default install and activate lifecycle never runs.
-- **Install (`install.ts`).** One `event.waitUntil(installBuild())` runs the whole step:
-  1. For each `[url, cacheKey]` in `controller.getURLsToCacheKeys()`, fetch `url` with `credentials: 'same-origin'`, the entry's integrity from `controller.getIntegrityForCacheKey(cacheKey)`, and `cache: 'reload'` for revisioned entries.
-  2. Validate the response with the precache guard.
-  3. `put` it under `cacheKey` in this build's cache.
-  4. On any failure, delete this build's cache and then rethrow. A failed install leaves no new-build files anywhere, and every other build's cache is untouched.
-- **Activate.**
-  - Activation happens only by the browser's default rule: the new worker activates once no window is controlled by the old worker. A1 never calls `skipWaiting()`.
-  - The activate handler, in one `event.waitUntil`, deletes every `alabaster-shell-*` cache other than this build's, then calls `self.clients.claim()`. Claiming lets the very first page be controlled without a reload.
-  - Nothing is deleted while a controlled window is still running the old build, because activation can't happen until then. A window that loaded outside the worker (for example after a hard reload) reports `outdated` through the build-id check (§6.1).
-  - The worker never touches IndexedDB.
+### 10.3 E2E (`tests/e2e/api-local.spec.ts`, Playwright request context + one page)
 
-**Precache guard (a `fetchDidSucceed` plugin, also called directly by the install).** A response is rejected unless:
-- `status === 200`, `type === 'basic'` and `redirected === false`;
-- the final URL is same-origin and has the requested pathname;
-- the media type (parameters ignored) is allowed for the extension:
+`support/wrangler-dev.ts` starts real `wrangler dev --local` on a free loopback port with `--assets <A1 E2E build dir>`, `--persist-to .e2e/wrangler/<instance>`, test Access vars via `--var`, after the Wrangler CLI applies migrations and the seed to that directory with the same `--env`. Three instances:
+- **Local mock** (`--var ENVIRONMENT:local --var ALLOW_MOCK_AUTH:true`): alice `/api/me` 200; alice → bob's library 404; no header → 401 JSON; `GET /api`, `/api/unknown`, `/cdn-cgi` and `/cdn-cgi/x` return JSON with `no-store`, never `index.html` (also as a browser navigation); `/library` serves the app with the `_headers` CSP including `frame-ancestors 'none'`.
+- **Production config** (no mock vars): `X-Test-Identity: alice` → 401; the reserved paths behave as above; `/library` still loads.
+- **Preview config** (`--env preview`, no mock vars): same checks as production.
 
-| Extension | Allowed media types |
-| --- | --- |
-| `/` and `.html` | `text/html` |
-| `.js` | `text/javascript`, `application/javascript` |
-| `.css` | `text/css` |
-| `.svg` | `image/svg+xml` |
-| `.png` | `image/png` |
-| `.ico` | `image/x-icon`, `image/vnd.microsoft.icon` |
-| `.webmanifest` | `application/manifest+json` |
-| `.woff2` | `font/woff2` |
+A1's offline specs are unchanged; they keep the static server, which tests the service worker independently of the Worker.
 
-Unknown extensions are rejected. On top of the guard, integrity makes the browser reject any body that differs from the build.
+### 10.4 Migration tests (in the `worker` project)
 
-**Routing.**
-- A dedicated `new Router()` with `addFetchListener()` only. The global `registerRoute` is never used, so Workbox's `CACHE_URLS` message listener is never installed.
-- The **navigation route is registered first**. It matches `request.mode === 'navigate' && !RESERVED.test(url.pathname)`, where `RESERVED = /^\/(?:api|cdn-cgi)(?:\/|$)/` is tested on the pathname only.
-- `PrecacheRoute(controller)` is registered second. Its match is wrapped to exclude `navigate` requests, so `/` and every deep link share the navigation handler.
-- There are no runtime caching routes, so API traffic stays network-only.
+- From an empty directory, the Wrangler CLI applies all migrations; `wrangler d1 execute --json` and the Miniflare binding show exactly the tables, columns (`NOT NULL` where §8 says), unique indexes and foreign keys in §8.
+- Applying again prints Wrangler's no-migrations message and leaves `d1_migrations` unchanged.
+- D1 rejects: duplicate email; uppercase email; unknown `status`; empty or null `issuer`/`subject`; null `user_id`; null `owner_user_id`; duplicate `(issuer, subject)`; a second identity for the same `(user_id, issuer)`; an identity or library pointing at a missing user; deleting a user who owns a library or an identity.
 
-**Navigation handler (`navigation.ts`).** It tries each of these in order:
-1. Serve the cached `/` from this build's cache.
-2. On a miss, fetch `/` with the root entry's integrity and `cache: 'no-store'`. If the response passes both the browser's integrity check and the guard, store it under `controller.getCacheKeyForURL('/')` (repairing the cache) and serve it.
-3. Otherwise, return `fetch(request)` unchanged. The browser follows an Access sign-in redirect, or loads a newer deployment's page. That response is never cached and never counted as the shell, and `CHECK_PRECACHE` keeps reporting the missing entry.
+### 10.5 Commands before Council review
 
-**Messages (`messages.ts`).**
-- Accepted only from `WindowClient` sources whose `event.origin` matches the worker's origin.
-- Parsed as a discriminated union. Unknown shapes are ignored.
-- Asynchronous work runs inside `event.waitUntil()`, and replies go only to the supplied `MessagePort`.
-- The only message is `CHECK_PRECACHE { nonce }`, which replies `{ nonce, buildId, total, missing }`. `missing` counts manifest entries absent from this build's cache or stored with a status other than 200.
+`pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, `pnpm build`, `pnpm test:e2e` — on the exact final revision, from a clean `dist/` and `.wrangler/`, with real output quoted in the PR.
 
-## 8. Update behavior in A1 (browser default; the prompt is C1's)
-
-- **Registration.** `pwa/register.ts` registers `/sw.js` through the native Service Worker API. It tracks `updatefound` and `statechange` only to feed the shell signal (§6.1).
-- **Installing a new build.** It installs in the background into its own cache (§7.3) and waits. The browser activates it once no window is controlled by the old worker: after every Alabaster Notes window or tab is closed, or the installed app is fully closed. The next launch runs the new build.
-- **What A1 never does.** No `skipWaiting()`, no update banner, no update-check scheduling, no messages that change the worker lifecycle. No update logic calls `location.reload()`. PERF-08's "no forced service-worker reloads" therefore holds trivially in A1.
-- **Lazy-chunk failures.** A failed lazy-chunk load (for example, a window that loaded outside the worker while offline) shows `recovery.chunkFailed` with a Reload action. It never claims an update is available.
-
-## 9. CSP, manifest, icons
-
-**CSP**
-- Injected in production builds with `transformIndexHtml` `injectTo: 'head-prepend'`, as the first child of `<head>`. §7.2 verifies this.
-- Policy: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'`.
-- A2 moves it to response headers.
-- Components avoid `style` attributes. Vue `:style` bindings go through the CSSOM, which CSP does not block.
-- Any loosening needs a written reason and never touches `script-src`.
-
-**Manifest**
-- `name` "Alabaster Notes", `short_name` "Alabaster", `description` = the tagline.
-- `id` and `scope` `/`, `start_url` `/library`, `display: standalone`, `lang: en`, `dir: ltr`.
-- Warm-neutral theme and background colors.
-
-**Icons**
-- The text in `assets/icon.svg` is converted to paths, keeping the same look with no font dependency, and saved as `public/icon.svg`.
-- PNGs are generated once with `pnpm dlx @vite-pwa/assets-generator@2.0.0 --preset minimal-2023 public/icon.svg` and committed: 64, 192, 512, maskable 512, apple-touch 180, and `favicon.ico`.
-- The build never runs the generator. The icon is a placeholder identity (PRD §5.3).
-
-## 10. Layout and accessibility (PRD §5.2, §7)
-
-**`index.html`**
-- `<html lang="en">`.
-- `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">`, with no `maximum-scale` and no `user-scalable=no`.
-- A light and a dark `theme-color`.
-- `apple-mobile-web-app-title` "Alabaster" and an apple-touch-icon.
-- `robots` `noindex, nofollow`.
-
-**Layout**
-- `min-h-dvh`, with `env(safe-area-inset-*)` padding on the tab bar and on the sidebar edges.
-- rem-based type, so browser and OS text scaling work.
-- Touch targets of at least 44×44 CSS px.
-
-**AppShell**
-- A skip link to `<main id="main">`, and a labeled navigation landmark.
-- A sidebar at ≥768 px (with labels at ≥1024 px), and a bottom tab bar below that. Both are built from `nav/items.ts`.
-- `aria-current="page"` on the current destination.
-
-**Contrast and focus**
-- shadcn-vue `stone` tokens, light and dark via `prefers-color-scheme`, meet WCAG 2.2 AA: 4.5:1 for text and 3:1 for UI parts and focus indicators.
-- A visible `:focus-visible` ring in both themes.
-- axe runs against both themes.
-
-**Route changes**
-- Focus moves to the view's `<h1 tabindex="-1">` with `preventScroll`, and the document title updates.
-- This never happens on the initial load: it is skipped when `from === START_LOCATION`.
-
-**Live regions**
-- ReadinessNotice and RecoveryNotice use `role="status"`. StorageErrorNotice uses `role="alert"`.
-- Notices never take focus, and every action is keyboard-operable.
-
-## 11. Copy catalog (`src/client/copy/en.ts`)
-
-- **COPY.md stays unchanged.** Entries are either `approved` (verbatim from COPY.md) or `proposed` (new in A1, pending owner approval). Components read every string through a typed `t(key)`.
-- **Approved:**
-  - app name, short name and tagline;
-  - `readiness.readyOffline` ("Ready offline." plus its body) and `readiness.incompleteSetup`;
-  - the empty-state headlines and supporting copy for Library, Setlists and Drafts;
-  - the navigation labels, in COPY.md's exact capitalization: Library, Drafts, Setlists, Settings.
-  - COPY.md's "Update Ready" text is not used in A1; C1 uses it.
-- **Proposed.** I draft these and Gemini 4 Neon finalizes them in the Voice & Copy pass. The PR lists every proposed string for owner approval.
-
-| Area | Keys |
-| --- | --- |
-| Accessibility and navigation | `a11y.skipToContent`, `nav.landmark` |
-| Recovery and actions | `recovery.chunkFailed`, `action.reload`, `action.tryAgain` |
-| Readiness | `readiness.checking`, `readiness.notOnDevice`, `readiness.songbookSaved`, `readiness.appSaved`, `readiness.savingApp`, `readiness.appIncomplete`, `readiness.appOutdated`, `readiness.appError`, `readiness.offlineUnavailable` |
-| Storage | `storage.blocked`, `storage.reloadRequired`, `storage.unavailable` |
-| Settings and not-found | `settings.offlineHeading`, `settings.aboutHeading`, `settings.version`, `notFound.title`, `notFound.action` |
-
-- **Copy tests:**
-  - Every approved value appears verbatim in COPY.md, including typographic apostrophes and ellipses.
-  - Proposed values pass a voice check: no "IndexedDB", "Dexie", "service worker", "cache", "database", HTTP status codes, or "!".
-  - Every key is used somewhere.
-  - `vue/no-bare-strings-in-template` keeps raw text out of templates.
-
-## 12. Tests
-
-### Unit and component tests (Vitest)
-
-Vitest runs a `node` project for logic and a `jsdom` project for components and page-lifecycle tests. Every database test gets a fresh `fake-indexeddb` `IDBFactory`, wrapped by the real guarded factory.
-
-**Guarded factory**
-- An open without a permit throws.
-- A permit is consumed by the first open.
-- Unversioned and other-version opens throw.
-- `deleteDatabase` throws.
-- `databases` and `cmp` pass through.
-
-**Open protocol**
-- Fresh install of the device registry.
-- A database created by a test-only v2, then opened by v1 code → `newer-version`, with native version, schema and records unchanged.
-- Interleaving: the probe reads v1, then a test-only v2 connection upgrades to native 20 (adding an index), then the v1 open is rejected. Native 20, the schema and the records are unchanged.
-- `blocked` resolves once the other connection closes.
-- `versionchange` → `closed-by-newer-version`, and the next query rejects with `DatabaseClosedError`. `newVersion: null` → the protocol re-runs. Nothing reopens on its own.
-- `backendDB().close()` followed by a query reproduces Dexie's `InvalidStateError` retry:
-  - The retry is rejected for lack of a permit, and the query fails.
-  - The state goes `reconnecting` → protocol → `open`.
-  - With a raw delete in between: the device registry is recreated by the protocol. An open-existing library database reads `absent`, and `databases()` is unchanged.
-- An open-existing open of a missing database (explicit or by retry) creates nothing.
-- (jsdom) `pagehide` with `persisted` → `suspended` with no reopen; `pageshow` → the protocol re-runs. If another connection upgraded the database meanwhile → `newer-version`.
-- The bounded automatic re-run stops after 3 failures with `unavailable`.
-- A test-only v2 whose `upgrade()` throws leaves the database at v1 with its data.
-- Quota and unknown errors → `unavailable`.
-- Missing `databases()` → `unavailable`.
-- A spy confirms `deleteDatabase` is never called in any scenario.
-
-**Schema and migrations**
-- The fixtures equal the declarations.
-- Every version is a superset of the one before it.
-- A skipped, removed or `null` version fails.
-- A v1 → test-only additive v2 upgrade keeps all data. This harness is reused for every future version.
-
-**Data rules**
-- An entity + outbox transaction rolls back when the outbox insert fails.
-- Library records carry `libraryId`.
-- An invalid library ID is rejected before it is used as a name.
-- An invalid `deviceState` is treated as absent.
-
-**Readiness**
-- Every precedence rule.
-- The invariant: ready-offline ⇒ shell `verified`, database `open`, library `complete`.
-- Exhaustive maps, online and offline.
-- `absent` never maps to Incomplete Setup.
-- LibraryGate ignores shell state.
-
-**Shell tracking**
-- The check targets the controller, or `registration.active` when there is no controller.
-- An empty registration → `error`.
-- `installing` → `redundant` with no active worker → `error`.
-- `activated` → the check re-runs.
-- A build-id mismatch → `outdated`.
-- No reply within 5 seconds → `error`.
-- A stale reply after `controllerchange` is discarded.
-- Try again calls `register()` again.
-
-**Service worker**
-- Manifest self-check: a missing integrity, a duplicate URL, or conflicting revisions make the worker throw.
-- Install:
-  - success fills only this build's cache;
-  - a failure after earlier successful puts deletes this build's cache and leaves other builds' caches untouched.
-- Activate deletes only the other `alabaster-shell-*` caches.
-- The guard accepts a valid response and rejects:
-  - 204 and 206 responses;
-  - redirected, opaque and cross-origin responses;
-  - a final-URL mismatch;
-  - a wrong media type for each extension;
-  - unknown extensions.
-- `RESERVED` matches `/api`, `/api/`, `/api?x=1`, `/api/x/y` and `/cdn-cgi/access/login?x=1`. It does not match `/apix` or `/library?x=1`.
-- Routing: navigation is matched before `PrecacheRoute` for `/` and for deep links, and a `CACHE_URLS` message is ignored.
-- The navigation handler:
-  - a hit is served;
-  - a miss with a correct body repairs the cache;
-  - a miss with substituted HTML is passed through uncached and stays `incomplete`.
-- Messages with an unknown shape, a foreign origin or a non-window source are ignored.
-- `CHECK_PRECACHE` counts a missing revisioned entry.
-
-**Copy:** the checks in §11.
-
-**Components**
-- AppShell: labels, `aria-current`, skip link, landmark.
-- LibraryGate: every database and library state.
-- Settings: the overall message, both lines, and the Try again and Reload actions.
-- StorageErrorNotice: `alert` role.
-- RecoveryNotice: `status` role.
-- Router focus: moves on navigation, not on the initial load.
-
-### E2E (Playwright)
-
-The E2E suite runs Chromium against production builds A and B, which differ only in `BUILD_ID`. Persistent contexts stand in for app relaunches.
-
-`tests/e2e/support/static-server.ts` mimics Cloudflare static assets:
-- `/index.html` → 307 to `/`.
-- SPA fallback for navigations, *except* `RESERVED` paths. Those always get a distinct fixture response (`{"fixture":"reserved"}`) and are logged.
-- Correct media types, and `Cache-Control: no-cache` on `/`, `sw.js` and the manifest.
-- Per-path fault injection.
-
-1. **Offline cold launch.**
-   - Visit online until the shell is `verified`, close the browser, **stop the server**, and relaunch with `offline: true`.
-   - A deep link to `/setlists`, never visited before, renders. Every destination works, and reload works.
-   - Online and offline: LibraryGate shows `readiness.notOnDevice`, and Settings shows the songbook line `readiness.notOnDevice` and the app line `readiness.appSaved`.
-   - "Ready offline." and the Incomplete Setup text never appear.
-2. **Reserved paths.**
-   - Online, `/api`, `/api?x=1`, `/api/x` and `/cdn-cgi/x` return the fixture, and the server logs each request.
-   - Offline, they fail with a network error.
-   - They are never answered with the shell.
-3. **Data survival.** IndexedDB records seeded before a relaunch and before an update are intact afterward.
-4. **Update without disruption.**
-   - The page runs A. The server switches to B, and the test calls `registration.update()`.
-   - B installs into `alabaster-shell-B` and waits. The page never reloads (a window marker survives), and nothing on screen changes.
-   - With the context offline, the page opens an A route it never visited.
-   - Close the browser and relaunch: B is active, Settings shows build B, `alabaster-shell-A` is gone, and the data is intact.
-5. **Failed updates.**
-   - (a) B's `/` is answered with different HTML (200, `text/html`). This fails integrity.
-   - (b) A B-only chunk is answered with a 307 to the same pathname plus `?r=1`, with identical bytes and media type, so only the redirect check can reject it.
-   - In both cases: B ends up redundant, `alabaster-shell-B` does not exist, `alabaster-shell-A` is complete and unchanged, and A launches offline.
-6. **Failed first install, then recovery.**
-   - On a fresh profile, one chunk is served as a redirect. The install goes redundant, and the Settings app line shows `readiness.appError`.
-   - After the server is fixed, tapping **Try again** (not an external reload) → the shell is `verified`.
-7. **Shell eviction.** After install, the test deletes the `/` entry from A's cache.
-   - (a) With a correct server, navigations to `/` and to a deep link restore it, and the shell is `verified`.
-   - (b) With the server substituting HTML, both navigations show the network response, Cache Storage gains nothing, and the app line reads `readiness.appIncomplete`.
-8. **Build mismatch, as during a deploy that is still in progress.**
-   - After A is active, the server serves B's page and assets but still serves A's `sw.js`. This keeps the A worker active and stops B from installing.
-   - The test does a CDP `Page.reload({ ignoreCache: true })`, so the page loads B from the network without being controlled by the worker.
-   - The app line shows `readiness.appOutdated`, never `verified`.
-   - Tapping Reload (a normal navigation through the A worker) loads A's cached shell, and the shell reads `verified`.
-9. **Responsive layout.**
-   - Viewports 390×844 (touch), 820×1180 and 1280×800 each show the right navigation.
-   - Targets are at least 44×44.
-   - The keyboard skip link works.
-   - Focus does not move on the initial load.
-10. **Accessibility and CSP.**
-    - axe finds no serious or critical issues on any screen, in light or dark.
-    - There are zero CSP violations across navigation and the Try again and Reload actions.
-    - Positive control: an inline script injected with `page.addScriptTag` is blocked and reported.
-    - There are no unexpected failed requests.
-
-## 13. Risks
+## 11. Risks
 
 | Risk | Mitigation |
 | --- | --- |
-| New majors (Vite 8/Rolldown, Vitest 5, ESLint 10, Pinia 4, Router 5, TS 6) interact badly | Exact pins under the 24-hour rule, within peer ranges; full suite; any pin-back is recorded with its reason |
-| Safari drops IndexedDB connections after backgrounding (the reason Dexie retries) | A dropped connection is no longer silently retried. A1 re-runs the full protocol automatically, with bounds (§5.3 step 6). A1 makes no user writes, and B2 shows COPY.md's save-failure text for any write that fails during a reconnect |
-| Updates wait until every window closes | Intended for A1, because it guarantees no stranded windows. C1 adds the "Update Ready" prompt |
-| Safari may not enforce SRI on service-worker fetches | The guard applies everywhere. A3's `[Human Gate]` checklist adds "SRI enforced on iOS"; if it fails there, add a `/` body sentinel |
-| A byte-changing proxy breaks integrity | Installs fail safely and the old worker stays. A2 keeps rewriting off |
-| Chromium service-worker behavior differs from iOS Safari | Installed-PWA checks stay A3/D `[Human Gate]`s; A1 makes no device claims |
-| shadcn-vue output fails strict TypeScript or lint | Generated files are owned code and get fixed; no suppressions |
-| CSP blocks a dependency's style | E2E fails on any violation, and any change is explained in the PR |
-| iOS storage eviction | Persistence is requested; backups land in C2; permanence is never claimed |
+| Mock auth reaches a remote deploy | Two exact-string flags; loopback-hostname gate; mock path never writes; mock issuer is a URN unreachable from JWT; vars allowlist in `check-deploy-config`; negative tests in both remote modes |
+| App shell public before Access | First deploy of each name is the deny-all bootstrap Worker (no assets, no bindings); committed app config has no public endpoint; `check-deploy-config` refuses `workers_dev: true` until both Access values are set; checklist attaches Access and checks signed-out denial on the stub before the real deploy |
+| `unstable_readConfig` changes in a Wrangler upgrade | The config test calls it directly and fails loudly; Layer 1's raw-key allowlist does not depend on it |
+| First link refused on a real sign-in | Top-level navigations may link (§5.4, owner decision); test 4 uses the Access redirect's header shape; checklist step expects 200 straight after sign-in |
+| Empty Access vars deployed | Fails closed with `500 SERVER_MISCONFIGURED`, never open |
+| JWKS or D1 failure locks users out of sync | `503` with `Retry-After`; A3/C3 client keeps local work (AGENTS.md 429/503 rule) |
+| Miniflare 5 is a beta API | Only `convertV4MiniflareOptions` plus `resourcePersistencePath`; pinned to Wrangler's own Miniflare; the harness asserts the migration ledger before tests; `wrangler dev` E2E covers the same paths through the CLI |
+| drizzle-kit reports drift as success | Drift check requires the explicit no-change message; failing fixtures prove it |
+| Access `sub` changes after the owner removes and re-adds a user | Conflict → 403; `user-admin unlink`; never auto-merged |
+| `run_worker_first` behaves differently at the edge | E2E covers it under `wrangler dev` in all three configs; the checklist repeats it on the deployed Workers |
+| D1 free-tier limits | No per-request writes; single indexed reads |
 
-## 14. Dispositions
+## 12. `[Human Gate] A2` — owner checklist (Pending)
 
-**Earlier rounds.**
-- Round 1 (rev 1; scores Sol 6, Neon 7, Opus 7) and Round 2 (rev 2; Sol 7, Neon 9, Opus 7) were resolved in revisions 2 and 3.
-- Their resolutions stand in revision 4. The only exceptions are items whose mechanism moved to C1 or A3 under the owner's trim; §2 records the C1 and A3 handoff rules.
+Delivered as `docs/cloudflare-access-setup.md` and summarized at the bottom of the PR. Agents do not perform or claim any step. Each step lists the expected result; the owner records actual results in the PR. Preview goes first; production repeats the same steps. Cloudflare's dashboard labels change; where a label below differs, follow the closest match and note it. Every D1 command below names its target explicitly: `--remote`, plus `--env preview` for preview and no `--env` for production. Keep generated SQL files in `/tmp`, never inside the repository, and delete them after use.
 
-**Round 3** (rev 3; Neon 9 Approve, Opus 8, Sol 6):
+**A. Account and identity**
+1. **Zero Trust team and plan.** Confirm the team name, the Free plan seat limit, and that native Passkeys are offered on this plan. Expected: team domain `https://<team>.cloudflareaccess.com`.
+2. **Login methods.** Add Google (a personal Google OAuth client; its secret stays in Cloudflare), One-time PIN, and Passkeys. If any other login method is listed (for example a default Cloudflare one), remove it or make sure no application allows it. Expected: only these three are usable.
 
-| # | Finding (raised by) | Resolution in revision 4 |
+**B. Create each Worker with nothing in it**
+3. **Bootstrap deploy.** `wrangler deploy -c bootstrap/wrangler.json --env preview` and `wrangler deploy -c bootstrap/wrangler.json`. This uploads only the deny-all Worker (§4): no app files, no database. Expected: `curl -i https://alabaster-notes-preview.<subdomain>.workers.dev/` returns `403` with the body `Not available.` (for a moment, before Access is attached). Settings show Observability disabled.
+
+**C. Put Access in front**
+4. **Protect each Worker.** Workers & Pages → Worker → Access → Protect this Worker → **All traffic**. The quick-setup dialog offers only broad policies; choose one, then in Zero Trust → Access → Applications open the new application and:
+   - **delete** that quick-setup policy;
+   - add one **Allow** policy whose only Include rule is **Emails** with the exact addresses you invite (no Everyone, no email domain, no bypass, no service token);
+   - in the login methods, turn off "accept all available identity providers" and select only Google, One-time PIN and Passkeys.
+5. **Check the stub is protected.** Signed out, from a fresh client, `curl -i` `/` and `/api/me` on both hostnames. Expected: an Access login redirect or block page, **not** `Not available.`. If you still see `Not available.`, stop: Access is not in front.
+6. **Copy values.** From each application copy the AUD tag; note the team domain.
+
+**D. Databases**
+7. **Create.** `wrangler d1 create alabaster-notes-preview` and `wrangler d1 create alabaster-notes`. Keep both IDs.
+8. **Config PR.** After this A2 PR merges, open a separate small PR, reviewed like any other, that sets both `database_id`s, `ACCESS_TEAM_DOMAIN`, both `ACCESS_AUD`s and `workers_dev: true` for both environments in `wrangler.json`. `pnpm check:deploy-config` must pass (it refuses `workers_dev: true` without both Access values, and identical AUDs). Merge it before step 9.
+9. **Migrate.** `wrangler d1 migrations apply DB --remote --env preview`; `wrangler d1 migrations apply DB --remote`. Expected: `0000_*` applied once each.
+10. **Provision users, per environment.** For each address you invite (yours, plus one non-Google address used in section E):
+    - `node scripts/user-admin.ts provision --email <address> --library-name "<name>" > /tmp/user.sql`, read it, then `wrangler d1 execute DB --remote --env preview --file /tmp/user.sql`;
+    - generate a **fresh** file for production (new IDs; never copy preview rows) and run `wrangler d1 execute DB --remote --file /tmp/user.sql`;
+    - delete `/tmp/user.sql`;
+    - check each environment: `wrangler d1 execute DB --remote [--env preview] --command "SELECT email, status FROM users"`. Expected: exactly the invited addresses, `active`.
+
+**E. Deploy and verify** (preview first; use a fresh private window for each sign-in; record each result)
+11. **Deploy.** From the merged config PR: `pnpm build && pnpm check:deploy-config && wrangler deploy --env preview`. The printed bindings show `ENVIRONMENT: preview` and no `ALLOW_MOCK_AUTH`.
+12. **Signed out**, from a fresh client: `curl -i` `/`, `/library`, `/sw.js`, `/manifest.webmanifest`, one file under `/assets/`, and `/api/me`. Expected: every one is an Access login redirect or block page — never app HTML, JavaScript or JSON data.
+13. **Owner, Google:** open `<url>/api/me` in a fresh window and sign in. Expected: after sign-in you land on `/api/me` and see your email and library (this first visit links your sign-in to your account). Note `user.id`.
+14. **Owner, OTP** in a fresh window → same `user.id`. Enroll a passkey; sign in with it in a fresh window → same `user.id`.
+15. **Non-Google invited address:** OTP sign-in → its own `user.id` and library; enroll and use a passkey → same `user.id`.
+16. **Uninvited address** (for example another Gmail account) with Google, OTP and passkey → denied by Access every time.
+17. **Forged requests:** `curl` with a made-up `Cf-Access-Jwt-Assertion`, or with `X-Test-Identity: alice` → never data.
+18. **Signed-in checks:** `/api` and `/api/unknown` → JSON `404` with `Cache-Control: no-store`, never the app page; `/library` response headers include the CSP with `frame-ancestors 'none'`.
+19. **Session revocation and recovery** (non-Google user, still invited):
+    - Zero Trust → Users → revoke that user's sessions → their open window must sign in again on its next request.
+    - Sign in again with OTP → same `user.id` (recovery).
+    - Delete that user's passkey → it can no longer sign in; OTP still returns the same `user.id`.
+20. **Disable in the database** (same user, still invited): `node scripts/user-admin.ts disable --email <address> > /tmp/disable.sql`, `wrangler d1 execute DB --remote --env preview --file /tmp/disable.sql` → that user's `/api/me` returns `403` even though Access lets them in. Then `enable` the same way → `200`. Delete the files.
+21. **Permanent removal**, in this order:
+    1. `disable` the user in D1 (as in step 20);
+    2. remove the address from the Allow policy;
+    3. revoke the user's sessions.
+    Expected: the existing window and a fresh sign-in are both denied. Note: removing an address from the policy alone does not end a session already issued — it lasts until its token expires (24 h by default) — which is why step 3 is required. Removing access does not erase copies already on that person's devices (PRD §4.1 security boundary).
+22. **No other way in:** each Worker's settings show Preview URLs off, Observability off, and no custom domains or routes.
+23. **If a conflict appears** after a user is removed and re-added in Zero Trust (their `/api/me` returns 403 though they are invited and `active`): revoke their sessions, then `node scripts/user-admin.ts unlink --email <address> > /tmp/unlink.sql`, `wrangler d1 execute DB --remote [--env preview] --file /tmp/unlink.sql`, delete the file, and sign in again.
+
+**F. Production**
+24. Repeat steps 11–23 against production: `wrangler deploy` and every D1 command without `--env`. For steps 15 and 19–21, use a temporary non-Google address provisioned for production in step 10; finish with step 21 so it ends removed, and confirm `SELECT email, status FROM users` shows it `disabled`.
+
+A2's code PR is complete with this gate Pending. A3's release checks depend on it.
+
+## 13. Delivery
+
+- Branch `feat/a2-api-auth` from `main` `00886cf`. Commits follow the A1 style (`feat(a2): …`, `fix(a2): …`). No `Co-authored-by` trailers or tool attribution in commits or the PR.
+- Voice & Copy pass (Gemini 4 Neon): README, `docs/cloudflare-access-setup.md`, API error messages in `src/shared/errors.ts`, and the PR summary. The README leads truthfully with what works after A2 — the private API and database foundation and local API development — and says live sign-in arrives with the Access setup and A3; it does not claim live protection. No UI strings change, so `src/client/copy/en.ts` is untouched.
+- Draft PR, then the PR Council loop. No merge and no deploy by agents.
+
+## 14. Assumptions for owner confirmation
+
+- The owner provisions users by email with `scripts/user-admin.ts` and `wrangler d1 execute`; A2 adds no self-registration.
+- Two Workers (production and preview) on `workers.dev`, each with its own Access application and D1; no custom domain in A2.
+- Real `database_id`s, Access values and `workers_dev: true` land in a separate reviewed PR after this one merges (§12 step 8).
+
+## 15. Round 1 dispositions
+
+| # | Finding (reviewers) | Disposition |
 | --- | --- | --- |
-| R3-1 | Dexie's `InvalidStateError` retry reopens outside the protocol: it can recreate a cleared library and commit a write, two creates can both succeed, and an ownerless library can be left behind (Sol Blocker, Opus Major) | §5.3 adds one-time open permits (the retry is rejected), open-existing handles with a throwing `populate` (nothing is ever recreated), closes classified by cause with a bounded automatic re-run, and single-use create handles (§2, for A3). Library creation and ownership move to A3. §12 covers it with tests |
-| R3-2 | Workbox's default lifecycle breaks the cache guarantees: partial installs, default activate cleanup, cache names, the `CACHE_URLS` listener, route order (Sol Major; Opus and Neon Minor) | §7.3: per-build caches, a custom install with cleanup on failure, no default lifecycle calls, a dedicated `Router`, navigation registered first; E2E 4–5 |
-| R3-3 | Reload arming not bound to the requested worker (Sol Major) | Moot in A1: no reload or `skipWaiting` path exists (§8). C1 handoff rule (§2) |
-| R3-4 | Readiness can certify a different build; late windows (Sol Major; Opus Minor) | §6.1 `outdated` via the build-id check; E2E 8. Late windows cannot occur without `skipWaiting` |
-| R3-5 | An empty registration has no state; no explicit retry action (Sol; Opus Minor) | §6.1 empty registration → `error`, Try again re-registers; E2E 6 uses the action |
-| R3-6 | LibraryGate waits on the shell check (Opus Suggestion) | §6.3: the gate uses only database and library state |
-| R3-7 | Discriminated readiness union; repair through Workbox's key (Neon) | §6.2; §7.3 navigation step 2 |
+| 1 | First deploy publishes assets before Access (Neon Blocker, Sol Blocker, Opus Major) | **Accepted.** `workers_dev: false` committed; config check refuses `workers_dev: true` without Access values; §12 bootstraps with no hostname, attaches Access, then enables `workers.dev` in a separate PR, and checks assets signed out (§4, §12 B–E) |
+| 2 | Worker harness needs `dist/` and opens the wrong D1 (Sol Blocker, Neon Major, Opus Major) | **Accepted.** Empty assets dir for the dry run; `resourcePersistencePath` + per-environment `database_id`; `--env` on Wrangler CLI steps; ledger assertion before tests (§10.2). Verified in `/tmp` |
+| 3 | Mock-flag misconfiguration returns 500 instead of falling back to JWT (Sol Major, Opus Major) | **Accepted (conform).** Only invalid Access values give 500; every flag state other than `local`+`true` means JWT validation; deploy check catches stray flags (§5.1, §10.1, §10.2 item 3) |
+| 4 | Linking races on `(user_id, issuer)`; linked row not checked against email (Sol Major, Neon Minor) | **Accepted.** One guarded `INSERT … SELECT … ON CONFLICT DO NOTHING`, re-read, email and status checked on every request; concurrency tests (§5.4, §10.2 items 4, 6, 9) |
+| 5 | `GET`/`HEAD` can write identity state outside the cross-site guard (Sol Major) | **Accepted.** Linking only on `GET /api/me` with a same-origin or direct navigation; elsewhere read-only 403; tests prove no rows are written (§5.4 step 3, §10.2 item 5) |
+| 6 | Preview config not proven; negative rules; remote D1; shared audience (Sol Major, Neon Minor) | **Accepted.** Effective-config checks per environment, exact `run_worker_first`, vars allowlist, `remote`, `access`, `keep_vars`, distinct AUDs; cross-audience test; E2E for preview too; mock dev uses `--local` (§4, §10.2, §10.3) |
+| 7 | Drizzle drift check passes on drift (Sol Major) | **Accepted.** Explicit no-change message required; failing fixtures (§10.1) |
+| 8 | Missing `NOT NULL` on keys (Sol Major) | **Accepted** (§8, §10.4) |
+| 9 | Malformed JWKS classified as 401; weak rotation test (Sol Major, Neon Minor) | **Accepted.** Key-getter wrapper classifies by source; cold-cache and new-`kid` tests (§5.3, §10.1, §10.2 item 11) |
+| 10 | Checklist gaps: login-method traps, quick-setup policy, AUTH-11, edge checks, `owner.sql` in the repo, invites (Neon Major, Sol Major, Opus Minor) | **Accepted** (§12 A, C, D, E). Labels that may differ in the dashboard are worded as "closest match", not asserted |
+| 11 | `/cdn-cgi` and non-API paths skip headers under `basePath` (Neon Major, Opus Minor) | **Accepted.** Root-level headers and fallback 404 JSON; `/cdn-cgi` in `run_worker_first`; tests (§6, §10.2 item 14, §10.3) |
+| 12 | Lint and format break on `.wrangler` and `drizzle/meta`; `.dev.vars.*` (Neon Minor, Opus Minor) | **Accepted** (§2, §3) |
+| 13 | Server unit tests typed in the DOM project (Opus Minor, Neon note) | **Accepted.** `tsconfig.server-test.json` (§2) |
+| 14 | Linked-then-disabled, mock carol, `/cdn-cgi` untested (Opus Minor) | **Accepted** (§8 seed, §10.2 items 8, 14) |
+| 15 | Scalar `aud` / missing `nbf` ambiguous (Sol Minor) | **Accepted.** Both rejected, matching the documented Access token (§5.3) |
+| 16 | Cross-site guard should allowlist safe methods; `_headers` fully verified; truthful README (Neon Minor) | **Accepted** (§6, §7, §13) |
+| 17 | D1 failures should be retryable (Opus Suggestion) | **Accepted.** `503 SERVICE_UNAVAILABLE` (§6) |
+| 18 | Telemetry and `keep_vars` in the config check (Opus Suggestion) | **Accepted** (§4) |
+| 19 | §1 named the wrong slices for server tables (Opus Suggestion) | **Accepted** (§1) |
 
-**Pushback (unchanged, verified by reviewers):**
-- Navigation uses integrity-checked repair and then an uncached pass-through, not fail-closed. Fail-closed would trap users with expired sessions away from Access sign-in, and would break version skew after a deploy.
-- Workbox install requests carry `credentials: 'same-origin'`.
-- `skipWaiting()`, not `clientsClaim()`, is what switches already-controlled clients.
+## 16. Round 2 outcome, owner decision, and dispositions
 
-## 15. Assumptions and owner confirmations
+Round 2 reviewed rev 2 `1437ccf9…`: Sol 7/10, Neon 8/10, Opus 8/10, all REVISE with blocking findings, which reached the two-round cap. The Builder stopped before writing code and escalated. (An earlier Round 2 dispatch quoted a stale hash and produced no scores.)
 
-- The owner confirmed on 2026-12-02:
-  - no Cloudflare project connected to this repo auto-builds or deploys pushed branches;
-  - a fourth plan round, with the trim recorded in §2.
-- `PRD.md`, `AGENTS.md` and `COPY.md` are untracked on `main`. The first branch commit adds them unchanged, together with this plan.
-- Drafts is a top-level destination because COPY.md gives it its own screen. B2 may fold it into Library.
-- `assets/icon.svg` is a placeholder; the final visual identity is a separate decision.
+**Owner decision (2026-12-03):** for R2-1, option (b) — `GET /api/me` may also link on top-level navigations — and approval of a third plan round on rev 3. Options not chosen: (a) strict same-origin/none only, with the owner typing `/api/me` after sign-in; (c) first-link only through a same-origin `POST`.
 
-## 16. Delivery
+| # | Finding (reviewers) | Disposition in rev 3 |
+| --- | --- | --- |
+| R2-1 | Real Access sign-in lands on `/api/me` as `cross-site`, so first link never happens; Sol preferred moving the link off `GET` (Neon M, Opus M, Sol M) | **Owner chose (b).** `mayLink` admits same-origin, none, and top-level navigations (`navigate` + `document`), refuses embedded/scripted cross-site requests and mismatched `Origin`; rationale recorded in §5.4; tests use the redirect's header shape (§10.1, §10.2 items 4–5); §12 step 13 expects 200 right after sign-in. Sol's `POST` alternative recorded as option (c), not chosen |
+| R2-2 | No production provisioning; D1 writes missing `--remote`/`--env` (Neon M, Sol M, Opus m) | **Accepted.** §12 step 10 provisions each environment with fresh IDs and a row check; every D1 command names its target |
+| R2-3 | Removal order wrong; fresh session never revoked; false expected result (Neon M, Sol M, Opus M) | **Accepted.** §12 steps 19–21 separate revocation/recovery, D1 disable while invited, and permanent removal (disable → remove from policy → revoke → verify); token lifetime note; revoke before `unlink` (step 23) |
+| R2-4 | First upload carries the real assets before Access is confirmed (Sol M) | **Accepted.** Deny-all bootstrap Worker with no assets or bindings for each name's first deploy; signed-out check on the stub before any app deploy (§4, §12 B–C) |
+| R2-5 | workerd rotation test cannot pass inside the cooldown (Neon M, Opus m) | **Accepted.** Own key source with an injected clock; cooldown and rotation tested in §10.1; workerd tests two-key sets and an unknown `kid` within cooldown → 401 with no refetch (§10.2 item 11) |
+| R2-6 | Malformed key material maps to 401 or unclassified (Sol M) | **Accepted.** Zod + `importJWK` validation of usable RS256 keys; malformed material → 503; fixtures for `{"keys":[{}]}`, broken `n`, EC-only, HS256-only (§5.3, §10.1, §10.2) |
+| R2-7 | Link tests share one user (Sol M, Opus m) | **Accepted.** One seed user per stateful case, pre-linked `judy` for read cases, zero-row preconditions (§8, §10.2) |
+| R2-8 | Config check misses preview `name`/`main`, `previews`, per-env `access`, other telemetry keys (Sol M, Neon m, Opus m) | **Accepted.** Exact raw-key allowlists plus Wrangler-resolved effective config via `unstable_readConfig` (verified against the pinned Wrangler in `/tmp`); names and `main` pinned (§4, §10.1) |
+| R2-9 | Observability claimed off but not pinned (Opus m) | **Accepted.** Explicit `observability.enabled: false`, required by the check, confirmed in §12 |
+| R2-10 | Drift check outside the package cannot resolve deps; needs a positive control (Sol m, Opus s) | **Accepted.** Scratch dir under `.wrangler/drift/`, positive control (§10.1) |
+| R2-11 | Migration rule would reject drizzle-kit table rebuilds (Opus s) | **Accepted.** Only the generated `__new_<t>` rebuild `INSERT … SELECT` is allowed (§4) |
 
-1. Create the branch and make the docs commit. Then build in this order: tooling and CI → shell, navigation and copy → Dexie and readiness → service worker → tests.
-2. Run typecheck, lint, format:check, test, build and test:e2e, and fix every failure.
-3. Run Gemini 4 Neon's Voice & Copy pass (proposed strings, README setup, PR summary), apply it, and re-run every check.
-4. Push, open the Draft PR, and run the PR Council loop (at most 3 rounds). Never merge or deploy.
+## 17. Round 3 outcome and owner-approved binding amendments (build)
 
-## 17. Owner-approved binding amendments (Round 4 → build)
+Round 3 reviewed rev 3 `3ab2dd4b…`: Sol 7/10 (REVISE, 5 Majors), Neon 9/10 (APPROVE), Opus 9/10 (APPROVE). On 2026-12-03 the owner approved recording every Round 3 finding as a binding amendment and proceeding to build (A1 precedent: its §17). These amendments override the sections they name. The PR Council verifies them in code.
 
-Plan Gate Round 4 reviewed revision 4 at sha256 `c31ab52bce2f966272b5ee039773490fa945f4d2b23dd161d6b4478dd2834833`. Scores: Gemini 4 Neon 9 (Approve), Claude Opus 5.5 8 (1 Major), OpenAI GPT 6.2 Sol 7 (1 Blocker, 2 Major).
-
-On 2026-12-02 the owner approved revision 4 together with the amendments below, and authorized the build. These amendments override any conflicting text above. The PR Council review (all three delegates at 9/10 or higher, at most 3 rounds) is the gate for the code.
-
-### A1 — `BUILD_ID` (Opus Major)
-
-- **Generation:** `vite.config.ts` generates `BUILD_ID = <UTC timestamp yyyymmddHHMMss>-<8 hex chars from crypto.randomUUID()>` once per build. E2E builds may set `BUILD_ID` explicitly, with distinct, ordered values.
-- **Injection:** the value is injected through `define` as `__BUILD_ID__`. vite-plugin-pwa copies `define` into the worker build, so the page and the worker share the same value.
-- **Verification:** `verify-build.ts` asserts that the identical value is embedded in both `dist/sw.js` and the app entry bundle.
-- **Ordering:** builds are ordered by the timestamp prefix.
-
-### A2 — Staging caches and garbage collection (Sol Blocker)
-
-- **Install:** every install attempt writes into its own staging cache, `alabaster-shell-<BUILD_ID>--<attemptId>`. A marker entry `/__alabaster/complete` is written last. If the install fails, the worker deletes only that attempt's cache. It never mutates or deletes a published cache, so a failed reinstall of the active build leaves the active cache intact.
-- **Activate:** the worker publishes the newest complete attempt for its own `BUILD_ID`. It then deletes:
-  - superseded attempts of its own build;
-  - caches of strictly older builds, including incomplete attempts of older builds.
-
-  It never deletes a cache belonging to a newer build.
-- **Lookups:** the worker resolves its active cache by name, and skips any attempt whose completion marker is missing.
-- **Tests:** three overlapping generations (A active, B waiting, C installing), and a failed reinstall of the active build.
-
-### A3 — One canonical lookup, no Workbox runtime routing (Sol Major)
-
-- **Bookkeeping only:** `PrecacheController` is used just for cache keys and integrity values. `PrecacheRoute` and `PrecacheStrategy` are not used at runtime.
-- **Single lookup:** serving and `CHECK_PRECACHE` both use `cache.match(cacheKey, { ignoreVary: true })` against the active cache.
-- **Assets** that are in the manifest are served from the cache. On a miss, the worker runs a same-origin, integrity-checked repair fetch (`credentials: 'same-origin'`, `cache: 'no-store'`, guard applied). If that fails, the request fails and no unverified bytes are served. Assets outside the manifest go to the network unchanged. That is same-origin only, under CSP.
-- **Navigation** behavior is unchanged from §7.3: cached, then integrity-checked repair, then uncached pass-through.
-- **Tests:** a `Vary: Accept` response still serves offline, and tampered bytes on a miss are rejected.
-
-### A4 — Open-permit lifecycle and close classification (Sol Major; Opus and Sol Minor)
-
-- **Permits:**
-  - Every protocol attempt uses a fresh, unpublished Dexie handle.
-  - A permit is bound to that attempt's own `db.open()`. It is consumed before native delegation and revoked when the attempt settles, whatever the outcome.
-  - The version is checked before the permit, and `UnpermittedOpen` is mapped explicitly.
-  - Attempts for the same database are serialized.
-- **Close classification:**
-  - Close events that arrive while a protocol open is in flight are ignored.
-  - `closingByApp` applies to a single close only.
-  - `Dexie.disableBfCache = true` is set, and persisted `pagehide`/`pageshow` are handled by the app in capture listeners.
-  - The first automatic re-run is immediate, and the counter resets whenever the state reaches `open`.
-- **Probe:** a re-probe separates a rejected same-version schema patch (`unavailable`) from a genuinely newer database (`newer-version`).
-- **Tests:**
-  - a leaked-permit scenario;
-  - overlapping attempts, with native-open counts;
-  - Dexie's `pagehide` listener registered before the app's;
-  - a same-version schema mismatch;
-  - an open failure that already has a state triggers no further guarded opens.
-
-### A5 — Test-only creation of library databases (Opus Minor)
-
-- `tests/support/` provides a helper that creates library databases through the factory's create mode, using the library declaration.
-- A lint rule restricts that create mode for `alabaster-library-*` names to `tests/`.
-
-### A6 — Concrete E2E 7(b) (Opus Suggestion)
-
-- The test substitutes A's `index.html` with one byte changed.
-
-### A7 — Handoff refinements
-
-- **C1:** retained caches must be kept *and served* to old windows. A retained cache is deleted only once no window reports that `BUILD_ID` (Opus).
-- **A3:** a library handle is exposed only after a verified owner and profile match, including after each reopen (Sol).
-
-### A8 — Lint bans (Opus Suggestion)
-
-- Workbox lifecycle and routing APIs are banned in `src/`:
-  - `precache`, `precacheAndRoute`, `cleanupOutdatedCaches`, `registerRoute`, `addRoute`;
-  - `PrecacheController#install` and `PrecacheController#activate`;
-  - `skipWaiting`.
-
-### A9 — Scope of the no-stranding guarantee (Sol)
-
-- A1's no-stranding guarantee covers windows that the worker controls.
-- A page loaded outside the worker gets `outdated` with a Reload recovery action, and a test covers it.
-
-### A10 — Neon minors
-
-- **Wording:** "always reports `absent`" becomes "on a fresh profile".
-- **Copy:** the Voice & Copy pass may add `notFound.body` and a route-title template.
-- **Retry:** Try again calls are coalesced.
-- **Install cleanup:** a stale incomplete attempt of the same build is removed at the next install.
-
-## 18. Build-time decisions and Voice & Copy outcomes (recorded for the PR Council)
-
-The build follows revision 4 plus §17. These are the places where the code goes beyond, or settles, the plan text. Each is covered by the tests named.
-
-| # | Decision | Why | Evidence |
-| --- | --- | --- | --- |
-| B1 | The worker dispatches fetches itself (navigation first, then exact manifest URLs). Workbox's `Router` is not used, and `workbox-routing`/`workbox-core` are not direct dependencies; `PrecacheController` (bookkeeping only) brings its own `workbox-core`. | §17 A3 removed `PrecacheRoute`/`PrecacheStrategy`, and A8 bans `registerRoute`/`addRoute`, which the dedicated `Router` would need. | `sw/routing.ts`; `routing.test.ts` |
-| B2 | `@vueuse/core` is not installed. | §3 made it conditional on the generated components needing it; the button does not. | `package.json` |
-| B3 | `jiti` is installed. | ESLint 10 loads `eslint.config.ts` through jiti unless an `unstable_` flag is set. | `node_modules/eslint/lib/config/config-loader.js` |
-| B4 | Zod runs with `z.config({ jitless: true })`. | Zod's JIT probe calls `new Function`, which the CSP reports as a `script-src` violation even though Zod catches it (found by E2E 1). | `db/records.ts`; E2E 1, 10 |
-| B5 | The shadcn-vue CLI also installed an unrelated npm package named `cn`; it was removed, and the generated button imports the local `@/lib/utils` helper and uses 44 px sizes and the shared focus outline. | Supply chain and PLAN.md §10. | `components/ui/button/` |
-| B6 | Try Again on an incomplete app line sends a new `REPAIR_PRECACHE` message. The worker re-fetches each missing entry through the same integrity-checked repair as the fetch handler, stores only verified bytes, and replies like `CHECK_PRECACHE`. Try Again in any other state still re-registers. | Navigations repair only `/`; lazy chunks were otherwise repaired only when that screen opened, so "reload to finish" was not true. | `sw/messages.ts`, `readiness/shell.ts`; `routing.test.ts`, `shell.test.ts`; E2E 7(b), 7(c) |
-| B7 | The app line is re-checked (no network, no `checking` flash) when Settings opens and after a lazy chunk fails to load, in addition to launch and `controllerchange` (§6.1). | E2E 7(c): after a file failed to load, Settings still said the app was saved. | `shell.recheck()`; `shell.test.ts`, `readiness-ui.test.ts`; E2E 7(c) |
-| B8 | A cached entry with a non-200 status is a miss for serving too, matching how `CHECK_PRECACHE` counts it. | One definition of "stored" for serving, checking and repair. | `sw/routing.ts`; `routing.test.ts` |
-| B9 | The E2E static server sends `Vary: Accept` on every file. E2E 7(c) (a tampered asset on a miss) is added. The worker stores and looks up by URL string, so in Chromium `Vary` never applies to its own entries; `ignoreVary` guards entries stored under a `Request` (for example, by a future change or another writer). A unit test seeds such entries with a different `Accept`, and fails without `ignoreVary`. | §17 A3, stated precisely (PR Council R1: the first wording overstated what E2E proves). | `routing.test.ts`; `tests/e2e/` |
-| B10 | `public/icon.svg` redraws the placeholder "AN" as geometric outlines with the same layout. | No font-to-path tooling is available offline; the icon is a placeholder identity (§9). | `public/icon.svg` |
-| B11 | In light mode the `stone` `--ring` and `--muted-foreground` tokens are darkened; in dark mode only `--ring` is lightened. | WCAG 2.2 AA: 3:1 for focus indicators and 4.5:1 for muted text (§10). | `styles/main.css`; E2E 10 (axe) |
-
-**Voice & Copy pass (Gemini 4 Neon, on `a488786`).** Applied:
-- Final wording for every proposed string, Title Case "Try Again", and a new `notFound.body` line under the not-found title.
-- The app line offline now uses a new `readiness.appConnectOffline` ("Connect to the internet to finish saving Alabaster Notes on this device."). COPY.md's Incomplete Setup names the songbook, so it stays on the songbook line only. This changes the §6.3 App line offline column for `installing`, `incomplete` and `error`, and Settings can no longer show the same sentence twice.
-- `readiness.appIncomplete` reads "…Try again to save what's missing." and pairs with Try Again (B6); Neon's suggested "Reload to save what's missing" would not have been true for lazy chunks.
-- `documentTitle('app.name')` no longer repeats the app name.
-- README.md is Neon's text.
-
-**PR Council Round 1 fixes (on `ad185a1`).** All findings were reproduced, fixed, and given a test that fails when the fix is reverted.
-
-| # | Finding (delegate) | Change | Evidence |
-| --- | --- | --- | --- |
-| R1 | Activation ordered by BUILD_ID, so a same-second (or clock-skewed) build deleted a newer build's staging cache (Sol, Blocker). | Activation deletes only caches whose install attempt started before its own, using this device's attempt IDs; BUILD_ID order is never used. An install succeeds only if its own cache is still published, with its marker, after the marker is written. | `install.test.ts`; E2E 9 (build C shares B's second) |
-| R2 | A whole evicted cache could not be repaired; a marker-only eviction was still counted as stored (Neon, Sol). | The resolver re-verifies the marker on every use; `REPAIR_PRECACHE` with no published cache stages a complete fresh attempt. | `routing.test.ts`; E2E 7(d) |
-| R3 | Pages loaded outside the worker read "saved"; mid-deploy, Reload could loop (Sol). | New shell state `detached` (Reload, `readiness.appDetached`, proposed for Neon) for a complete same-build worker that does not control the page; a page watching the first install stays `installing` until claimed. Missing files are checked before a build mismatch, so Reload is offered only when the saved shell can launch. | `shell.test.ts`, `readiness-ui.test.ts`; E2E 10, 11, 8 |
-| R4 | Tracker races: a registration stranded by `controllerchange`, a late `statechange`, and an older reply overwriting a newer one (Sol). | Separate registration and request generations; only the newest request's reply applies; a controlled page ignores `statechange` echoes; lifecycle events during a repair wait and re-check once. | `shell.test.ts` |
-| R5 | Suspend or dispose during a probe still opened or created the database; two managers or a re-entrant subscriber opened twice (Sol). | Attempt epochs: suspend, dispose and `markUnavailable` stale in-flight attempts, abort a pending upgrade and close a late connection. Attempts are serialized per factory and name; listeners are notified only after the in-flight attempt is recorded. | `lifecycle.test.ts` |
-| R6 | An empty same-version registry was published as `open`, leaving Settings on "Checking this device…" (Sol). | Before publication the native stores, keys and indexes must match the declaration (`SchemaMismatch` → `unavailable`); a failed library read on an open registry reports `unavailable` with Try Again. | `lifecycle.test.ts` |
-| R7 | A CacheStorage error blocked navigation and poisoned later lookups (Sol). | Lookup and resolver errors are misses and are never remembered; activation clean-up errors never stop `clients.claim()`. | `routing.test.ts`, `install.test.ts` |
-| R8 | Tests that could not fail: the marker order and unmarked attempts (Opus, Major), permit revocation and the re-run budget (Opus), `ignoreVary` (Sol, Opus), the substituted-bytes E2E (Sol, Opus), the bfcache flag (Opus). | Each now has a test confirmed to fail under the mutation the delegate described. | `install.test.ts`, `lifecycle.test.ts`, `routing.test.ts`, `page-lifecycle.test.ts`; E2E 7(b) |
-| R9 | `//example.invalid/library` passed the web manifest check (Sol). | Manifest URLs are resolved and their origin compared (`checkWebManifest`). | `html-checks.test.ts` |
-| R10 | Lint bans missed computed members such as `self['skipWaiting']()`, and library creation relied on lint alone (Sol). | Shared selectors in `lint/restrictions.ts` match dot and computed members, with fixture tests; `ManagedDatabase` and `createDexie` refuse create mode for library databases at runtime unless a test passes `TEST_LIBRARY_CREATION`. `UnpermittedOpen` maps to `unavailable` explicitly. | `lint-restrictions.test.ts`, `lifecycle.test.ts` |
-| R11 | §7.1 says the plugin fails the build on an over-size file, but a warning option turned the throw off (Opus). | The option is removed: a 6.29 MB file now fails `vite build`; a 3 MB file is precached under the 5 MiB limit. | Manual check, recorded in the PR |
-| R12 | `storage.estimate()` was not implemented and persistence had no tests (Opus). | `estimateStorage` is added; both results are kept in the store as information only (no gate, and not shown in A1, which has no approved copy for them). | `storage.test.ts` |
-| R13 | The right safe-area inset was ignored at `md` (Opus). | `main` pads `max(…, env(safe-area-inset-right))` on the right at every width, and `env(safe-area-inset-left)` on the left below `md`; from `md` the navigation rail holds the left edge and pads the left inset. | `AppShell.vue` (computed, not device-tested) |
-
-**PR Council Round 2 fixes (on `2f02f8f`; follow-up PR `fix/a1-round2`).** Round 2 scores: Sol 6, Neon 9, Opus 9. Every blocking finding was reproduced, fixed and given a test. Each test was confirmed to fail with the old code restored (negative control) and to pass with the fix.
-
-| # | Finding (delegate) | Change | Evidence |
-| --- | --- | --- | --- |
-| S1 | Activation still used this device's clock: after the clock moved back, B deleted a later install's staging cache (Sol, Blocker). | Order comes from one `CacheStorage.keys()` snapshot (creation order). The attempt ID only makes names unique. `findPublishedCache` takes the most recently created complete attempt. `isComplete` no longer recreates a deleted cache. | `install.test.ts` (backward clock, equal time, creation order, deleted mid-listing) |
-| S2 | A scan holding a deleted cache could report nothing missing (Sol, Major). | A scan that found everything re-resolves the published cache before replying; if it is gone, every entry counts as missing. | `routing.test.ts` |
-| S3 | A Try Again that got the same installing worker back lost its `redundant` (Sol, Major). | A worker's listener stays valid while its registration is the tracked one, not per registration generation. | `shell.test.ts` |
-| S4 | A repair reply could apply after a different worker took the page (Sol, Major). | A reply counts only if the same worker still serves the page with the same control. A different worker during a repair voids its reply at once and is checked. | `shell.test.ts` |
-| S5 | With A's files missing and a normal deployment to B, Try Again could not help and B could not take over (Sol, Major). | New app-line state `superseded`: shown when files are missing and another worker (usually newer, older after a rollback) has finished installing and waits. It has no action. The proposed string `readiness.appSuperseded` asks people to close every window and open the app again. Activation stays browser-default (no `skipWaiting`, still banned by lint), so this is not C1's update prompt. A waiting worker is also watched when its install began before the page attached its listener. **Correction (Round 3):** that watch was not in `67f8508` or `5741641`; restoring a negative-control backup had removed it. It is restored, with a test, in T4. | `shell.test.ts`; E2E 12 (fails with the old tracker: stays `incomplete`) |
-| S6 | Suspend released the database queue before the abandoned native open finished; `open()` ran while suspended (Sol, Major). | The guard exposes `settled` and `blocked` for its native request. A stale attempt holds the queue until the request finishes. A resumed attempt waiting behind a blocked open reports `blocked`. `open()` is a no-op while suspended. | `lifecycle.test.ts` |
-| S7 | No IndexedDB threw before `app.mount()` (Sol, Major). | Serialization is skipped without a factory, so the probe reports `unavailable` (storage error, Try Again). | `lifecycle.test.ts`, `runtime.test.ts` |
-| S8 | A same-version registry with an undeclared unique index or store was published (Sol, Major). | `verifyNativeSchema` requires exactly the declared stores and indexes. | `lifecycle.test.ts` |
-| S9 | Minors (Neon, Sol, Opus). | The failed-registry-read wiring now has a test (`runtime.test.ts`). The marker re-verification test now fails if the check is removed. `Dexie['delete'](…)` is banned. Index.html and CSS URL checks resolve like the browser, and an authority naming the placeholder host is refused. README says three E2E builds. E2E 11 asserts `outdated`, then Reload lands on A. Two permit tests were renamed to what they pin. Stale comments were fixed and the unused `isBuildId` removed. | the tests named |
-
-Not changed in Round 2: the activate handler's `.catch` before `clients.claim()` still has no unit test (Opus M2, second half; Minor). Extracting the handler to test it is left as a known gap, to keep this follow-up small.
-
-**Owner resolution (Opus M4, AGENTS.md Document Authority): confirmed by the owner on 2026-12-03 — §18 R1, R3 and S1 amend §17 A1, A2 and A9.** §17 A1 and A2 still describe the old order: builds ordered by timestamp, and only "strictly older builds" deleted. §17 A9 still says a page loaded outside the worker gets `outdated`. The code now follows R1/R3 and S1: device creation order, and `detached`/`superseded`. §17 itself was not edited; this record is the amendment. The owner also set the `readiness.appSuperseded` wording to "Another version…", so it stays true after a rollback.
-
-**PR Council Round 3 fixes (on `5741641`; owner-authorized Round 4).** Round 3 scores: Sol 6, Neon 8, Opus 9. Each blocking finding was reproduced and fixed. Each new test was confirmed to fail when its fix is mutated away in the committed code, then restored with `git checkout`; no file backups were used.
-
-| # | Finding (delegate) | Change | Evidence |
-| --- | --- | --- | --- |
-| T1 | A rollback worker's activation took a later Try Again repair as its cutoff, deleting a newer install's staging cache (Sol, Blocker). | Completion markers record `reason: install \| repair`. The cutoff is this build's newest complete *install* attempt, because installs are serialized by the registration and repairs are not. With no install attempt left, nothing is deleted. Markers without a reason count as installs. | `install.test.ts` (rollback + repair, repair-only, marker reason) |
-| T2 | `superseded` trusted a waiting worker's `installed` state (Sol, Major). | The page asks the waiting worker for its own status. `superseded` requires the waiting worker to report a complete copy of a different build. No reply, missing files, or the same build (a rollback to the serving version) leaves `incomplete` with Try Again. | `shell.test.ts`; E2E 12 |
-| T3 | The final rescan accepted any non-null cache (Sol, Major). | The rescan compares the published attempt by name (`publishedCacheName`), and scans a changed attempt once more. The resolver now looks again at once when its remembered cache is gone. | `routing.test.ts` |
-| T4 | An update already installing at attach was not watched (Neon, Sol, Major; Opus, Minor). | `#evaluate` watches `registration.installing` and `registration.waiting` before branching. | `shell.test.ts` (no `updatefound`) |
-| T5 | After a takeover, Try Again returned the voided repair (Sol, Major; Neon, Suggestion). | A takeover cancels the voided repair's wait at once and releases Try Again. A run's `finally` clears only its own ownership. | `shell.test.ts` |
-| T6 | Minors (Sol, Neon, Opus). | Completeness checks use named `CacheStorage.match`, which never creates a cache. The schema check compares against a declaration snapshot taken before the open, so Dexie cannot rename an index first. URL checks resolve against two placeholder origins with the WHATWG parser's own preprocessing. `superseded` is in the exhaustive derive and component tests. The activate step is `activateAndClaim`, with a test that `claim` still runs after a clean-up failure. | the tests named |
-
-Not changed in Round 3, all Minor: a second database manager for the same name does not inherit another manager's `blocked` signal; it waits safely on `opening`. A1 creates one registry per page (Sol; Neon and Opus agree it is not blocking).
-
+| # | Amendment (source) | Overrides |
+| --- | --- | --- |
+| B1 | **Pin what is uploaded.** Layer 2 requires the effective `assets.directory` to resolve to `<repo>/dist` in both environments; a wrong-directory mutation test fails. Every owner Wrangler command in §12 names `-c wrangler.json` (or `-c bootstrap/wrangler.json`) and `--env preview` or `--env=""`; §12 starts with `unset CLOUDFLARE_ENV` and each deploy/D1 step states the database ID or `ENVIRONMENT` Wrangler must print. The §10.2 harness and §10.3 E2E pass `--env=""` for production and local runs and clear `CLOUDFLARE_ENV` in child processes. (Sol M1, Opus m2, Neon m2) | §4, §10.2, §10.3, §12 |
+| B2 | **No redirects on key fetch.** The key source fetches with `redirect: 'manual'`; any 3xx is unavailable (503); a test proves no second host is contacted. (Sol M2) | §5.3 |
+| B3 | **Validate key material before caching.** Before import, base64url-decode `n` and `e`: modulus ≥ 2048 bits with no leading zero byte; `e` an odd integer ≥ 3. Usable `kid`s must be unique (duplicates → the whole set is malformed). Import with `importJWK`; cache the imported public keys. Any error attributable to the key rather than the token (import error, jose key-length `TypeError`, `JOSENotSupported`) → 503. Node fixtures run through the explicit validator (short/zero `n`, 1024-bit modulus, even or tiny `e`, duplicate `kid`); the broken-import fixture runs in workerd. (Sol M3, Opus m1, Neon m1) | §5.3, §10.1, §10.2 item 11 |
+| B4 | **Refresh state.** The key source records the outcome of its last fetch. While a failed fetch is within the cooldown, requests the cached keys cannot answer get 503 without refetching; known keys in a cached set stay usable. Unknown `kid` + failed allowed refetch → 503. A cached set past its 10-minute TTL may still answer known `kid`s for up to 1 hour when refetch fails (bounded stale use; Access keeps previous keys valid 7 days); beyond that → 503. The cooldown timestamp is set synchronously when a fetch starts, and an in-flight fetch promise is **never shared across requests** (workerd restriction; jose does the same). Tests: failure, immediate retry, recovery, stale-within-bound, stale-beyond-bound (injected clock); workerd: about 10 concurrent requests on a cold instance all complete with 200 or 503. (Sol M4, Opus m1, m4) | §5.3, §10.1, §10.2 |
+| B5 | **`mayLink` passes the app's own fetch.** `same-origin` + `cors` + `empty` (no `Origin`, or a matching one) passes; the `cors`/`no-cors` refusals apply only to cross-site and same-site requests. §10.2 item 5's final request uses exactly that shape. (Sol M5, Opus s1) | §5.4, §10.1, §10.2 item 5 |
+| B6 | **Finite timestamps.** The payload Zod requires finite numeric `exp`, `nbf`, `iat`; a signed `exp: 1e309` fixture → 401. (Sol m) | §5.3, §10.1 |
+| B7 | **D1 outage test reaches the real path.** The fake D1 stubs the prepared-statement chain Drizzle actually uses (`prepare().bind().raw()/all()/run()/first()`), and the test asserts the injected rejection was reached. (Sol m) | §10.2 item 12 |
+| B8 | **Bootstrap location.** The bootstrap Worker lives at `src/server/bootstrap/index.ts` (inside the server tsconfig and lint scopes); `bootstrap/wrangler.json` `main` points there and Layer 2 expects that path; a lint fixture covers it. (Opus m3, Neon m2) | §2, §4 |
+| B9 | **Seed.** `judy` has one active library and one with `deleted_at` set; `/api/me` returns exactly the active one. (Opus m5, Neon s) | §8, §10.2 item 10 |
+| B10 | **Checklist sessions and browsers.** Between sign-in-method checks, close every private window (or use a clean browser profile) and record that the intended Access challenge actually ran. Step 3 curls both stub URLs. Step 15's first OTP sign-in is done in Safari on macOS and its result recorded; if it returns 403, note the fallback (type `/api/me` in the address bar) and report it. (Sol m, Opus s2, Neon s) | §12 |
+| B11 | **Scope of the GET write.** Option (b) is the owner's documented resolution of how PRD §6.6 applies to this one bookkeeping write; no other `GET` may write, and later slices must not cite it as precedent. (Opus s3) | §5.4, §16 |
