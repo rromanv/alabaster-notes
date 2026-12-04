@@ -10,7 +10,7 @@
     "scripts/csp.ts",
     "lint/**/*.ts"
   ],
-  "exclude": ["src/client/sw/sw.ts"],
+  "exclude": ["src/client/sw/sw.ts", "tests/unit/server/**"],
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo",
     "types": ["node"]

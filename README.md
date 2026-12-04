@@ -14,7 +14,15 @@ Slice A1 builds the offline-ready application foundation:
 - **Offline launch without disruption:** Once the app files are verified on your device, Alabaster Notes opens offline—even after closing the browser—and stages updates quietly until every window is closed.
 - **Honest readiness status:** **Settings** and library screens show plainly what is and isn’t saved on the device, never claiming **Ready offline** before both the app and your songbook are verified.
 
-Sign-in, cloud storage, songs, chord charts, setlists, backups, and sync arrive in upcoming slices (A2–C3).
+## What Slice A2 adds
+
+Slice A2 builds the private server foundation that sign-in and sync will use. There is still nothing new to see in the app itself.
+
+- **A private API:** a small Cloudflare Worker answers `/api/me` and `/api/libraries/:id` for signed-in, invited people only. It checks the Cloudflare Access sign-in on every request, confirms the person was invited and is active, and only ever returns their own songbook.
+- **A cloud database:** Cloudflare D1 holds people, their sign-in links, and their songbooks. Its structure lives in committed, forward-only migrations.
+- **Safe local development:** a test sign-in exists only on your own machine, and only when two local settings are both turned on. Deployed copies always require a real Cloudflare Access sign-in.
+
+Live sign-in is not switched on yet. The owner sets up Cloudflare Access by following [`docs/cloudflare-access-setup.md`](docs/cloudflare-access-setup.md), and the app connects to the API in Slice A3. Songs, chord charts, setlists, backups, and sync arrive in later slices (A3–C3).
 
 ## Requirements
 
@@ -35,6 +43,25 @@ pnpm build
 pnpm preview
 ```
 
+## Running the API locally
+
+The API runs in Wrangler's local Workers runtime with a local database. It serves the last `pnpm build`, so build first:
+
+```sh
+pnpm build
+pnpm db:migrate:local
+pnpm db:seed:local
+pnpm dev:api
+```
+
+`pnpm db:seed:local` adds made-up test people (for example `alice` and `bob`). `pnpm dev:api` turns on the local test sign-in, so you can act as one of them by sending a header:
+
+```sh
+curl -H 'X-Test-Identity: alice' http://localhost:8787/api/me
+```
+
+The test sign-in works only when `ENVIRONMENT=local` and `ALLOW_MOCK_AUTH=true` are both set, and only for requests to `localhost`. Neither setting is ever in `wrangler.json`, and `pnpm check:deploy-config` fails if anyone adds them.
+
 ## Checks
 
 | Command | What it does |
@@ -43,9 +70,11 @@ pnpm preview
 | `pnpm lint` | ESLint with zero warnings allowed |
 | `pnpm format` | Format code with Prettier (Markdown stays as written) |
 | `pnpm format:check` | Verify Prettier formatting |
-| `pnpm test` | Unit and component tests (Vitest) |
-| `pnpm build` | Production build followed by `scripts/verify-build.ts` |
-| `pnpm test:e2e` | Builds three distinct production releases (A, B, and C) and runs the Playwright offline suite in Chromium |
+| `pnpm test` | Unit, component, and Worker integration tests (Vitest). The Worker tests run the Wrangler-built API in the local Workers runtime against databases migrated by Wrangler |
+| `pnpm build` | Production build, `scripts/verify-build.ts`, and a Wrangler dry-run bundle of the API |
+| `pnpm test:e2e` | Builds three distinct production releases (A, B, and C) and runs the Playwright offline suite and the `wrangler dev` API suite in Chromium |
+| `pnpm check:deploy-config` | Fails on any unsafe or unreviewed setting in `wrangler.json` or `bootstrap/wrangler.json` (also part of `pnpm test`) |
+| `pnpm check:migrations` | Fails if the database schema and the committed migrations disagree (also part of `pnpm test`) |
 | `pnpm verify` | Runs typecheck, lint, format check, unit/component tests, build, and E2E tests in order |
 
 Before the first E2E run, install Chromium for Playwright:
@@ -59,4 +88,5 @@ pnpm exec playwright install chromium
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for Slice A1
+- `PLAN.md` — approved technical implementation plan for the current slice (A2)
+- `docs/cloudflare-access-setup.md` — the owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)

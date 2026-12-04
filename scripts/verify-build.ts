@@ -6,10 +6,11 @@ import { createHash } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 
-import { CONTENT_SECURITY_POLICY } from './csp.ts'
+import { CONTENT_SECURITY_POLICY, renderHeadersFile } from './csp.ts'
 import { checkIndexHtml, checkWebManifest, isForeignUrl } from './html-checks.ts'
 
-const NOT_PRECACHED = new Set(['sw.js', 'robots.txt'])
+// `_headers` is Cloudflare static-asset configuration (PLAN.md §7), never served or precached.
+const NOT_PRECACHED = new Set(['sw.js', 'robots.txt', '_headers'])
 // Minifiers may emit the define as a "", '' or `` string literal.
 const BUILD_ID_LITERAL = /["'`](\d{14}-[0-9a-f]{8})["'`]/g
 const MANIFEST_START = '[{"integrity":"sha384-'
@@ -138,6 +139,20 @@ async function verifyCss(dist: string, files: string[]): Promise<void> {
   }
 }
 
+/** `_headers` must be exactly one `/*` block with the three PLAN.md §7 headers and no Cache-Control. */
+async function verifyHeadersFile(dist: string): Promise<void> {
+  const raw = await readFile(join(dist, '_headers'), 'utf8').catch(() => null)
+  if (raw === null) {
+    fail('dist/_headers is missing.')
+    return
+  }
+  if (raw !== renderHeadersFile()) {
+    fail(
+      'dist/_headers differs from the PLAN.md §7 static headers (scripts/csp.ts renderHeadersFile).',
+    )
+  }
+}
+
 async function main(): Promise<void> {
   const dist = process.argv[2] ?? 'dist'
   const files = await listFiles(dist)
@@ -151,6 +166,7 @@ async function main(): Promise<void> {
   verifyBuildId(sw, entryBundle)
   await verifyWebManifest(dist, files)
   await verifyCss(dist, files)
+  await verifyHeadersFile(dist)
 
   if (failures.length > 0) {
     process.stderr.write(`verify-build: ${dist} failed:\n- ${failures.join('\n- ')}\n`)

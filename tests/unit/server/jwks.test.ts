@@ -1,0 +1,289 @@
+import { base64url } from 'jose'
+import { beforeAll, describe, expect, it } from 'vitest'
+
+import {
+  createKeySource,
+  hasUsableKeyMaterial,
+  KEY_STALE_MAX_MS,
+  KEY_TTL_MS,
+  parseKeySet,
+  REFETCH_COOLDOWN_MS,
+  type KeyLookup,
+} from '../../../src/server/auth/jwks'
+import {
+  createTestKey,
+  keySet,
+  TEST_CERTS_URL,
+  TEST_TEAM_DOMAIN,
+  type TestKey,
+} from '../../worker/support/tokens'
+
+type Reply = () => Response | Promise<Response>
+
+/** A stub fetch that records every call and answers with the current reply. */
+function stubFetch(initial: Reply) {
+  let reply = initial
+  const calls: { url: string; redirect: RequestInit['redirect'] }[] = []
+  const fetchImpl: typeof fetch = async (input, init) => {
+    calls.push({
+      url: input instanceof Request ? input.url : String(input),
+      redirect: init?.redirect,
+    })
+    return reply()
+  }
+  return {
+    fetch: fetchImpl,
+    calls,
+    set(next: Reply) {
+      reply = next
+    },
+  }
+}
+
+const json =
+  (body: unknown, status = 200): Reply =>
+  () =>
+    Response.json(body, { status })
+const fail: Reply = () => Promise.reject(new TypeError('network down'))
+
+function clock(start = 1_000_000) {
+  let now = start
+  return {
+    now: () => now,
+    advance(ms: number) {
+      now += ms
+    },
+  }
+}
+
+function statusOf(lookup: KeyLookup): string {
+  return lookup.status
+}
+
+let current: TestKey
+let previous: TestKey
+let rotated: TestKey
+
+beforeAll(async () => {
+  ;[current, previous, rotated] = await Promise.all([
+    createTestKey('current'),
+    createTestKey('previous'),
+    createTestKey('rotated'),
+  ])
+})
+
+function source(reply: Reply) {
+  const stub = stubFetch(reply)
+  const time = clock()
+  const keys = createKeySource({ teamDomain: TEST_TEAM_DOMAIN, fetch: stub.fetch, now: time.now })
+  return { stub, time, keys }
+}
+
+describe('hasUsableKeyMaterial (§17 B3)', () => {
+  const e = 'AQAB'
+  const n2048 = base64url.encode(new Uint8Array(256).fill(0xc1))
+
+  it('accepts a 2048-bit modulus with exponent 65537', () => {
+    expect(hasUsableKeyMaterial({ n: n2048, e })).toBe(true)
+  })
+
+  it.each([
+    ['empty-ish modulus', 'AA', e],
+    ['short modulus', 'AAAA', e],
+    ['1024-bit modulus', base64url.encode(new Uint8Array(128).fill(0xc1)), e],
+    [
+      'leading zero byte',
+      base64url.encode(Uint8Array.from([0, ...new Uint8Array(256).fill(0xc1)])),
+      e,
+    ],
+    ['even exponent', n2048, base64url.encode(Uint8Array.from([0x01, 0x00, 0x00]))],
+    ['exponent 1', n2048, 'AQ'],
+    ['empty exponent', n2048, ''],
+    ['huge exponent', n2048, base64url.encode(new Uint8Array(9).fill(0xff))],
+    ['not base64url', '!!!!', e],
+  ])('rejects %s', (_name, n, exponent) => {
+    expect(hasUsableKeyMaterial({ n, e: exponent })).toBe(false)
+  })
+})
+
+describe('parseKeySet', () => {
+  it('keeps usable RS256 entries and skips non-RSA ones', async () => {
+    const result = await parseKeySet({
+      keys: [{ kty: 'EC', kid: 'ec', crv: 'P-256', x: 'AA', y: 'AA' }, current.publicJwk],
+    })
+    expect(result.ok && [...result.keys.keys()]).toEqual(['current'])
+  })
+
+  it.each<[string, unknown]>([
+    ['not a key set', { keys: 'x' }],
+    ['empty set', { keys: [] }],
+    ['an empty entry', { keys: [{}] }],
+    ['EC-only set', { keys: [{ kty: 'EC', kid: 'ec', crv: 'P-256', x: 'AA', y: 'AA' }] }],
+    ['HS256-only set', { keys: [{ kty: 'oct', kid: 'h', k: 'AAAA', alg: 'HS256' }] }],
+  ])('treats %s as malformed', async (_name, body) => {
+    expect((await parseKeySet(body)).ok).toBe(false)
+  })
+
+  it('treats an RSA entry missing n as malformed when it is the only key', async () => {
+    const withoutN: Record<string, unknown> = { ...current.publicJwk }
+    delete withoutN.n
+    expect((await parseKeySet({ keys: [withoutN] })).ok).toBe(false)
+  })
+
+  it('rejects a whole set with a short or broken modulus, even next to a good key', async () => {
+    const short = { ...previous.publicJwk, n: 'AAAA' }
+    expect((await parseKeySet({ keys: [current.publicJwk, short] })).ok).toBe(false)
+  })
+
+  it('rejects a 1024-bit key', async () => {
+    const weak = await createTestKey('weak', 1024)
+    expect((await parseKeySet(keySet(weak))).ok).toBe(false)
+  })
+
+  it('rejects duplicate kids', async () => {
+    const twin = { ...previous.publicJwk, kid: 'current' }
+    expect((await parseKeySet({ keys: [current.publicJwk, twin] })).ok).toBe(false)
+  })
+})
+
+describe('createKeySource fetching', () => {
+  it('fetches the team certs URL without following redirects (§17 B2)', async () => {
+    const { stub, keys } = source(json(keySet(current)))
+    expect(statusOf(await keys.get('current'))).toBe('key')
+    expect(stub.calls).toEqual([{ url: TEST_CERTS_URL, redirect: 'manual' }])
+  })
+
+  it.each<[string, Reply]>([
+    [
+      'a redirect',
+      () => new Response(null, { status: 302, headers: { Location: 'https://evil.test/certs' } }),
+    ],
+    ['a non-200 status', () => json(keySet(current), 500)()],
+    ['a non-JSON body', () => new Response('<html>login</html>', { status: 200 })],
+    ['a network error', fail],
+    ['a malformed set', json({ keys: [{}] })],
+  ])(
+    'reports %s as unavailable on a cold cache and contacts no second host',
+    async (_name, reply) => {
+      const { stub, keys } = source(reply)
+      expect(statusOf(await keys.get('current'))).toBe('unavailable')
+      expect(stub.calls.map((call) => call.url)).toEqual([TEST_CERTS_URL])
+    },
+  )
+
+  it('verifies the usable kid in a set that also holds a skipped non-RSA entry', async () => {
+    const { keys } = source(
+      json({ keys: [{ kty: 'EC', kid: 'ec', crv: 'P-256', x: 'AA', y: 'AA' }, current.publicJwk] }),
+    )
+    expect(statusOf(await keys.get('current'))).toBe('key')
+  })
+})
+
+describe('createKeySource cache, cooldown and rotation (§17 B4)', () => {
+  it('answers both current and previous keys from one fetch', async () => {
+    const { stub, keys } = source(json(keySet(current, previous)))
+    expect(statusOf(await keys.get('current'))).toBe('key')
+    expect(statusOf(await keys.get('previous'))).toBe('key')
+    expect(stub.calls).toHaveLength(1)
+  })
+
+  it('answers an unknown kid inside the cooldown with unknown and no fetch', async () => {
+    const { stub, keys, time } = source(json(keySet(current)))
+    await keys.get('current')
+    time.advance(REFETCH_COOLDOWN_MS - 1)
+    expect(statusOf(await keys.get('stranger'))).toBe('unknown')
+    expect(stub.calls).toHaveLength(1)
+  })
+
+  it('refetches once after the cooldown and picks up a rotated key', async () => {
+    const { stub, keys, time } = source(json(keySet(current)))
+    await keys.get('current')
+    stub.set(json(keySet(rotated, current)))
+    time.advance(REFETCH_COOLDOWN_MS)
+    expect(statusOf(await keys.get('rotated'))).toBe('key')
+    expect(stub.calls).toHaveLength(2)
+  })
+
+  it('stays unknown after an allowed refetch that succeeds without the kid', async () => {
+    const { stub, keys, time } = source(json(keySet(current)))
+    await keys.get('current')
+    time.advance(REFETCH_COOLDOWN_MS)
+    expect(statusOf(await keys.get('stranger'))).toBe('unknown')
+    expect(stub.calls).toHaveLength(2)
+  })
+
+  it('limits a burst of unknown kids to at most one fetch per cooldown', async () => {
+    const { stub, keys, time } = source(json(keySet(current)))
+    await keys.get('current')
+    time.advance(REFETCH_COOLDOWN_MS)
+    await Promise.all(
+      Array.from({ length: 50 }, (_, index) => keys.get(`stranger-${String(index)}`)),
+    )
+    expect(stub.calls).toHaveLength(2)
+  })
+
+  it('answers unavailable after an allowed refetch fails, and again on an immediate retry', async () => {
+    const { stub, keys, time } = source(json(keySet(current)))
+    await keys.get('current')
+    stub.set(fail)
+    time.advance(REFETCH_COOLDOWN_MS)
+    expect(statusOf(await keys.get('rotated'))).toBe('unavailable')
+    time.advance(1)
+    expect(statusOf(await keys.get('rotated'))).toBe('unavailable')
+    expect(stub.calls).toHaveLength(2)
+    // Known keys keep working while the refresh is failing.
+    expect(statusOf(await keys.get('current'))).toBe('key')
+  })
+
+  it('recovers once a later refetch succeeds', async () => {
+    const { stub, keys, time } = source(fail)
+    expect(statusOf(await keys.get('current'))).toBe('unavailable')
+    stub.set(json(keySet(current)))
+    time.advance(REFETCH_COOLDOWN_MS)
+    expect(statusOf(await keys.get('current'))).toBe('key')
+  })
+
+  it('refetches after the TTL and uses the new set', async () => {
+    const { stub, keys, time } = source(json(keySet(current)))
+    await keys.get('current')
+    stub.set(json(keySet(rotated)))
+    time.advance(KEY_TTL_MS)
+    expect(statusOf(await keys.get('current'))).toBe('unknown')
+    expect(stub.calls).toHaveLength(2)
+  })
+
+  it('serves known keys from a stale set within the bound when refetch fails', async () => {
+    const { stub, keys, time } = source(json(keySet(current)))
+    await keys.get('current')
+    stub.set(fail)
+    time.advance(KEY_STALE_MAX_MS - 1)
+    expect(statusOf(await keys.get('current'))).toBe('key')
+    expect(statusOf(await keys.get('stranger'))).toBe('unavailable')
+  })
+
+  it('answers unavailable beyond the stale bound when refetch fails', async () => {
+    const { stub, keys, time } = source(json(keySet(current)))
+    await keys.get('current')
+    stub.set(fail)
+    time.advance(KEY_STALE_MAX_MS)
+    expect(statusOf(await keys.get('current'))).toBe('unavailable')
+  })
+
+  it('never makes a second request wait on another request’s fetch', async () => {
+    let release: (() => void) | undefined
+    const { stub, keys } = source(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = () => {
+            resolve(Response.json(keySet(current)))
+          }
+        }),
+    )
+    const first = keys.get('current')
+    // Started while the first fetch is still pending: answered at once from state.
+    expect(statusOf(await keys.get('current'))).toBe('unavailable')
+    release?.()
+    expect(statusOf(await first)).toBe('key')
+    expect(stub.calls).toHaveLength(1)
+  })
+})

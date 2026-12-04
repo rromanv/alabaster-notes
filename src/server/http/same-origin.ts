@@ -1,0 +1,58 @@
+/**
+ * Request-origin rules (PLAN.md §5.4, §6, §17 B5, B11). Pure functions over the method, the
+ * request URL and the headers, so they are unit-testable without a Worker.
+ */
+
+const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+function sameOrigin(origin: string, url: URL): boolean {
+  return origin === url.origin
+}
+
+/**
+ * Cross-site guard for unsafe methods. Anything other than GET, HEAD and OPTIONS must carry
+ * `Sec-Fetch-Site: same-origin` (and a matching `Origin` when one is sent), or, without
+ * Fetch Metadata, a matching `Origin`.
+ */
+export function isCrossSiteBlocked(method: string, url: URL, headers: Headers): boolean {
+  if (SAFE_METHODS.has(method.toUpperCase())) return false
+  const site = headers.get('Sec-Fetch-Site')
+  const origin = headers.get('Origin')
+  if (site !== null) {
+    if (site !== 'same-origin') return true
+    return origin !== null && !sameOrigin(origin, url)
+  }
+  return origin === null || !sameOrigin(origin, url)
+}
+
+/**
+ * Whether this request may write the one-time identity link (PLAN.md §5.4 step 3). Only
+ * `GET /api/me` calls this. Allowed:
+ * - the app's own requests (`Sec-Fetch-Site: same-origin`, including `fetch` with `cors`/`empty`);
+ * - typed URLs and bookmarks (`none`);
+ * - top-level navigations from any site (`navigate` + `document`), which covers the redirect
+ *   back from Access sign-in (owner decision (b); the only GET that may write, §17 B11);
+ * - non-browser clients that send no Fetch Metadata and no `Origin`.
+ * A present `Origin` must always match.
+ */
+export function mayLink(method: string, url: URL, headers: Headers): boolean {
+  if (method.toUpperCase() !== 'GET') return false
+  const origin = headers.get('Origin')
+  if (origin !== null && !sameOrigin(origin, url)) return false
+
+  const site = headers.get('Sec-Fetch-Site')
+  const mode = headers.get('Sec-Fetch-Mode')
+  const dest = headers.get('Sec-Fetch-Dest')
+  if (site === null) return mode === null && dest === null && origin === null
+
+  switch (site) {
+    case 'same-origin':
+    case 'none':
+      return true
+    case 'same-site':
+    case 'cross-site':
+      return mode === 'navigate' && dest === 'document'
+    default:
+      return false
+  }
+}

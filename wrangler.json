@@ -1,0 +1,38 @@
+{
+  "name": "alabaster-notes",
+  "main": "src/server/index.ts",
+  "compatibility_date": "2026-11-29",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api", "/api/*", "/cdn-cgi", "/cdn-cgi/*"]
+  },
+  "vars": { "ENVIRONMENT": "production", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "alabaster-notes",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "drizzle"
+    }
+  ],
+  "env": {
+    "preview": {
+      "name": "alabaster-notes-preview",
+      "workers_dev": false,
+      "preview_urls": false,
+      "vars": { "ENVIRONMENT": "preview", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "alabaster-notes-preview",
+          "database_id": "00000000-0000-0000-0000-000000000001",
+          "migrations_dir": "drizzle"
+        }
+      ]
+    }
+  }
+}

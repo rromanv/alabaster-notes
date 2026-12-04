@@ -7,6 +7,13 @@ import {
 import pluginVue from 'eslint-plugin-vue'
 import skipFormatting from '@vue/eslint-config-prettier/skip-formatting'
 
+import {
+  restrictImports,
+  SERVER_DATA_FILES,
+  serverBoundary,
+  serverOutsideDataBoundary,
+  sharedBoundary,
+} from './lint/boundaries.ts'
 import { restrictedSyntax } from './lint/restrictions.ts'
 
 configureVueProject({ tsSyntaxInTemplates: true, scriptLangs: ['ts'] })
@@ -17,6 +24,8 @@ const forbiddenEverywhereInClient = {
     { name: 'drizzle-kit', message: 'Server-only dependency.' },
     { name: 'hono', message: 'Server-only dependency.' },
     { name: 'wrangler', message: 'Server-only dependency.' },
+    { name: 'jose', message: 'Server-only dependency.' },
+    { name: 'miniflare', message: 'Server-only dependency.' },
     {
       name: 'workbox-window',
       message: 'The client uses the native Service Worker API (PLAN.md §8).',
@@ -55,6 +64,7 @@ export default defineConfigWithVueTs(
   globalIgnores([
     '**/dist/**',
     '**/.e2e/**',
+    '**/.wrangler/**',
     'coverage/**',
     'playwright-report/**',
     'test-results/**',
@@ -157,6 +167,29 @@ export default defineConfigWithVueTs(
         },
       ],
     },
+  },
+  {
+    name: 'app/shared',
+    files: ['src/shared/**/*.ts'],
+    rules: { 'no-restricted-imports': restrictImports(sharedBoundary) },
+  },
+  {
+    name: 'app/server',
+    files: ['src/server/**/*.ts'],
+    rules: {
+      'no-console': 'error',
+      'no-restricted-imports': restrictImports(serverOutsideDataBoundary),
+    },
+  },
+  {
+    name: 'app/server-data',
+    files: SERVER_DATA_FILES,
+    rules: { 'no-restricted-imports': restrictImports(serverBoundary) },
+  },
+  {
+    name: 'app/server-log',
+    files: ['src/server/log.ts'],
+    rules: { 'no-console': 'off' },
   },
   {
     name: 'app/shadcn-ui',

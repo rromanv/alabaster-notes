@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.server.json",
+  "include": [
+    "src/server/**/*.ts",
+    "src/shared/**/*.ts",
+    "tests/unit/server/**/*.ts",
+    "tests/worker/**/*.ts",
+    "scripts/check-deploy-config.ts",
+    "scripts/check-migrations.ts",
+    "scripts/user-admin.ts"
+  ],
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.server-test.tsbuildinfo",
+    "types": ["@cloudflare/workers-types", "node"]
+  }
+}

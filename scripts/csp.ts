@@ -12,3 +12,16 @@ export const CONTENT_SECURITY_POLICY = [
   "base-uri 'self'",
   "form-action 'self'",
 ].join('; ')
+
+/** Static-asset response headers (PLAN.md §7): A1's policy plus `frame-ancestors`, set by Cloudflare. */
+export const STATIC_HEADERS: Readonly<Record<string, string>> = {
+  'Content-Security-Policy': `${CONTENT_SECURITY_POLICY}; frame-ancestors 'none'`,
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+}
+
+/** The exact contents `public/_headers` must have: one `/*` block, these headers, nothing else. */
+export function renderHeadersFile(): string {
+  const lines = Object.entries(STATIC_HEADERS).map(([name, value]) => `  ${name}: ${value}`)
+  return `/*\n${lines.join('\n')}\n`
+}

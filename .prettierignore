@@ -7,3 +7,6 @@ coverage
 playwright-report
 test-results
 public
+.wrangler
+drizzle/meta
+**/.check-deploy-*.json

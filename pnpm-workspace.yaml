@@ -10,4 +10,10 @@ savePrefix: ''
 minimumReleaseAge: 1440
 
 # Dependency build scripts stay blocked unless reviewed and listed here.
-allowBuilds: {}
+# Reviewed for A2 (2026-12-03): esbuild and workerd ship `postinstall: node install.js`,
+# a fallback that downloads the platform binary when the optional platform package
+# (@esbuild/<platform>, @cloudflare/workerd-<platform>) is missing. pnpm installs
+# those packages directly, so the scripts are not needed and stay denied.
+allowBuilds:
+  esbuild: false
+  workerd: false
