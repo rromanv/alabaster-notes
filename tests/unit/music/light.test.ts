@@ -188,3 +188,24 @@ describe('the light entry', () => {
     expect(seen.size).toBeGreaterThan(3)
   })
 })
+
+describe('updateDirectives indexes entries the way readHeader shows them', () => {
+  it('skips an empty {artist} when removing or replacing by index (Round 1)', () => {
+    const source = '{artist}\n{artist: Bob}\n{artist: Cleo}\n[G]Hi'
+    expect(readHeader(source).artists).toEqual(['Bob', 'Cleo'])
+    expect(edit(source, { field: 'artist', op: { removeAt: 0 } })).toBe(
+      '{artist}\n{artist: Cleo}\n[G]Hi',
+    )
+    expect(edit(source, { field: 'artist', op: { setAt: 1, value: 'Dana' } })).toBe(
+      '{artist}\n{artist: Bob}\n{artist: Dana}\n[G]Hi',
+    )
+  })
+
+  it('sets a single field on its first non-empty entry, which is the one shown', () => {
+    const source = '{tempo}\n{tempo: 72}\n[G]Hi'
+    expect(readHeader(source).tempo).toBe('72')
+    const next = edit(source, { field: 'tempo', op: { set: '80' } })
+    expect(next).toBe('{tempo}\n{tempo: 80}\n[G]Hi')
+    expect(readHeader(next).tempo).toBe('80')
+  })
+})

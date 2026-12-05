@@ -207,3 +207,74 @@ test('B2-2. offline: a batch ZIP of chart files, and the licenses page', async (
   expect(await seriousAxeViolations(page, 'license')).toEqual([])
   expect(await session?.violations()).toEqual([])
 })
+
+test('B2-3. a cold relaunch offline: import, edit, search and a first ZIP, all from the device', async () => {
+  // Enroll online, let the service worker take everything, then quit.
+  session = await launch(profile)
+  await session.page.goto(`${proxy.origin}/library`)
+  await waitForShell(session.page, 'verified')
+  await expect(session.page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE_SONGS }),
+    { timeout: 30_000 },
+  )
+  await session.close()
+
+  // Start again with no network at all.
+  session = await launch(profile, { offline: true })
+  const { page } = session
+  await page.goto(`${proxy.origin}/import`)
+  await page.getByTestId('import-paste').fill('{title: Relaunch Song}\n[G]Sung after relaunch')
+  await page.getByRole('button', { name: t('action.reviewPaste') }).click()
+  await page.getByTestId('import-commit').click()
+  await expect(page.getByTestId('import-done')).toContainText(t('import.done.one'))
+
+  await page.getByTestId('import-done').getByRole('link', { name: 'Relaunch Song' }).click()
+  await page.getByRole('link', { name: t('action.editDetails') }).click()
+  await page.locator('input[name="tempo"]').fill('88')
+  await page.getByRole('button', { name: t('action.save') }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Relaunch Song' })).toBeVisible()
+
+  await page.goto(`${proxy.origin}/library`)
+  await page.getByTestId('library-search').fill('relaunch')
+  await expect(page.getByTestId('song-row')).toHaveCount(1)
+
+  // The ZIP module loads for the first time here, offline.
+  await page.getByRole('button', { name: t('library.select') }).click()
+  await page.getByRole('button', { name: format('library.selectAll', { count: 1 }) }).click()
+  const zip = await download(page, t('export.chordpro'))
+  const archive = await JSZip.loadAsync(zip.bytes)
+  const [entry] = Object.values(archive.files)
+  expect(await entry?.async('string')).toBe(
+    '{title: Relaunch Song}\n{tempo: 88}\n[G]Sung after relaunch',
+  )
+  expect(await session.violations()).toEqual([])
+})
+
+test('B2-4. two tabs: a song deleted in one keeps the other tab’s edits, with Export a Copy', async () => {
+  const page = await enrolledOffline()
+  await page.getByTestId('song-row').first().getByRole('link').first().click()
+  await expect(page).toHaveURL(/\/songs\/[^/]+$/)
+  const songUrl = page.url()
+  await page.getByRole('link', { name: t('action.editDetails') }).click()
+  await page.locator('input[name="alternateTitle"]').fill('Kept in this tab')
+
+  const other = await session?.context.newPage()
+  if (other === undefined) throw new Error('no second tab')
+  await other.goto(songUrl)
+  await other.getByRole('button', { name: t('action.deleteSong') }).click()
+  await other
+    .getByTestId('confirm-dialog')
+    .getByRole('button', { name: t('action.deleteSong') })
+    .click()
+  await expect(other).toHaveURL(/\/library/)
+
+  await expect(page.getByTestId('deleted-elsewhere')).toBeVisible()
+  await expect(page.locator('input[name="alternateTitle"]')).toHaveValue('Kept in this tab')
+  await expect(page.getByRole('button', { name: t('action.save') })).toBeDisabled()
+  const copy = page.getByTestId('deleted-elsewhere').getByRole('button', {
+    name: t('action.exportCopy'),
+  })
+  const [file] = await Promise.all([page.waitForEvent('download'), copy.click()])
+  expect(file.suggestedFilename()).toMatch(/\.txt$/)
+  await other.close()
+})

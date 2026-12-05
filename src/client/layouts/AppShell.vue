@@ -1,12 +1,18 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { RouterLink, RouterView } from 'vue-router'
 
 import RecoveryNotice from '@/components/RecoveryNotice.vue'
 import { t } from '@/copy/en'
 import { navItems } from '@/nav/items'
+import { useAccountStore } from '@/stores/account'
 import { useReadinessStore } from '@/stores/readiness'
 
 const readiness = useReadinessStore()
+const account = useAccountStore()
+const songbookKey = computed(() =>
+  account.profile === null ? 'none' : `${account.profile.userId}:${account.profile.libraryId}`,
+)
 </script>
 
 <template>
@@ -54,7 +60,11 @@ const readiness = useReadinessStore()
         class="mx-auto mb-6 max-w-3xl"
         @reload="readiness.reload()"
       />
-      <RouterView />
+      <!-- Every screen belongs to one account's songbook: a switch remounts it, so nothing typed
+           for one account can be saved into another (B2 PLAN.md §4.1, AUTH-10). -->
+      <RouterView v-slot="{ Component }">
+        <component :is="Component" :key="songbookKey" />
+      </RouterView>
     </main>
 
     <nav

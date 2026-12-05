@@ -110,9 +110,12 @@ export function updateDirectives(
 function applyOne(source: string, change: DirectiveChange): UpdateResult {
   const scan = scanSource(source)
   const found = occurrences(scan, change.field)
+  // Indexed the way readHeader reads them: empty entries aren't shown, so they aren't counted,
+  // and a single field's value is its first non-empty entry (the key is its first event).
+  const shown = found.filter((entry) => entry.value !== '')
   const op = change.op
   if ('set' in op) {
-    const target = found[0]
+    const target = change.field === 'key' ? found[0] : (shown[0] ?? found[0])
     if (op.set === null) {
       return target === undefined ? { ok: true, source } : apply(scan, removeEntry(scan, target))
     }
@@ -123,7 +126,7 @@ function applyOne(source: string, change: DirectiveChange): UpdateResult {
   }
   if ('add' in op) return insert(scan, change.field, op.add.trim())
   const index = 'setAt' in op ? op.setAt : op.removeAt
-  const target = found[index]
+  const target = shown[index]
   if (target === undefined) return { ok: false, reason: 'noSuchEntry' }
   return 'setAt' in op
     ? apply(scan, replaceValue(scan, target, op.value.trim()))

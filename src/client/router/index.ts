@@ -96,6 +96,8 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
     document.title = documentTitle(to.meta.titleKey ?? 'app.name')
     // Never move focus on the initial load (PLAN.md §10).
     if (from === START_LOCATION) return
+    // A query change (search, filters) stays on the same screen; focus stays where it is.
+    if (to.path === from.path) return
     void nextTick(() => {
       document.querySelector<HTMLElement>('main h1')?.focus({ preventScroll: true })
     })

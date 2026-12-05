@@ -78,7 +78,7 @@ export function describeSong(
       authors: authors.join(' '),
       tags: tags.join(' '),
       keys: keys.join(' '),
-      language: `${language} ${LANGUAGE_TERMS[language] ?? ''}`,
+      language: `${language} ${LANGUAGE_TERMS[language.toLowerCase()] ?? ''}`,
       lyrics: arrangements.map((arrangement) => lyricsOf(arrangement.source)).join('\n'),
     },
     summary: {

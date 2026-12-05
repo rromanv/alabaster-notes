@@ -249,6 +249,8 @@ export const proposed = {
   'form.error.time': 'Use a time signature like 4/4.',
   'form.changed':
     'This song changed in another window. Your edits are still here — load the latest version or keep editing.',
+  'form.deletedElsewhere':
+    'This song was deleted in another window. Your edits are still here — export a copy to keep them.',
   'form.bothChanged': 'Changed in both windows — your edits are kept here: {fields}',
   'form.storageFull':
     'This device is running low on storage, so this change wasn’t saved. Free up some space or export your songs, then try again.',
@@ -309,6 +311,8 @@ export const proposed = {
   'import.done.one': '1 chart imported.',
   'import.done.other': '{count} charts imported.',
   'import.failed': 'Nothing was imported, so your songbook hasn’t changed. Try again.',
+  'import.targetGone': 'That song was deleted. Choose another song, or import this as a new song.',
+  'import.fixFirst': 'Fix the marked charts before importing.',
   'import.changed':
     'A song you chose was changed or deleted in another window, so nothing was imported. Check your choices and try again.',
   'import.nothingChosen': 'Every chart is set to Skip.',

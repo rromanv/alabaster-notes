@@ -71,8 +71,25 @@ export function isDirectiveLine(line: string): boolean {
 const ONSONG_HEADER =
   /^\s*(title|artist|author|key|tempo|time|capo|ccli|copyright|album|year|duration|flow|lyricist|composer|keywords|topic|book|number)\s*:\s*\S/i
 
+/**
+ * Headers whose values have a fixed shape. A line that names one but doesn't fit it, such as
+ * `Key: of my heart` or `Time: is passing by`, is a lyric, not a header (§17 AM1).
+ */
+const HEADER_VALUES: Readonly<Record<string, RegExp>> = {
+  key: /^[A-G][#b♯♭]?m?$/,
+  tempo: /^\d{2,3}(?:\s*bpm)?$/i,
+  time: /^\d{1,2}\/\d{1,2}$/,
+  capo: /^\d{1,2}$/,
+  ccli: /^\d{1,10}$/,
+  year: /^\d{4}$/,
+  duration: /^\d{1,2}:\d{2}$/,
+}
+
 export function isOnSongHeader(line: string): boolean {
-  return ONSONG_HEADER.test(line)
+  const match = ONSONG_HEADER.exec(line)
+  if (match === null) return false
+  const shape = HEADER_VALUES[(match[1] ?? '').toLowerCase()]
+  return shape === undefined || shape.test(line.slice(line.indexOf(':') + 1).trim())
 }
 
 /** Repeat and bar markers that may sit on a chord line. */

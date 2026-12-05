@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { format, t } from '@/copy/en'
 import { libraryTables } from '@/db/records'
 
+import { BOB } from '../support/fake-api'
 import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
 
 /** B2 screens on a real enrolled library (PLAN.md §6, §7, §17 AM2, AM3, AM6, AM8, AM10). */
@@ -288,4 +289,209 @@ describe('a storage reconnect (AM8)', () => {
       (app.wrapper.get('input[name="alternateTitle"]').element as HTMLInputElement).value,
     ).toBe('Still here')
   })
+})
+
+function button(label: string) {
+  return app?.wrapper.findAll('button').find((entry) => entry.text() === label)
+}
+
+function value(selector: string): string {
+  return (app?.wrapper.get(selector).element as HTMLInputElement).value
+}
+
+describe('one account’s typing never lands in another’s songbook (AUTH-10, Round 1)', () => {
+  it('refuses a save from a form opened before the switch, and writes nothing to either', async () => {
+    app = await libraryApp(LIBRARY, '/songs/new')
+    await type('input[name="title"]', 'Typed for Alice')
+    const bob = await app.switchTo(BOB)
+    expect(app.library.session?.userId).toBe(BOB.id)
+    await app.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await app.settle()
+    expect(app.wrapper.get('[data-testid="save-status"]').attributes('data-state')).toBe('failed')
+    const bobDb = (await bob.connection()).handle.db
+    if (bobDb === null) throw new Error('closed')
+    expect(await libraryTables(bobDb).songs.count()).toBe(0)
+    expect(await libraryTables(bobDb).outbox.count()).toBe(0)
+    expect(app.wrapper.find('[data-testid="save-status"]').text()).not.toContain(t('save.saved'))
+  })
+
+  it('remounts the open screen when the active library changes', async () => {
+    app = await libraryApp(LIBRARY, '/songs/new', { shell: true })
+    await type('input[name="title"]', 'Typed for Alice')
+    await app.switchTo(BOB)
+    const field = app.wrapper.find('input[name="title"]')
+    expect(field.exists() ? (field.element as HTMLInputElement).value : '').toBe('')
+  })
+})
+
+describe('Song form, Round 1', () => {
+  it('keeps the form and offers Export a Copy when the song is deleted elsewhere', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/edit`)
+    await type('input[name="alternateTitle"]', 'Still mine')
+    const current = await tables().songs.get(songId(1))
+    if (current === undefined) throw new Error('missing')
+    await tables().songs.put({ ...current, deletedAt: 9000 })
+    await app.settle()
+    expect(app.wrapper.find('[data-testid="deleted-elsewhere"]').exists()).toBe(true)
+    expect(value('input[name="alternateTitle"]')).toBe('Still mine')
+    expect(button(t('action.save'))?.attributes('disabled')).toBeDefined()
+    expect(text()).not.toContain(t('song.notFound'))
+  })
+
+  it('creates no chart when only the title of a song without one changes', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(3)}/edit`)
+    await type('input[name="title"]', 'Bob’s Other Song')
+    await app.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await app.settle()
+    expect((await tables().songs.get(songId(3)))?.title).toBe('Bob’s Other Song')
+    expect(await tables().arrangements.where('songId').equals(songId(3)).count()).toBe(0)
+  })
+
+  it('marks a tag longer than 60 characters and saves nothing', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/edit`)
+    await type('input[name="newTags"]', 'x'.repeat(61))
+    const outbox = await tables().outbox.count()
+    await app.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await app.settle()
+    expect(app.wrapper.get('input[name="newTags"]').attributes('aria-invalid')).toBe('true')
+    expect(text()).toContain(t('form.error.tooLong'))
+    expect(await tables().outbox.count()).toBe(outbox)
+  })
+})
+
+describe('Song screen, Round 1', () => {
+  it('checks a rename against the chart as it was when the dialog opened', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}`)
+    await button(t('action.renameArrangement'))?.trigger('click')
+    await app.settle()
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')
+    if (input === null) throw new Error('no dialog')
+    // Another window changes the chart while the dialog is open.
+    const id = '60000000-0000-4000-8000-000000000001'
+    const current = await tables().arrangements.get(id)
+    if (current === undefined) throw new Error('missing')
+    await tables().arrangements.put({ ...current, localRev: (current.localRev ?? 0) + 1 })
+    await app.settle()
+    input.value = 'Acoustic'
+    input.dispatchEvent(new Event('input'))
+    input.form?.requestSubmit()
+    await app.settle()
+    expect(text()).toContain(t('song.changedElsewhere'))
+    expect((await tables().arrangements.get(id))?.name).toBe('Original')
+  })
+})
+
+async function paste(chart: string): Promise<void> {
+  await type('[data-testid="import-paste"]', chart)
+  await button(t('action.reviewPaste'))?.trigger('click')
+  await app?.settle()
+}
+
+describe('Import, Round 1', () => {
+  it('shows a Spanish import under the Spanish filter (AM2)', async () => {
+    app = await libraryApp(LIBRARY, '/import')
+    await paste('{title: Luz del Alba}\n{meta: language es}\n[G]Luz del alba')
+    await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await app.settle()
+    await app.router.push('/library?lang=es')
+    await app.settle()
+    const rows = app.wrapper.findAll('[data-testid="song-row"]').map((row) => row.text())
+    expect(rows.some((row) => row.includes('Luz del Alba'))).toBe(true)
+    expect(rows.some((row) => row.includes('Morning Light'))).toBe(false)
+    expect(text()).toContain(t('form.languageSpanish'))
+  })
+
+  it('holds the import while a card has an edit its chart can’t take', async () => {
+    app = await libraryApp(LIBRARY, '/import')
+    await paste('{title: Luz}\n[G]Luz')
+    await app.wrapper.get('[data-testid="import-key"]').setValue('G}')
+    await app.settle()
+    expect(text()).toContain(t('import.flag.invalidEdit'))
+    expect(app.wrapper.get('[data-testid="import-commit"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('offers every song as a target, and marks a target deleted meanwhile', async () => {
+    app = await libraryApp(LIBRARY, '/import')
+    await paste('{title: Something New}\n[G]New')
+    const card = app.wrapper.get('[data-testid="import-card"]')
+    const radios = card.findAll('input[type="radio"]')
+    await radios[1]?.setValue(true)
+    await app.settle()
+    const options = card
+      .findAll('select')
+      .at(-1)
+      ?.findAll('option')
+      .map((option) => option.text())
+    expect(options).toEqual(['Bob’s Song', 'Corazón Abierto', 'Morning Light'])
+    const target = await tables().songs.get(songId(3))
+    if (target === undefined) throw new Error('missing')
+    await tables().songs.put({ ...target, deletedAt: 9000 })
+    await app.settle()
+    expect(app.wrapper.find('[data-testid="target-gone"]').exists()).toBe(true)
+    expect(app.wrapper.get('[data-testid="import-commit"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('a real storage close and reopen (AM8, Round 1)', () => {
+  async function reopen(): Promise<void> {
+    const handle = app?.library.access()?.library()
+    if (handle === null || handle === undefined) throw new Error('closed')
+    handle.suspend()
+    await app?.settle()
+    handle.resume()
+    await app?.settle()
+  }
+
+  it('keeps a form’s typing and the same search index', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/edit`)
+    const index = app.library.index()
+    expect(index).not.toBeNull()
+    await type('input[name="alternateTitle"]', 'Still here')
+    await reopen()
+    expect(value('input[name="alternateTitle"]')).toBe('Still here')
+    expect(app.library.index()).toBe(index)
+    await app.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await app.settle()
+    expect((await tables().songs.get(songId(1)))?.alternateTitle).toBe('Still here')
+  })
+
+  it('keeps an import under review', async () => {
+    app = await libraryApp(LIBRARY, '/import')
+    await paste('{title: Luz}\n[G]Luz')
+    await reopen()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(1)
+  })
+})
+
+describe('Library, Round 1', () => {
+  it('keeps focus in the search box while the query reaches the URL', async () => {
+    app = await libraryApp(LIBRARY, '/library', { shell: true })
+    const input = app.wrapper.get('[data-testid="library-search"]')
+    ;(input.element as HTMLInputElement).focus()
+    await input.setValue('luz')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    await app.settle()
+    expect(app.router.currentRoute.value.query.q).toBe('luz')
+    expect(document.activeElement).toBe(input.element)
+  })
+
+  it(
+    'builds the new account’s index when a switch lands mid-build',
+    { timeout: 30_000 },
+    async () => {
+      // Big enough that Alice's index is still building when the switch lands.
+      const many = Array.from({ length: 3000 }, (_, i) => [
+        song(i + 100),
+        chart(i + 100, i + 100, `[G]Line ${i}`),
+      ]).flat()
+      app = await libraryApp(many, '/library', { settle: false })
+      while (app.library.lists === null) await new Promise((resolve) => setTimeout(resolve, 5))
+      expect(app.library.indexReady).toBe(false)
+      await app.switchTo(BOB, [song(40, { title: 'Bob Only' }), chart(40, 40, '[G]Bob sings')])
+      const deadline = Date.now() + 10_000
+      while (!app.library.indexReady && Date.now() < deadline) await app.settle()
+      expect(app.library.indexReady).toBe(true)
+      expect(app.library.index()?.ids()).toEqual([songId(40)])
+    },
+  )
 })

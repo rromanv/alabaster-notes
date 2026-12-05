@@ -24,6 +24,8 @@ type State =
   | { kind: 'nothing' }
 
 const state = ref<State>({ kind: 'idle' })
+/** Loaded while preparing, so Save and Share run straight from the tap (iOS needs that). */
+let download: typeof import('@/export/download') | null = null
 
 async function onPrepare(): Promise<void> {
   state.value = { kind: 'preparing' }
@@ -33,25 +35,24 @@ async function onPrepare(): Promise<void> {
       state.value = { kind: 'nothing' }
       return
     }
-    const { canShareFile } = await import('@/export/download')
-    state.value = { kind: 'ready', file, share: canShareFile(file) }
+    download = await import('@/export/download')
+    state.value = { kind: 'ready', file, share: download.canShareFile(file) }
   } catch {
     state.value = { kind: 'failed' }
   }
 }
 
-async function onSave(): Promise<void> {
-  if (state.value.kind !== 'ready' && state.value.kind !== 'handed') return
-  const { saveFile } = await import('@/export/download')
-  saveFile(state.value.file)
-  state.value = { kind: 'handed', file: state.value.file, share: state.value.share }
+function onSave(): void {
+  const current = state.value
+  if ((current.kind !== 'ready' && current.kind !== 'handed') || download === null) return
+  download.saveFile(current.file)
+  state.value = { kind: 'handed', file: current.file, share: current.share }
 }
 
 async function onShare(): Promise<void> {
-  if (state.value.kind !== 'ready' && state.value.kind !== 'handed') return
   const current = state.value
-  const { shareFile } = await import('@/export/download')
-  if (await shareFile(current.file))
+  if ((current.kind !== 'ready' && current.kind !== 'handed') || download === null) return
+  if (await download.shareFile(current.file))
     state.value = { kind: 'handed', file: current.file, share: current.share }
 }
 </script>

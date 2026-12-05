@@ -24,6 +24,7 @@ import {
   type DuplicateIndex,
 } from '@/import/review'
 import { decodeText, fitsLimits, isEmptyChart } from '@/import/read-files'
+import { useOwnerSession } from '@/library/use-owner'
 import { useLibraryStore } from '@/stores/library'
 
 /**
@@ -31,6 +32,7 @@ import { useLibraryStore } from '@/stores/library'
  * the musician chooses Import, and then everything chosen is saved together, or nothing is.
  */
 const library = useLibraryStore()
+const owner = useOwnerSession()
 
 const REJECT_KEYS: Record<RejectReason, CopyKey> = {
   type: 'import.reject.type',
@@ -145,9 +147,35 @@ const items = computed(() =>
     .filter((item) => item !== null),
 )
 
+/** Songs a card can add an arrangement to, by title. */
+const songChoices = computed(() =>
+  [...(library.lists?.songs ?? [])]
+    .map((song) => ({ id: song.id, title: song.title }))
+    .sort((a, b) => a.title.localeCompare(b.title)),
+)
+function targetGone(candidate: Candidate): boolean {
+  return (
+    candidate.choice === 'arrangement' &&
+    candidate.target !== null &&
+    !library.songsById.has(candidate.target)
+  )
+}
+/** A card with a refused edit or a deleted target holds the import until it's fixed. */
+const blocked = computed(() =>
+  candidates.some(
+    (candidate, position) =>
+      candidate.choice !== 'skip' &&
+      (described.value[position]?.invalidEdit === true || targetGone(candidate)),
+  ),
+)
+
 async function commit(): Promise<void> {
-  const deps = library.writeDeps()
-  if (deps === null || items.value.length === 0) return
+  if (blocked.value || items.value.length === 0) return
+  const deps = owner.deps()
+  if (deps === null) {
+    outcome.value = { kind: 'failed', reason: 'other' }
+    return
+  }
   outcome.value = { kind: 'importing' }
   const result = await importBatch(deps, items.value, drafts.value)
   if (result.kind === 'ok') {
@@ -158,6 +186,11 @@ async function commit(): Promise<void> {
     outcome.value = {
       kind: 'failed',
       reason: result.kind === 'changed' || result.kind === 'storage-full' ? result.kind : 'other',
+    }
+    // Something changed elsewhere: read the library again so the cards show what's there now.
+    if (result.kind === 'changed') {
+      index.value = null
+      await ensureIndex()
     }
   }
 }
@@ -254,6 +287,8 @@ const importLabel = computed(() =>
               duplicates[position] ?? { sameChart: [], sameTitle: [], sameTitleInImport: [] }
             "
             :title-of="titleOf"
+            :songs="songChoices"
+            :target-gone="targetGone(candidate)"
           />
           <label class="flex min-h-11 items-center gap-2">
             <input v-model="drafts" type="checkbox" class="size-5" />
@@ -269,10 +304,13 @@ const importLabel = computed(() =>
             }}
           </p>
           <p v-if="items.length === 0" role="status">{{ t('import.nothingChosen') }}</p>
+          <p v-else-if="blocked" role="status" data-testid="import-blocked">
+            {{ t('import.fixFirst') }}
+          </p>
           <Button
             class="self-start"
             data-testid="import-commit"
-            :disabled="items.length === 0 || outcome.kind === 'importing'"
+            :disabled="items.length === 0 || blocked || outcome.kind === 'importing'"
             @click="commit"
           >
             {{ importLabel }}

@@ -1,4 +1,4 @@
-import type { CopyKey } from '@/copy/en'
+import { t, type CopyKey } from '@/copy/en'
 import type { WriteFailure } from '@/db/library/writes'
 
 /**
@@ -16,5 +16,17 @@ export function failureKey(kind: WriteFailure, where: 'form' | 'screen' = 'scree
     case 'stale':
     case 'failed':
       return where === 'form' ? 'save.failed' : 'song.actionFailed'
+  }
+}
+
+/** A language as a musician reads it: English, Spanish, or the code as written (§3.2). */
+export function languageName(code: string): string {
+  switch (code.toLowerCase()) {
+    case 'en':
+      return t('form.languageEnglish')
+    case 'es':
+      return t('form.languageSpanish')
+    default:
+      return code
   }
 }

@@ -146,16 +146,14 @@ export function mergeChordLine(
   chordLine: string,
   lyric: string,
 ): { text: string; padded: boolean } {
-  let text = lyric
-  let padded = false
+  const tokens = chordTokens(chordLine)
   const width = widthOf(lyric)
-  for (const token of chordTokens(chordLine).reverse()) {
-    if (token.column >= width) {
-      const needed = token.column - widthOf(text)
-      if (token.column > width) padded = true
-      text = `${text}${' '.repeat(Math.max(0, needed))}${bracketFor(token.text)}`
-      continue
-    }
+  const last = Math.max(width, ...tokens.map((token) => token.column))
+  // Chords past the lyric's end: pad once to the last one, then every chord goes in at its own
+  // column, right to left, so trailing chords keep their order.
+  const padded = tokens.some((token) => token.column > width)
+  let text = `${lyric}${' '.repeat(last - width)}`
+  for (const token of [...tokens].reverse()) {
     const at = indexAtColumn(text, token.column)
     text = `${text.slice(0, at)}${bracketFor(token.text)}${text.slice(at)}`
   }
@@ -212,7 +210,10 @@ export function convert(
   options: ConvertOptions = {},
 ): Conversion {
   if (format === 'chordpro') {
-    return { source: text, title: titleOf(text), suggestions: [], flags: [] }
+    const title = titleOf(text)
+    // A chart with no {title} is named from its file: worth a look (§7.3).
+    const flags: Flag[] = title === null ? [{ line: 1, code: 'checkTitle' }] : []
+    return { source: text, title, suggestions: [], flags }
   }
   const accepted = options.accepted ?? new Set()
   const lines = linesOf(text)
@@ -346,7 +347,11 @@ export function convert(
 
 /** Text a ChordPro reader would take for markup: kept as written, flagged for review. */
 function flagText(line: string, lineNo: number, flags: Flag[]): void {
-  if (/\[/.test(line)) flags.push({ line: lineNo, code: 'bracketText' })
+  // Inline chords such as `[G]` are what OnSong writes; only brackets holding other text are odd.
+  const brackets = [...line.matchAll(/\[([^\]]*)\]?/g)].map((match) => match[1] ?? '')
+  if (brackets.some((inner) => !isChordToken(inner.trim()))) {
+    flags.push({ line: lineNo, code: 'bracketText' })
+  }
   if (/[{}]/.test(line)) flags.push({ line: lineNo, code: 'braceText' })
   if (/^\s*#/.test(line)) flags.push({ line: lineNo, code: 'hashText' })
 }

@@ -6,13 +6,15 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, type Router } from 'vue-router'
 
+import AppShell from '@/layouts/AppShell.vue'
+import type { LibraryAccess } from '@/db/library/access'
 import { createAppRouter } from '@/router'
 import { useAccountStore, type AccountStore } from '@/stores/account'
 import { useLibraryStore, type LibraryStore } from '@/stores/library'
 import { useReadinessStore, type ReadinessStore } from '@/stores/readiness'
 
 import type { SnapshotItem } from '../../src/shared/api/snapshot'
-import { ALICE } from '../support/fake-api'
+import { ALICE, type Account } from '../support/fake-api'
 import { enrolledLibrary, type EnrolledLibrary } from '../support/library-session'
 import { fakeServices } from './mount'
 
@@ -29,6 +31,11 @@ export interface LibraryApp {
   readonly enrolled: EnrolledLibrary
   /** Waits for live queries, the index build and renders to settle. */
   settle(): Promise<void>
+  /**
+   * Switches to another enrolled account the way the app does: its library opens, the registry
+   * names it active, and the account store follows. Returns that library's tables' database.
+   */
+  switchTo(other: Account, items?: readonly SnapshotItem[]): Promise<EnrolledLibrary>
   close(): void
 }
 
@@ -74,6 +81,8 @@ export const songId = (i: number): string =>
 export async function libraryApp(
   items: readonly SnapshotItem[],
   path = '/library',
+  /** Mount inside the real AppShell (which remounts screens per library) instead of a bare view. */
+  options: { shell?: boolean; settle?: boolean } = {},
 ): Promise<LibraryApp> {
   const enrolled = await enrolledLibrary(items)
   const { access } = await enrolled.connection()
@@ -88,21 +97,27 @@ export async function libraryApp(
   account.profile = { userId: ALICE.id, email: ALICE.email, libraryId: ALICE.library }
   account.session = 'signed-in'
   const library = useLibraryStore(pinia)
-  library.connect(access)
+  // The access the app holds follows the active account, as AccountRuntime's does.
+  let current: LibraryAccess = access
+  const others: EnrolledLibrary[] = []
+  library.connect({
+    library: () => current.library(),
+    registry: () => current.registry(),
+  })
   const router = createAppRouter(createMemoryHistory())
   await router.push(path)
   await router.isReady()
-  const wrapper = mount(
-    { template: '<RouterView />' },
-    { attachTo: document.body, global: { plugins: [pinia, router] } },
-  )
+  const wrapper = mount(options.shell === true ? AppShell : { template: '<RouterView />' }, {
+    attachTo: document.body,
+    global: { plugins: [pinia, router] },
+  })
   const settle = async (): Promise<void> => {
     for (let round = 0; round < 8; round += 1) {
       await flushPromises()
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
   }
-  await settle()
+  if (options.settle !== false) await settle()
   return {
     wrapper,
     router,
@@ -111,9 +126,18 @@ export async function libraryApp(
     readiness,
     enrolled,
     settle,
+    async switchTo(other, items = []) {
+      const next = await enrolledLibrary(items, other, enrolled.idb)
+      others.push(next)
+      current = (await next.connection()).access
+      account.profile = { userId: other.id, email: other.email, libraryId: other.library }
+      await settle()
+      return next
+    },
     close() {
       wrapper.unmount()
       library.stop()
+      for (const other of others) other.close()
       enrolled.close()
     },
   }

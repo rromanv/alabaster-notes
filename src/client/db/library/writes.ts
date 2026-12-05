@@ -69,6 +69,8 @@ export interface WriteContext {
   touch(song: SongRecord): void
   /** Stops the write: nothing is saved and the result is `changed`. */
   changed(): never
+  /** Stops the write: nothing is saved and the result is `invalid`. */
+  invalid(): never
 }
 
 export type Operation<T> = (context: WriteContext) => Promise<T>
@@ -147,13 +149,17 @@ export async function runWrite<T>(
           enqueue(type, record, 'put')
         },
         remove(type, record) {
-          enqueue(type, record, 'delete')
+          // Queued as deleted, so later reads in this write already see the deletion.
+          enqueue(type, { ...record, deletedAt: now }, 'delete')
         },
         touch(song) {
           enqueue('song', pending('song', song.id) ?? song, 'touch')
         },
         changed() {
           throw new Changed('precondition')
+        },
+        invalid() {
+          throw new Invalid('refused')
         },
       }
       value = await operation(context)

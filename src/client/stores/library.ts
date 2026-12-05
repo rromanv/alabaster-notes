@@ -63,6 +63,7 @@ export const useLibraryStore = defineStore('library', () => {
     indexRef.value = null
     indexReady.value = false
     requests.clear()
+    building = null
   }
 
   function start(next: LibrarySession): void {
@@ -191,14 +192,21 @@ export const useLibraryStore = defineStore('library', () => {
     triggerRef(indexRef)
   }
 
-  let building: Promise<void> | null = null
+  /** The build under way for one session; a new session never waits on the last one's. */
+  let building: { generation: number; done: Promise<void> } | null = null
 
   async function refreshIndex(value: LibraryLists, mine: number): Promise<void> {
     if (!indexReady.value) {
-      building ??= buildIndex(value, mine).finally(() => {
-        building = null
-      })
-      await building
+      if (building?.generation !== mine) {
+        const current = {
+          generation: mine,
+          done: buildIndex(value, mine).finally(() => {
+            if (building === current) building = null
+          }),
+        }
+        building = current
+      }
+      await building.done
       if (mine !== generation || lists.value === null) return
       // Anything that changed while building is picked up by the incremental pass below.
       value = lists.value
@@ -210,6 +218,8 @@ export const useLibraryStore = defineStore('library', () => {
     for (const id of index.ids()) {
       if (live.has(id)) continue
       index.remove(id)
+      // A re-index still reading this song's charts must not bring it back.
+      requests.set(id, (requests.get(id) ?? 0) + 1)
       removed = true
     }
     const changed = value.songs.filter((song) => index.tokenOf(song.id) !== touchRevOf(song))
@@ -275,9 +285,19 @@ export const useLibraryStore = defineStore('library', () => {
     return readArrangements(db, songIds)
   }
 
-  function writeDeps(): WriteDeps | null {
+  /**
+   * Write dependencies for work that began in `owner`'s songbook. Null when that songbook is no
+   * longer the open one, so nothing typed for one account is ever saved into another (AUTH-10).
+   */
+  function writeDepsFor(owner: LibrarySession | null): WriteDeps | null {
     const current = session.value
-    return access === null || current === null ? null : { access, session: current }
+    if (access === null || current === null || owner === null) return null
+    if (owner.userId !== current.userId || owner.libraryId !== current.libraryId) return null
+    return { access, session: owner }
+  }
+
+  function writeDeps(): WriteDeps | null {
+    return writeDepsFor(session.value)
   }
 
   return {
@@ -294,8 +314,11 @@ export const useLibraryStore = defineStore('library', () => {
     summaryOf,
     labelsOf,
     writeDeps,
+    writeDepsFor,
     arrangementsOf,
     access: () => access,
+    /** The search index in use, if built; the same instance survives a reopen (§17 AM8). */
+    index: () => indexRef.value,
   }
 })
 

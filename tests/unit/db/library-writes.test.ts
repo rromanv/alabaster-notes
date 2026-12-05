@@ -332,3 +332,81 @@ describe('records', () => {
     expect(bodyOf('song', { ...record, localRev: 4, touchRev: 2, touchedAt: 9 })).toEqual(body)
   })
 })
+
+describe('runWrite guards (B2 PR Council Round 1)', () => {
+  const FIRST = '50000000-0000-4000-8000-000000000001'
+  const SECOND = '50000000-0000-4000-8000-000000000002'
+
+  it('fails and writes nothing when an operation awaits non-Dexie work inside the transaction (AM9)', async () => {
+    const { deps, tables, library } = await setup()
+    const before = await tables.songs.toArray()
+    const result = await runWrite(
+      deps.access,
+      deps.session,
+      async (context) => {
+        const song = await context.live('song', FIRST)
+        context.put('song', { ...song, title: 'Before the pause' })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        const other = await context.live('song', SECOND)
+        context.put('song', { ...other, title: 'After the pause' })
+      },
+      5000,
+      ids,
+    )
+    expect(result.kind).not.toBe('ok')
+    expect(await tables.songs.toArray()).toEqual(before)
+    expect(await tables.outbox.count()).toBe(0)
+    library.close()
+  })
+
+  it('reports storage-full when the browser refuses the write, and keeps nothing (§4.2)', async () => {
+    const { deps, tables, library } = await setup()
+    const db = must(deps.access.library()?.db)
+    const refuse = (): never => {
+      throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
+    }
+    db.table('outbox').hook('creating', refuse)
+    const result = await setFlag(deps, FIRST, 'isFavorite', true)
+    db.table('outbox').hook('creating').unsubscribe(refuse)
+    expect(result.kind).toBe('storage-full')
+    expect((await tables.songs.get(FIRST))?.isFavorite).toBe(0)
+    expect(await tables.outbox.count()).toBe(0)
+    library.close()
+  })
+
+  it('shows a queued removal to later reads in the same write', async () => {
+    const { deps, library } = await setup()
+    const result = await runWrite(
+      deps.access,
+      deps.session,
+      async (context) => {
+        const song = await context.live('song', FIRST)
+        context.remove('song', song)
+        return (await context.get('song', FIRST))?.deletedAt
+      },
+      5000,
+      ids,
+    )
+    expect(result).toEqual({ kind: 'ok', value: 5000 })
+    library.close()
+  })
+
+  it('reports a refused directive edit as invalid, not as a change elsewhere', async () => {
+    const { deps, tables, library } = await setup()
+    const song = must(await tables.songs.get(FIRST))
+    const arrangement = must(await tables.arrangements.where('songId').equals(FIRST).first())
+    const result = await updateSong(deps, {
+      songId: FIRST,
+      songRev: localRevOf(song),
+      patch: {},
+      chart: {
+        kind: 'arrangement',
+        id: arrangement.id,
+        rev: localRevOf(arrangement),
+        changes: [{ field: 'artist', op: { removeAt: 7 } }],
+      },
+    })
+    expect(result.kind).toBe('invalid')
+    library.close()
+  })
+})

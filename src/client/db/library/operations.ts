@@ -164,7 +164,8 @@ function applyDirectives(
 ): string {
   if (changes.length === 0) return source
   const result = updateDirectives(source, changes)
-  if (!result.ok) context.changed()
+  // A refused edit (too long, an entry that isn't there) is the form's to fix, not a conflict.
+  if (!result.ok) context.invalid()
   return result.source
 }
 

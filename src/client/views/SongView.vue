@@ -21,11 +21,11 @@ import {
 } from '@/db/library/operations'
 import type { WriteResult } from '@/db/library/writes'
 import type { ExportKind } from '@/export/batch'
-import { failureKey } from '@/library/messages'
+import { failureKey, languageName } from '@/library/messages'
 import { useSongDetail } from '@/library/use-song'
 import type { ChartLayout } from '@/music'
 import { readHeader } from '@/music/light'
-import { useLibraryStore } from '@/stores/library'
+import { useOwnerSession } from '@/library/use-owner'
 
 /**
  * One song (B2 PLAN.md §6.2): its details, its arrangements, the chart as written, and every
@@ -33,7 +33,7 @@ import { useLibraryStore } from '@/stores/library'
  */
 const route = useRoute()
 const router = useRouter()
-const library = useLibraryStore()
+const owner = useOwnerSession()
 
 const songId = computed(() => String(route.params.songId ?? ''))
 const detail = useSongDetail(songId)
@@ -74,7 +74,7 @@ const details = computed(() => {
     if (h.copyright !== null) rows.push({ label: t('form.copyright'), value: h.copyright })
   }
   const s = song.value
-  if (s?.language) rows.push({ label: t('form.language'), value: s.language })
+  if (s?.language) rows.push({ label: t('form.language'), value: languageName(s.language) })
   if (s?.sourceReference) rows.push({ label: t('form.sourceReference'), value: s.sourceReference })
   return rows
 })
@@ -106,7 +106,10 @@ async function act<T>(
   after?: (value: T) => void,
 ): Promise<void> {
   const pending = run()
-  if (pending === null) return
+  if (pending === null) {
+    message.value = t(failureKey('stale'))
+    return
+  }
   const result = await pending
   if (result.kind === 'ok') {
     message.value = null
@@ -115,7 +118,7 @@ async function act<T>(
     message.value = t(failureKey(result.kind))
   }
 }
-const deps = () => library.writeDeps()
+const deps = () => owner.deps()
 
 function toggle(flag: 'isFavorite' | 'isDraft' | 'isArchived', value: boolean): void {
   void act(() => {
@@ -156,13 +159,22 @@ function addOne(): void {
   )
 }
 
+// The rename is checked against the arrangement as it was when the dialog opened, so a change
+// made elsewhere while the dialog is open comes back as `changed` (B2 PLAN.md §5.2).
 const renaming = ref(false)
-function rename(name: string): void {
+const renameFrom = ref<{ id: string; localRev: number } | null>(null)
+function startRename(): void {
   const current = arrangement.value
   if (current === null) return
+  renameFrom.value = { id: current.id, localRev: localRevOf(current) }
+  renaming.value = true
+}
+function rename(name: string): void {
+  const from = renameFrom.value
+  if (from === null) return
   void act(() => {
     const d = deps()
-    return d === null ? null : renameArrangement(d, current.id, localRevOf(current), name)
+    return d === null ? null : renameArrangement(d, from.id, from.localRev, name)
   })
 }
 
@@ -373,7 +385,7 @@ async function prepare(kind: ExportKind) {
               </label>
               <div class="flex flex-wrap gap-2">
                 <Button variant="outline" @click="addOne">{{ t('action.addArrangement') }}</Button>
-                <Button variant="outline" @click="renaming = true">{{
+                <Button variant="outline" @click="startRename">{{
                   t('action.renameArrangement')
                 }}</Button>
                 <Button

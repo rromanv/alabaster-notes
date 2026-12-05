@@ -102,8 +102,10 @@ export function describe(candidate: Candidate, untitled: string): Described {
     title: title === '' ? untitled : title,
     key: final.key,
     language: final.language,
-    suggestions: conversion.suggestions,
-    flags: conversion.flags,
+    // Suggestions and flags point at lines of the file as read; once the text is edited they no
+    // longer match it, so they are not shown.
+    suggestions: candidate.edited === null ? conversion.suggestions : [],
+    flags: candidate.edited === null ? conversion.flags : [],
     invalidEdit,
   }
 }

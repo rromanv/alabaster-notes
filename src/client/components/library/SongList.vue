@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
@@ -14,7 +14,8 @@ import {
   type ListQuery,
   type Status,
 } from '@/library/filters'
-import { failureKey } from '@/library/messages'
+import { failureKey, languageName } from '@/library/messages'
+import { useOwnerSession } from '@/library/use-owner'
 import { useLibraryStore } from '@/stores/library'
 
 import ExportPanel from './ExportPanel.vue'
@@ -28,6 +29,7 @@ const props = defineProps<{ locked?: Status }>()
 
 const PAGE = 100
 const library = useLibraryStore()
+const owner = useOwnerSession()
 const route = useRoute()
 const router = useRouter()
 
@@ -52,6 +54,9 @@ function onSearch(value: string): void {
     update({ q: value })
   }, 120)
 }
+onBeforeUnmount(() => {
+  clearTimeout(typing)
+})
 
 const languages = computed(() =>
   [
@@ -102,8 +107,11 @@ const countLine = computed(() => {
 
 const failure = ref<string | null>(null)
 async function onFavorite(songId: string, value: boolean): Promise<void> {
-  const deps = library.writeDeps()
-  if (deps === null) return
+  const deps = owner.deps()
+  if (deps === null) {
+    failure.value = t(failureKey('stale'))
+    return
+  }
   const result = await setFlag(deps, songId, 'isFavorite', value)
   failure.value = result.kind === 'ok' ? null : t(failureKey(result.kind))
 }
@@ -118,6 +126,7 @@ function toggle(songId: string, value: boolean): void {
   else next.delete(songId)
   selected.value = next
 }
+const selectionKey = computed(() => [...selected.value].sort().join(','))
 function selectAll(): void {
   selected.value = new Set(results.value.map((song) => song.id))
 }
@@ -237,7 +246,7 @@ function clearSearch(): void {
             >
               <option value="">{{ t('library.filter.anyLanguage') }}</option>
               <option v-for="language in languages" :key="language" :value="language">
-                {{ language }}
+                {{ languageName(language) }}
               </option>
             </select>
           </label>
@@ -296,8 +305,17 @@ function clearSearch(): void {
       >
         <p>{{ format('library.selectedCount', { count: selected.size }) }}</p>
         <div class="flex flex-wrap gap-4">
-          <ExportPanel :label="t('export.chordpro')" :prepare="() => prepareBatch('chordpro')" />
-          <ExportPanel :label="t('export.plainText')" :prepare="() => prepareBatch('text')" />
+          <!-- Keyed by the selection, so a prepared file never outlives the songs it was made from. -->
+          <ExportPanel
+            :key="`c-${selectionKey}`"
+            :label="t('export.chordpro')"
+            :prepare="() => prepareBatch('chordpro')"
+          />
+          <ExportPanel
+            :key="`t-${selectionKey}`"
+            :label="t('export.plainText')"
+            :prepare="() => prepareBatch('text')"
+          />
         </div>
         <p class="text-sm text-muted-foreground">{{ t('export.notBackup') }}</p>
         <p v-if="leftOut.length > 0" class="text-sm">

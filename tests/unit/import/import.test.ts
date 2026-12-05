@@ -308,3 +308,48 @@ describe('review', () => {
     expect(importItem(candidate, described, names)).toBeNull()
   })
 })
+
+describe('Round 1 import fixes', () => {
+  it('keeps trailing chords in order past the end of the lyric', () => {
+    // Chords at columns 5, 10 and 14 keep those columns in the padded lyric.
+    expect(mergeChordLine('     G    C   D', 'Hi')).toEqual({
+      text: 'Hi   [G]     [C]    [D]',
+      padded: true,
+    })
+  })
+
+  it('flags only brackets that hold text other than a chord', () => {
+    const plain = convert('Title: Luz\n\n[G]Luz del [C]alba', 'onsong')
+    expect(plain.flags.filter((flag) => flag.code === 'bracketText')).toEqual([])
+    const odd = convert('Title: Luz\n\n[G]Luz [softly] del alba', 'onsong')
+    expect(odd.flags.filter((flag) => flag.code === 'bracketText')).toEqual([
+      { line: 3, code: 'bracketText' },
+    ])
+  })
+
+  it('asks to check the title of a ChordPro chart that has no {title}', () => {
+    expect(convert('[G]Luz', 'chordpro').flags).toEqual([{ line: 1, code: 'checkTitle' }])
+    expect(convert('{title: Luz}\n[G]Luz', 'chordpro').flags).toEqual([])
+  })
+
+  it('keeps a lyric that only looks like a header as a lyric (AM1)', () => {
+    const text = 'Title: Love Song\n\nKey: of my heart\nTime: is passing by'
+    const result = convert(text, detectFormat(text, '.txt'))
+    expect(result.source).toContain('Key: of my heart')
+    expect(result.source).toContain('Time: is passing by')
+    expect(result.source).not.toMatch(/\{key:|\{time:/)
+    expect(convert('Title: Luz\nKey: G\nTime: 6/8\n\n[G]Luz', 'onsong').source).toBe(
+      '{title: Luz}\n{key: G}\n{time: 6/8}\n\n[G]Luz',
+    )
+  })
+
+  it('stops showing flags and suggestions once the chart text is edited', () => {
+    const candidate = candidateFrom('c1', 'luz.txt', '.txt', 'Luz\n\n[x]Hola')
+    expect(describeCandidate(candidate, 'Untitled').flags.length).toBeGreaterThan(0)
+    candidate.edited = '{title: Luz}\nHola'
+    const edited = describeCandidate(candidate, 'Untitled')
+    expect(edited.flags).toEqual([])
+    expect(edited.suggestions).toEqual([])
+    expect(edited.title).toBe('Luz')
+  })
+})

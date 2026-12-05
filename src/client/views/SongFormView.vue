@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -13,7 +13,7 @@ import type { WriteFailure } from '@/db/library/writes'
 import { failureKey } from '@/library/messages'
 import { useSongDetail } from '@/library/use-song'
 import { isWritableValue, readHeader, updateDirectives, type DirectiveChange } from '@/music/light'
-import { useLibraryStore } from '@/stores/library'
+import { useOwnerSession } from '@/library/use-owner'
 import { useReadinessStore } from '@/stores/readiness'
 
 /**
@@ -23,7 +23,7 @@ import { useReadinessStore } from '@/stores/readiness'
  */
 const route = useRoute()
 const router = useRouter()
-const library = useLibraryStore()
+const owner = useOwnerSession()
 const readiness = useReadinessStore()
 
 const isNew = computed(() => route.name === 'song-new')
@@ -105,6 +105,8 @@ const tokens = ref<{ song: number; arrangement: number | null; arrangementId: st
   arrangementId: null,
 })
 const loaded = ref(false)
+/** The chart as it was when the form loaded, so Export a Copy works even after a deletion. */
+const loadedChart = ref('')
 
 const arrangement = computed(() => {
   const list = detail.value?.arrangements ?? []
@@ -133,9 +135,14 @@ function fromLibrary(): FormState {
   }
 }
 
+/** A plain copy: the form is a reactive proxy, which structuredClone can't copy. */
+function plain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(toRaw(value))) as T
+}
+
 function adopt(state: FormState): void {
-  Object.assign(form, structuredClone(state))
-  initial.value = structuredClone(state)
+  Object.assign(form, plain(state))
+  initial.value = plain(state)
 }
 
 function takeTokens(): void {
@@ -158,6 +165,7 @@ watch(
     } else if (detail.value !== undefined) {
       adopt(fromLibrary())
       takeTokens()
+      loadedChart.value = arrangement.value?.source ?? ''
       loaded.value = true
     }
   },
@@ -211,6 +219,8 @@ const errors = computed<Partial<Record<SongField, CopyKey>>>(() => {
   if (form.alternateTitle.trim().length > 300) out.alternateTitle = 'form.error.tooLong'
   if (touched.has('notes') && form.notes.length > MAX_NOTES) out.notes = 'form.error.tooLong'
   if (form.sourceReference.trim().length > 500) out.sourceReference = 'form.error.tooLong'
+  if (form.newTags.split(',').some((label) => label.trim().length > 60))
+    out.tags = 'form.error.tooLong'
   for (const field of ['artists', 'composers'] as const) {
     if (touched.has(field) && form[field].some((value) => !isWritableValue(value))) {
       out[field] = 'form.error.braces'
@@ -295,8 +305,11 @@ async function save(): Promise<void> {
     document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
     return
   }
-  const deps = library.writeDeps()
-  if (deps === null) return
+  const deps = owner.deps()
+  if (deps === null) {
+    status.value = { kind: 'failed', reason: 'stale' }
+    return
+  }
   status.value = { kind: 'saving' }
   const touched = new Set(changed.value)
   const fields = {
@@ -333,8 +346,13 @@ async function save(): Promise<void> {
     }
     if (touched.has('draft')) patch.isDraft = form.draft
     const changes = chartChanges()
+    // A song with no chart gets one only when a chart detail changed, not for a title or language
+    // edit alone (B2 PLAN.md §3.2).
+    const chartFieldChanged = (
+      ['artists', 'composers', 'key', 'tempo', 'time', 'copyright'] as const
+    ).some((field) => touched.has(field))
     const chart =
-      changes.length === 0
+      changes.length === 0 || (tokens.value.arrangementId === null && !chartFieldChanged)
         ? undefined
         : tokens.value.arrangementId === null
           ? (() => {
@@ -378,17 +396,19 @@ async function save(): Promise<void> {
 
 /** Load Latest: keep what the musician changed, refresh the rest, flag fields changed in both. */
 function loadLatest(): void {
+  if (deleted.value) return
   const latest = fromLibrary()
   const mine = new Set(changed.value)
   const conflicts: string[] = []
-  const next = structuredClone(latest)
+  const next = plain(latest)
+  const current = plain(form)
   for (const field of FIELDS) {
     if (!mine.has(field)) continue
-    ;(next as unknown as Record<string, unknown>)[field] = structuredClone(form[field])
+    ;(next as unknown as Record<string, unknown>)[field] = current[field]
     if (!same(latest[field], initial.value[field])) conflicts.push(labelOf(field))
   }
   next.newTags = form.newTags
-  initial.value = structuredClone(latest)
+  initial.value = plain(latest)
   Object.assign(form, next)
   takeTokens()
   bothChanged.value = conflicts
@@ -426,8 +446,9 @@ async function exportCopy(): Promise<void> {
   fields.push({ label: labelOf('artists'), value: form.artists.join(', ') })
   fields.push({ label: labelOf('composers'), value: form.composers.join(', ') })
   fields.push({ label: labelOf('tags'), value: [...form.tags, ...newTagLabels()].join(', ') })
+  if (form.draft) fields.push({ label: labelOf('draft'), value: t('song.draft') })
   // The chart with the form's chart changes applied, or as it was if that can't be done (AM6).
-  const base = arrangement.value?.source ?? ''
+  const base = arrangement.value?.source ?? loadedChart.value
   const applied = updateDirectives(base, chartChanges())
   const chart = applied.ok ? applied.source : base
   const name = sanitizeFilename(
@@ -481,7 +502,11 @@ const chartHeading = computed(() =>
     : format('form.chartGroup', { name: arrangement.value.name }),
 )
 const notFound = computed(
-  () => !isNew.value && detail.value !== undefined && detail.value.song === null,
+  () => !isNew.value && !loaded.value && detail.value !== undefined && detail.value.song === null,
+)
+/** Deleted in another window while open: the form and its edits stay, with Export a Copy. */
+const deleted = computed(
+  () => !isNew.value && loaded.value && detail.value !== undefined && detail.value.song === null,
 )
 const inputClass = 'min-h-11 rounded-md border bg-background px-3'
 </script>
@@ -561,12 +586,14 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
               v-model="form.newTags"
               name="newTags"
               :class="inputClass"
+              :aria-invalid="errors.tags !== undefined"
               aria-labelledby="tags-label"
               aria-describedby="tags-hint"
             />
             <span id="tags-hint" class="text-sm text-muted-foreground">{{
               t('form.tagsHint')
             }}</span>
+            <span v-if="errors.tags" class="text-sm text-destructive">{{ t(errors.tags) }}</span>
           </div>
           <label class="flex flex-col gap-1">
             <span class="text-sm font-medium">{{ t('form.notes') }}</span>
@@ -676,6 +703,17 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
         </fieldset>
 
         <div class="flex flex-col gap-3" data-testid="save-status" :data-state="status.kind">
+          <div
+            v-if="deleted"
+            role="alert"
+            class="flex flex-wrap items-center gap-2"
+            data-testid="deleted-elsewhere"
+          >
+            <p>{{ t('form.deletedElsewhere') }}</p>
+            <Button type="button" variant="outline" @click="exportCopy">{{
+              t('action.exportCopy')
+            }}</Button>
+          </div>
           <p v-if="status.kind === 'saving'" role="status">{{ t('save.saving') }}</p>
           <p v-else-if="status.kind === 'saved'" role="status">
             {{ readiness.online ? t('save.saved') : t('save.savedOnDevice') }}
@@ -685,16 +723,22 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
               {{ t(failureKey(status.reason, 'form')) }}
             </p>
             <div class="flex flex-wrap gap-2">
-              <Button v-if="status.reason === 'changed'" type="button" @click="loadLatest">{{
-                t('action.loadLatest')
-              }}</Button>
+              <Button
+                v-if="status.reason === 'changed' && !deleted"
+                type="button"
+                @click="loadLatest"
+                >{{ t('action.loadLatest') }}</Button
+              >
               <Button v-else type="submit">{{ t('action.tryAgain') }}</Button>
               <Button type="button" variant="outline" @click="exportCopy">{{
                 t('action.exportCopy')
               }}</Button>
             </div>
           </template>
-          <div v-if="status.kind === 'idle' && dirty" class="flex flex-wrap items-center gap-2">
+          <div
+            v-if="status.kind === 'idle' && dirty && !deleted"
+            class="flex flex-wrap items-center gap-2"
+          >
             <p data-testid="unsaved-line">{{ t('save.unsaved') }}</p>
             <Button type="button" variant="outline" @click="exportCopy">{{
               t('action.exportCopy')
@@ -704,7 +748,7 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
             {{ format('form.bothChanged', { fields: bothChanged.join(', ') }) }}
           </p>
           <div class="flex flex-wrap gap-2">
-            <Button type="submit" :disabled="status.kind === 'saving'">{{
+            <Button type="submit" :disabled="status.kind === 'saving' || deleted">{{
               t('action.save')
             }}</Button>
             <RouterLink

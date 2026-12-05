@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 
 import ChartView from '@/components/music/ChartView.vue'
 import { Button } from '@/components/ui/button'
@@ -18,6 +18,10 @@ const props = defineProps<{
   described: Described
   duplicates: Duplicates
   titleOf: (songId: string) => string
+  /** Every song in the library, for "Add as an arrangement". */
+  songs: readonly { id: string; title: string }[]
+  /** The chosen song was deleted elsewhere: choose again (§7.4). */
+  targetGone: boolean
 }>()
 const emit = defineEmits<{ change: [] }>()
 
@@ -74,14 +78,42 @@ function accept(field: 'title' | 'artist'): void {
   set('accepted', next)
 }
 
+/** A different format is a fresh reading of the file: earlier edits and accepted lines go. */
+function chooseFormat(value: string): void {
+  set('format', FORMATS.find((f) => f === value) ?? c.value.detected)
+  set('accepted', new Set())
+  set('edited', null)
+  draft.value = null
+}
+
+// The text box re-reads the chart when typing pauses, not on every keystroke.
+const draft = ref<string | null>(null)
+let timer: ReturnType<typeof setTimeout> | undefined
+function onText(value: string): void {
+  draft.value = value
+  clearTimeout(timer)
+  timer = setTimeout(commitText, 300)
+}
+function commitText(): void {
+  clearTimeout(timer)
+  if (draft.value === null) return
+  // The text now holds the title and key as typed, so those fields read from it again.
+  set('title', null)
+  set('chartKey', null)
+  set('edited', draft.value)
+  draft.value = null
+}
+onBeforeUnmount(() => {
+  clearTimeout(timer)
+})
+
+// Songs with the same title first, then the rest of the library by title.
 const targets = computed(() => {
-  const ids = [
-    ...new Set([
-      ...props.duplicates.sameTitle,
-      ...(c.value.target === null ? [] : [c.value.target]),
-    ]),
+  const first = new Set(props.duplicates.sameTitle)
+  return [
+    ...props.songs.filter((song) => first.has(song.id)),
+    ...props.songs.filter((song) => !first.has(song.id)),
   ]
-  return ids.map((id) => ({ id, title: props.titleOf(id) }))
 })
 </script>
 
@@ -99,12 +131,7 @@ const targets = computed(() => {
         <select
           class="min-h-11 rounded-md border bg-background px-2"
           :value="c.format"
-          @change="
-            set(
-              'format',
-              FORMATS.find((f) => f === ($event.target as HTMLSelectElement).value) ?? c.detected,
-            )
-          "
+          @change="chooseFormat(($event.target as HTMLSelectElement).value)"
         >
           <option v-for="option in FORMATS" :key="option" :value="option">
             {{ t(FORMAT_KEYS[option]) }}
@@ -123,6 +150,7 @@ const targets = computed(() => {
         <span class="text-sm font-medium">{{ t('form.key') }}</span>
         <input
           class="min-h-11 rounded-md border bg-background px-3"
+          data-testid="import-key"
           :value="c.chartKey ?? described.key ?? ''"
           @input="set('chartKey', ($event.target as HTMLInputElement).value)"
         />
@@ -150,6 +178,7 @@ const targets = computed(() => {
     </div>
 
     <p v-if="unreadable" role="status" class="font-medium">{{ t('import.invalidChart') }}</p>
+    <p v-if="targetGone" role="alert" data-testid="target-gone">{{ t('import.targetGone') }}</p>
     <p v-if="described.invalidEdit" role="alert">{{ t('import.flag.invalidEdit') }}</p>
     <div v-if="described.flags.length > 0">
       <h3 class="text-sm font-medium">{{ t('import.problems') }}</h3>
@@ -197,10 +226,7 @@ const targets = computed(() => {
         />
         {{ t('import.choice.arrangement') }}
       </label>
-      <label
-        v-if="c.choice === 'arrangement' && targets.length > 1"
-        class="ml-7 flex flex-col gap-1"
-      >
+      <label v-if="c.choice === 'arrangement'" class="ml-7 flex flex-col gap-1">
         <span class="text-sm font-medium">{{ t('import.target') }}</span>
         <select
           class="min-h-11 rounded-md border bg-background px-2"
@@ -237,8 +263,9 @@ const targets = computed(() => {
       <textarea
         rows="12"
         class="rounded-md border bg-background p-3 font-mono text-sm"
-        :value="c.edited ?? described.source"
-        @input="set('edited', ($event.target as HTMLTextAreaElement).value)"
+        :value="draft ?? described.source"
+        @input="onText(($event.target as HTMLTextAreaElement).value)"
+        @blur="commitText"
       />
     </label>
     <ChartView v-if="layout" :layout="layout" />
