@@ -34,7 +34,7 @@ export type LexToken =
     }
 
 /** Index just past the `}` matching the `{` at `open`, allowing nested `%{…}`; -1 if unclosed. */
-function closeBrace(line: string, open: number): number {
+export function closeBrace(line: string, open: number): number {
   let depth = 0
   for (let i = open; i < line.length; i += 1) {
     const char = line[i]

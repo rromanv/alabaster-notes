@@ -1,0 +1,673 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Morning Light}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "{artist: Alabaster Test}",
+      "terminator": "\n",
+      "start": 23
+    },
+    {
+      "text": "{key: Bb}",
+      "terminator": "\n",
+      "start": 48
+    },
+    {
+      "text": "{tempo: 72}",
+      "terminator": "\n",
+      "start": 58
+    },
+    {
+      "text": "{time: 4/4}",
+      "terminator": "\n",
+      "start": 70
+    },
+    {
+      "text": "",
+      "terminator": "\n",
+      "start": 82
+    },
+    {
+      "text": "{start_of_verse: Verse 1}",
+      "terminator": "\n",
+      "start": 83
+    },
+    {
+      "text": "[Bb]Morning light is [Eb]on the hill",
+      "terminator": "\n",
+      "start": 109
+    },
+    {
+      "text": "[Gm]Quiet hearts are [F]waiting still",
+      "terminator": "\n",
+      "start": 146
+    },
+    {
+      "text": "{end_of_verse}",
+      "terminator": "\n",
+      "start": 184
+    },
+    {
+      "text": "",
+      "terminator": "\n",
+      "start": 199
+    },
+    {
+      "text": "{start_of_chorus}",
+      "terminator": "\n",
+      "start": 200
+    },
+    {
+      "text": "[Eb]Sing a [Bb/D]song of [Cm7]open [F]skies",
+      "terminator": "\n",
+      "start": 218
+    },
+    {
+      "text": "[Bb]Every [F/A]note a [Gm]morning [Eb]rise",
+      "terminator": "\n",
+      "start": 262
+    },
+    {
+      "text": "{end_of_chorus}",
+      "terminator": "\n",
+      "start": 305
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 321
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": null,
+      "directives": [1]
+    },
+    {
+      "kind": "directive",
+      "index": 2,
+      "section": null,
+      "directives": [2]
+    },
+    {
+      "kind": "directive",
+      "index": 3,
+      "section": null,
+      "directives": [3]
+    },
+    {
+      "kind": "directive",
+      "index": 4,
+      "section": null,
+      "directives": [4]
+    },
+    {
+      "kind": "blank",
+      "index": 5,
+      "section": null
+    },
+    {
+      "kind": "directive",
+      "index": 6,
+      "section": 0,
+      "directives": [5]
+    },
+    {
+      "kind": "lyrics",
+      "index": 7,
+      "section": 0,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Bb",
+            "root": "Bb",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 4,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Morning light is ",
+          "start": 4,
+          "end": 21
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Eb",
+            "root": "Eb",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 21,
+          "end": 25,
+          "rawStart": 22
+        },
+        {
+          "kind": "text",
+          "text": "on the hill",
+          "start": 25,
+          "end": 36
+        }
+      ]
+    },
+    {
+      "kind": "lyrics",
+      "index": 8,
+      "section": 0,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Gm",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "m",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3m", "5P"],
+              "family": "m"
+            }
+          },
+          "start": 0,
+          "end": 4,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Quiet hearts are ",
+          "start": 4,
+          "end": 21
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "F",
+            "root": "F",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 21,
+          "end": 24,
+          "rawStart": 22
+        },
+        {
+          "kind": "text",
+          "text": "waiting still",
+          "start": 24,
+          "end": 37
+        }
+      ]
+    },
+    {
+      "kind": "directive",
+      "index": 9,
+      "section": 0,
+      "directives": [6]
+    },
+    {
+      "kind": "blank",
+      "index": 10,
+      "section": null
+    },
+    {
+      "kind": "directive",
+      "index": 11,
+      "section": 1,
+      "directives": [7]
+    },
+    {
+      "kind": "lyrics",
+      "index": 12,
+      "section": 1,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Eb",
+            "root": "Eb",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 4,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Sing a ",
+          "start": 4,
+          "end": 11
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Bb/D",
+            "root": "Bb",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": "D",
+            "bassStart": 3,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 11,
+          "end": 17,
+          "rawStart": 12
+        },
+        {
+          "kind": "text",
+          "text": "song of ",
+          "start": 17,
+          "end": 25
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Cm7",
+            "root": "C",
+            "rootEnd": 1,
+            "suffix": "m7",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3m", "5P", "7m"],
+              "family": "m7"
+            }
+          },
+          "start": 25,
+          "end": 30,
+          "rawStart": 26
+        },
+        {
+          "kind": "text",
+          "text": "open ",
+          "start": 30,
+          "end": 35
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "F",
+            "root": "F",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 35,
+          "end": 38,
+          "rawStart": 36
+        },
+        {
+          "kind": "text",
+          "text": "skies",
+          "start": 38,
+          "end": 43
+        }
+      ]
+    },
+    {
+      "kind": "lyrics",
+      "index": 13,
+      "section": 1,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Bb",
+            "root": "Bb",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 4,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Every ",
+          "start": 4,
+          "end": 10
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "F/A",
+            "root": "F",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": "A",
+            "bassStart": 2,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 10,
+          "end": 15,
+          "rawStart": 11
+        },
+        {
+          "kind": "text",
+          "text": "note a ",
+          "start": 15,
+          "end": 22
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Gm",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "m",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3m", "5P"],
+              "family": "m"
+            }
+          },
+          "start": 22,
+          "end": 26,
+          "rawStart": 23
+        },
+        {
+          "kind": "text",
+          "text": "morning ",
+          "start": 26,
+          "end": 34
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Eb",
+            "root": "Eb",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 34,
+          "end": 38,
+          "rawStart": 35
+        },
+        {
+          "kind": "text",
+          "text": "rise",
+          "start": 38,
+          "end": 42
+        }
+      ]
+    },
+    {
+      "kind": "directive",
+      "index": 14,
+      "section": 1,
+      "directives": [8]
+    },
+    {
+      "kind": "blank",
+      "index": 15,
+      "section": null
+    }
+  ],
+  "sections": [
+    {
+      "kind": "verse",
+      "label": "Verse 1",
+      "startLine": 6,
+      "endLine": 9
+    },
+    {
+      "kind": "chorus",
+      "label": null,
+      "startLine": 11,
+      "endLine": 14
+    }
+  ],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 22,
+      "name": "title",
+      "originalName": "title",
+      "value": "Morning Light",
+      "valueStart": 8,
+      "valueEnd": 21,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 24,
+      "name": "artist",
+      "originalName": "artist",
+      "value": "Alabaster Test",
+      "valueStart": 9,
+      "valueEnd": 23,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 2,
+      "start": 0,
+      "end": 9,
+      "name": "key",
+      "originalName": "key",
+      "value": "Bb",
+      "valueStart": 6,
+      "valueEnd": 8,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    },
+    {
+      "line": 3,
+      "start": 0,
+      "end": 11,
+      "name": "tempo",
+      "originalName": "tempo",
+      "value": "72",
+      "valueStart": 8,
+      "valueEnd": 10,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 4,
+      "start": 0,
+      "end": 11,
+      "name": "time",
+      "originalName": "time",
+      "value": "4/4",
+      "valueStart": 7,
+      "valueEnd": 10,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 6,
+      "start": 0,
+      "end": 25,
+      "name": "start_of_verse",
+      "originalName": "start_of_verse",
+      "value": "Verse 1",
+      "valueStart": 17,
+      "valueEnd": 24,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionStart",
+      "known": true
+    },
+    {
+      "line": 9,
+      "start": 0,
+      "end": 14,
+      "name": "end_of_verse",
+      "originalName": "end_of_verse",
+      "value": "",
+      "valueStart": 13,
+      "valueEnd": 13,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionEnd",
+      "known": true
+    },
+    {
+      "line": 11,
+      "start": 0,
+      "end": 17,
+      "name": "start_of_chorus",
+      "originalName": "start_of_chorus",
+      "value": "",
+      "valueStart": 16,
+      "valueEnd": 16,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionStart",
+      "known": true
+    },
+    {
+      "line": 14,
+      "start": 0,
+      "end": 15,
+      "name": "end_of_chorus",
+      "originalName": "end_of_chorus",
+      "value": "",
+      "valueStart": 14,
+      "valueEnd": 14,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionEnd",
+      "known": true
+    }
+  ],
+  "keyEvents": [
+    {
+      "line": 2,
+      "offset": 0,
+      "directive": 2,
+      "key": {
+        "tonic": "Bb",
+        "mode": "major"
+      },
+      "tonicStart": 6,
+      "tonicEnd": 8
+    }
+  ],
+  "metadata": {
+    "title": ["Morning Light"],
+    "subtitle": [],
+    "artist": ["Alabaster Test"],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": {
+      "tonic": "Bb",
+      "mode": "major"
+    },
+    "tempo": "72",
+    "tempoBpm": 72,
+    "time": "4/4",
+    "capo": null,
+    "language": null,
+    "custom": {}
+  },
+  "issues": []
+}

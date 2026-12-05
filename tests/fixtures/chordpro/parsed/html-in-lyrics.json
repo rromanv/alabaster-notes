@@ -1,0 +1,103 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: <b>Bold</b>}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "[G]<script>window.alert(1)</script> and <img src=x onerror=\"window.alert(2)\">",
+      "terminator": "\n",
+      "start": 21
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 99
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "lyrics",
+      "index": 1,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "G",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "<script>window.alert(1)</script> and <img src=x onerror=\"window.alert(2)\">",
+          "start": 3,
+          "end": 77
+        }
+      ]
+    },
+    {
+      "kind": "blank",
+      "index": 2,
+      "section": null
+    }
+  ],
+  "sections": [],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 20,
+      "name": "title",
+      "originalName": "title",
+      "value": "<b>Bold</b>",
+      "valueStart": 8,
+      "valueEnd": 19,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    }
+  ],
+  "keyEvents": [],
+  "metadata": {
+    "title": ["<b>Bold</b>"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": null,
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": null,
+    "custom": {}
+  },
+  "issues": []
+}

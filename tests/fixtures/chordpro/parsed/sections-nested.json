@@ -1,0 +1,276 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Nested}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "{start_of_verse}",
+      "terminator": "\n",
+      "start": 16
+    },
+    {
+      "text": "[G]One",
+      "terminator": "\n",
+      "start": 33
+    },
+    {
+      "text": "{start_of_chorus}",
+      "terminator": "\n",
+      "start": 40
+    },
+    {
+      "text": "[C]Two",
+      "terminator": "\n",
+      "start": 58
+    },
+    {
+      "text": "{end_of_chorus}",
+      "terminator": "\n",
+      "start": 65
+    },
+    {
+      "text": "[D]Three",
+      "terminator": "\n",
+      "start": 81
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 90
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": 0,
+      "directives": [1]
+    },
+    {
+      "kind": "lyrics",
+      "index": 2,
+      "section": 0,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "G",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "One",
+          "start": 3,
+          "end": 6
+        }
+      ]
+    },
+    {
+      "kind": "directive",
+      "index": 3,
+      "section": 1,
+      "directives": [2]
+    },
+    {
+      "kind": "lyrics",
+      "index": 4,
+      "section": 1,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "C",
+            "root": "C",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Two",
+          "start": 3,
+          "end": 6
+        }
+      ]
+    },
+    {
+      "kind": "directive",
+      "index": 5,
+      "section": 1,
+      "directives": [3]
+    },
+    {
+      "kind": "lyrics",
+      "index": 6,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "D",
+            "root": "D",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Three",
+          "start": 3,
+          "end": 8
+        }
+      ]
+    },
+    {
+      "kind": "blank",
+      "index": 7,
+      "section": null
+    }
+  ],
+  "sections": [
+    {
+      "kind": "verse",
+      "label": null,
+      "startLine": 1,
+      "endLine": 2
+    },
+    {
+      "kind": "chorus",
+      "label": null,
+      "startLine": 3,
+      "endLine": 5
+    }
+  ],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 15,
+      "name": "title",
+      "originalName": "title",
+      "value": "Nested",
+      "valueStart": 8,
+      "valueEnd": 14,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 16,
+      "name": "start_of_verse",
+      "originalName": "start_of_verse",
+      "value": "",
+      "valueStart": 15,
+      "valueEnd": 15,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionStart",
+      "known": true
+    },
+    {
+      "line": 3,
+      "start": 0,
+      "end": 17,
+      "name": "start_of_chorus",
+      "originalName": "start_of_chorus",
+      "value": "",
+      "valueStart": 16,
+      "valueEnd": 16,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionStart",
+      "known": true
+    },
+    {
+      "line": 5,
+      "start": 0,
+      "end": 15,
+      "name": "end_of_chorus",
+      "originalName": "end_of_chorus",
+      "value": "",
+      "valueStart": 14,
+      "valueEnd": 14,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionEnd",
+      "known": true
+    }
+  ],
+  "keyEvents": [],
+  "metadata": {
+    "title": ["Nested"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": null,
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": null,
+    "custom": {}
+  },
+  "issues": [
+    {
+      "code": "sectionMismatch",
+      "line": 3
+    },
+    {
+      "code": "sectionMismatch",
+      "line": 3
+    }
+  ]
+}

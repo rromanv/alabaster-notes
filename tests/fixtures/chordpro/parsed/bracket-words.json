@@ -1,0 +1,277 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Cues}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "{key: G}",
+      "terminator": "\n",
+      "start": 14
+    },
+    {
+      "text": "[Chorus]",
+      "terminator": "\n",
+      "start": 23
+    },
+    {
+      "text": "[G]Sing [x2] [Coda] [Riff] [N.C.]now [*Softly]here [Bridge]",
+      "terminator": "\n",
+      "start": 32
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 92
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": null,
+      "directives": [1]
+    },
+    {
+      "kind": "lyrics",
+      "index": 2,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "text",
+            "raw": "Chorus"
+          },
+          "start": 0,
+          "end": 8,
+          "rawStart": 1
+        }
+      ]
+    },
+    {
+      "kind": "lyrics",
+      "index": 3,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "G",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Sing ",
+          "start": 3,
+          "end": 8
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "text",
+            "raw": "x2"
+          },
+          "start": 8,
+          "end": 12,
+          "rawStart": 9
+        },
+        {
+          "kind": "text",
+          "text": " ",
+          "start": 12,
+          "end": 13
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "text",
+            "raw": "Coda"
+          },
+          "start": 13,
+          "end": 19,
+          "rawStart": 14
+        },
+        {
+          "kind": "text",
+          "text": " ",
+          "start": 19,
+          "end": 20
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "text",
+            "raw": "Riff"
+          },
+          "start": 20,
+          "end": 26,
+          "rawStart": 21
+        },
+        {
+          "kind": "text",
+          "text": " ",
+          "start": 26,
+          "end": 27
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "noChord",
+            "raw": "N.C."
+          },
+          "start": 27,
+          "end": 33,
+          "rawStart": 28
+        },
+        {
+          "kind": "text",
+          "text": "now ",
+          "start": 33,
+          "end": 37
+        },
+        {
+          "kind": "annotation",
+          "text": "Softly",
+          "start": 37,
+          "end": 46
+        },
+        {
+          "kind": "text",
+          "text": "here ",
+          "start": 46,
+          "end": 51
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "text",
+            "raw": "Bridge"
+          },
+          "start": 51,
+          "end": 59,
+          "rawStart": 52
+        }
+      ]
+    },
+    {
+      "kind": "blank",
+      "index": 4,
+      "section": null
+    }
+  ],
+  "sections": [],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 13,
+      "name": "title",
+      "originalName": "title",
+      "value": "Cues",
+      "valueStart": 8,
+      "valueEnd": 12,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 8,
+      "name": "key",
+      "originalName": "key",
+      "value": "G",
+      "valueStart": 6,
+      "valueEnd": 7,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    }
+  ],
+  "keyEvents": [
+    {
+      "line": 1,
+      "offset": 0,
+      "directive": 1,
+      "key": {
+        "tonic": "G",
+        "mode": "major"
+      },
+      "tonicStart": 6,
+      "tonicEnd": 7
+    }
+  ],
+  "metadata": {
+    "title": ["Cues"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": {
+      "tonic": "G",
+      "mode": "major"
+    },
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": null,
+    "custom": {}
+  },
+  "issues": [
+    {
+      "code": "unsupportedChord",
+      "line": 2,
+      "text": "Chorus"
+    },
+    {
+      "code": "unsupportedChord",
+      "line": 3,
+      "text": "x2"
+    },
+    {
+      "code": "unsupportedChord",
+      "line": 3,
+      "text": "Coda"
+    },
+    {
+      "code": "unsupportedChord",
+      "line": 3,
+      "text": "Riff"
+    },
+    {
+      "code": "unsupportedChord",
+      "line": 3,
+      "text": "Bridge"
+    }
+  ]
+}

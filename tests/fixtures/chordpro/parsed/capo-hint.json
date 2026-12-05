@@ -1,0 +1,200 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Capo Song}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "{key: A}",
+      "terminator": "\n",
+      "start": 19
+    },
+    {
+      "text": "{capo: 2}",
+      "terminator": "\n",
+      "start": 28
+    },
+    {
+      "text": "[G]Shape [C]chords",
+      "terminator": "\n",
+      "start": 38
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 57
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": null,
+      "directives": [1]
+    },
+    {
+      "kind": "directive",
+      "index": 2,
+      "section": null,
+      "directives": [2]
+    },
+    {
+      "kind": "lyrics",
+      "index": 3,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "G",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Shape ",
+          "start": 3,
+          "end": 9
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "C",
+            "root": "C",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 9,
+          "end": 12,
+          "rawStart": 10
+        },
+        {
+          "kind": "text",
+          "text": "chords",
+          "start": 12,
+          "end": 18
+        }
+      ]
+    },
+    {
+      "kind": "blank",
+      "index": 4,
+      "section": null
+    }
+  ],
+  "sections": [],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 18,
+      "name": "title",
+      "originalName": "title",
+      "value": "Capo Song",
+      "valueStart": 8,
+      "valueEnd": 17,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 8,
+      "name": "key",
+      "originalName": "key",
+      "value": "A",
+      "valueStart": 6,
+      "valueEnd": 7,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    },
+    {
+      "line": 2,
+      "start": 0,
+      "end": 9,
+      "name": "capo",
+      "originalName": "capo",
+      "value": "2",
+      "valueStart": 7,
+      "valueEnd": 8,
+      "attributes": {},
+      "selector": null,
+      "kind": "capoHint",
+      "known": true
+    }
+  ],
+  "keyEvents": [
+    {
+      "line": 1,
+      "offset": 0,
+      "directive": 1,
+      "key": {
+        "tonic": "A",
+        "mode": "major"
+      },
+      "tonicStart": 6,
+      "tonicEnd": 7
+    }
+  ],
+  "metadata": {
+    "title": ["Capo Song"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": {
+      "tonic": "A",
+      "mode": "major"
+    },
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": 2,
+    "language": null,
+    "custom": {}
+  },
+  "issues": [
+    {
+      "code": "capoHint",
+      "line": 2,
+      "text": "2"
+    }
+  ]
+}

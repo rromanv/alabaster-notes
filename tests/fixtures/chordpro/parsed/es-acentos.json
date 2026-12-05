@@ -1,0 +1,435 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Canción del Alba}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "{meta: language es}",
+      "terminator": "\n",
+      "start": 26
+    },
+    {
+      "text": "{key: D}",
+      "terminator": "\n",
+      "start": 46
+    },
+    {
+      "text": "",
+      "terminator": "\n",
+      "start": 55
+    },
+    {
+      "text": "{start_of_verse: Estrofa}",
+      "terminator": "\n",
+      "start": 56
+    },
+    {
+      "text": "[D]¿Quién en[A]ciende el [Bm]sol?",
+      "terminator": "\n",
+      "start": 82
+    },
+    {
+      "text": "[G]Niño y [D/F#]niña can[Em7]tan",
+      "terminator": "\n",
+      "start": 116
+    },
+    {
+      "text": "[A]Señor, mi canción[D]",
+      "terminator": "\n",
+      "start": 149
+    },
+    {
+      "text": "{end_of_verse}",
+      "terminator": "\n",
+      "start": 174
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 189
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": null,
+      "directives": [1]
+    },
+    {
+      "kind": "directive",
+      "index": 2,
+      "section": null,
+      "directives": [2]
+    },
+    {
+      "kind": "blank",
+      "index": 3,
+      "section": null
+    },
+    {
+      "kind": "directive",
+      "index": 4,
+      "section": 0,
+      "directives": [3]
+    },
+    {
+      "kind": "lyrics",
+      "index": 5,
+      "section": 0,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "D",
+            "root": "D",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "¿Quién en",
+          "start": 3,
+          "end": 12
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "A",
+            "root": "A",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 12,
+          "end": 15,
+          "rawStart": 13
+        },
+        {
+          "kind": "text",
+          "text": "ciende el ",
+          "start": 15,
+          "end": 25
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Bm",
+            "root": "B",
+            "rootEnd": 1,
+            "suffix": "m",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3m", "5P"],
+              "family": "m"
+            }
+          },
+          "start": 25,
+          "end": 29,
+          "rawStart": 26
+        },
+        {
+          "kind": "text",
+          "text": "sol?",
+          "start": 29,
+          "end": 33
+        }
+      ]
+    },
+    {
+      "kind": "lyrics",
+      "index": 6,
+      "section": 0,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "G",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Niño y ",
+          "start": 3,
+          "end": 10
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "D/F#",
+            "root": "D",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": "F#",
+            "bassStart": 2,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 10,
+          "end": 16,
+          "rawStart": 11
+        },
+        {
+          "kind": "text",
+          "text": "niña can",
+          "start": 16,
+          "end": 24
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Em7",
+            "root": "E",
+            "rootEnd": 1,
+            "suffix": "m7",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3m", "5P", "7m"],
+              "family": "m7"
+            }
+          },
+          "start": 24,
+          "end": 29,
+          "rawStart": 25
+        },
+        {
+          "kind": "text",
+          "text": "tan",
+          "start": 29,
+          "end": 32
+        }
+      ]
+    },
+    {
+      "kind": "lyrics",
+      "index": 7,
+      "section": 0,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "A",
+            "root": "A",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Señor, mi canción",
+          "start": 3,
+          "end": 21
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "D",
+            "root": "D",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 21,
+          "end": 24,
+          "rawStart": 22
+        }
+      ]
+    },
+    {
+      "kind": "directive",
+      "index": 8,
+      "section": 0,
+      "directives": [4]
+    },
+    {
+      "kind": "blank",
+      "index": 9,
+      "section": null
+    }
+  ],
+  "sections": [
+    {
+      "kind": "verse",
+      "label": "Estrofa",
+      "startLine": 4,
+      "endLine": 8
+    }
+  ],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 25,
+      "name": "title",
+      "originalName": "title",
+      "value": "Canción del Alba",
+      "valueStart": 8,
+      "valueEnd": 24,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 19,
+      "name": "language",
+      "originalName": "language",
+      "value": "es",
+      "valueStart": 16,
+      "valueEnd": 18,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 2,
+      "start": 0,
+      "end": 8,
+      "name": "key",
+      "originalName": "key",
+      "value": "D",
+      "valueStart": 6,
+      "valueEnd": 7,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    },
+    {
+      "line": 4,
+      "start": 0,
+      "end": 25,
+      "name": "start_of_verse",
+      "originalName": "start_of_verse",
+      "value": "Estrofa",
+      "valueStart": 17,
+      "valueEnd": 24,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionStart",
+      "known": true
+    },
+    {
+      "line": 8,
+      "start": 0,
+      "end": 14,
+      "name": "end_of_verse",
+      "originalName": "end_of_verse",
+      "value": "",
+      "valueStart": 13,
+      "valueEnd": 13,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionEnd",
+      "known": true
+    }
+  ],
+  "keyEvents": [
+    {
+      "line": 2,
+      "offset": 0,
+      "directive": 2,
+      "key": {
+        "tonic": "D",
+        "mode": "major"
+      },
+      "tonicStart": 6,
+      "tonicEnd": 7
+    }
+  ],
+  "metadata": {
+    "title": ["Canción del Alba"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": {
+      "tonic": "D",
+      "mode": "major"
+    },
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": "es",
+    "custom": {}
+  },
+  "issues": []
+}

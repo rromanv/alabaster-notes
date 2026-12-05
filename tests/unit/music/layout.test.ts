@@ -160,12 +160,21 @@ describe('T10 layout', () => {
     })
 
     it('shows a raw chart line by line with linesAsWritten', () => {
-      const layout = layoutChart(parseChart('{meta: constructor x}\n[G]Hello'))
+      const broken = Array.from({ length: 21 }, (_, i) => `[G${String(i)} broken`)
+      const parsed = parseChart([...broken, '[G]Hello'].join('\n'))
+      expect(parsed.mode).toBe('raw')
+      const layout = layoutChart(parsed)
       expect(layout.notices).toEqual(['linesAsWritten'])
       expect(layout.blocks.flatMap((b) => b.lines)).toEqual([
-        { kind: 'unreadable', text: '{meta: constructor x}' },
+        ...broken.map((text) => ({ kind: 'unreadable', text })),
         { kind: 'unreadable', text: '[G]Hello' },
       ])
+    })
+
+    it('lays out a chart that names an Object.prototype member (B1.1 D1)', () => {
+      const layout = layoutChart(parseChart('{meta: constructor x}\n[G]Hello'))
+      expect(layout.notices).toEqual([])
+      expect(shape(lyricLines(layout)[0] ?? { kind: 'lyrics', items: [] })).toBe('|[G]Hello|')
     })
   })
 })

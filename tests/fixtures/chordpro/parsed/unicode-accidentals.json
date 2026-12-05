@@ -1,0 +1,195 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Signs}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "{key: B♭}",
+      "terminator": "\n",
+      "start": 15
+    },
+    {
+      "text": "[B♭]Flat [F♯m]sharp [E♭/G]slash",
+      "terminator": "\n",
+      "start": 25
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 57
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": null,
+      "directives": [1]
+    },
+    {
+      "kind": "lyrics",
+      "index": 2,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "B♭",
+            "root": "Bb",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "unicode",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 4,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Flat ",
+          "start": 4,
+          "end": 9
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "F♯m",
+            "root": "F#",
+            "rootEnd": 2,
+            "suffix": "m",
+            "bass": null,
+            "bassStart": null,
+            "style": "unicode",
+            "quality": {
+              "intervals": ["1P", "3m", "5P"],
+              "family": "m"
+            }
+          },
+          "start": 9,
+          "end": 14,
+          "rawStart": 10
+        },
+        {
+          "kind": "text",
+          "text": "sharp ",
+          "start": 14,
+          "end": 20
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "E♭/G",
+            "root": "Eb",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": "G",
+            "bassStart": 3,
+            "style": "unicode",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 20,
+          "end": 26,
+          "rawStart": 21
+        },
+        {
+          "kind": "text",
+          "text": "slash",
+          "start": 26,
+          "end": 31
+        }
+      ]
+    },
+    {
+      "kind": "blank",
+      "index": 3,
+      "section": null
+    }
+  ],
+  "sections": [],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 14,
+      "name": "title",
+      "originalName": "title",
+      "value": "Signs",
+      "valueStart": 8,
+      "valueEnd": 13,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 9,
+      "name": "key",
+      "originalName": "key",
+      "value": "B♭",
+      "valueStart": 6,
+      "valueEnd": 8,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    }
+  ],
+  "keyEvents": [
+    {
+      "line": 1,
+      "offset": 0,
+      "directive": 1,
+      "key": {
+        "tonic": "Bb",
+        "mode": "major"
+      },
+      "tonicStart": 6,
+      "tonicEnd": 8
+    }
+  ],
+  "metadata": {
+    "title": ["Signs"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": {
+      "tonic": "Bb",
+      "mode": "major"
+    },
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": null,
+    "custom": {}
+  },
+  "issues": []
+}
