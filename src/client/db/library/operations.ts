@@ -1,0 +1,380 @@
+import { foldKey } from '@/bootstrap/project'
+import { updateDirectives, type DirectiveChange } from '@/music/light'
+
+import type { EntityBody } from '../../../shared/entities'
+import type { ArrangementRecord, SongRecord, TagRecord } from '../records'
+
+import type { LibraryAccess, LibrarySession } from './access'
+import { bodyOf, localRevOf, recordOf } from './records'
+import { runWrite, type WriteContext, type WriteResult } from './writes'
+
+/**
+ * Song, arrangement and tag operations (B2 PLAN.md §4.4). Each is one `runWrite`: it reads what it
+ * depends on inside the transaction, so a stale tab can't overwrite a newer edit or bring a
+ * deleted song back (AGENTS.md). Names the app stores ("Original", "(copy)") come from the caller,
+ * which takes them from the copy catalog.
+ */
+export interface WriteDeps {
+  readonly access: LibraryAccess
+  readonly session: LibrarySession
+  readonly now?: () => number
+  readonly newId?: () => string
+}
+
+export interface SongFields {
+  readonly title: string
+  readonly alternateTitle: string | null
+  readonly language: string | null
+  readonly notes: string | null
+  readonly sourceReference: string | null
+}
+
+export type SongPatch = Partial<
+  SongFields & {
+    readonly isDraft: boolean
+    readonly isFavorite: boolean
+    readonly isArchived: boolean
+  }
+>
+
+function run<T>(
+  deps: WriteDeps,
+  operation: (context: WriteContext, newId: () => string) => Promise<T>,
+): Promise<WriteResult<T>> {
+  const newId = deps.newId ?? (() => crypto.randomUUID())
+  const now = (deps.now ?? (() => Date.now()))()
+  return runWrite(deps.access, deps.session, (context) => operation(context, newId), now, newId)
+}
+
+function envelope(
+  context: WriteContext,
+  id: string,
+): {
+  id: string
+  libraryId: string
+  revision: null
+  updatedAt: number
+  deletedAt: null
+} {
+  return {
+    id,
+    libraryId: context.libraryId,
+    revision: null,
+    updatedAt: context.now,
+    deletedAt: null,
+  }
+}
+
+function newSong(
+  context: WriteContext,
+  id: string,
+  fields: SongFields,
+  draft: boolean,
+): SongRecord {
+  return recordOf(
+    'song',
+    {
+      title: fields.title,
+      language: fields.language,
+      isFavorite: false,
+      isDraft: draft,
+      isArchived: false,
+      alternateTitle: fields.alternateTitle,
+      notes: fields.notes,
+      sourceReference: fields.sourceReference,
+    },
+    envelope(context, id),
+  )
+}
+
+function newArrangement(
+  context: WriteContext,
+  id: string,
+  songId: string,
+  name: string,
+  source: string,
+): ArrangementRecord {
+  return recordOf(
+    'arrangement',
+    { songId, name, source, createdAt: context.now },
+    envelope(context, id),
+  )
+}
+
+/** The current song with a patch applied: unknown fields and local counters stay as they were. */
+function patchSong(song: SongRecord, patch: SongPatch): SongRecord {
+  const body: EntityBody<'song'> = { ...bodyOf('song', song), ...patch }
+  return {
+    ...song,
+    ...recordOf('song', body, {
+      id: song.id,
+      libraryId: song.libraryId,
+      revision: song.revision,
+      updatedAt: song.updatedAt,
+      deletedAt: song.deletedAt,
+    }),
+  }
+}
+
+/** Tag links: finds a live tag by its folded label (inside the transaction) or creates one. */
+async function linkTags(
+  context: WriteContext,
+  newId: () => string,
+  songId: string,
+  labels: readonly string[],
+  created: Map<string, TagRecord>,
+): Promise<void> {
+  const linked = new Set(
+    (await context.liveBy('songTag', 'songId', songId)).map((link) => link.tagId),
+  )
+  for (const raw of labels) {
+    const label = raw.trim()
+    if (label === '') continue
+    const folded = foldKey(label)
+    let tag = created.get(folded) ?? (await context.liveBy('tag', 'normalizedLabel', folded))[0]
+    if (tag === undefined) {
+      tag = recordOf('tag', { label }, envelope(context, newId()))
+      created.set(folded, tag)
+      context.put('tag', tag)
+    }
+    if (linked.has(tag.id)) continue
+    linked.add(tag.id)
+    context.put(
+      'songTag',
+      recordOf('songTag', { songId, tagId: tag.id }, envelope(context, newId())),
+    )
+  }
+}
+
+async function unlinkTags(
+  context: WriteContext,
+  songId: string,
+  tagIds: readonly string[],
+): Promise<void> {
+  const remove = new Set(tagIds)
+  for (const link of await context.liveBy('songTag', 'songId', songId)) {
+    if (remove.has(link.tagId)) context.remove('songTag', link)
+  }
+}
+
+function applyDirectives(
+  context: WriteContext,
+  source: string,
+  changes: readonly DirectiveChange[],
+): string {
+  if (changes.length === 0) return source
+  const result = updateDirectives(source, changes)
+  if (!result.ok) context.changed()
+  return result.source
+}
+
+// Operations ---------------------------------------------------------------------------------
+
+export interface CreateSongInput {
+  readonly fields: SongFields
+  readonly draft: boolean
+  readonly tags: readonly string[]
+  readonly arrangementName: string
+  readonly source: string
+}
+
+export function createSong(deps: WriteDeps, input: CreateSongInput): Promise<WriteResult<string>> {
+  return run(deps, async (context, newId) => {
+    const songId = newId()
+    context.put('song', newSong(context, songId, input.fields, input.draft))
+    context.put(
+      'arrangement',
+      newArrangement(context, newId(), songId, input.arrangementName, input.source),
+    )
+    await linkTags(context, newId, songId, input.tags, new Map())
+    return songId
+  })
+}
+
+export interface UpdateSongInput {
+  readonly songId: string
+  /** The song's `localRev` when the form loaded it. */
+  readonly songRev: number
+  readonly patch: SongPatch
+  readonly chart?:
+    | {
+        readonly kind: 'arrangement'
+        readonly id: string
+        readonly rev: number
+        readonly changes: readonly DirectiveChange[]
+      }
+    | { readonly kind: 'first'; readonly name: string; readonly source: string }
+  readonly addTags?: readonly string[]
+  readonly removeTagIds?: readonly string[]
+}
+
+export function updateSong(deps: WriteDeps, input: UpdateSongInput): Promise<WriteResult<void>> {
+  return run(deps, async (context, newId) => {
+    const song = await context.live('song', input.songId)
+    if (localRevOf(song) !== input.songRev) context.changed()
+    const chart = input.chart
+    if (chart?.kind === 'arrangement') {
+      const arrangement = await context.live('arrangement', chart.id)
+      if (arrangement.songId !== song.id || localRevOf(arrangement) !== chart.rev) context.changed()
+      const source = applyDirectives(context, arrangement.source, chart.changes)
+      if (source !== arrangement.source) context.put('arrangement', { ...arrangement, source })
+    } else if (chart?.kind === 'first') {
+      // Only for a song with no chart: another window may have added one meanwhile (§17 AM12).
+      if ((await context.liveBy('arrangement', 'songId', song.id)).length > 0) context.changed()
+      context.put(
+        'arrangement',
+        newArrangement(context, newId(), song.id, chart.name, chart.source),
+      )
+    }
+    if (Object.keys(input.patch).length > 0) {
+      context.put('song', patchSong(song, input.patch))
+    } else {
+      context.touch(song)
+    }
+    if (input.removeTagIds !== undefined) await unlinkTags(context, song.id, input.removeTagIds)
+    if (input.addTags !== undefined)
+      await linkTags(context, newId, song.id, input.addTags, new Map())
+  })
+}
+
+export type SongFlag = 'isFavorite' | 'isDraft' | 'isArchived'
+
+/** A toggle applies to the current record, so it never overwrites another window's edit. */
+export function setFlag(
+  deps: WriteDeps,
+  songId: string,
+  flag: SongFlag,
+  value: boolean,
+): Promise<WriteResult<void>> {
+  return run(deps, async (context) => {
+    const song = await context.live('song', songId)
+    context.put('song', patchSong(song, { [flag]: value }))
+  })
+}
+
+export function duplicateSong(
+  deps: WriteDeps,
+  songId: string,
+  title: string,
+): Promise<WriteResult<string>> {
+  return run(deps, async (context, newId) => {
+    const song = await context.live('song', songId)
+    const copyId = newId()
+    const body = { ...bodyOf('song', song), title, isFavorite: false, isArchived: false }
+    context.put('song', recordOf('song', body, envelope(context, copyId)))
+    for (const arrangement of await context.liveBy('arrangement', 'songId', song.id)) {
+      const copy = {
+        ...bodyOf('arrangement', arrangement),
+        songId: copyId,
+        createdAt: arrangement.createdAt ?? context.now,
+      }
+      context.put('arrangement', recordOf('arrangement', copy, envelope(context, newId())))
+    }
+    for (const link of await context.liveBy('songTag', 'songId', song.id)) {
+      context.put(
+        'songTag',
+        recordOf('songTag', { songId: copyId, tagId: link.tagId }, envelope(context, newId())),
+      )
+    }
+    return copyId
+  })
+}
+
+export function deleteSong(deps: WriteDeps, songId: string): Promise<WriteResult<void>> {
+  return run(deps, async (context) => {
+    const song = await context.live('song', songId)
+    for (const arrangement of await context.liveBy('arrangement', 'songId', song.id)) {
+      context.remove('arrangement', arrangement)
+    }
+    for (const link of await context.liveBy('songTag', 'songId', song.id))
+      context.remove('songTag', link)
+    context.remove('song', song)
+  })
+}
+
+export function addArrangement(
+  deps: WriteDeps,
+  fromId: string,
+  name: string,
+): Promise<WriteResult<string>> {
+  return run(deps, async (context, newId) => {
+    const from = await context.live('arrangement', fromId)
+    const song = await context.live('song', from.songId)
+    const id = newId()
+    context.put('arrangement', newArrangement(context, id, song.id, name, from.source))
+    context.touch(song)
+    return id
+  })
+}
+
+export function renameArrangement(
+  deps: WriteDeps,
+  id: string,
+  rev: number,
+  name: string,
+): Promise<WriteResult<void>> {
+  return run(deps, async (context) => {
+    const arrangement = await context.live('arrangement', id)
+    if (localRevOf(arrangement) !== rev) context.changed()
+    const song = await context.live('song', arrangement.songId)
+    context.put('arrangement', { ...arrangement, name })
+    context.touch(song)
+  })
+}
+
+/** Refused for a song's last chart; the screen offers Delete song instead. */
+export function deleteArrangement(deps: WriteDeps, id: string): Promise<WriteResult<void>> {
+  return run(deps, async (context) => {
+    const arrangement = await context.live('arrangement', id)
+    const song = await context.live('song', arrangement.songId)
+    const siblings = await context.liveBy('arrangement', 'songId', song.id)
+    if (siblings.filter((entry) => entry.id !== id).length === 0) context.changed()
+    context.remove('arrangement', arrangement)
+    context.touch(song)
+  })
+}
+
+export type ImportItem =
+  | {
+      readonly kind: 'song'
+      readonly fields: SongFields
+      readonly arrangementName: string
+      readonly source: string
+    }
+  | {
+      readonly kind: 'arrangement'
+      readonly songId: string
+      readonly name: string
+      readonly source: string
+    }
+
+/** The whole import in one transaction: all of it is saved, or none (B2 PLAN.md §7.4). */
+export function importBatch(
+  deps: WriteDeps,
+  items: readonly ImportItem[],
+  draft: boolean,
+): Promise<WriteResult<string[]>> {
+  return run(deps, async (context, newId) => {
+    const ids: string[] = []
+    for (const item of items) {
+      if (item.kind === 'song') {
+        const songId = newId()
+        context.put('song', newSong(context, songId, item.fields, draft))
+        context.put(
+          'arrangement',
+          newArrangement(context, newId(), songId, item.arrangementName, item.source),
+        )
+        ids.push(songId)
+      } else {
+        const song = await context.live('song', item.songId)
+        context.put(
+          'arrangement',
+          newArrangement(context, newId(), song.id, item.name, item.source),
+        )
+        context.touch(song)
+        ids.push(song.id)
+      }
+    }
+    return ids
+  })
+}

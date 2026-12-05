@@ -40,6 +40,8 @@
     "drizzle-orm": "0.45.4",
     "hono": "4.13.23",
     "jose": "6.2.19",
+    "jszip": "3.10.2",
+    "minisearch": "7.2.0",
     "pinia": "4.1.0",
     "reka-ui": "2.12.0",
     "tailwind-merge": "3.7.3",

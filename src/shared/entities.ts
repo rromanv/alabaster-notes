@@ -35,6 +35,11 @@ function noReservedKeys(body: Record<string, unknown>, ctx: z.RefinementCtx): vo
 
 const Text = (max: number) => z.string().min(1).max(max)
 
+/**
+ * Song fields added in B2 are optional, so A3 snapshots and older clients stay valid; absent reads
+ * as `null`. Wire limits are wide enough for stored data (B2 PLAN.md §3.1); the song form is
+ * stricter for new input.
+ */
 export const SongBodySchema = z
   .looseObject({
     title: Text(300),
@@ -42,6 +47,9 @@ export const SongBodySchema = z
     isFavorite: z.boolean(),
     isDraft: z.boolean(),
     isArchived: z.boolean(),
+    alternateTitle: Text(300).nullable().optional(),
+    notes: Text(60_000).nullable().optional(),
+    sourceReference: Text(500).nullable().optional(),
   })
   .superRefine(noReservedKeys)
 
@@ -50,6 +58,8 @@ export const ArrangementBodySchema = z
     songId: IdSchema,
     name: Text(120),
     source: z.string().max(60_000),
+    /** Orders a song's arrangements; absent ones follow, by id (B2 PLAN.md §3.1). */
+    createdAt: z.number().int().nonnegative().optional(),
   })
   .superRefine(noReservedKeys)
 
