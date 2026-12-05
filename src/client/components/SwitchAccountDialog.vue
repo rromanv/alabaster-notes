@@ -44,7 +44,10 @@ const complete = computed(() => readiness.library === 'complete')
 async function confirm(): Promise<void> {
   open.value = false
   const userId = target.value?.userId
-  if (userId !== undefined) await account.switchAccount(userId)
+  if (userId === undefined) return
+  // The person confirmed with the warning they saw; if it changed meanwhile, ask again (AM5).
+  const outcome = await account.switchAccount(userId, account.outbox)
+  if (outcome === 'ask-again') open.value = true
 }
 </script>
 

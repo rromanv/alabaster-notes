@@ -55,9 +55,9 @@ async function mountWith(
       signIn: () => {
         calls.list.push('signIn')
       },
-      switchAccount: (targetUserId) => {
+      switchAccount: (targetUserId, shownOutbox) => {
         calls.list.push(`switch ${targetUserId}`)
-        return Promise.resolve()
+        return Promise.resolve(shownOutbox === account?.outbox ? 'switched' : 'ask-again')
       },
     })
     setup(account, store)

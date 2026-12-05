@@ -5,6 +5,7 @@ import { retryDelay } from '@/api/retry'
 import { commitBootstrap, isQuotaError } from '@/db/bootstrap-commit'
 import type { IndexedDbDeps } from '@/db/factory'
 import { openExistingLibrary } from '@/db/library-schema'
+import { ACCOUNT_LOCK } from '@/db/library/access'
 import { readLibraryCounts, readOutboxCount, type LibraryCounts } from '@/db/library-counts'
 import { libraryDatabaseView, readBootstrapRecord } from '@/db/library-status'
 import type { DatabaseState, ManagedDatabase } from '@/db/open'
@@ -98,6 +99,9 @@ export interface AccountRuntimeDeps {
 }
 
 export const LOCK_NAME = 'alabaster-enrollment'
+
+/** What a confirmed switch did; `ask-again` means the unsynced warning changed (B2 §17 AM5). */
+export type SwitchOutcome = 'switched' | 'ask-again' | 'not-switched'
 /** Throttles for automatic triggers (§4.5). */
 const ENROLL_THROTTLE_MS = 30_000
 const SESSION_THROTTLE_MS = 5 * 60_000
@@ -689,8 +693,8 @@ export class AccountRuntime {
    * then under the lock moves the pointer only if it still names the account the person saw.
    * The previous library database is never written or deleted.
    */
-  async switchAccount(targetUserId: string): Promise<void> {
-    if (this.#disposed || !this.#deps.online()) return
+  async switchAccount(targetUserId: string, shownOutbox = 0): Promise<SwitchOutcome> {
+    if (this.#disposed || !this.#deps.online()) return 'not-switched'
     const from = this.#state.profile?.userId ?? null
     this.#channel.post({ type: 'abort-requested' })
     // A pending resume belonged to the run being stopped; the switch runs afterwards anyway.
@@ -703,33 +707,41 @@ export class AccountRuntime {
     this.#abort = abort
     const switching =
       previous === null
-        ? this.#switch(from, targetUserId, abort.signal)
-        : previous.catch(() => undefined).then(() => this.#switch(from, targetUserId, abort.signal))
+        ? this.#switch(from, targetUserId, shownOutbox, abort.signal)
+        : previous
+            .catch(() => undefined)
+            .then(() => this.#switch(from, targetUserId, shownOutbox, abort.signal))
     const settled = switching.then(
       () => undefined,
       () => undefined,
     )
     this.#running = settled
-    let switched = false
+    let outcome: SwitchOutcome = 'not-switched'
     try {
-      switched = await switching
+      outcome = await switching
     } finally {
       if (this.#running === settled) this.#running = null
       if (this.#abort === abort) this.#abort = null
     }
     // A reconnect or restored page may have arrived while the switch ran.
     const resume = this.#takeResume()
-    if (switched) await this.run('switch')
+    if (outcome === 'switched') await this.run('switch')
     else if (resume !== null) await this.run(resume)
+    return outcome
   }
 
-  #switch(from: string | null, targetUserId: string, signal: AbortSignal): Promise<boolean> {
+  #switch(
+    from: string | null,
+    targetUserId: string,
+    shownOutbox: number,
+    signal: AbortSignal,
+  ): Promise<SwitchOutcome> {
     return this.#withLock(async () => {
       const registry = this.#deps.registry.db
-      if (registry === null) return false
+      if (registry === null) return 'not-switched'
       if ((await readActiveUserId(registry)) !== from) {
         await this.refresh()
-        return false
+        return 'not-switched'
       }
       const me = await this.#meWithRetry(signal)
       if (me.kind !== 'ok') {
@@ -737,7 +749,7 @@ export class AccountRuntime {
         if (me.kind === 'exhausted') this.#state.bootstrap = 'unreachable'
         else if (me.kind === 'server-error') this.#state.bootstrap = 'server-error'
         else this.#applyFailure(me, false)
-        return false
+        return 'not-switched'
       }
       if (me.data.user.id !== targetUserId) {
         // The signed-in account changed after the person confirmed: show who it is now and
@@ -746,28 +758,48 @@ export class AccountRuntime {
         this.#state.mismatch = this.#mismatchWith(me.data)
         this.#state.bootstrap = 'idle'
         this.#state.session = 'signed-in'
-        return false
+        return 'not-switched'
       }
-      return this.#activateFor(registry, me.data, from)
-    }).catch((error: unknown) => {
+      return this.#withAccountLock(() => this.#activateFor(registry, me.data, from, shownOutbox))
+    }).catch((error: unknown): SwitchOutcome => {
       this.#onRegistryFailure(error)
-      return false
+      return 'not-switched'
     })
+  }
+
+  /**
+   * B2 writes hold the account lock shared; the switch holds it exclusive while it re-counts the
+   * outgoing library's pending edits and moves the pointer (B2 PLAN.md §4.1, §17 AM5).
+   */
+  #withAccountLock<T>(work: () => Promise<T>): Promise<T> {
+    const locks = this.#deps.locks
+    return locks === undefined ? work() : locks.request(ACCOUNT_LOCK, work)
   }
 
   async #activateFor(
     registry: NonNullable<ManagedDatabase['db']>,
     me: MeResponse,
     from: string | null,
-  ): Promise<boolean> {
+    shownOutbox: number,
+  ): Promise<SwitchOutcome> {
     const chosen = profileFor(me, await readProfile(registry, me.user.id), this.#now(), this.#newId)
     if (chosen === null) {
       this.#state.bootstrap = 'no-library'
-      return false
+      return 'not-switched'
+    }
+    // An edit may have landed after the person confirmed: if the warning they saw is out of date,
+    // keep this account and ask again with the new count (§17 AM5).
+    const outgoing = this.#library?.db ?? null
+    if (outgoing !== null) {
+      const pending = await readOutboxCount(outgoing)
+      if (pending !== shownOutbox) {
+        this.#state.outbox = pending
+        return 'ask-again'
+      }
     }
     if (!(await activateProfile(registry, chosen.profile, from))) {
       await this.refresh()
-      return false
+      return 'not-switched'
     }
     this.#generation++
     this.#closeLibrary()
@@ -776,6 +808,6 @@ export class AccountRuntime {
     this.#state.session = 'signed-in'
     this.#channel.post({ type: 'active-profile-changed' })
     await this.refresh()
-    return true
+    return 'switched'
   }
 }
