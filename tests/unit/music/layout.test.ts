@@ -44,6 +44,12 @@ describe('T10 layout', () => {
     expect(shape(firstLine(source))).toBe(expected)
   })
 
+  it('shows a trailing # comment as plain text, never chords (PR Round 3)', () => {
+    const line = firstLine('{key: G}\n[G]verse # Wait for [D]', { transpose: { semitones: 2 } })
+    expect(lineText(line)).toBe('verse # Wait for [D]')
+    expect(shape(line)).toBe('|[A]verse|_|#|_|Wait|_|for|_|[D]|')
+  })
+
   it('keeps every space of the source in its gaps', () => {
     for (const source of ['[G] Wait  for [C]me ', '  [Am]a\tb [D]c']) {
       expect(lineText(firstLine(source))).toBe(source.replace(/\[[^\]]*\]/g, ''))
@@ -134,6 +140,10 @@ describe('T10 layout', () => {
     it('gridNotChanged only while a transposition or capo is active', () => {
       expect(notices('literal-blocks.chordpro')).toEqual([])
       expect(notices('literal-blocks.chordpro', { capo: 1 })).toEqual(['gridNotChanged'])
+      const selected = layoutChart(parseChart('{key: G}\n{sog-guitar}\n| G C |\n{eog}\n[G]x'), {
+        capo: 1,
+      })
+      expect(selected.notices).toEqual(['gridNotChanged'])
     })
 
     it('linesAsWritten, transposeInstruction and capoHint whenever they apply', () => {

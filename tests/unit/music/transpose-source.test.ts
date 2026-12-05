@@ -187,6 +187,37 @@ describe('T11 transposeSource', () => {
     }
   })
 
+  it('refuses a selector-qualified grid like any grid (PR Round 3)', () => {
+    expect(
+      transposeSource(parseChart('{key: G}\n{sog-guitar}\n| G C |\n{eog}\n[G]verse'), {
+        semitones: 2,
+      }),
+    ).toEqual({ ok: false, reason: 'chordGrid' })
+  })
+
+  it('moves chords around # comments and leaves the comments as written (PR Round 3)', () => {
+    expect(ok(parseChart('{key: G}\n  # [Sol] rehearsal\n[Do]x [G]verse # Wait for [D]'), 2)).toBe(
+      '{key: A}\n  # [Sol] rehearsal\n[Eo]x [A]verse # Wait for [D]',
+    )
+  })
+
+  it('refuses a rewrite that would read back as a different chord (PR Round 3)', () => {
+    expect(transposeSource(parseChart('{key: F#}\n[F#b9sus]x'), { semitones: 1 })).toEqual({
+      ok: false,
+      reason: 'ambiguousChord',
+    })
+    expect(ok(parseChart('{key: F#}\n[F#b9sus]x'), 2)).toBe('{key: Ab}\n[Abb9sus]x')
+  })
+
+  it('moves the lyrics between two tabs only through a full, refusable parse (PR Round 3)', () => {
+    const source =
+      '{key: G}\n{start_of_tab}\ne|--0--|\n{end_of_tab\n[C]mid\n{start_of_tab}\ne|--1--|\n{end_of_tab}'
+    expect(transposeSource(parseChart(source), { semitones: 2 })).toEqual({
+      ok: false,
+      reason: 'unreadable',
+    })
+  })
+
   it('moves madd9, Maj7 and spaced groups with the rest of the chart (PR Round 2)', () => {
     expect(ok(parseChart('{key: G}\n[G]a [Emadd9]b [CMaj7]c [D7(b9, #11)]d'), 2)).toBe(
       '{key: A}\n[A]a [F#madd9]b [DMaj7]c [E7(b9, #11)]d',

@@ -109,13 +109,15 @@ export function classify(name: string, viaMeta: boolean, selector: string | null
     Object.hasOwn(COMMENT_STYLES, name) ||
     FORMATTING.has(name) ||
     ['key', 'capo', 'transpose', 'chorus'].includes(name)
+  // Section delimiters keep their meaning with a selector (`{sog-guitar}`): every section is
+  // shown, so a selector never hides where a block starts or ends (PR Round 3).
+  if (name.startsWith('start_of_')) return { kind: 'sectionStart', known }
+  if (name.startsWith('end_of_')) return { kind: 'sectionEnd', known }
   if (selector !== null) return { kind: 'kept', known }
   if (name === 'key') return { kind: 'key', known }
   if (name === 'capo') return { kind: 'capoHint', known }
   if (name === 'transpose') return { kind: 'transposeInstruction', known }
   if (name === 'chorus') return { kind: 'chorusRecall', known }
-  if (name.startsWith('start_of_')) return { kind: 'sectionStart', known }
-  if (name.startsWith('end_of_')) return { kind: 'sectionEnd', known }
   const commentStyle = Object.hasOwn(COMMENT_STYLES, name) ? COMMENT_STYLES[name] : undefined
   if (commentStyle !== undefined) return { kind: 'comment', known, commentStyle }
   if (viaMeta || METADATA_NAMES.has(name) || name.startsWith('x_'))

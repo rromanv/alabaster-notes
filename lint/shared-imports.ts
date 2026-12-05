@@ -87,8 +87,13 @@ const musicEntryOnly: Rule.RuleModule = {
         if (node.source !== null && node.source !== undefined) check(node, node.source.value)
       },
       ImportExpression(node) {
-        if (node.source.type !== 'Literal') return
-        const source = node.source.value
+        // A plain string or a template with no substitutions (PR Round 3).
+        const source =
+          node.source.type === 'Literal'
+            ? node.source.value
+            : node.source.type === 'TemplateLiteral' && node.source.expressions.length === 0
+              ? node.source.quasis[0]?.value.cooked
+              : undefined
         check(node, source)
         // `no-restricted-imports` doesn't see import(): keep its music bans for lazy loads too.
         if (

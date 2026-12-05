@@ -46,7 +46,7 @@ Slice B1 builds the ChordPro and music-theory engine that later slices will use 
 - **Guitar diagrams:** Uses a small, original, built-in collection of standard-tuning shapes (open shapes, movable E- and A-shape templates, a `dim7` shape, and common explicit slash chords), each checked automatically against chord-tone rules and lowest-note bass rules. When a chord isn’t covered, the chord stays preserved and the view says a diagram isn’t available yet instead of inventing a fingering.
 - **Piano view and key suggestions:** Highlights sounding chord tones and slash bass on a 2–4 octave keyboard (within `C2–B5`) with a distinct marker for the bass note and accessible note-name labels, ignoring capo. Also supplies major and minor scale notes and diatonic chord suggestions (including harmonic-minor `V` and `V7`) for the future editor palette.
 
-`ChordSheetJS` is licensed under **GPL-2.0-only**. Because B1 does not ship the engine to browsers yet, no distribution obligation is triggered now; before Slice B2 ships it, the owner approves a licence compliance plan (third-party notice preserving the GPL-2.0 text plus how invitees receive the corresponding source).
+`ChordSheetJS` is licensed under **GPL-2.0-only**. B1 does not ship the engine to browsers yet. When Slice B2 ships it, Settings → About will carry the GPL-2.0 licence notice, and invited users can ask for the corresponding source (the owner approved this plan for B2).
 
 ### Chart metadata for developers
 

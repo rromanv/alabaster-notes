@@ -122,9 +122,27 @@ describe('T4 chord symbols', () => {
     },
   )
 
+  it.each([
+    ['digits', `C${'1'.repeat(5000)}x`],
+    ['mino repeats', `C${'mino'.repeat(2000)}x`],
+    ['groups', `C${'(b9)'.repeat(2000)}(`],
+  ])('reads a hostile %s suffix in linear time (PR Round 3)', (_name, token) => {
+    const started = performance.now()
+    expect(analyzeToken(token).kind).toBe('text')
+    expect(performance.now() - started).toBeLessThan(250)
+  })
+
   it('treats a short solfège progression as solfège (PR Round 2)', () => {
     const parsed = parseChart('[Do]Santo [Fa]es [Sol]Dios [Do]')
     expect(issueCodes(parsed)).toContain('solfegeChords')
+  })
+
+  it('ignores solfège-looking brackets in indented and trailing # comments (PR Round 3)', () => {
+    for (const source of ['  # [Sol] rehearsal\n[Do]x', '[Do]verse # rehearse [Sol] and [La]']) {
+      const parsed = parseChart(source)
+      expect(issueCodes(parsed)).not.toContain('solfegeChords')
+      expect(issueCodes(parsed)).not.toContain('unreadableLine')
+    }
   })
 
   it('ignores solfège-looking brackets in literal blocks and comments', () => {

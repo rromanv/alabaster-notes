@@ -604,3 +604,16 @@ The gate did not pass. On 2026-12-04 the owner approved AM1–AM8 as **binding**
 
 One more owner assumption arose from AM2:
 - **A7 (confirmed by the owner, 2026-12-04).** A bare `2` suffix (`D2`) follows Tonal: add9, with the 3rd kept.
+
+## 18. Owner decisions after PR Round 3 (2026-12-04)
+
+The PR Council escalated at its three-round cap on `627ff34` (Sol 8 REVISE, Neon 8 REVISE, Opus 9 APPROVE). The owner then decided:
+
+- **Override:** apply the remaining Round 3 fixes with regression tests and run full `pnpm verify`. No Round 4 Council review; the PR is marked Ready for review.
+  - The fixes are: linear-time suffix scan; selector-qualified grids; `#` comments read the way ChordSheetJS reads them; literal-block bodies masked and brace-less block ends closed in the parser's working copy only; rewrites re-read each chord and refuse `ambiguousChord`; template-literal lazy imports.
+- **A1 approved:** chart chords are sounding harmony, and a chart's `{capo}` is a hint only.
+- **A2 approved:** the conventional key table (§4.3).
+- **A5 approved, with a lightweight compliance plan for B2.**
+  - Settings → About carries the ChordSheetJS GPL-2.0 licence notice.
+  - Invited users get the corresponding source on request.
+- **Copy:** all 18 proposed B1 copy keys (§8, §17 AM6) are approved as written in `src/client/copy/en.ts`.

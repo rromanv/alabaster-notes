@@ -1,10 +1,14 @@
+import { chordText } from '../layout/layout-chart'
 import { inStyle, styleOf, toAscii } from '../theory/accidentals'
+import { analyzeToken } from '../theory/chord-symbol'
+import { chromaOf } from '../theory/keys'
 import { moveChord, planTransposition, type TransposeRequest } from '../theory/transpose'
 import type { ParsedChart } from '../types'
 
 export type TransposeSourceRefusal =
   | 'unreadable'
   | 'unclosedBlock'
+  | 'ambiguousChord'
   | 'transposeInstruction'
   | 'chordGrid'
   | 'conditionalKey'
@@ -90,6 +94,18 @@ export function transposeSource(
       const chord = token.chord
       const region = plan.regionAt(line.index, token.start)
       const moved = moveChord(chord, plan.n, region.from, region.to)
+      // The new token must read back as the chord meant: `F#b9sus` up one would be `Gb9sus`,
+      // which reads as G-flat (PR Round 3). Refuse rather than save a different chord.
+      const reread = analyzeToken(chordText(chord, moved.root, moved.bass))
+      if (
+        reread.kind !== 'chord' ||
+        chromaOf(reread.root) !== chromaOf(moved.root) ||
+        reread.suffix !== chord.suffix ||
+        (reread.bass === null ? null : chromaOf(reread.bass)) !==
+          (moved.bass === null ? null : chromaOf(moved.bass))
+      ) {
+        return { ok: false, reason: 'ambiguousChord' }
+      }
       const at = lineStart + token.rawStart
       edits.push({ start: at, end: at + chord.rootEnd, text: inStyle(moved.root, chord.style) })
       if (chord.bassStart !== null && moved.bass !== null) {

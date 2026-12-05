@@ -159,6 +159,14 @@ describe('eslint.config.ts boundaries at real paths', () => {
     },
   )
 
+  it.each(['`chordsheetjs`', '`@/music/theory/keys`', '`@tonaljs/key`'])(
+    'src/client rejects a template-literal lazy import of %s (PR Round 3)',
+    async (source) => {
+      const code = `export const load = () => import(${source})\n`
+      expect(await ruleIds(code, 'src/client/lib/utils.ts')).toContain('app-local/music-entry-only')
+    },
+  )
+
   it('src/client may lazy-load the engine entry', async () => {
     const code = "export const load = () => import('@/music')\n"
     expect(await ruleIds(code, 'src/client/lib/utils.ts')).toEqual([])

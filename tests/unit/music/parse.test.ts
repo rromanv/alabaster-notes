@@ -135,6 +135,47 @@ describe('T2 parse and preservation', () => {
     },
   )
 
+  it('reads # comments the way ChordSheetJS does: indented lines, and the rest of a line (PR Round 3)', () => {
+    const parsed = parseChart('  # [G] rehearsal note\n[G]verse # Wait for [D]\n[C]50# off')
+    expect(parsed.chartLines.map((line) => line.kind)).toEqual(['comment', 'lyrics', 'lyrics'])
+    expect(chordTokens(parsed)).toEqual(['G', 'C'])
+    expect(parsed.issues).toEqual([])
+  })
+
+  it('treats a selector-qualified grid as a grid section (PR Round 3)', () => {
+    const parsed = parseChart('{key: G}\n{sog-guitar}\n| G C |\n{eog}\n[G]verse')
+    expect(parsed.sections.map((section) => section.kind)).toEqual(['grid'])
+    expect(parsed.chartLines.map((line) => line.kind)).toEqual([
+      'directive',
+      'directive',
+      'literal',
+      'directive',
+      'lyrics',
+    ])
+  })
+
+  it('reads past a block end missing its brace, even with [1 repeat endings (PR Round 3)', () => {
+    const parsed = parseChart('{start_of_abc}\nX:1\n|[1 G |\n{end_of_abc\n[G]lyric')
+    expect(parsed.mode).toBe('structured')
+    expect(unreadableLines(parsed)).toEqual([3])
+    expect(parsed.chartLines.map((line) => line.kind)).toEqual([
+      'directive',
+      'literal',
+      'literal',
+      'unreadable',
+      'lyrics',
+    ])
+  })
+
+  it('keeps lyrics between two tab blocks when the first end lost its brace (PR Round 3)', () => {
+    const parsed = parseChart(
+      '{key: G}\n{start_of_tab}\ne|--0--|\n{end_of_tab\n[C]mid\n{start_of_tab}\ne|--1--|\n{end_of_tab}',
+    )
+    expect(unreadableLines(parsed)).toEqual([3])
+    expect(parsed.chartLines[4]?.kind).toBe('lyrics')
+    expect(chordTokens(parsed)).toEqual(['C'])
+  })
+
   it('reads an indented block end as the end of the block (PR Round 2)', () => {
     const parsed = parseChart('{start_of_tab}\ne|--[5]--|\n  {end_of_tab}\n[G]lyrics')
     expect(parsed.mode).toBe('structured')

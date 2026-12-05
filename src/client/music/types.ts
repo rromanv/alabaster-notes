@@ -165,6 +165,13 @@ export type LyricToken =
       readonly start: number
       readonly end: number
     }
+  /** A `#` comment to the end of the line: shown as written, never read for chords. */
+  | {
+      readonly kind: 'comment'
+      readonly text: string
+      readonly start: number
+      readonly end: number
+    }
 
 interface LineBase {
   readonly index: number

@@ -180,6 +180,7 @@ export function buildUnits(
       })
       continue
     }
+    // Text, or a trailing `# comment`, which reads as plain words: shown, never chords.
     for (const match of token.text.matchAll(WORDS)) {
       const piece = match[0]
       if (/^\s/.test(piece)) {

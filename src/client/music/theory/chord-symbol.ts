@@ -18,18 +18,65 @@ const ROOT = /^[A-G][#b♯♭]?/
 const SLASH_BASS = /\/([A-G][#b♯♭]?)$/
 const NO_CHORD = /^n\.?c\.?$/i
 
+/** Suffix vocabulary (PLAN.md §4.1). */
+const SUFFIX_WORDS = [
+  'maj',
+  'Maj',
+  'min',
+  'dim',
+  'aug',
+  'sus',
+  'add',
+  'alt',
+  'omit',
+  'no',
+  'ma',
+  'mi',
+  'M',
+  'm',
+  'o',
+  'ø',
+  'Δ',
+  '°',
+  '+',
+  '-',
+  '#',
+  'b',
+  '♯',
+  '♭',
+] as const
+
 /**
- * The chord-suffix grammar (PLAN.md §4.1, PR Rounds 1–2). A backtracking pattern, so `madd9`
- * reads as `m` + `add9` rather than failing on `ma`. `/` only between digits (`6/9`); spaces only
- * inside parentheses (`7(b9, #11)`).
+ * Whether `text` can be read as chord vocabulary, by a memoised left-to-right scan: linear in the
+ * length, whatever the input (PR Round 3 replaced a backtracking pattern). It still finds every
+ * reading, so `madd9` is `m` + `add9`. `/` only between digits (`6/9`); spaces and commas only
+ * inside one level of parentheses (`7(b9, #11)`).
  */
-const SUFFIX_TOKEN =
-  '(?:maj|Maj|min|dim|aug|sus|add|alt|omit|no|ma|mi|M|m|o|ø|Δ|°|\\+|-|#|b|♯|♭|\\d+|(?<=\\d)/(?=\\d))'
-const SUFFIX = new RegExp(`^(?:${SUFFIX_TOKEN}|\\((?:${SUFFIX_TOKEN}|[ ,])*\\))*$`)
+function fits(text: string, inGroup: boolean): boolean {
+  const reached = new Array<boolean>(text.length + 1).fill(false)
+  reached[0] = true
+  for (let i = 0; i < text.length; i += 1) {
+    if (reached[i] !== true) continue
+    const char = text.charAt(i)
+    if (/\d/.test(char)) reached[i + 1] = true
+    if (char === '/' && /\d/.test(text.charAt(i - 1)) && /\d/.test(text.charAt(i + 1))) {
+      reached[i + 1] = true
+    }
+    if (inGroup && (char === ' ' || char === ',')) reached[i + 1] = true
+    if (!inGroup && char === '(') {
+      const close = text.indexOf(')', i + 1)
+      if (close !== -1 && fits(text.slice(i + 1, close), true)) reached[close + 1] = true
+    }
+    for (const word of SUFFIX_WORDS) {
+      if (text.startsWith(word, i)) reached[i + word.length] = true
+    }
+  }
+  return reached[text.length] === true
+}
 
 /** Whether `suffix` is made only of chord vocabulary. */
 export function isChordSuffix(suffix: string): boolean {
-  return SUFFIX.test(suffix)
+  return fits(suffix, false)
 }
 
 /**

@@ -26,6 +26,12 @@ export type LexToken =
       readonly start: number
       readonly end: number
     }
+  | {
+      readonly kind: 'comment'
+      readonly text: string
+      readonly start: number
+      readonly end: number
+    }
 
 /** Index just past the `}` matching the `{` at `open`, allowing nested `%{…}`; -1 if unclosed. */
 function closeBrace(line: string, open: number): number {
@@ -80,6 +86,13 @@ export function lexLine(line: string): LexToken[] | null {
       i = close + 1
       textStart = i
       continue
+    }
+    if (char === '#') {
+      // ChordSheetJS reads an unescaped `#` as the start of a comment (PR Round 3): its brackets
+      // are never chords, and the text stays exactly as typed.
+      flushText(i)
+      tokens.push({ kind: 'comment', text: line.slice(i), start: i, end: line.length })
+      return tokens
     }
     if (char === '%' && line[i + 1] === '{') {
       // A meta expression (`%{artist}`): shown exactly as typed, so it stays text.
@@ -146,12 +159,13 @@ export function readDirective(inner: string, innerStart: number): DirectiveSpan 
 }
 
 const LITERAL_KINDS = 'tab|grid|abc|ly|textblock|svg'
+const SELECTOR = '(?:-[A-Za-z0-9_!-]+)?'
 const LITERAL_START = new RegExp(
-  `^\\s*\\{\\s*(?:start_of_(${LITERAL_KINDS})|(sot|sog))\\s*(?:[:}\\s]|$)`,
+  `^\\s*\\{\\s*(?:start_of_(${LITERAL_KINDS})|(sot|sog))${SELECTOR}\\s*(?:[:}\\s]|$)`,
   'i',
 )
 const LITERAL_END = new RegExp(
-  `^\\s*\\{\\s*(?:end_of_(${LITERAL_KINDS})|(eot|eog))\\s*(?:[:}\\s]|$)`,
+  `^\\s*\\{\\s*(?:end_of_(${LITERAL_KINDS})|(eot|eog))${SELECTOR}\\s*(?:[:}\\s]|$)`,
   'i',
 )
 const SHORT: Readonly<Record<string, string>> = { sot: 'tab', sog: 'grid', eot: 'tab', eog: 'grid' }
@@ -164,27 +178,35 @@ function kindOf(match: RegExpExecArray): string {
 export interface LiteralBlocks {
   /** Lines inside literal blocks. */
   readonly lines: ReadonlySet<number>
+  /** End lines missing their `}`, with the closer the parser should see instead. */
+  readonly brokenEnds: ReadonlyMap<number, string>
   /** Whether a block is still open at the end of the chart. */
   readonly unclosed: boolean
 }
 
 /**
  * Lines inside literal blocks (`tab`, `grid`, `abc`, `ly`, `textblock`, `svg`), found from the
- * source alone (PR Rounds 1–2): a block closes only on its own kind of end, an end line missing
- * its `}` still closes it, and an opener that is itself unbalanced opens nothing.
+ * source alone (PR Rounds 1–3): a block closes only on its own kind of end, selectors allowed;
+ * an end line missing its `}` still closes it (and is reported as broken); an opener that is
+ * itself unbalanced opens nothing.
  */
 export function literalLines(lines: readonly string[]): LiteralBlocks {
   const inside = new Set<number>()
+  const brokenEnds = new Map<number, string>()
   let open: string | null = null
   for (const [index, line] of lines.entries()) {
     if (open !== null) {
       const end = LITERAL_END.exec(line)
-      if (end !== null && kindOf(end) === open) open = null
-      else inside.add(index)
+      if (end !== null && kindOf(end) === open) {
+        if (!isBalanced(line)) brokenEnds.set(index, `{end_of_${open}}`)
+        open = null
+      } else {
+        inside.add(index)
+      }
       continue
     }
     const start = LITERAL_START.exec(line)
     if (start !== null && isBalanced(line)) open = kindOf(start)
   }
-  return { lines: inside, unclosed: open !== null }
+  return { lines: inside, brokenEnds, unclosed: open !== null }
 }

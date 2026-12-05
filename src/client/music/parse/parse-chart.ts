@@ -113,12 +113,13 @@ function parseWithRepair(
   lines: readonly SourceLine[],
   blanked: Set<number>,
   literal: ReadonlySet<number>,
+  replaced: ReadonlyMap<number, string>,
 ): ParseOutcome {
   for (let attempt = 0; attempt <= MAX_REPAIRS; attempt += 1) {
     const parser = new ChordProParser()
     let song: Song
     try {
-      song = parser.parse(workingText(lines, blanked))
+      song = parser.parse(workingText(lines, blanked, literal, replaced))
     } catch (error) {
       if (!isLocated(error)) return { ok: false, code: 'unreadable' }
       const target = culprit(
@@ -281,7 +282,10 @@ export function parseChart(source: string): ParsedChart {
   const blanked = new Set<number>()
   const blocks = literalLines(lines.map((line) => line.text))
   const literal = blocks.lines
-  const outcome = parseWithRepair(lines, blanked, literal)
+  // A block end missing its `}` is the broken line; the parser sees the proper closer instead,
+  // so the block still ends where the musician meant it to (PR Round 3).
+  for (const index of blocks.brokenEnds.keys()) blanked.add(index)
+  const outcome = parseWithRepair(lines, blanked, literal, blocks.brokenEnds)
   if (!outcome.ok) return rawChart(source, lines, outcome.code)
 
   const builder: Builder = {
@@ -297,10 +301,12 @@ export function parseChart(source: string): ParsedChart {
   }
   if (blocks.unclosed) builder.issues.push({ code: 'unclosedBlock', line: null })
 
-  // A line is literal when ChordSheetJS says so or it sits inside a literal block, even one
-  // whose end is missing (PR Round 1): its brackets are never chords.
-  const isLiteral = (index: number): boolean =>
-    literal.has(index) ||
+  // A line is literal when it sits inside a literal block, even one whose end is missing (PR
+  // Rounds 1–3): its brackets are never chords. A line ChordSheetJS alone calls literal is a
+  // disagreement, so it is shown as written rather than silently skipped.
+  const isLiteral = (index: number): boolean => literal.has(index)
+  const parserOnlyLiteral = (index: number): boolean =>
+    !literal.has(index) &&
     (outcome.song.lines[index]?.items.some((item) => item instanceof Literal) ?? false)
   const lexed = lines.map((line, index) =>
     blanked.has(index) || isLiteral(index) ? null : lexLine(line.text),
@@ -327,6 +333,11 @@ export function parseChart(source: string): ParsedChart {
       push({ kind: 'unreadable', index, section: sectionAtStart, text })
       return
     }
+    if (parserOnlyLiteral(index)) {
+      builder.issues.push({ code: 'unreadableLine', line: index })
+      push({ kind: 'unreadable', index, section: sectionAtStart, text })
+      return
+    }
     const items = songLine.items
     if (isLiteral(index)) {
       extendOpenSection(builder, index)
@@ -350,10 +361,23 @@ export function parseChart(source: string): ParsedChart {
       unreadable()
       return
     }
+    // `  # note` (an indented comment) is a comment line too (PR Round 3).
+    if (
+      tokens.some((token) => token.kind === 'comment') &&
+      tokens.every(
+        (token) => token.kind === 'comment' || (token.kind === 'text' && token.text.trim() === ''),
+      )
+    ) {
+      push({ kind: 'comment', index, section: sectionAtStart })
+      return
+    }
     const tags = items.filter((item): item is Tag => item instanceof Tag)
     const allTags = items.length > 0 && items.length === tags.length
     const strayText = tokens.some(
-      (token) => token.kind !== 'directive' && !(token.kind === 'text' && token.text.trim() === ''),
+      (token) =>
+        token.kind !== 'directive' &&
+        token.kind !== 'comment' &&
+        !(token.kind === 'text' && token.text.trim() === ''),
     )
     if (allTags && strayText) {
       unreadable()
