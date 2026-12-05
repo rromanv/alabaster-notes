@@ -76,6 +76,16 @@ describe('T5 all 12 transpositions', () => {
     expect(toBb.soundingKey).toEqual({ tonic: 'Bb', mode: 'major' })
   })
 
+  it('never spells a root or bass with a double accidental (PR Round 1)', () => {
+    for (const source of [MAJOR_SOURCE, MINOR_SOURCE, '{key: Gm}\n[D/F#] [Eb] [Cm/Eb] [F#dim7]']) {
+      for (let n = 0; n < 12; n += 1) {
+        for (const chord of shown(source, n).split(' '))
+          expect(chord, `${source} +${String(n)}`).not.toMatch(/##|bb/)
+      }
+    }
+    expect(shown('{key: Gm}\n[D/F#]', 1)).toBe('D#/G')
+  })
+
   it('treats a zero offset as no change, keeping the written spelling', () => {
     const source = '{key: Gb}\n[Gb] [Cb] [Db/F]'
     expect(shown(source, 0)).toBe('Gb Cb Db/F')

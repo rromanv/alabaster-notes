@@ -21,7 +21,8 @@ const HEADINGS: Readonly<Record<string, CopyKey>> = {
 
 function heading(block: LayoutBlock): string | null {
   if (block.label !== null) return block.label
-  const key = block.kind === null ? undefined : HEADINGS[block.kind]
+  if (block.kind === null || !Object.hasOwn(HEADINGS, block.kind)) return null
+  const key = HEADINGS[block.kind]
   return key === undefined ? null : t(key)
 }
 

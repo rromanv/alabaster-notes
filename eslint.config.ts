@@ -100,7 +100,9 @@ export default defineConfigWithVueTs(
   {
     name: 'app/client',
     files: ['src/client/**/*.{ts,vue}'],
+    plugins: { 'app-local': appLocalPlugin },
     rules: {
+      'app-local/music-entry-only': 'error',
       'no-console': 'error',
       'vue/no-v-html': 'error',
       'vue/no-bare-strings-in-template': 'error',

@@ -125,6 +125,22 @@ describe('T2 parse and preservation', () => {
     expect(parsed.source.slice(event?.tonicStart, event?.tonicEnd)).toBe('Bb')
   })
 
+  it.each(['{key : C}', '{meta : key C}', '{meta: key : C}'])(
+    'reads %s, with space before the colon, at its exact value span (PR Round 1)',
+    (directive) => {
+      const parsed = parseChart(`${directive}\n[C]word`)
+      const [event] = parsed.keyEvents
+      expect(event?.key).toEqual({ tonic: 'C', mode: 'major' })
+      expect(parsed.source.slice(event?.tonicStart, event?.tonicEnd)).toBe('C')
+    },
+  )
+
+  it('keeps a literal block literal when its end is missing (PR Round 1)', () => {
+    const parsed = parseChart('{start_of_abc}\nK:G\n[G]notes')
+    expect(parsed.chartLines.map((line) => line.kind)).toEqual(['directive', 'literal', 'literal'])
+    expect(issueCodes(parsed)).toContain('sectionMismatch')
+  })
+
   it('reads the capo hint and the transpose instruction without applying them', () => {
     expect(parseChart(fixture('capo-hint.chordpro')).metadata.capo).toBe(2)
     expect(issueCodes(parseChart(fixture('transpose-directive.chordpro')))).toContain(
@@ -166,6 +182,7 @@ describe('T3 invalid input never throws', () => {
     ['{start_of_chorus\n[C]x\n[D]y', [0]],
     ['{end_of_verse\n\n{start_of_chorus}\nz', [0]],
     ['{title: x', [0]],
+    ['{start_of_tab}\ne|--[--\n{end_of_tab}\n{}\n[G]x', [3]],
   ])('%j marks exactly the broken lines', (source, lines) => {
     const parsed = parseChart(source)
     expect(parsed.mode).toBe('structured')

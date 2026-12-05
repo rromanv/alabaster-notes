@@ -14,6 +14,8 @@ const STRING_X = [15, 29, 43, 57, 71, 85] as const
 const TOP = 24
 const ROW = 18
 const ROWS = 5
+/** Wide enough for "Fret 12" to the right of the high e string. */
+const VIEW_WIDTH = 132
 
 const ok = computed(() => (props.diagram.status === 'ok' ? props.diagram : null))
 
@@ -67,8 +69,8 @@ const description = computed(() => {
       v-if="ok !== null"
       role="img"
       :aria-label="label"
-      viewBox="0 0 100 130"
-      class="h-36 w-28 stroke-foreground"
+      :viewBox="`0 0 ${VIEW_WIDTH} 130`"
+      class="h-36 w-32 stroke-foreground"
     >
       <desc>{{ description }}</desc>
       <line

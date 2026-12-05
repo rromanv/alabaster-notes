@@ -37,8 +37,3 @@ export function workingText(lines: readonly SourceLine[], blanked: ReadonlySet<n
     })
     .join('\n')
 }
-
-/** Column offset of the first line's content in the working copy (1 when a BOM was removed). */
-export function bomLength(lines: readonly SourceLine[]): number {
-  return lines[0]?.text.startsWith(BOM) === true ? 1 : 0
-}

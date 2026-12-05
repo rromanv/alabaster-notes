@@ -17,6 +17,11 @@ describe('C1 ChartView', () => {
     expect(wrapper.findAll('h3').map((h) => h.text())).toEqual(['Verse 1', t('section.chorus')])
   })
 
+  it('shows no heading for a section kind named like an object property (PR Round 1)', () => {
+    const wrapper = render('{start_of_constructor}\n[G]a\n{end_of_constructor}')
+    expect(wrapper.find('h3').exists()).toBe(false)
+  })
+
   it('stacks each chord over its word inside an unbreakable unit', () => {
     const wrapper = render('[G]Wait for [C]me')
     const units = wrapper.findAll('[data-testid="chart-unit"]')

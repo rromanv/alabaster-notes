@@ -323,7 +323,7 @@ export function layoutChart(parsed: ParsedChart, options: DisplayOptions = {}): 
   if (parsed.directives.some((directive) => directive.kind === 'transposeInstruction')) {
     notices.push('transposeInstruction')
   }
-  if (parsed.metadata.capo !== null) notices.push('capoHint')
+  if (parsed.metadata.capo !== null && parsed.metadata.capo > 0) notices.push('capoHint')
   if (changed && parsed.sections.some((section) => section.kind === 'grid'))
     notices.push('gridNotChanged')
 

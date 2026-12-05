@@ -69,15 +69,24 @@ export function isChordSuffix(suffix: string): boolean {
   return true
 }
 
-/** Normalises a parenthesised group (§17 AM2): `(b9,#11)` → `b9#11`; `(9)` → `add9` or `9`. */
+/**
+ * Normalises a parenthesised group (§17 AM2, PR Round 1): `(b9,#11)` → `b9#11`; `(-5)` → `b5`;
+ * `(9)` → `add9` without a 7th, or `9` in place of the 7th; a lone `(#5)` / `(b5)` on a major
+ * chord is `aug` / `Mb5`.
+ */
 function groupCandidates(before: string, group: string, after: string): string[] {
-  const inner = group.replaceAll(',', '').replaceAll(' ', '')
+  const inner = group
+    .replaceAll(',', '')
+    .replaceAll(' ', '')
+    .replace(/(^|[^\d])-(?=\d)/g, '$1b')
+    .replace(/(^|[^\d])\+(?=\d)/g, '$1#')
   if (/^\d+$/.test(inner) && inner !== '7') {
     const hasSeventh = /7/.test(before)
     if (!hasSeventh) return [`${before}add${inner}${after}`]
     return [`${before}add${inner}${after}`, `${before.replace(/7$/, '')}${inner}${after}`]
   }
-  if (inner.startsWith('add')) return [`${before}${inner}${after}`]
+  if (before === '' && after === '' && inner === '#5') return ['aug']
+  if (before === '' && after === '' && inner === 'b5') return ['Mb5']
   return [`${before}${inner}${after}`]
 }
 
@@ -91,6 +100,7 @@ function aliasSuffix(suffix: string): string {
   s = s.replace(/^-/, 'm')
   s = s.replace(/(\d)-(\d)/g, '$1b$2')
   s = s.replace(/sus(?![24])/, 'sus4')
+  s = s.replace(/^M(?=\d)/, 'maj')
   if (s === '4') s = 'sus4'
   return s
 }
@@ -133,10 +143,13 @@ function familyOf(intervals: readonly string[]): QualityFamily | null {
   return QUALITY_FAMILIES.find((family) => FAMILY_INTERVALS[family].join(' ') === key) ?? null
 }
 
-/** Tonal's view of root + suffix (never the bass: slash chords make Tonal invert). */
+/**
+ * Tonal's view of root + suffix (never the bass: slash chords make Tonal invert). Root and suffix
+ * go in as separate tokens, so a suffix that starts with `#` or `b` can't join the root.
+ */
 export function qualityOf(root: string, suffix: string): ChordQuality | null {
   for (const candidate of suffixCandidates(suffix)) {
-    const chord = Chord.get(`${root}${candidate}`)
+    const chord = Chord.get([root, candidate])
     if (!chord.empty && chord.intervals.length > 0) {
       return { intervals: chord.intervals, family: familyOf(chord.intervals) }
     }
@@ -169,17 +182,31 @@ export function analyzeToken(raw: string): ChordAnalysis {
   }
 }
 
-/** Solfège roots (PLAN.md §4.1): `Re Mi Sol La Si` can't be letter chords; `Do Fa` can. */
-const SOLFEGE_UNAMBIGUOUS = /^(?:Re|Mi|Sol|La|Si)(?:$|[#b♯♭0-9mMsadio/(+°ø])/
-const SOLFEGE_ANY = /^(?:Do|Re|Mi|Fa|Sol|La|Si)(?:$|[#b♯♭0-9mMsadio/(+°ø])/
+const SOLFEGE_NAME = '(?:Do|Re|Mi|Fa|Sol|La|Si)'
+const SOLFEGE = new RegExp(`^(${SOLFEGE_NAME})[#b♯♭]?(.*?)(?:/(?:${SOLFEGE_NAME}|[A-G])[#b♯♭]?)?$`)
+/** `Re Mi Sol La Si` can't be letter chords; `Do Fa` can (D diminished, F + "a"). */
+const UNAMBIGUOUS = new Set(['Re', 'Mi', 'Sol', 'La', 'Si'])
+/** Cues that happen to look like solfège chords. */
+const SOLFEGE_LOOKALIKES = new Set(['Solo'])
 
-/** Whether a chart's bracket tokens use solfège names. */
+/** The solfège name of a token shaped like a solfège chord (`Sol`, `Lam`, `Re7/Fa#`), or `null`. */
+function solfegeName(token: string): string | null {
+  if (SOLFEGE_LOOKALIKES.has(token)) return null
+  const match = SOLFEGE.exec(token)
+  const name = match?.[1]
+  return name !== undefined && isChordSuffix(match?.[2] ?? '') ? name : null
+}
+
+/**
+ * Whether a chart writes its chords in solfège (PLAN.md §4.1, PR Round 1): at least two lyric
+ * chord tokens that can only be solfège, so one cue such as `[Solo]` never switches a chart over.
+ */
 export function usesSolfege(tokens: readonly string[]): boolean {
-  return tokens.some((token) => SOLFEGE_UNAMBIGUOUS.test(token))
+  return tokens.filter((token) => UNAMBIGUOUS.has(solfegeName(token) ?? '')).length >= 2
 }
 
 export function isSolfegeToken(token: string): boolean {
-  return SOLFEGE_ANY.test(token)
+  return solfegeName(token) !== null
 }
 
 /**

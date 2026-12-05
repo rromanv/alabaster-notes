@@ -49,6 +49,13 @@ const CHORDS: Row[] = [
   ['F♯m7', 'F#', 'm7', null, '1P 3m 5P 7m'],
   ['E♭/G', 'Eb', '', 'G', '1P 3M 5P'],
   ['Do', 'D', 'o', null, '1P 3m 5d'],
+  // PR Round 1: a suffix that starts with an accidental never joins the root.
+  ['C(#5)', 'C', '(#5)', null, '1P 3M 5A'],
+  ['C(b5)', 'C', '(b5)', null, '1P 3M 5d'],
+  ['Bb(b5)', 'Bb', '(b5)', null, '1P 3M 5d'],
+  ['C7(-9)', 'C', '7(-9)', null, '1P 3M 5P 7m 9m'],
+  ['Cm7(-5)', 'C', 'm7(-5)', null, '1P 3m 5d 7m'],
+  ['CM9', 'C', 'M9', null, '1P 3M 5P 7M 9M'],
 ]
 
 describe('T4 chord symbols', () => {
@@ -82,6 +89,28 @@ describe('T4 chord symbols', () => {
 
   it.each(['N.C.', 'NC', 'n.c', 'N.C'])('%s is no chord', (token) => {
     expect(analyzeToken(token).kind).toBe('noChord')
+  })
+
+  it.each(['C(b9)', 'C(#11)', 'Cb9', 'C#11b'])(
+    '%s has no quality rather than a wrong one (PR Round 1)',
+    (token) => {
+      const chord = analyzeToken(token)
+      expect(chord.kind === 'chord' && chord.quality?.intervals.join(' ')).not.toBe('1P 5P')
+      if (chord.kind === 'chord' && token.startsWith('C(')) expect(chord.quality).toBeNull()
+    },
+  )
+
+  it.each(['[Solo]', '[Last chorus]', '[Middle 8]', '[Rest]', '[Last time]'])(
+    '%s does not make a chart solfège (PR Round 1)',
+    (cue) => {
+      const parsed = parseChart(`{key: Bb}\n[Do]and ${cue} [La]x`)
+      expect(issueCodes(parsed)).not.toContain('solfegeChords')
+    },
+  )
+
+  it('ignores solfège-looking brackets in literal blocks and comments', () => {
+    const parsed = parseChart('{sot}\ne|--[Sol]--[La]--|\n{eot}\n# [Sol] [La]\n[Do]x')
+    expect(issueCodes(parsed)).not.toContain('solfegeChords')
   })
 
   it('treats a grammar-valid but unknown quality as a chord without a quality (§17 AM3)', () => {

@@ -126,13 +126,16 @@ export function readDirective(inner: string, innerStart: number): DirectiveSpan 
   const nameMatch = NAME.exec(inner)
   const name = (nameMatch?.[1] ?? '').toLowerCase()
   let cursor = nameMatch?.[0].length ?? 0
-  if (inner[cursor] === ':') cursor += 1
+  const colon = /^\s*:/.exec(inner.slice(cursor))
+  if (colon !== null) cursor += colon[0].length
   let metaName: string | null = null
   if (name === 'meta') {
     const metaMatch = NAME.exec(inner.slice(cursor))
     if (metaMatch !== null) {
       metaName = (metaMatch[1] ?? '').toLowerCase()
       cursor += metaMatch[0].length
+      const metaColon = /^\s*:/.exec(inner.slice(cursor))
+      if (metaColon !== null) cursor += metaColon[0].length
     }
   }
   const rest = inner.slice(cursor)
@@ -140,4 +143,22 @@ export function readDirective(inner: string, innerStart: number): DirectiveSpan 
   const value = rest.trim()
   const valueStart = innerStart + cursor + lead
   return { name, metaName, value, valueStart, valueEnd: valueStart + value.length }
+}
+
+const LITERAL_START = /^\s*\{\s*(?:start_of_(tab|grid|abc|ly|textblock|svg)|(sot|sog))\s*[:}\s]/i
+const LITERAL_END = /^\s*\{\s*(?:end_of_(?:tab|grid|abc|ly|textblock|svg)|eot|eog)\s*[:}\s]/i
+
+/**
+ * Lines inside literal blocks (`tab`, `grid`, `abc`, `ly`, `textblock`, `svg`), found from the
+ * source alone, so a block whose end is missing still keeps its body literal (PR Round 1).
+ */
+export function literalLines(lines: readonly string[]): Set<number> {
+  const inside = new Set<number>()
+  let open = false
+  lines.forEach((line, index) => {
+    if (open && LITERAL_END.test(line)) open = false
+    else if (open) inside.add(index)
+    else if (LITERAL_START.test(line)) open = true
+  })
+  return inside
 }

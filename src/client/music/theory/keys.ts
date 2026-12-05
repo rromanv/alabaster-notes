@@ -66,7 +66,9 @@ function alterationOf(key: MusicKey): number {
 /** A pitch class spelled the way the key would write it (§4.3). */
 export function spellInKey(chroma: number, key: MusicKey | null): string {
   if (key === null) return at(NEUTRAL, chroma)
-  const inScale = scaleOf(key).find((note) => chromaOf(note) === ((chroma % 12) + 12) % 12)
+  const inScale = scaleOf(key).find(
+    (note) => chromaOf(note) === ((chroma % 12) + 12) % 12 && Math.abs(Note.get(note).alt) <= 1,
+  )
   if (inScale !== undefined) return inScale
   const alteration = alterationOf(key)
   if (alteration > 0) return at(SHARPS, chroma)

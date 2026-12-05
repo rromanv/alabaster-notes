@@ -48,6 +48,15 @@ describe('C2 GuitarChordDiagram', () => {
     expect(wrapper.find('[data-testid="guitar-barre"]').exists()).toBe(true)
   })
 
+  it('keeps the base-fret label inside the drawing (PR Round 1)', () => {
+    const diagram = guitar.diagram(chord('A9'), { capo: 0, regionKey: null })
+    const wrapper = mount(GuitarChordDiagram, { props: { diagram, chord: 'A9' } })
+    const width = Number(wrapper.get('svg').attributes('viewBox')?.split(' ')[2])
+    const label = wrapper.get('[data-testid="guitar-base-fret"]')
+    // 9px text: about 5.5 units per character, generously.
+    expect(Number(label.attributes('x')) + label.text().length * 5.5).toBeLessThanOrEqual(width)
+  })
+
   it('says a diagram isn’t available instead of inventing one', () => {
     const diagram = guitar.diagram(chord('C13'), { capo: 0, regionKey: null })
     const wrapper = mount(GuitarChordDiagram, { props: { diagram, chord: 'C13' } })
@@ -66,6 +75,16 @@ describe('C3 PianoChordView', () => {
     expect(wrapper.findAll('[data-testid="piano-tone"]')).toHaveLength(3)
     expect(wrapper.findAll('[data-testid="piano-bass"]')).toHaveLength(1)
     expect(wrapper.findAll('[data-testid="piano-key"]')).toHaveLength(24)
+  })
+
+  it('uses the contrasting colour for markers on black keys (PR Round 1)', () => {
+    const diagram = piano.diagram(chord('D/F#'), { capo: 0, regionKey: null })
+    const wrapper = mount(PianoChordView, { props: { diagram, chord: 'D/F#' } })
+    // F# (bass and tone) sits on black keys; D and A on white ones.
+    const fills = [
+      ...wrapper.findAll('[data-testid="piano-bass"], [data-testid="piano-tone"]'),
+    ].map((m) => (m.classes().includes('fill-primary-foreground') ? 'black' : 'white'))
+    expect(fills).toEqual(['black', 'white', 'black', 'white'])
   })
 
   it('marks a slash bass with its own shape and names it', () => {

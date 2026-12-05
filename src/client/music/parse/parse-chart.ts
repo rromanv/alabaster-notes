@@ -1,7 +1,7 @@
 import { ChordLyricsPair, ChordProParser, Comment, Literal, Tag, type Song } from 'chordsheetjs'
 
 import { MAX_CHART_CHARS, MAX_REPAIRS } from '../limits'
-import { isBalanced, lexLine, readDirective, type LexToken } from '../source/lexer'
+import { isBalanced, lexLine, literalLines, readDirective, type LexToken } from '../source/lexer'
 import { splitLines, workingText } from '../source/lines'
 import { analyzeToken, isSolfegeToken, usesSolfege } from '../theory/chord-symbol'
 import { parseKey } from '../theory/keys'
@@ -71,23 +71,27 @@ function isBlank(
 
 /**
  * The line to blank for a syntax error reported at `line` (1-based), `column` (PLAN.md §3.2,
- * §17 AM1). An unclosed `{` is reported on a later line, so a balanced or blank error line points
- * back to the nearest unbalanced line above it, past blank lines.
+ * §17 AM1). An unclosed `{` is reported on a later line: the nearest non-blank line above is
+ * blamed when it is unbalanced; when the reported line is itself balanced, the nearest unbalanced
+ * line above it is, since an open directive can swallow lines. Literal-block lines are never
+ * blamed for a later error (PR Round 1): brackets there are just text.
  */
 function culprit(
   lines: readonly SourceLine[],
   blanked: ReadonlySet<number>,
+  literal: ReadonlySet<number>,
   line: number,
   column: number,
 ): number {
   const at = Math.min(Math.max(line - 1, 0), lines.length - 1)
   const unbalanced = (index: number): boolean =>
-    !isBlank(lines, blanked, index) && !isBalanced(lines[index]?.text ?? '')
+    index >= 0 &&
+    !literal.has(index) &&
+    !isBlank(lines, blanked, index) &&
+    !isBalanced(lines[index]?.text ?? '')
   let above = at - 1
   while (above >= 0 && isBlank(lines, blanked, above)) above -= 1
-  if (unbalanced(at)) {
-    return column === 1 && above >= 0 && unbalanced(above) ? above : at
-  }
+  if (unbalanced(at)) return column === 1 && unbalanced(above) ? above : at
   for (let index = at - 1; index >= 0; index -= 1) {
     if (unbalanced(index)) return index
   }
@@ -99,7 +103,11 @@ type ParseOutcome =
   | { readonly ok: false; readonly code: ChartIssueCode }
 
 /** Parses with bounded repair (PLAN.md §3.2, §17 AM1). Blanked lines are recorded in `blanked`. */
-function parseWithRepair(lines: readonly SourceLine[], blanked: Set<number>): ParseOutcome {
+function parseWithRepair(
+  lines: readonly SourceLine[],
+  blanked: Set<number>,
+  literal: ReadonlySet<number>,
+): ParseOutcome {
   for (let attempt = 0; attempt <= MAX_REPAIRS; attempt += 1) {
     const parser = new ChordProParser()
     let song: Song
@@ -107,7 +115,13 @@ function parseWithRepair(lines: readonly SourceLine[], blanked: Set<number>): Pa
       song = parser.parse(workingText(lines, blanked))
     } catch (error) {
       if (!isLocated(error)) return { ok: false, code: 'unreadable' }
-      const target = culprit(lines, blanked, error.location.start.line, error.location.start.column)
+      const target = culprit(
+        lines,
+        blanked,
+        literal,
+        error.location.start.line,
+        error.location.start.column,
+      )
       if (blanked.has(target)) return { ok: false, code: 'unreadable' }
       blanked.add(target)
       continue
@@ -115,7 +129,11 @@ function parseWithRepair(lines: readonly SourceLine[], blanked: Set<number>): Pa
     if (song.lines.length === lines.length) return { ok: true, song, warnings: parser.warnings }
     // A directive left open swallowed later lines without an error: blank the first such line.
     const open = lines.findIndex(
-      (line, index) => !blanked.has(index) && line.text.includes('{') && !isBalanced(line.text),
+      (line, index) =>
+        !blanked.has(index) &&
+        !literal.has(index) &&
+        line.text.includes('{') &&
+        !isBalanced(line.text),
     )
     if (open === -1) return { ok: false, code: 'structureMismatch' }
     blanked.add(open)
@@ -254,7 +272,8 @@ export function parseChart(source: string): ParsedChart {
   const lines = splitLines(source)
   if (source.length > MAX_CHART_CHARS) return rawChart(source, lines, 'tooLarge')
   const blanked = new Set<number>()
-  const outcome = parseWithRepair(lines, blanked)
+  const literal = literalLines(lines.map((line) => line.text))
+  const outcome = parseWithRepair(lines, blanked, literal)
   if (!outcome.ok) return rawChart(source, lines, outcome.code)
 
   const builder: Builder = {
@@ -269,10 +288,19 @@ export function parseChart(source: string): ParsedChart {
     builder.issues.push({ code: 'unreadableLine', line: index })
   }
 
-  // Bracket tokens of the whole chart, to recognise solfège charts first (PLAN.md §4.1).
-  const lexed = lines.map((line, index) => (blanked.has(index) ? null : lexLine(line.text)))
-  const bracketTokens = lexed.flatMap((tokens) =>
-    (tokens ?? []).flatMap((token) => (token.kind === 'chord' ? [token.raw] : [])),
+  // A line is literal when ChordSheetJS says so or it sits inside a literal block, even one
+  // whose end is missing (PR Round 1): its brackets are never chords.
+  const isLiteral = (index: number): boolean =>
+    literal.has(index) ||
+    (outcome.song.lines[index]?.items.some((item) => item instanceof Literal) ?? false)
+  const lexed = lines.map((line, index) =>
+    blanked.has(index) || isLiteral(index) ? null : lexLine(line.text),
+  )
+  // Chord tokens of lyric lines only, to recognise solfège charts first (PLAN.md §4.1).
+  const bracketTokens = lexed.flatMap((tokens, index) =>
+    outcome.song.lines[index]?.items.every((item) => item instanceof Comment) === true
+      ? []
+      : (tokens ?? []).flatMap((token) => (token.kind === 'chord' ? [token.raw] : [])),
   )
   const solfege = usesSolfege(bracketTokens)
   if (solfege) builder.issues.push({ code: 'solfegeChords', line: null })
@@ -291,7 +319,7 @@ export function parseChart(source: string): ParsedChart {
       return
     }
     const items = songLine.items
-    if (items.some((item) => item instanceof Literal)) {
+    if (isLiteral(index)) {
       extendOpenSection(builder, index)
       push({ kind: 'literal', index, section: sectionAtStart, text })
       return

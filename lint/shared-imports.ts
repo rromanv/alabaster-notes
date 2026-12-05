@@ -5,6 +5,8 @@
  *   tell `../ids` (allowed) from `../../scripts/user-admin` (not allowed) by itself.
  * - `app-local/music-relative-imports`: the same rule for src/client/music (B1 PLAN.md §9), so
  *   the engine can't reach `../db` or `../stores` and pull Dexie or Pinia in.
+ * - `app-local/music-entry-only`: outside src/client/music, a relative import may reach the engine
+ *   only through its folder (index), never a deep module (B1 PLAN.md §9, PR Round 1).
  * - `app-local/no-dynamic-import`: `no-restricted-imports` does not see `import()`, so a
  *   dynamic import could bring in any package; neither directory needs one.
  */
@@ -52,6 +54,41 @@ function relativeImportsWithin(root: string, label: string): Rule.RuleModule {
 }
 
 const SRC = resolve(import.meta.dirname, '..', 'src')
+const MUSIC = resolve(SRC, 'client', 'music')
+
+/** Outside src/client/music, relative imports may name the engine folder only. */
+const musicEntryOnly: Rule.RuleModule = {
+  meta: {
+    type: 'problem',
+    messages: { deep: 'Import the music engine from @/music only ({{source}}).' },
+    schema: [],
+  },
+  create(context) {
+    if (insideRoot(MUSIC, context.physicalFilename)) return {}
+    const from = dirname(context.physicalFilename)
+    function check(node: Rule.Node, source: unknown): void {
+      if (typeof source !== 'string' || !source.startsWith('.')) return
+      const target = resolve(from, source)
+      if (insideRoot(MUSIC, target) && target !== resolve(MUSIC, 'index')) {
+        context.report({ node, messageId: 'deep', data: { source } })
+      }
+    }
+    return {
+      ImportDeclaration(node) {
+        check(node, node.source.value)
+      },
+      ExportAllDeclaration(node) {
+        check(node, node.source.value)
+      },
+      ExportNamedDeclaration(node) {
+        if (node.source !== null && node.source !== undefined) check(node, node.source.value)
+      },
+      ImportExpression(node) {
+        if (node.source.type === 'Literal') check(node, node.source.value)
+      },
+    }
+  },
+}
 
 const noDynamicImport: Rule.RuleModule = {
   meta: {
@@ -73,6 +110,7 @@ const noDynamicImport: Rule.RuleModule = {
 export const appLocalPlugin: ESLint.Plugin = {
   rules: {
     'shared-relative-imports': relativeImportsWithin(resolve(SRC, 'shared'), 'src/shared'),
+    'music-entry-only': musicEntryOnly,
     'music-relative-imports': relativeImportsWithin(
       resolve(SRC, 'client', 'music'),
       'src/client/music',

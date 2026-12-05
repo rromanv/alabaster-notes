@@ -129,4 +129,25 @@ describe('eslint.config.ts boundaries at real paths', () => {
       : `${line}\nexport const y = 1\n`
     expect(await ruleIds(code, filePath)).toContain('no-restricted-imports')
   })
+
+  it.each([
+    ['src/client/components/music/ChartView.vue', '../../music/parse/parse-chart'],
+    ['src/client/components/music/ChartView.vue', '../.././music/parse/parse-chart'],
+    ['src/client/components/LibraryGate.vue', '../music/theory/keys'],
+    ['src/client/main.ts', './music/types'],
+  ])('%s may not deep-import the engine via %s (PR Round 1)', async (filePath, source) => {
+    const code = filePath.endsWith('.vue')
+      ? `<script setup lang="ts">\nimport * as m from '${source}'\nconst x = m\n</script>\n`
+      : `import * as m from '${source}'\nexport const x = m\n`
+    expect(await ruleIds(code, filePath)).toContain('app-local/music-entry-only')
+  })
+
+  it.each([
+    ['src/client/components/music/PianoChordView.vue', './ChartView.vue'],
+    ['src/client/components/LibraryGate.vue', './music/ChartView.vue'],
+    ['src/client/components/LibraryGate.vue', '../music'],
+  ])('%s may import %s', async (filePath, source) => {
+    const code = `<script setup lang="ts">\nimport X from '${source}'\nconst y = X\n</script>\n`
+    expect(await ruleIds(code, filePath)).not.toContain('app-local/music-entry-only')
+  })
 })

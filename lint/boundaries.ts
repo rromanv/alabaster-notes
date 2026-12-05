@@ -62,16 +62,15 @@ export const sharedBoundary: ImportBoundary = {
 
 const MUSIC_ONLY = 'ChordSheetJS and Tonal are used only inside src/client/music (B1 PLAN.md §9).'
 
-/** Bans for src/client outside src/client/music: the libraries, and deep `@/music/*` imports. */
+/**
+ * Bans for src/client outside src/client/music: the libraries, and deep `@/music/*` imports.
+ * Relative deep imports are checked on the resolved path by `app-local/music-entry-only`.
+ */
 export const musicConsumerRules: ImportBoundary = {
   paths: [{ name: 'chordsheetjs', message: MUSIC_ONLY }],
   patterns: [
     { group: ['chordsheetjs/*', '@tonaljs/*'], message: MUSIC_ONLY },
     { regex: '^@/music/.+', message: 'Import the music engine from @/music only.' },
-    {
-      regex: '^\\.{1,2}/(?:\\.\\./)*music/.+',
-      message: 'Import the music engine from @/music only.',
-    },
   ],
 }
 

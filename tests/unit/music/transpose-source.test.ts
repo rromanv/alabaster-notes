@@ -154,6 +154,33 @@ describe('T11 transposeSource', () => {
     })
   })
 
+  it('saves a slash chord that reloads as the same chord (PR Round 1)', () => {
+    const source = '{key: Gm}\n[D/F#]x [Gm]y'
+    const up = ok(parseChart(source), 1)
+    expect(up).toBe('{key: G#m}\n[D#/G]x [G#m]y')
+    const back = parseChart(ok(parseChart(up), -1))
+    expect(chordTokens(back)).toEqual(['D/F#', 'Gm'])
+  })
+
+  it('rewrites a key written with space before the colon (PR Round 1)', () => {
+    expect(ok(parseChart('{meta : key C}\n[C]word'), 2)).toBe('{meta : key D}\n[D]word')
+    expect(ok(parseChart('{key : C}\n[C]word'), 2)).toBe('{key : D}\n[D]word')
+  })
+
+  it('keeps a saved Do from turning into text next to a [Solo] cue (PR Round 1)', () => {
+    const up = ok(parseChart('{key: Bb}\n[Ao]and [Solo]'), 5)
+    expect(up).toBe('{key: Eb}\n[Do]and [Solo]')
+    expect(parseChart(up).chartLines[1]).toMatchObject({
+      tokens: [{ chord: { kind: 'chord', root: 'D' } }, {}, {}],
+    })
+  })
+
+  it('never rewrites a literal block whose end is missing (PR Round 1)', () => {
+    expect(ok(parseChart('{key: G}\n[G]lyric\n{start_of_abc}\nK:G\n[G]notes'), 2)).toBe(
+      '{key: A}\n[A]lyric\n{start_of_abc}\nK:G\n[G]notes',
+    )
+  })
+
   it('rewrites {meta: key …} and inline keys at their exact spans (§17 AM8)', () => {
     expect(ok(parseChart('{meta: key  G}\n[G]a {key: D} [D]b'), 2)).toBe(
       '{meta: key  A}\n[A]a {key: E} [E]b',

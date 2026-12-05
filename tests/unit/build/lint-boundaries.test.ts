@@ -117,18 +117,16 @@ describe('the music engine stays inside src/client/music (B1 PLAN.md §9)', () =
     "import { ChordProParser } from 'chordsheetjs'",
     "import * as Note from '@tonaljs/note'",
     "import { parseChart } from '@/music/parse/parse-chart'",
-    "import { parseChart } from '../music/parse/parse-chart'",
-    "import { parseChart } from '../../music/parse/parse-chart'",
   ])('the rest of src/client rejects `%s`', (code) => {
     expect(violations(code, musicConsumerRules)).toBeGreaterThan(0)
   })
 
-  it.each(["import { parseChart } from '@/music'", "import { x } from '../musician'"])(
-    'the rest of src/client allows `%s`',
-    (code) => {
-      expect(violations(code, musicConsumerRules)).toBe(0)
-    },
-  )
+  it.each([
+    "import { parseChart } from '@/music'",
+    "import { x } from '../music/parse/parse-chart'",
+  ])('the rest of src/client allows `%s`', (code) => {
+    expect(violations(code, musicConsumerRules)).toBe(0)
+  })
 
   it.each(["import { ChordProParser } from 'chordsheetjs'", "import * as Key from '@tonaljs/key'"])(
     'src/server rejects `%s`',

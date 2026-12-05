@@ -6,7 +6,8 @@ import type { PianoDiagram, Unavailable } from '@/music'
 
 /**
  * A basic piano chord view (MUS-06, B1 PLAN.md §7.4): the chord's keys highlighted on a keyboard.
- * The bass is marked with a square as well as colour, so it doesn't rely on colour alone.
+ * The bass is marked with a square as well as colour, so it doesn't rely on colour alone, and
+ * markers on black keys use the contrasting colour so they stay visible in light and dark themes.
  */
 const props = defineProps<{ diagram: PianoDiagram | Unavailable; chord: string }>()
 
@@ -47,7 +48,15 @@ const marked = computed(() => {
     const drawn = keys.value.find((candidate) => candidate.midi === key.midi)
     if (drawn === undefined) return []
     const w = drawn.black ? WHITE * 0.6 : WHITE
-    return [{ ...key, cx: drawn.x + w / 2, cy: drawn.black ? HEIGHT * 0.45 : HEIGHT * 0.8 }]
+    return [
+      {
+        ...key,
+        black: drawn.black,
+        size: drawn.black ? 3 : 4,
+        cx: drawn.x + w / 2,
+        cy: drawn.black ? HEIGHT * 0.45 : HEIGHT * 0.8,
+      },
+    ]
   })
 })
 
@@ -99,19 +108,21 @@ const label = computed(() => {
       <template v-for="key in marked" :key="`mark-${key.midi}`">
         <rect
           v-if="key.role === 'bass'"
-          :x="key.cx - 4"
-          :y="key.cy - 4"
-          width="8"
-          height="8"
-          class="fill-primary stroke-none"
+          :x="key.cx - key.size"
+          :y="key.cy - key.size"
+          :width="key.size * 2"
+          :height="key.size * 2"
+          class="stroke-none"
+          :class="key.black ? 'fill-primary-foreground' : 'fill-primary'"
           data-testid="piano-bass"
         />
         <circle
           v-else
           :cx="key.cx"
           :cy="key.cy"
-          r="4"
-          class="fill-primary stroke-none"
+          :r="key.size"
+          class="stroke-none"
+          :class="key.black ? 'fill-primary-foreground' : 'fill-primary'"
           data-testid="piano-tone"
         />
       </template>

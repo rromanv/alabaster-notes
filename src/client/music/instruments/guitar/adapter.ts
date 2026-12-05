@@ -54,12 +54,22 @@ function instantiate(offsets: Frets, rootFret: number): Frets | null {
   return playable ? frets : null
 }
 
+/**
+ * The barre a movable shape needs (PR Round 1): the run of strings from high e downward that are
+ * all sounded at or above the root fret, spanning the root-fret strings in it. A barre never
+ * crosses a muted string or one fretted lower.
+ */
 function barreOf(offsets: Frets, rootFret: number): GuitarDiagram['barre'] {
-  const strings = offsets.flatMap((offset, i) => (offset === 0 ? [i] : []))
-  const first = strings[0]
-  const last = strings[strings.length - 1]
-  if (strings.length < 2 || first === undefined || last === undefined) return null
-  return { fret: rootFret, fromString: first, toString: last }
+  const atRoot: number[] = []
+  for (let string = offsets.length - 1; string >= 0; string -= 1) {
+    const offset = offsets[string] ?? MUTED
+    if (offset === MUTED || offset < 0) break
+    if (offset === 0) atRoot.push(string)
+  }
+  const fromString = atRoot[atRoot.length - 1]
+  const toString = atRoot[0]
+  if (atRoot.length < 2 || fromString === undefined || toString === undefined) return null
+  return { fret: rootFret, fromString, toString }
 }
 
 function lookup(shape: ChordSymbol): Omit<GuitarDiagram, 'status' | 'capo' | 'shape'> | null {

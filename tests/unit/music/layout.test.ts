@@ -143,6 +143,7 @@ describe('T10 layout', () => {
       expect(notices('capo-hint.chordpro', { capo: 3 })).toEqual(['capoHint'])
       expect(layoutChart(parseChart(fixture('capo-hint.chordpro'))).capoHint).toBe(2)
       expect(notices('en-basic.chordpro', { transpose: { semitones: 4 }, capo: 2 })).toEqual([])
+      expect(layoutChart(parseChart('{capo: 0}\n[G]x')).notices).toEqual([])
     })
 
     it('shows a raw chart line by line with linesAsWritten', () => {

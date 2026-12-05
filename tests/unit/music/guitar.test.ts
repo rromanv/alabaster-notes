@@ -144,6 +144,22 @@ describe('T8 guitar', () => {
     expect(diagram(text).frets).toEqual(frets)
   })
 
+  it('only draws barres that can be played (PR Round 1)', () => {
+    for (const family of families) {
+      for (const root of ROOTS) {
+        const result = diagram(`${root}${SUFFIX[family]}`)
+        if (result.barre === null) continue
+        for (let s = result.barre.fromString; s <= result.barre.toString; s += 1) {
+          expect(result.frets[s], `${root}${family} string ${String(s)}`).toBeGreaterThanOrEqual(
+            result.barre.fret,
+          )
+        }
+      }
+    }
+    expect(diagram('C9').barre).toEqual({ fret: 3, fromString: 3, toString: 5 })
+    expect(diagram('F#maj7').barre).toBeNull()
+  })
+
   it('marks the barre and base fret of a movable shape', () => {
     const result = diagram('Bm')
     expect(result).toMatchObject({

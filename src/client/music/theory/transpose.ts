@@ -69,6 +69,23 @@ function moveRoot(root: string, n: number, from: MusicKey | null, to: MusicKey |
   return spellInKey(chromaOf(root) + n, to)
 }
 
+/** Root → bass intervals a slash chord normally uses. */
+const STANDARD_INTERVALS = new Set([
+  '1P',
+  '2m',
+  '2M',
+  '3m',
+  '3M',
+  '4P',
+  '4A',
+  '5d',
+  '5P',
+  '6m',
+  '6M',
+  '7m',
+  '7M',
+])
+
 export interface MovedNotes {
   readonly root: string
   readonly bass: string | null
@@ -89,10 +106,13 @@ export function moveChord(
   if (chord.bass === null) return { root, bass: null }
   const interval = Interval.distance(chord.root, chord.bass)
   const spelled = Note.transpose(root, interval)
+  const target = (chromaOf(chord.bass) + n) % 12
+  // An ordinary chord interval keeps its spelling (`E/G#`); an odd one, usually left by an
+  // earlier respelling (`D#/G`), takes the key's own spelling instead (PR Round 1).
   const bass =
-    spelled !== '' && chromaOf(spelled) === (chromaOf(chord.bass) + n) % 12
+    STANDARD_INTERVALS.has(interval) && spelled !== '' && chromaOf(spelled) === target
       ? respell(spelled, to)
-      : spellInKey(chromaOf(chord.bass) + n, to)
+      : spellInKey(target, to)
   return { root, bass }
 }
 
