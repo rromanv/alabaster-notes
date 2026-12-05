@@ -57,7 +57,12 @@ async function onShare(): Promise<void> {
 </script>
 
 <template>
-  <div class="flex flex-col gap-2" data-testid="export-panel" :data-state="state.kind">
+  <div
+    class="flex flex-col gap-2"
+    data-testid="export-panel"
+    :data-label="props.label"
+    :data-state="state.kind"
+  >
     <div class="flex flex-wrap gap-2">
       <Button
         v-if="state.kind === 'idle' || state.kind === 'failed' || state.kind === 'nothing'"

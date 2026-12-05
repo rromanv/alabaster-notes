@@ -1,0 +1,209 @@
+import { readFile } from 'node:fs/promises'
+
+import { expect, test, type Page } from '@playwright/test'
+import JSZip from 'jszip'
+
+import { format, t } from '../../src/client/copy/en.ts'
+
+import { AccessProxy, signedIn } from './support/access-proxy.ts'
+import { launch, newProfile, removeProfile, waitForShell, type AppSession } from './support/app.ts'
+import { seriousAxeViolations } from './support/axe.ts'
+import { BUILD_A } from './support/builds.ts'
+import { startWranglerDev, type WranglerDev } from './support/wrangler-dev.ts'
+
+/**
+ * Slice B2 in a real browser (PLAN.md §11): enroll alice online, then do everything offline —
+ * create, import, search, export, archive and delete — and check what was saved and handed over.
+ */
+const ALICE_LIBRARY = '20000000-0000-4000-8000-000000000001'
+const ALICE_SONGS = 150
+
+let dev: WranglerDev
+let proxy: AccessProxy
+let profile: string
+let session: AppSession | undefined
+
+test.beforeAll(async () => {
+  dev = await startWranglerDev({
+    name: 'b2-library',
+    env: 'production',
+    assets: BUILD_A.dir,
+    vars: { ENVIRONMENT: 'local', ALLOW_MOCK_AUTH: 'true' },
+    seeds: ['tests/fixtures/d1/seed-content.sql'],
+  })
+  proxy = await AccessProxy.start(dev.origin)
+})
+
+test.afterAll(async () => {
+  await proxy.stop()
+  await dev.stop()
+})
+
+test.beforeEach(async () => {
+  proxy.mode = signedIn('alice')
+  proxy.overrides = []
+  proxy.faults = []
+  profile = await newProfile()
+})
+
+test.afterEach(async () => {
+  await session?.close()
+  session = undefined
+  await removeProfile(profile)
+})
+
+/** Enrolls alice online, then cuts the network: everything after runs offline. */
+async function enrolledOffline(): Promise<Page> {
+  session = await launch(profile)
+  const { page } = session
+  await page.goto(`${proxy.origin}/library`)
+  await waitForShell(page, 'verified')
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE_SONGS }),
+    { timeout: 30_000 },
+  )
+  await session.context.setOffline(true)
+  return page
+}
+
+async function outboxCount(page: Page): Promise<number> {
+  return page.evaluate(
+    async (name) =>
+      new Promise<number>((resolve, reject) => {
+        const request = indexedDB.open(name)
+        request.onsuccess = () => {
+          const db = request.result
+          const count = db.transaction('outbox').objectStore('outbox').count()
+          count.onsuccess = () => {
+            db.close()
+            resolve(count.result)
+          }
+        }
+        request.onerror = () => {
+          reject(request.error ?? new Error('open failed'))
+        }
+      }),
+    `alabaster-library-${ALICE_LIBRARY}`,
+  )
+}
+
+async function download(page: Page, label: string): Promise<{ name: string; bytes: Buffer }> {
+  // The panel's button text changes once the file is ready; its label attribute doesn't.
+  const panel = page.locator(`[data-testid="export-panel"][data-label="${label}"]`).first()
+  await panel.getByRole('button', { name: label }).click()
+  const save = panel.getByRole('button', { name: t('export.save') })
+  const [file] = await Promise.all([page.waitForEvent('download'), save.click()])
+  const path = await file.path()
+  return { name: file.suggestedFilename(), bytes: await readFile(path) }
+}
+
+const BOM_CHART = Buffer.concat([
+  Buffer.from([0xef, 0xbb, 0xbf]),
+  Buffer.from(
+    '{title: Ñandutí del Alba}\r\n{key: G}\r\n[G]Te doy mi co[C]razón ñandutí\r\n',
+    'utf8',
+  ),
+])
+
+test('B2-1. offline: create, import, search, export, archive and delete, all saved on this device', async () => {
+  const page = await enrolledOffline()
+
+  // Create a song offline.
+  await page
+    .getByRole('link', { name: t('action.newSong') })
+    .first()
+    .click()
+  await page.locator('input[name="title"]').fill('Canción Nueva')
+  await page.locator('input[name="tempo"]').fill('90')
+  expect(await seriousAxeViolations(page, 'song form')).toEqual([])
+  await page.getByRole('button', { name: t('action.save') }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Canción Nueva' })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('heading', { level: 1, name: 'Canción Nueva' })).toBeVisible()
+  expect(await seriousAxeViolations(page, 'song screen')).toEqual([])
+
+  // Import several files at once; two are rejected by name.
+  await page.goto(`${proxy.origin}/import`)
+  await page.getByTestId('import-files').setInputFiles([
+    { name: 'nanduti.chordpro', mimeType: 'text/plain', buffer: BOM_CHART },
+    {
+      name: 'gracia.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Verse 1:\nG     C\nGracia sublime\n'),
+    },
+    {
+      name: 'alba.onsong',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Title: Alba Serena\nKey: D\n\nVerse 1:\n[D]Alba serena\n'),
+    },
+    { name: 'scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') },
+    { name: 'broken.txt', mimeType: 'text/plain', buffer: Buffer.from([0xc3, 0x28]) },
+  ])
+  await expect(page.getByTestId('import-card')).toHaveCount(3)
+  await expect(page.getByTestId('import-rejected').locator('li')).toHaveCount(2)
+  expect(await seriousAxeViolations(page, 'import review')).toEqual([])
+  await page.getByTestId('import-commit').click()
+  await expect(page.getByTestId('import-done')).toContainText(
+    format('import.done.other', { count: 3 }),
+  )
+
+  // Search finds the imported chart by an accent-free lyric.
+  await page.goto(`${proxy.origin}/library`)
+  await page.getByTestId('library-search').fill('nanduti')
+  await expect(page.getByTestId('song-row')).toHaveCount(1)
+  expect(await seriousAxeViolations(page, 'library')).toEqual([])
+
+  // Export it: the ChordPro file is the original bytes, BOM and CRLF included.
+  await page.getByTestId('song-row').first().getByRole('link').first().click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Ñandutí del Alba' })).toBeVisible()
+  const chordpro = await download(page, t('export.chordpro'))
+  expect(chordpro.name).toBe('Ñandutí del Alba.chordpro')
+  expect(chordpro.bytes.equals(BOM_CHART)).toBe(true)
+  const text = await download(page, t('export.plainText'))
+  // `co[C]razón`: the C sits over the r, column 12.
+  expect(text.bytes.toString('utf8')).toContain(`G${' '.repeat(11)}C\nTe doy mi corazón ñandutí`)
+
+  // Archive, restore, delete — each confirmed where it should be.
+  await page.getByRole('button', { name: t('action.archive') }).click()
+  await page
+    .getByTestId('confirm-dialog')
+    .getByRole('button', { name: t('action.archive') })
+    .click()
+  await expect(page.getByTestId('song-status')).toHaveText(t('song.archived'))
+  await page.getByRole('button', { name: t('action.restore') }).click()
+  await expect(page.getByTestId('song-status')).toHaveText(t('song.finished'))
+  await page.getByRole('button', { name: t('action.deleteSong') }).click()
+  await page
+    .getByTestId('confirm-dialog')
+    .getByRole('button', { name: t('action.deleteSong') })
+    .click()
+  await expect(page).toHaveURL(/\/library/)
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE_SONGS + 3 }),
+  )
+
+  // Every change waits in the outbox for sync (C3).
+  expect(await outboxCount(page)).toBeGreaterThan(0)
+  expect(await session?.violations()).toEqual([])
+})
+
+test('B2-2. offline: a batch ZIP of chart files, and the licenses page', async () => {
+  const page = await enrolledOffline()
+  await page.getByRole('button', { name: t('library.select') }).click()
+  await page
+    .getByRole('button', { name: format('library.selectAll', { count: ALICE_SONGS }) })
+    .click()
+  const zip = await download(page, t('export.chordpro'))
+  expect(zip.name).toMatch(/^alabaster-charts-\d{4}-\d{2}-\d{2}\.zip$/)
+  const archive = await JSZip.loadAsync(zip.bytes)
+  const names = Object.keys(archive.files)
+  expect(names.length).toBe(ALICE_SONGS)
+  expect(names.every((name) => name.endsWith('.chordpro'))).toBe(true)
+
+  await page.goto(`${proxy.origin}/settings`)
+  await expect(page.getByTestId('source-offer')).toBeVisible()
+  await page.getByTestId('gpl-link').click()
+  await expect(page.getByTestId('license-text').first()).toContainText('GNU GENERAL PUBLIC LICENSE')
+  expect(await seriousAxeViolations(page, 'license')).toEqual([])
+  expect(await session?.violations()).toEqual([])
+})

@@ -96,7 +96,7 @@ function onAppAction(action: RecoveryAction): void {
           {{ t('settings.gplNotice') }}
           <RouterLink
             :to="{ name: 'license', params: { package: 'chordsheetjs' } }"
-            class="underline"
+            class="inline-flex min-h-11 items-center underline"
             data-testid="gpl-link"
             >{{ t('settings.readLicense') }}</RouterLink
           >
