@@ -1,0 +1,12 @@
+{title: Kept Things}
+{title-es: Cosas Guardadas}
+{x_custom: keep me}
+{unknown_thing: hello}
+{textfont: Serif}
+{define: G base-fret 1 frets 3 2 0 0 0 3}
+{album: Demo}{year: 2026}
+{meta: arranger Someone}
+# a private note
+[G]Hello {c: softly} [C]there
+{ci: Gently}
+{chorus: Chorus 2}

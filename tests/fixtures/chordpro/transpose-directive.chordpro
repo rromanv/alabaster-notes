@@ -1,0 +1,5 @@
+{title: Self Transposing}
+{key: G}
+[G]Before
+{transpose: 2}
+[G]After

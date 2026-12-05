@@ -91,4 +91,84 @@ describe('eslint.config.ts boundaries at real paths', () => {
     expect(await ruleIds("console.log('x')\n", 'src/server/log.ts')).not.toContain('no-console')
     expect(await ruleIds("console.log('x')\n", 'src/server/app.ts')).toContain('no-console')
   })
+
+  it.each([
+    ['src/client/music/theory/keys.ts', "import { open } from '../../db/open'"],
+    ['src/client/music/theory/keys.ts', "import { t } from '../../copy/en'"],
+    ['src/client/music/index.ts', "export * from '../stores/account'"],
+  ])('%s may not import outside src/client/music: %s', async (filePath, line) => {
+    const ids = await ruleIds(`${line}\nexport const y = 1\n`, filePath)
+    expect(ids).toContain('app-local/music-relative-imports')
+  })
+
+  it('src/client/music refuses a dynamic import', async () => {
+    const code = "export const load = () => import('@tonaljs/note')\n"
+    expect(await ruleIds(code, 'src/client/music/theory/keys.ts')).toContain(
+      'app-local/no-dynamic-import',
+    )
+  })
+
+  it('src/client/music allows its libraries and own modules', async () => {
+    const code =
+      "import * as Note from '@tonaljs/note'\nimport { toAscii } from './accidentals'\nexport const x = [Note, toAscii]\n"
+    expect(await ruleIds(code, 'src/client/music/theory/keys.ts')).toEqual([])
+  })
+
+  it.each([
+    [
+      'src/client/components/music/ChartView.vue',
+      "import { parseChart } from '@/music/parse/parse-chart'",
+    ],
+    ['src/client/lib/utils.ts', "import { ChordProParser } from 'chordsheetjs'"],
+    ['src/client/db/open.ts', "import * as Note from '@tonaljs/note'"],
+    ['src/client/sw/routing.ts', "import { ChordProParser } from 'chordsheetjs'"],
+    ['src/server/app.ts', "import * as Chord from '@tonaljs/chord'"],
+  ])('%s keeps the music libraries out: %s', async (filePath, line) => {
+    const code = filePath.endsWith('.vue')
+      ? `<script setup lang="ts">\n${line}\nconst x = parseChart\n</script>\n`
+      : `${line}\nexport const y = 1\n`
+    expect(await ruleIds(code, filePath)).toContain('no-restricted-imports')
+  })
+
+  it.each([
+    ['src/client/components/music/ChartView.vue', '../../music/parse/parse-chart'],
+    ['src/client/components/music/ChartView.vue', '../.././music/parse/parse-chart'],
+    ['src/client/components/LibraryGate.vue', '../music/theory/keys'],
+    ['src/client/main.ts', './music/types'],
+  ])('%s may not deep-import the engine via %s (PR Round 1)', async (filePath, source) => {
+    const code = filePath.endsWith('.vue')
+      ? `<script setup lang="ts">\nimport * as m from '${source}'\nconst x = m\n</script>\n`
+      : `import * as m from '${source}'\nexport const x = m\n`
+    expect(await ruleIds(code, filePath)).toContain('app-local/music-entry-only')
+  })
+
+  it.each([
+    ['src/client/components/music/PianoChordView.vue', './ChartView.vue'],
+    ['src/client/components/LibraryGate.vue', './music/ChartView.vue'],
+    ['src/client/components/LibraryGate.vue', '../music'],
+  ])('%s may import %s', async (filePath, source) => {
+    const code = `<script setup lang="ts">\nimport X from '${source}'\nconst y = X\n</script>\n`
+    expect(await ruleIds(code, filePath)).not.toContain('app-local/music-entry-only')
+  })
+
+  it.each(["'@/music/theory/keys'", "'chordsheetjs'", "'@tonaljs/chord'", "'chordsheetjs/pdf'"])(
+    'src/client rejects a lazy import of %s (PR Round 2)',
+    async (source) => {
+      const code = `export const load = () => import(${source})\n`
+      expect(await ruleIds(code, 'src/client/lib/utils.ts')).toContain('app-local/music-entry-only')
+    },
+  )
+
+  it.each(['`chordsheetjs`', '`@/music/theory/keys`', '`@tonaljs/key`'])(
+    'src/client rejects a template-literal lazy import of %s (PR Round 3)',
+    async (source) => {
+      const code = `export const load = () => import(${source})\n`
+      expect(await ruleIds(code, 'src/client/lib/utils.ts')).toContain('app-local/music-entry-only')
+    },
+  )
+
+  it('src/client may lazy-load the engine entry', async () => {
+    const code = "export const load = () => import('@/music')\n"
+    expect(await ruleIds(code, 'src/client/lib/utils.ts')).toEqual([])
+  })
 })

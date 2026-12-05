@@ -36,6 +36,52 @@ Slice A3 connects the app to your account and brings your songbook onto the devi
 
 What A3 does not do yet: songs and setlists can't be browsed, searched, created, or edited yet (Library, Drafts, and Setlists show saved counts only), nothing syncs after the first download, and there is no in-app sign-out or device removal (those move to Slice C2, with backup export). Testing on real iPhones, iPads, and Macs is the owner's checklist in [`docs/device-verification.md`](docs/device-verification.md) (`[Human Gate] A3`, pending).
 
+## What Slice B1 adds
+
+Slice B1 builds the ChordPro and music-theory engine that later slices will use to render, transpose, and edit charts. Nothing new appears in the app yet—no screen or route mounts the engine or its views until Slices B2 (song view), B3 (editor), and C1 (performance mode), so the shipped app bundle does not include music-engine code yet.
+
+- **Chart reading without losing your text:** Parses ChordPro sections, lyrics, chord anchors, comments, chorus recalls, literal blocks (such as tabs and chord grids), and metadata while keeping the original chart text untouched. Unknown directives, Spanish accents, and formatting are never rewritten or discarded, and unreadable lines are shown as written instead of blocking the rest of the chart.
+- **Transposition and key spelling:** Transposes supported chords—including accidentals, extensions, and slash bass—across all 12 pitch classes without changing the saved arrangement. Mid-song key changes move together in source order, with each section spelled for its target key (using conventional spellings such as `F#` major and `Eb` minor, and a neutral sharp/flat table when a chart has no key or is in `C` major / `A` minor). Bracketed markings that aren’t recognized chords (such as `[Chorus]`, `[x2]`, or solfège names) stay as written and raise a quiet notice when transposing or using a capo; `[*annotations]` render as cues and never transpose. A separate source-rewrite path is ready for a future “save as new arrangement” action and refuses any chart that could be partly transposed.
+- **Capo (shapes vs. sounding key):** Tracks the sounding key and capo shape key separately. Guitar shapes shift down by the capo fret (including slash bass) while the sounding key, original chart, and piano view stay unchanged. A chart’s own `{capo}` directive is shown as a hint only; Alabaster Notes never adjusts chords automatically from it.
+- **Guitar diagrams:** Uses a small, original, built-in collection of standard-tuning shapes (open shapes, movable E- and A-shape templates, a `dim7` shape, and common explicit slash chords), each checked automatically against chord-tone rules and lowest-note bass rules. When a chord isn’t covered, the chord stays preserved and the view says a diagram isn’t available yet instead of inventing a fingering.
+- **Piano view and key suggestions:** Highlights sounding chord tones and slash bass on a 2–4 octave keyboard (within `C2–B5`) with a distinct marker for the bass note and accessible note-name labels, ignoring capo. Also supplies major and minor scale notes and diatonic chord suggestions (including harmonic-minor `V` and `V7`) for the future editor palette.
+
+`ChordSheetJS` is licensed under **GPL-2.0-only**. B1 does not ship the engine to browsers yet. When Slice B2 ships it, Settings → About will carry the GPL-2.0 licence notice, and invited users can ask for the corresponding source (the owner approved this plan for B2).
+
+### Chart metadata for developers
+
+`parseChart(source)` maps ChordPro directives into `ChartMetadata` for Slice B2’s indexed library fields:
+
+| Field | Source directive(s) | Notes |
+| --- | --- | --- |
+| `title`, `subtitle` | `title`/`t`, `subtitle`/`st` | All values kept in order (arrays); first is primary |
+| `artist`, `composer`, `lyricist` | Same names | Arrays (all values kept in order) |
+| `album`, `year`, `duration`, `copyright` | Same names | Arrays, text as written |
+| `key` | First `{key}` / `{meta: key}` (no selector) | Sounding key (`{ tonic, mode }`), or `null` with `invalidKey` |
+| `tempo`, `tempoBpm`, `time` | `tempo`, `time` | Text as written; `tempoBpm` populated when `tempo` is a plain number |
+| `capo` | `capo` | Chart’s own capo hint (`0–11`, else `invalidCapo`); never applied automatically |
+| `language` | `meta: language` | Text as written (e.g. `es`, `en`) |
+| `custom` | Other `meta: name value` and `x_*` | Map of directive name to array of values |
+
+### Guitar chord-tone rules for developers
+
+Every built-in guitar voicing is validated automatically against these essential and optional tones (plus the written bass note for slash chords); other recognized qualities receive a piano view and show “unavailable” on guitar:
+
+| Quality | Essential tones | Optional tones |
+| --- | --- | --- |
+| `maj`, `m` | root, 3rd | 5th |
+| `5` | root, 5th | — |
+| `sus2`, `sus4` | root, 2nd / 4th, 5th | — |
+| `7`, `maj7`, `m7` | root, 3rd, 7th | 5th |
+| `7sus4` | root, 4th, 7th | 5th |
+| `6`, `m6` | root, 3rd, 6th | 5th |
+| `add9` | root, 3rd, 9th | 5th |
+| `9` | root, 3rd, 7th, 9th | 5th |
+| `m7b5` | root, ♭3, ♭5, ♭7 | — |
+| `dim` | root, ♭3, ♭5 | — |
+| `dim7` | root, ♭3, ♭5, 𝄫7 | — |
+| `aug` | root, 3rd, ♯5 | — |
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -106,6 +152,6 @@ pnpm exec playwright install chromium
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the current slice (A3)
+- `PLAN.md` — approved technical implementation plan for the current slice (B1)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
 - `docs/device-verification.md` — owner's checklist for installing and testing on real devices (`[Human Gate] A3`)

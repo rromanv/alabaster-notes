@@ -60,6 +60,40 @@ export const sharedBoundary: ImportBoundary = {
   ],
 }
 
+const MUSIC_ONLY = 'ChordSheetJS and Tonal are used only inside src/client/music (B1 PLAN.md §9).'
+
+/**
+ * Bans for src/client outside src/client/music: the libraries, and deep `@/music/*` imports.
+ * Relative deep imports are checked on the resolved path by `app-local/music-entry-only`.
+ */
+export const musicConsumerRules: ImportBoundary = {
+  paths: [{ name: 'chordsheetjs', message: MUSIC_ONLY }],
+  patterns: [
+    { group: ['chordsheetjs/*', '@tonaljs/*'], message: MUSIC_ONLY },
+    { regex: '^@/music/.+', message: 'Import the music engine from @/music only.' },
+  ],
+}
+
+/**
+ * src/client/music: its own packages and relative modules only (B1 PLAN.md §9). The relative
+ * imports are kept inside the folder by `app-local/music-relative-imports`.
+ */
+export const musicBoundary: ImportBoundary = {
+  paths: [
+    { name: 'vue', message: 'The music engine is framework-free.' },
+    { name: 'pinia', message: 'The music engine is framework-free.' },
+    { name: 'vue-router', message: 'The music engine is framework-free.' },
+    { name: 'dexie', message: 'The music engine never touches storage.' },
+  ],
+  patterns: [
+    {
+      regex: '^(?!chordsheetjs$)(?!@tonaljs/(?:chord|interval|key|note)$)(?!\\.{1,2}/)',
+      message: 'src/client/music may import only ChordSheetJS, Tonal and its own modules.',
+    },
+    { group: ['chordsheetjs/*'], message: 'Import ChordSheetJS from its root only.' },
+  ],
+}
+
 const DRIZZLE_ONLY_IN_DATA_LAYER =
   'Use drizzle-orm only in db/, authz/, routes/ and auth/resolve-user.ts.'
 
@@ -81,6 +115,7 @@ export const serverBoundary: ImportBoundary = {
       message: 'The Worker runs without nodejs_compat; do not import Node built-ins.',
     },
     { group: ['workbox-*', '@vue/*'], message: BROWSER_ONLY },
+    { group: ['chordsheetjs', 'chordsheetjs/*', '@tonaljs/*'], message: MUSIC_ONLY },
   ],
 }
 
