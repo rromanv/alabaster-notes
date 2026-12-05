@@ -1,0 +1,195 @@
+import * as Chord from '@tonaljs/chord'
+
+import {
+  QUALITY_FAMILIES,
+  type ChordAnalysis,
+  type ChordQuality,
+  type QualityFamily,
+} from '../types'
+import { styleOf, toAscii } from './accidentals'
+
+/**
+ * Chord-token analysis (PLAN.md §4.1, §17 AM2/AM3). A token is a chord when its root and suffix
+ * fit a strict chord grammar; Tonal then supplies the quality. Words and cues (`Chorus`, `Coda`,
+ * `Fa`) fail the grammar and stay text, so they are never transposed.
+ */
+
+const ROOT = /^[A-G][#b♯♭]?/
+const SLASH_BASS = /\/([A-G][#b♯♭]?)$/
+const NO_CHORD = /^n\.?c\.?$/i
+
+/** Suffix vocabulary, longest first so `maj` wins over `ma` and `m`. */
+const SUFFIX_WORDS = [
+  'maj',
+  'min',
+  'dim',
+  'aug',
+  'sus',
+  'add',
+  'alt',
+  'omit',
+  'no',
+  'ma',
+  'mi',
+  'M',
+  'm',
+  'o',
+  'ø',
+  'Δ',
+  '°',
+  '+',
+  '-',
+  '#',
+  'b',
+  '♯',
+  '♭',
+  '(',
+  ')',
+  ',',
+] as const
+
+/** Whether `suffix` is made only of chord vocabulary; `/` only between digits (`6/9`). */
+export function isChordSuffix(suffix: string): boolean {
+  let i = 0
+  while (i < suffix.length) {
+    const rest = suffix.slice(i)
+    const digits = /^\d+/.exec(rest)
+    if (digits !== null) {
+      i += digits[0].length
+      continue
+    }
+    if (rest.startsWith('/') && /\d$/.test(suffix.slice(0, i)) && /^\/\d/.test(rest)) {
+      i += 1
+      continue
+    }
+    const word = SUFFIX_WORDS.find((candidate) => rest.startsWith(candidate))
+    if (word === undefined) return false
+    i += word.length
+  }
+  return true
+}
+
+/** Normalises a parenthesised group (§17 AM2): `(b9,#11)` → `b9#11`; `(9)` → `add9` or `9`. */
+function groupCandidates(before: string, group: string, after: string): string[] {
+  const inner = group.replaceAll(',', '').replaceAll(' ', '')
+  if (/^\d+$/.test(inner) && inner !== '7') {
+    const hasSeventh = /7/.test(before)
+    if (!hasSeventh) return [`${before}add${inner}${after}`]
+    return [`${before}add${inner}${after}`, `${before.replace(/7$/, '')}${inner}${after}`]
+  }
+  if (inner.startsWith('add')) return [`${before}${inner}${after}`]
+  return [`${before}${inner}${after}`]
+}
+
+/** Ordered, anchored alias rules (PLAN.md §4.1, §17 AM2), for analysis only. */
+function aliasSuffix(suffix: string): string {
+  let s = toAscii(suffix)
+  s = s.replace(/^6\/9/, '69').replace(/6\/9/, '69')
+  s = s.replace(/ø7?/, 'm7b5')
+  s = s.replace(/Δ(?=\d)/, 'maj').replace(/Δ/, 'maj7')
+  s = s.replace(/°7/, 'dim7').replace(/°/, 'dim')
+  s = s.replace(/^-/, 'm')
+  s = s.replace(/(\d)-(\d)/g, '$1b$2')
+  s = s.replace(/sus(?![24])/, 'sus4')
+  if (s === '4') s = 'sus4'
+  return s
+}
+
+function suffixCandidates(suffix: string): string[] {
+  const aliased = aliasSuffix(suffix)
+  const open = aliased.indexOf('(')
+  const close = aliased.indexOf(')', open)
+  if (open === -1 || close === -1) return [aliased.replaceAll('(', '').replaceAll(')', '')]
+  return groupCandidates(
+    aliased.slice(0, open),
+    aliased.slice(open + 1, close),
+    aliased.slice(close + 1),
+  ).map((candidate) => candidate.replaceAll('(', '').replaceAll(')', ''))
+}
+
+/** Interval sets per diagram family (PLAN.md §7.1). */
+export const FAMILY_INTERVALS: Readonly<Record<QualityFamily, readonly string[]>> = {
+  maj: ['1P', '3M', '5P'],
+  m: ['1P', '3m', '5P'],
+  '5': ['1P', '5P'],
+  sus2: ['1P', '2M', '5P'],
+  sus4: ['1P', '4P', '5P'],
+  '7': ['1P', '3M', '5P', '7m'],
+  maj7: ['1P', '3M', '5P', '7M'],
+  m7: ['1P', '3m', '5P', '7m'],
+  '7sus4': ['1P', '4P', '5P', '7m'],
+  '6': ['1P', '3M', '5P', '6M'],
+  m6: ['1P', '3m', '5P', '6M'],
+  add9: ['1P', '3M', '5P', '9M'],
+  '9': ['1P', '3M', '5P', '7m', '9M'],
+  m7b5: ['1P', '3m', '5d', '7m'],
+  dim: ['1P', '3m', '5d'],
+  dim7: ['1P', '3m', '5d', '7d'],
+  aug: ['1P', '3M', '5A'],
+}
+
+function familyOf(intervals: readonly string[]): QualityFamily | null {
+  const key = intervals.join(' ')
+  return QUALITY_FAMILIES.find((family) => FAMILY_INTERVALS[family].join(' ') === key) ?? null
+}
+
+/** Tonal's view of root + suffix (never the bass: slash chords make Tonal invert). */
+export function qualityOf(root: string, suffix: string): ChordQuality | null {
+  for (const candidate of suffixCandidates(suffix)) {
+    const chord = Chord.get(`${root}${candidate}`)
+    if (!chord.empty && chord.intervals.length > 0) {
+      return { intervals: chord.intervals, family: familyOf(chord.intervals) }
+    }
+  }
+  return null
+}
+
+/** Analyses one bracketed token (already trimmed). */
+export function analyzeToken(raw: string): ChordAnalysis {
+  if (NO_CHORD.test(raw)) return { kind: 'noChord', raw }
+  const rootMatch = ROOT.exec(raw)
+  if (rootMatch === null) return { kind: 'text', raw }
+  const rootEnd = rootMatch[0].length
+  const rest = raw.slice(rootEnd)
+  const bassMatch = SLASH_BASS.exec(rest)
+  const suffix = bassMatch === null ? rest : rest.slice(0, bassMatch.index)
+  if (!isChordSuffix(suffix)) return { kind: 'text', raw }
+  const root = toAscii(rootMatch[0])
+  const bass = bassMatch?.[1] === undefined ? null : toAscii(bassMatch[1])
+  return {
+    kind: 'chord',
+    raw,
+    root,
+    rootEnd,
+    suffix,
+    bass,
+    bassStart: bassMatch === null ? null : rootEnd + bassMatch.index + 1,
+    style: styleOf(raw),
+    quality: qualityOf(root, suffix),
+  }
+}
+
+/** Solfège roots (PLAN.md §4.1): `Re Mi Sol La Si` can't be letter chords; `Do Fa` can. */
+const SOLFEGE_UNAMBIGUOUS = /^(?:Re|Mi|Sol|La|Si)(?:$|[#b♯♭0-9mMsadio/(+°ø])/
+const SOLFEGE_ANY = /^(?:Do|Re|Mi|Fa|Sol|La|Si)(?:$|[#b♯♭0-9mMsadio/(+°ø])/
+
+/** Whether a chart's bracket tokens use solfège names. */
+export function usesSolfege(tokens: readonly string[]): boolean {
+  return tokens.some((token) => SOLFEGE_UNAMBIGUOUS.test(token))
+}
+
+export function isSolfegeToken(token: string): boolean {
+  return SOLFEGE_ANY.test(token)
+}
+
+/**
+ * Manual chord entry (EDT-09): a recognised chord, including non-diatonic, extended, sus, dim,
+ * aug and slash chords. Words, cues and unknown qualities are rejected.
+ */
+export function analyzeChord(text: string): ChordAnalysis {
+  const analysis = analyzeToken(text.trim())
+  if (analysis.kind === 'chord' && analysis.quality === null) {
+    return { kind: 'text', raw: analysis.raw }
+  }
+  return analysis
+}

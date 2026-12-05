@@ -8,6 +8,8 @@ import pluginVue from 'eslint-plugin-vue'
 import skipFormatting from '@vue/eslint-config-prettier/skip-formatting'
 
 import {
+  musicBoundary,
+  musicConsumerRules,
   restrictImports,
   SERVER_DATA_FILES,
   serverBoundary,
@@ -33,11 +35,16 @@ const forbiddenEverywhereInClient = {
     },
     { name: 'workbox-routing', message: 'The worker routes requests itself (PLAN.md §17 A3).' },
     { name: 'workbox-strategies', message: 'The worker routes requests itself (PLAN.md §17 A3).' },
+    ...musicConsumerRules.paths,
   ],
   patterns: [
     { group: ['cloudflare:*'], message: 'Server-only module.' },
     { group: ['**/server/**', '@/server/**'], message: 'src/client must not import server code.' },
     { group: ['drizzle-orm/*', 'hono/*'], message: 'Server-only dependency.' },
+    ...musicConsumerRules.patterns.map((rule) => ({
+      ...rule,
+      ...(rule.group === undefined ? {} : { group: [...rule.group] }),
+    })),
   ],
 }
 
@@ -106,6 +113,17 @@ export default defineConfigWithVueTs(
           patterns: pageImportBoundaries.patterns,
         },
       ],
+    },
+  },
+  {
+    // The music engine (B1 PLAN.md §9): only ChordSheetJS, Tonal and its own modules.
+    name: 'app/client-music',
+    files: ['src/client/music/**/*.ts'],
+    plugins: { 'app-local': appLocalPlugin },
+    rules: {
+      'no-restricted-imports': restrictImports(musicBoundary),
+      'app-local/music-relative-imports': 'error',
+      'app-local/no-dynamic-import': 'error',
     },
   },
   {
