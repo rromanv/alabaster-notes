@@ -48,22 +48,6 @@ Slice B1 builds the ChordPro and music-theory engine that later slices will use 
 
 `ChordSheetJS` is licensed under **GPL-2.0-only**. Slice B2 is the first slice that ships it to browsers; see [Licenses](#licenses) below.
 
-## What Slice B2 adds
-
-Your songbook is now something you can use. Everything below works on this device, offline, and every change waits safely for sync (which arrives in Slice C3).
-
-- **Library and Drafts:** browse your songs, search by title, author, lyrics, tag, key, or language (with or without accents), sort by title or recent edits, and filter by favorites, language, tags, drafts, or archived songs. Long libraries load 100 songs at a time.
-- **Song pages:** see a song’s details and its chart as written, switch between its arrangements, mark it as a draft or finished, favorite, duplicate, archive, restore, or delete it. Deleting and archiving always ask first.
-- **New songs and Edit Details:** only the title is required. Song details (title, alternate title, language, tags, notes, source reference) belong to the song; chart details (artist, composer, key, tempo, time, copyright) are written into the chosen arrangement’s ChordPro, changing only the lines you edit. If the song changed in another window, your edits stay on screen and **Load Latest** brings in the rest. If a save fails, **Try Again** and **Export a Copy** are there.
-- **Import Charts:** choose `.chordpro`, `.cho`, `.chopro`, `.crd`, `.txt`, or text `.onsong` files (up to 100 at once), or paste a chart. Each one is reviewed before anything is saved: its format, title, key, lines worth checking, and whether it’s already in your songbook. Choose to import it as a new song, add it as an arrangement, or skip it. ChordPro is kept byte for byte; chords-over-lyrics and OnSong text are converted without dropping a character. Then everything you chose is saved together, or nothing is.
-- **Export:** save any arrangement as ChordPro or plain text (chords above lyrics), or select songs and export them as a ZIP of chart files. This is not a full backup; that arrives in Slice C2.
-
-### Licenses
-
-Settings → About lists every open-source package bundled into the app with its license, and shows each license in full, offline. Alabaster Notes includes `ChordSheetJS` under the GNU General Public License, version 2, and About carries an offer of the complete corresponding source for each version. `src/client/legal/notices.generated.ts` is generated from the build by `pnpm notices`; `pnpm build` fails if it no longer matches what the build bundles.
-
-**Owner gate L1 (before deploying B2):** the bundle also contains Apache-2.0 code (Dexie), which the Free Software Foundation considers incompatible with GPL-2.0-only. Nothing is distributed until the owner deploys. Before deploying B2, the owner chooses whether to accept that risk for this private deployment, ask the ChordSheetJS author for permission or an exception, or replace ChordSheetJS (PLAN.md §14). This is not legal advice.
-
 ### Chart metadata for developers
 
 `parseChart(source)` maps ChordPro directives into `ChartMetadata` for Slice B2’s indexed library fields:
@@ -97,6 +81,24 @@ Every built-in guitar voicing is validated automatically against these essential
 | `dim` | root, ♭3, ♭5 | — |
 | `dim7` | root, ♭3, ♭5, 𝄫7 | — |
 | `aug` | root, 3rd, ♯5 | — |
+
+## What Slice B2 adds
+
+Slice B2 turns your downloaded songbook into a working library you can browse, search, add to, and export offline. Every change is saved on this device and queued for sync (which arrives in Slice C3); nothing syncs yet.
+
+- **Library and Drafts:** Browse your songs and drafts, search by title, alternate title, author, lyrics, tag, key, or language (with or without accents, including `F♯`/`F#` and `español`), sort by title or recent edits, and filter by favorites, language, tags, or status (active songs, drafts, or archived). While the search index warms up, typing searches titles right away; long libraries load 100 songs at a time.
+- **Song pages:** Read a song’s details and chart as written, switch between arrangements, add, rename, or delete arrangements (keeping at least one), mark a song as a draft or finished, favorite, duplicate, archive, restore, or delete it. Archiving and deleting always ask for confirmation first.
+- **New songs and Edit Details:** Create songs or drafts with only a title required. Song details (title, alternate title, language, tags, notes, source reference) live on the song; chart details (artist, composer, key, tempo, time, copyright) update only the lines you edit in the chosen arrangement’s ChordPro. If the song changes in another window while you edit, your input stays on screen and **Load Latest** brings in the other window’s updates while keeping your edits. If a save fails, **Try Again** and **Export a Copy** keep your work from being lost.
+- **Import Charts:** Pick `.chordpro`, `.cho`, `.chopro`, `.crd`, `.txt`, or text `.onsong` files (up to 100 at once), or paste a chart. You review every chart before anything is saved: detected format (with manual override), title and key, optional title or artist suggestions, lines worth checking, a chart preview, a plain text box for fixes, and duplicate detection. Choose to import each chart as a new song, add it as an arrangement of an existing song, or skip it. Untouched ChordPro files are stored byte for byte; chords-over-lyrics and OnSong text convert without dropping a character. Every chosen chart is saved together in one step, or nothing changes.
+- **Export:** Export any arrangement as ChordPro or plain text (chords above lyrics), or select songs (including **Select all** across your current filter) to export a ZIP of chart files. Files are handed to your browser to save or share; Alabaster Notes never claims a file was saved. Batch export produces chart files, not a full backup (full backup and restore arrive in Slice C2).
+
+What B2 does not do yet: full visual and source chart editing arrives in Slice B3; transposition, capo controls, setlists, and performance mode arrive in Slice C1; full backup/restore and device removal arrive in Slice C2; cloud sync arrives in Slice C3. The 5,000-song search speed target is benchmarked in automated tests and will be measured on real devices in Milestone D once C2 restore can load a 5,000-song library. Testing B2 on real iPhones, iPads, and Macs is `[Human Gate] B2` (pending, gated behind owner gate L1 below).
+
+### Licenses
+
+**Settings → About** lists every open-source package bundled into the app and its service worker with its version and license, and opens each full license text offline. Alabaster Notes includes `ChordSheetJS`, which is licensed under the GNU General Public License, version 2. **About** links directly to its license text and carries a GPL-2.0 §3(b)-style source offer open to any third party for at least three years, at no charge beyond the cost of sending it, naming the exact version and build. `src/client/legal/notices.generated.ts` is generated from the build’s module graph by `pnpm notices`, and `pnpm build` fails if it no longer matches what is bundled.
+
+**Owner gate L1 (pending — required before deploying B2, including preview):** The bundle also contains Apache-2.0 code (such as `Dexie`), which the Free Software Foundation considers incompatible with `GPL-2.0-only`. Nothing is distributed until the owner deploys. Before deploying any B2 build (preview or production), the owner must choose whether to accept that risk for this private deployment, obtain permission or a license exception from the `ChordSheetJS` author, or reopen the fixed stack to replace `ChordSheetJS`, and establish a request contact and commit/build retention for each distributed build (`PLAN.md` §14, §17 AM7). This is not legal advice.
 
 ## Requirements
 

@@ -51,7 +51,7 @@ type Outcome =
   | { kind: 'idle' }
   | { kind: 'importing' }
   | { kind: 'done'; ids: string[] }
-  | { kind: 'failed'; changed: boolean }
+  | { kind: 'failed'; reason: 'changed' | 'storage-full' | 'other' }
 const outcome = ref<Outcome>({ kind: 'idle' })
 
 async function ensureIndex(): Promise<DuplicateIndex> {
@@ -155,7 +155,10 @@ async function commit(): Promise<void> {
     candidates.splice(0, candidates.length)
     index.value = null
   } else {
-    outcome.value = { kind: 'failed', changed: result.kind === 'changed' }
+    outcome.value = {
+      kind: 'failed',
+      reason: result.kind === 'changed' || result.kind === 'storage-full' ? result.kind : 'other',
+    }
   }
 }
 
@@ -257,7 +260,13 @@ const importLabel = computed(() =>
             {{ t('import.drafts') }}
           </label>
           <p v-if="outcome.kind === 'failed'" role="alert">
-            {{ outcome.changed ? t('import.changed') : t('import.failed') }}
+            {{
+              outcome.reason === 'changed'
+                ? t('import.changed')
+                : outcome.reason === 'storage-full'
+                  ? t('form.storageFull')
+                  : t('import.failed')
+            }}
           </p>
           <p v-if="items.length === 0" role="status">{{ t('import.nothingChosen') }}</p>
           <Button

@@ -166,8 +166,7 @@ export const proposed = {
   'song.unfavorite': 'Remove “{title}” from favorites',
   'song.notFound': 'This song isn’t in your songbook.',
   'song.backToLibrary': 'Back to Library',
-  'song.noChart':
-    'This song doesn’t have a chart yet. Add one from Edit Details or by importing a chart.',
+  'song.noChart': 'This song doesn’t have a chart yet. You can add one from Import Charts.',
   'song.arrangement': 'Arrangement',
   'song.actions': 'Song actions',
   'song.tags': 'Tags',
@@ -194,14 +193,19 @@ export const proposed = {
 
   'confirm.deleteSong.title': 'Delete “{title}”?',
   'confirm.deleteSong.body':
-    'This removes the song, its arrangements and its tags from your songbook. It can’t be undone.',
+    'This removes the song and all of its arrangements from your songbook. It can’t be undone.',
   'confirm.deleteArrangement.title': 'Delete the arrangement “{name}”?',
   'confirm.deleteArrangement.body':
-    'This removes only this arrangement. The song and its other arrangements stay.',
+    'The song and its other arrangements stay in your songbook. Only this arrangement is removed, and it can’t be undone.',
   'confirm.archive.title': 'Archive “{title}”?',
   'confirm.archive.body':
     'Archived songs leave your main list but stay in your songbook. You can restore them anytime.',
   'confirm.leave.title': 'Leave without saving?',
+  'confirm.leave.body':
+    'Your changes haven’t been saved yet. If you leave now, they won’t be kept.',
+  'song.actionFailed': 'That change wasn’t saved. Try again in a moment.',
+  'song.changedElsewhere':
+    'This song changed in another window, so that change wasn’t saved. Check it and try again.',
   'rename.title': 'Rename arrangement',
   'rename.label': 'Arrangement name',
 
@@ -245,7 +249,7 @@ export const proposed = {
   'form.error.time': 'Use a time signature like 4/4.',
   'form.changed':
     'This song changed in another window. Your edits are still here — load the latest version or keep editing.',
-  'form.bothChanged': 'Changed in both places: {fields}',
+  'form.bothChanged': 'Changed in both windows — your edits are kept here: {fields}',
   'form.storageFull':
     'This device is running low on storage, so this change wasn’t saved. Free up some space or export your songs, then try again.',
   'form.unsavedHeading': 'Chart',
@@ -274,7 +278,7 @@ export const proposed = {
   'import.choice.arrangement': 'Add as an arrangement of an existing song',
   'import.choice.skip': 'Skip',
   'import.target': 'Song',
-  'import.drafts': 'Save as drafts',
+  'import.drafts': 'Save new songs as drafts',
   'import.sameChart': 'This chart is already in your songbook.',
   'import.sameTitle': 'A song called “{title}” is already in your songbook.',
   'import.sameTitleInImport': 'Another chart in this import has the same title.',
@@ -286,17 +290,20 @@ export const proposed = {
     'Line {line}: this chord line uses tabs, so chords may sit one or two letters off.',
   'import.flag.maybeChords': 'Line {line}: this might be a line of chords. It’s kept as written.',
   'import.flag.padded': 'Line {line}: some chords sit past the end of the lyric.',
-  'import.flag.bracketText': 'Line {line}: text in square brackets will be read as chords.',
-  'import.flag.braceText': 'Line {line}: text in curly braces will be read as formatting.',
-  'import.flag.hashText': 'Line {line}: a line starting with # will be hidden as a note.',
-  'import.flag.unknownHeader': 'Line {line}: this heading is kept as a comment.',
-  'import.flag.headerBraces': 'Line {line}: this heading is kept as written.',
+  'import.flag.bracketText': 'Line {line}: text in square brackets may be read as chords.',
+  'import.flag.braceText': 'Line {line}: text in curly braces may be read as formatting.',
+  'import.flag.hashText':
+    'Line {line}: a line starting with # is hidden and won’t show on the chart.',
+  'import.flag.unknownHeader':
+    'Line {line}: this header line is kept as a visible note on the chart.',
+  'import.flag.headerBraces':
+    'Line {line}: this header line has curly braces, so it’s kept as written.',
   'import.flag.invalidEdit': 'The title or key can’t be written into this chart as typed.',
   'import.rejected': 'Not imported',
   'import.reject.type': '{name}: this kind of file can’t be imported yet.',
   'import.reject.unreadable':
     '{name}: this file couldn’t be read as text. Save it as UTF-8 text and try again.',
-  'import.reject.tooLarge': '{name}: this file is too large to import.',
+  'import.reject.tooLarge': '{name}: this chart is too large to import.',
   'import.reject.empty': '{name}: this file is empty.',
   'import.reject.tooMany': '{name}: only {max} files can be imported at once.',
   'import.done.one': '1 chart imported.',
@@ -314,8 +321,8 @@ export const proposed = {
   'export.ready': '“{name}” is ready.',
   'export.handed': 'Alabaster Notes handed “{name}” to your browser.',
   'export.notBackup': 'This is a set of chart files, not a full backup.',
-  'export.leftOut': 'Songs without a chart were left out: {titles}',
-  'export.nothing': 'None of the selected songs has a chart to export yet.',
+  'export.leftOut': 'Left out (no chart yet): {titles}',
+  'export.nothing': 'None of these songs has a chart to export yet.',
   'export.failed': 'This file couldn’t be prepared. Try again.',
   'export.key': 'Key: {key}',
   'export.tempo': 'Tempo: {tempo}',
@@ -324,12 +331,12 @@ export const proposed = {
 
   'settings.openSource': 'Open-source software',
   'settings.openSourceBody':
-    'Alabaster Notes is built with these open-source packages. Each one’s license is below.',
+    'Alabaster Notes is built with these open-source packages. Select any package below to read its license.',
   'settings.gplNotice':
     'Alabaster Notes includes ChordSheetJS, which is licensed under the GNU General Public License, version 2.',
   'settings.readLicense': 'Read the license',
   'settings.sourceOffer':
-    'Anyone may ask for the complete source code of this version of Alabaster Notes, including ChordSheetJS, for at least three years after this version was given out. It’s provided at no charge beyond the cost of sending it. To ask, contact the owner of this Alabaster Notes (the person who invited you) and mention version {version}.',
+    'Anyone may ask for the complete source code of this version of Alabaster Notes, including ChordSheetJS, for at least three years after this version was made available. It’s provided at no charge beyond the cost of sending it. To ask, contact the owner via the person who invited you and mention version {version}.',
   'settings.licenseTitle': 'License for {name}',
   'settings.licenseMissing': 'This license isn’t available.',
   'settings.backToSettings': 'Back to Settings',

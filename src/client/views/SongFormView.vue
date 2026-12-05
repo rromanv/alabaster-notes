@@ -682,7 +682,7 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
           </p>
           <template v-else-if="status.kind === 'failed'">
             <p role="alert">
-              {{ t(failureKey(status.reason)) }}
+              {{ t(failureKey(status.reason, 'form')) }}
             </p>
             <div class="flex flex-wrap gap-2">
               <Button v-if="status.reason === 'changed'" type="button" @click="loadLatest">{{
@@ -694,6 +694,12 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
               }}</Button>
             </div>
           </template>
+          <div v-if="status.kind === 'idle' && dirty" class="flex flex-wrap items-center gap-2">
+            <p data-testid="unsaved-line">{{ t('save.unsaved') }}</p>
+            <Button type="button" variant="outline" @click="exportCopy">{{
+              t('action.exportCopy')
+            }}</Button>
+          </div>
           <p v-if="bothChanged.length > 0" role="status">
             {{ format('form.bothChanged', { fields: bothChanged.join(', ') }) }}
           </p>
@@ -713,7 +719,7 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
       <ConfirmDialog
         v-model:open="leaveOpen"
         :title="t('confirm.leave.title')"
-        :body="t('save.unsaved')"
+        :body="t('confirm.leave.body')"
         :confirm="t('action.leave')"
         :cancel="t('action.keepEditing')"
         @confirm="pendingLeave?.()"
