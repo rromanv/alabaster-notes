@@ -18,8 +18,16 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe('copy catalog', () => {
+  /** COPY.md writes placeholders as `[query]`; the catalog uses `{query}` (B2 PLAN.md §10). */
+  const COPY_PLACEHOLDERS: Readonly<Record<string, string>> = { query: '[query]' }
+
   it.each(Object.entries(approved))('approved %s appears verbatim in COPY.md', (_key, value) => {
-    expect(COPY_MD).toContain(value)
+    const asWritten = value.replace(/\{([a-zA-Z]+)\}/g, (_match, name: string) => {
+      const mapped = COPY_PLACEHOLDERS[name]
+      if (mapped === undefined) throw new Error(`No COPY.md placeholder for {${name}}`)
+      return mapped
+    })
+    expect(COPY_MD).toContain(asWritten)
   })
 
   it('keeps COPY.md typography (curly apostrophes, real ellipses)', () => {

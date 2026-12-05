@@ -1,0 +1,246 @@
+<script setup lang="ts">
+import { computed, ref, shallowRef, watch } from 'vue'
+
+import ChartView from '@/components/music/ChartView.vue'
+import { Button } from '@/components/ui/button'
+import { format, t, type CopyKey } from '@/copy/en'
+import type { FlagCode } from '@/import/convert'
+import { FORMATS, type ImportFormat } from '@/import/detect'
+import type { Candidate, Described, Duplicates } from '@/import/review'
+import { layoutChart, parseChart, type ChartLayout } from '@/music'
+
+/**
+ * One chart under review (B2 PLAN.md §7.4, §17 AM1, AM2, AM13). Everything shown is read from the
+ * chart that would be saved. The text box marks the chart edited only when the musician types.
+ */
+const props = defineProps<{
+  candidate: Candidate
+  described: Described
+  duplicates: Duplicates
+  titleOf: (songId: string) => string
+}>()
+const emit = defineEmits<{ change: [] }>()
+
+const FORMAT_KEYS: Record<ImportFormat, CopyKey> = {
+  chordpro: 'import.format.chordpro',
+  onsong: 'import.format.onsong',
+  chordsOverLyrics: 'import.format.chordsOverLyrics',
+  lyricsOnly: 'import.format.lyricsOnly',
+}
+const FLAG_KEYS: Record<FlagCode, CopyKey> = {
+  checkTitle: 'import.flag.checkTitle',
+  tabs: 'import.flag.tabs',
+  maybeChords: 'import.flag.maybeChords',
+  padded: 'import.flag.padded',
+  bracketText: 'import.flag.bracketText',
+  braceText: 'import.flag.braceText',
+  hashText: 'import.flag.hashText',
+  unknownHeader: 'import.flag.unknownHeader',
+  headerBraces: 'import.flag.headerBraces',
+}
+
+const c = computed(() => props.candidate)
+const name = computed(() => c.value.name ?? t('import.pastedName'))
+const showChart = ref(false)
+const editing = ref(false)
+const layout = shallowRef<ChartLayout | null>(null)
+
+const parsed = computed(() => parseChart(props.described.source))
+const unreadable = computed(
+  () =>
+    parsed.value.mode !== 'structured' ||
+    parsed.value.issues.some((issue) => issue.code === 'unreadableLine'),
+)
+watch(
+  [showChart, () => props.described.source],
+  () => {
+    layout.value = showChart.value ? layoutChart(parsed.value, {}) : null
+  },
+  { immediate: true },
+)
+
+function flagText(code: FlagCode, line: number): string {
+  return code === 'checkTitle' ? t(FLAG_KEYS[code]) : format(FLAG_KEYS[code], { line })
+}
+
+function set<K extends keyof Candidate>(key: K, value: Candidate[K]): void {
+  ;(props.candidate as Record<K, Candidate[K]>)[key] = value
+  emit('change')
+}
+
+function accept(field: 'title' | 'artist'): void {
+  const next = new Set(c.value.accepted)
+  next.add(field)
+  set('accepted', next)
+}
+
+const targets = computed(() => {
+  const ids = [
+    ...new Set([
+      ...props.duplicates.sameTitle,
+      ...(c.value.target === null ? [] : [c.value.target]),
+    ]),
+  ]
+  return ids.map((id) => ({ id, title: props.titleOf(id) }))
+})
+</script>
+
+<template>
+  <article
+    class="flex flex-col gap-3 rounded-lg border p-4"
+    data-testid="import-card"
+    :data-choice="c.choice"
+  >
+    <h2 class="font-semibold break-words">{{ name }}</h2>
+
+    <div class="flex flex-wrap gap-3">
+      <label class="flex flex-col gap-1">
+        <span class="text-sm font-medium">{{ t('import.format') }}</span>
+        <select
+          class="min-h-11 rounded-md border bg-background px-2"
+          :value="c.format"
+          @change="
+            set(
+              'format',
+              FORMATS.find((f) => f === ($event.target as HTMLSelectElement).value) ?? c.detected,
+            )
+          "
+        >
+          <option v-for="option in FORMATS" :key="option" :value="option">
+            {{ t(FORMAT_KEYS[option]) }}
+          </option>
+        </select>
+      </label>
+      <label class="flex min-w-48 flex-1 flex-col gap-1">
+        <span class="text-sm font-medium">{{ t('form.title') }}</span>
+        <input
+          class="min-h-11 rounded-md border bg-background px-3"
+          :value="c.title ?? described.title"
+          @input="set('title', ($event.target as HTMLInputElement).value)"
+        />
+      </label>
+      <label class="flex w-28 flex-col gap-1">
+        <span class="text-sm font-medium">{{ t('form.key') }}</span>
+        <input
+          class="min-h-11 rounded-md border bg-background px-3"
+          :value="c.chartKey ?? described.key ?? ''"
+          @input="set('chartKey', ($event.target as HTMLInputElement).value)"
+        />
+      </label>
+    </div>
+
+    <div
+      v-if="described.suggestions.some((s) => !c.accepted.has(s.field))"
+      class="flex flex-wrap gap-2"
+    >
+      <template v-for="suggestion in described.suggestions" :key="suggestion.field">
+        <Button
+          v-if="!c.accepted.has(suggestion.field)"
+          variant="outline"
+          @click="accept(suggestion.field)"
+        >
+          {{
+            format('action.useSuggestion', {
+              value: suggestion.value,
+              field: t(suggestion.field === 'title' ? 'import.field.title' : 'import.field.artist'),
+            })
+          }}
+        </Button>
+      </template>
+    </div>
+
+    <p v-if="unreadable" role="status" class="font-medium">{{ t('import.invalidChart') }}</p>
+    <p v-if="described.invalidEdit" role="alert">{{ t('import.flag.invalidEdit') }}</p>
+    <div v-if="described.flags.length > 0">
+      <h3 class="text-sm font-medium">{{ t('import.problems') }}</h3>
+      <ul class="list-disc pl-5 text-sm">
+        <li v-for="(flag, index) in described.flags" :key="index">
+          {{ flagText(flag.code, flag.line) }}
+        </li>
+      </ul>
+    </div>
+
+    <p v-if="duplicates.sameChart.length > 0" class="text-sm" role="status">
+      {{ t('import.sameChart') }}
+    </p>
+    <p v-else-if="duplicates.sameTitle.length > 0" class="text-sm" role="status">
+      {{ format('import.sameTitle', { title: titleOf(duplicates.sameTitle[0] ?? '') }) }}
+    </p>
+    <p v-if="duplicates.sameTitleInImport.length > 0" class="text-sm" role="status">
+      {{ t('import.sameTitleInImport') }}
+    </p>
+
+    <fieldset class="flex flex-col gap-1">
+      <legend class="text-sm font-medium">{{ t('import.choice') }}</legend>
+      <label class="flex min-h-11 items-center gap-2">
+        <input
+          type="radio"
+          :name="`choice-${c.key}`"
+          class="size-5"
+          :checked="c.choice === 'new'"
+          @change="set('choice', 'new')"
+        />
+        {{ t('import.choice.new') }}
+      </label>
+      <label v-if="targets.length > 0" class="flex min-h-11 items-center gap-2">
+        <input
+          type="radio"
+          :name="`choice-${c.key}`"
+          class="size-5"
+          :checked="c.choice === 'arrangement'"
+          @change="
+            () => {
+              if (c.target === null) set('target', targets[0]?.id ?? null)
+              set('choice', 'arrangement')
+            }
+          "
+        />
+        {{ t('import.choice.arrangement') }}
+      </label>
+      <label
+        v-if="c.choice === 'arrangement' && targets.length > 1"
+        class="ml-7 flex flex-col gap-1"
+      >
+        <span class="text-sm font-medium">{{ t('import.target') }}</span>
+        <select
+          class="min-h-11 rounded-md border bg-background px-2"
+          :value="c.target ?? ''"
+          @change="set('target', ($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="target in targets" :key="target.id" :value="target.id">
+            {{ target.title }}
+          </option>
+        </select>
+      </label>
+      <label class="flex min-h-11 items-center gap-2">
+        <input
+          type="radio"
+          :name="`choice-${c.key}`"
+          class="size-5"
+          :checked="c.choice === 'skip'"
+          @change="set('choice', 'skip')"
+        />
+        {{ t('import.choice.skip') }}
+      </label>
+    </fieldset>
+
+    <div class="flex flex-wrap gap-2">
+      <Button variant="outline" :aria-expanded="showChart" @click="showChart = !showChart">
+        {{ showChart ? t('action.hideChart') : t('action.showChart') }}
+      </Button>
+      <Button variant="outline" :aria-expanded="editing" @click="editing = !editing">
+        {{ t('action.editChartText') }}
+      </Button>
+    </div>
+    <label v-if="editing" class="flex flex-col gap-1">
+      <span class="text-sm font-medium">{{ t('import.chartText') }}</span>
+      <textarea
+        rows="12"
+        class="rounded-md border bg-background p-3 font-mono text-sm"
+        :value="c.edited ?? described.source"
+        @input="set('edited', ($event.target as HTMLTextAreaElement).value)"
+      />
+    </label>
+    <ChartView v-if="layout" :layout="layout" />
+  </article>
+</template>

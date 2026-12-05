@@ -13,9 +13,11 @@ import { computed, ref, watch } from 'vue'
 
 import type { Mismatch } from '@/bootstrap/runner'
 
+import ExportPanel from '@/components/library/ExportPanel.vue'
 import { buttonVariants } from '@/components/ui/button'
 import { format, t } from '@/copy/en'
 import { useAccountStore } from '@/stores/account'
+import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 
 /**
@@ -27,6 +29,7 @@ const open = defineModel<boolean>('open', { required: true })
 
 const account = useAccountStore()
 const readiness = useReadinessStore()
+const library = useLibraryStore()
 
 const target = ref<Mismatch | null>(null)
 watch(
@@ -40,6 +43,18 @@ watch(
 const owner = computed(() => account.profile?.email ?? '')
 const current = computed(() => target.value?.email ?? '')
 const complete = computed(() => readiness.library === 'complete')
+
+/** Every song's charts as ChordPro files (B2 PLAN.md §4.1): not a full backup, and it says so. */
+async function exportSongs() {
+  const songs = library.listSongs.map((song) => ({ id: song.id, title: song.title }))
+  const [{ batchFiles }, { zipFile, batchName }] = await Promise.all([
+    import('@/export/batch'),
+    import('@/export/download'),
+  ])
+  const arrangements = await library.arrangementsOf(songs.map((song) => song.id))
+  const batch = await batchFiles(songs, arrangements, 'chordpro', t('name.untitled'))
+  return batch.files.length === 0 ? null : zipFile(batchName(new Date()), batch.files)
+}
 
 async function confirm(): Promise<void> {
   open.value = false
@@ -67,6 +82,12 @@ async function confirm(): Promise<void> {
           <span v-else>{{ format('account.switch.bodyIncomplete', { owner }) }}</span>
           <span v-if="account.outbox > 0">{{ format('account.switch.unsynced', { owner }) }}</span>
         </AlertDialogDescription>
+        <ExportPanel
+          v-if="account.outbox > 0 && library.session !== null"
+          :label="t('export.songsFirst')"
+          :prepare="exportSongs"
+          :note="t('export.notBackup')"
+        />
         <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <AlertDialogCancel :class="buttonVariants({ variant: 'outline' })">
             {{ t('action.cancel') }}

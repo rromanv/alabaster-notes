@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { applyQuery, DEFAULT_QUERY, readQuery, writeQuery, type ListSong } from '@/library/filters'
-import { normalise, SongIndex, titleMatches, tokenize } from '@/library/search'
+import { normalise, titleMatches, tokenize } from '@/library/search'
+import { SongIndex } from '@/library/song-index'
 
 /** Search and list filtering (B2 PLAN.md §5, §6.1, §17 AM4). */
 function song(id: string, title: string, extra: Partial<ListSong> = {}): ListSong {

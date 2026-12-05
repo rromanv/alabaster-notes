@@ -15,7 +15,8 @@ import type { WriteDeps } from '@/db/library/operations'
 import { touchedAtOf, touchRevOf } from '@/db/library/records'
 import type { ArrangementRecord, SongRecord } from '@/db/records'
 import type { ListSong } from '@/library/filters'
-import { SongIndex, titleMatches, type RowSummary } from '@/library/search'
+import { titleMatches, type RowSummary } from '@/library/search'
+import type { SongIndex } from '@/library/song-index'
 
 import { useAccountStore } from './account'
 import { useReadinessStore } from './readiness'
@@ -42,7 +43,7 @@ export const useLibraryStore = defineStore('library', () => {
   const lists = shallowRef<LibraryLists | null>(null)
   const indexReady = ref(false)
   /** The index itself; `triggerRef` after each change makes search and row summaries recompute. */
-  const indexRef = shallowRef(new SongIndex())
+  const indexRef = shallowRef<SongIndex | null>(null)
   let observers: Observer[] = []
   let generation = 0
   /** Per-song request numbers, so an older re-index never overwrites a newer one. */
@@ -59,7 +60,7 @@ export const useLibraryStore = defineStore('library', () => {
     observers = []
     session.value = null
     lists.value = null
-    indexRef.value = new SongIndex()
+    indexRef.value = null
     indexReady.value = false
     requests.clear()
   }
@@ -168,20 +169,24 @@ export const useLibraryStore = defineStore('library', () => {
       }
       await yieldToBrowser()
     })
+    // MiniSearch loads only now, so the first screen never carries it.
+    const { SongIndex } = await import('@/library/song-index')
     if (mine !== generation) return
+    const index = new SongIndex()
     let sliceStart = performance.now()
     for (const song of value.songs) {
       if (mine !== generation) return
       const arrangements = (bySong.get(song.id) ?? []).sort(
         (a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity),
       )
-      indexRef.value.upsert(songInput(song), touchRevOf(song), arrangements, labelsOf(song.id))
+      index.upsert(songInput(song), touchRevOf(song), arrangements, labelsOf(song.id))
       if (performance.now() - sliceStart > SLICE_MS) {
         await yieldToBrowser()
         sliceStart = performance.now()
       }
     }
     if (mine !== generation) return
+    indexRef.value = index
     indexReady.value = true
     triggerRef(indexRef)
   }
@@ -198,16 +203,16 @@ export const useLibraryStore = defineStore('library', () => {
       // Anything that changed while building is picked up by the incremental pass below.
       value = lists.value
     }
+    const index = indexRef.value
+    if (index === null) return
     const live = new Set(value.songs.map((song) => song.id))
     let removed = false
-    for (const id of indexRef.value.ids()) {
+    for (const id of index.ids()) {
       if (live.has(id)) continue
-      indexRef.value.remove(id)
+      index.remove(id)
       removed = true
     }
-    const changed = value.songs.filter(
-      (song) => indexRef.value.tokenOf(song.id) !== touchRevOf(song),
-    )
+    const changed = value.songs.filter((song) => index.tokenOf(song.id) !== touchRevOf(song))
     if (changed.length > 0) await reindex(changed, mine)
     else if (removed) triggerRef(indexRef)
   }
@@ -221,10 +226,11 @@ export const useLibraryStore = defineStore('library', () => {
       db,
       songs.map((song) => song.id),
     )
-    if (mine !== generation) return
+    const index = indexRef.value
+    if (mine !== generation || index === null) return
     for (const song of songs) {
       if (requests.get(song.id) !== stamp.get(song.id)) continue
-      indexRef.value.upsert(
+      index.upsert(
         songInput(song),
         touchRevOf(song),
         arrangements.filter((entry) => entry.songId === song.id),
@@ -254,12 +260,19 @@ export const useLibraryStore = defineStore('library', () => {
 
   /** Search hits in score order; titles only until the index is ready. */
   function search(query: string): string[] {
-    if (indexReady.value) return indexRef.value.search(query)
+    if (indexReady.value && indexRef.value !== null) return indexRef.value.search(query)
     return titleMatches((lists.value?.songs ?? []).map(songInput), query)
   }
 
   function summaryOf(songId: string): RowSummary | undefined {
-    return indexRef.value.summaryOf(songId)
+    return indexRef.value?.summaryOf(songId)
+  }
+
+  /** Live arrangements of these songs, in display order (for exports). */
+  async function arrangementsOf(songIds: readonly string[]): Promise<ArrangementRecord[]> {
+    const db = access?.library()?.db ?? null
+    if (db === null) throw new Error('The songbook isn’t open.')
+    return readArrangements(db, songIds)
   }
 
   function writeDeps(): WriteDeps | null {
@@ -281,6 +294,7 @@ export const useLibraryStore = defineStore('library', () => {
     summaryOf,
     labelsOf,
     writeDeps,
+    arrangementsOf,
     access: () => access,
   }
 })

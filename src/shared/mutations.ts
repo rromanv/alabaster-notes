@@ -20,8 +20,7 @@ export const DeleteMutationSchema = z.strictObject({ op: z.literal('delete') })
 export const MutationSchema = z.discriminatedUnion('op', [PutMutationSchema, DeleteMutationSchema])
 
 export type Mutation<T extends EntityType = EntityType> =
-  | { readonly op: 'put'; readonly body: EntityBody<T> }
-  | { readonly op: 'delete' }
+  { readonly op: 'put'; readonly body: EntityBody<T> } | { readonly op: 'delete' }
 
 export const OutboxOperationSchema = z
   .strictObject({

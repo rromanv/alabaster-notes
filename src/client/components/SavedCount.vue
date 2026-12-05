@@ -3,13 +3,12 @@ import { computed } from 'vue'
 
 import { format, type CopyKey } from '@/copy/en'
 
-export type CountKind = 'songs' | 'drafts' | 'setlists'
+/** Setlists only, until C1; songs and drafts show their lists (B2 PLAN.md §6.1). */
+export type CountKind = 'setlists'
 
 const props = defineProps<{ kind: CountKind; count: number }>()
 
 const KEYS = {
-  songs: { one: 'saved.songs.one', other: 'saved.songs.other' },
-  drafts: { one: 'saved.drafts.one', other: 'saved.drafts.other' },
   setlists: { one: 'saved.setlists.one', other: 'saved.setlists.other' },
 } as const satisfies Record<CountKind, { one: CopyKey; other: CopyKey }>
 

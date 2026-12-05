@@ -69,7 +69,7 @@ async function mountWith(
 const gate = {
   components: { LibraryGate },
   template:
-    '<LibraryGate empty-headline="empty.library.headline" empty-body="empty.library.bodyNow" count-kind="songs" />',
+    '<LibraryGate empty-headline="empty.setlists.headline" empty-body="empty.setlists.bodyNow" count-kind="setlists" />',
 }
 
 describe('AccountSection', () => {
@@ -172,21 +172,21 @@ describe('SettingsView songbook line', () => {
 })
 
 describe('LibraryGate with A3 signals', () => {
-  it('a complete songbook with songs shows the saved count, never the empty state', async () => {
+  it('a complete songbook with setlists shows the saved count, never the empty state', async () => {
     const { wrapper } = await mountWith(gate, 'complete', (a) => {
       a.counts = { songs: 150, drafts: 20, setlists: 3 }
     })
     expect(wrapper.get('[data-testid="saved-count"]').text()).toBe(
-      format('saved.songs.other', { count: 150 }),
+      format('saved.setlists.other', { count: 3 }),
     )
     expect(wrapper.find('h2').exists()).toBe(false)
   })
 
-  it('one song reads in the singular', async () => {
+  it('one setlist reads in the singular', async () => {
     const { wrapper } = await mountWith(gate, 'complete', (a) => {
-      a.counts = { songs: 1, drafts: 0, setlists: 0 }
+      a.counts = { songs: 1, drafts: 0, setlists: 1 }
     })
-    expect(wrapper.get('[data-testid="saved-count"]').text()).toBe(t('saved.songs.one'))
+    expect(wrapper.get('[data-testid="saved-count"]').text()).toBe(t('saved.setlists.one'))
   })
 
   it('downloading shows the approved line with a named progress bar', async () => {

@@ -10,6 +10,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import type { ManifestTransform } from 'workbox-build'
 
 import pkg from './package.json' with { type: 'json' }
+import { chunkMap } from './scripts/chunk-map.ts'
 import { CONTENT_SECURITY_POLICY } from './scripts/csp.ts'
 import { approved } from './src/client/copy/en.ts'
 
@@ -91,6 +92,7 @@ export default defineConfig({
     vue(),
     tailwindcss(),
     contentSecurityPolicy(),
+    chunkMap(root, outDir, 'main'),
     VitePWA({
       strategies: 'injectManifest',
       srcDir: 'src/client/sw',
@@ -130,6 +132,8 @@ export default defineConfig({
         globIgnores: ['sw.js'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         manifestTransforms: [integrityTransform(resolve(root, outDir))],
+        // The worker's packages need notices too (B2 PLAN.md §17 AM18).
+        buildPlugins: { vite: [chunkMap(root, outDir, 'sw')] },
       },
       integration: {
         // The glob is the only source of entries, so every entry carries integrity.

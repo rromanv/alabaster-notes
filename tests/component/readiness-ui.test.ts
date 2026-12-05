@@ -29,7 +29,7 @@ async function gate(
     {
       components: { LibraryGate },
       template:
-        '<LibraryGate empty-headline="empty.library.headline" empty-body="empty.library.bodyNow" count-kind="songs" />',
+        '<LibraryGate empty-headline="empty.setlists.headline" empty-body="empty.setlists.bodyNow" count-kind="setlists" />',
     },
     '/library',
     (store) => {
@@ -91,12 +91,12 @@ describe('LibraryGate', () => {
     expect(view.wrapper.text()).toBe(t('readiness.incompleteSetup'))
   })
 
-  // A3 PLAN.md §15 C6: with no records, the COPY.md headline and A3's own body (COPY.md's body
-  // invites New Song and Import, which arrive in B2).
+  // A3 PLAN.md §15 C6: with no records, the COPY.md headline. Since B2 the song screens render
+  // their own lists inside the gate; Setlists keeps the count and empty state until C1.
   it('shows its content (the empty state) when the library is complete and empty', async () => {
     const { wrapper } = await gate('open', 'complete')
-    expect(wrapper.get('h2').text()).toBe(t('empty.library.headline'))
-    expect(wrapper.text()).toContain(t('empty.library.bodyNow'))
+    expect(wrapper.get('h2').text()).toBe(t('empty.setlists.headline'))
+    expect(wrapper.text()).toContain(t('empty.setlists.bodyNow'))
   })
 
   it('ignores the shell state', async () => {

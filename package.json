@@ -18,6 +18,7 @@
     "db:seed:local": "wrangler d1 execute DB --local --env= --file tests/fixtures/d1/seed-local.sql",
     "check:deploy-config": "node scripts/check-deploy-config.ts",
     "check:migrations": "node scripts/check-migrations.ts",
+    "notices": "vite build && node scripts/notices.ts dist",
     "typecheck": "vue-tsc --build",
     "lint": "eslint . --max-warnings=0",
     "format": "prettier --write .",
