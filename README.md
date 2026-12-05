@@ -48,6 +48,8 @@ Slice B1 builds the ChordPro and music-theory engine that later slices will use 
 
 `ChordSheetJS` is licensed under **GPL-2.0-only**. B1 does not ship the engine to browsers yet. When Slice B2 ships it, Settings → About will carry the GPL-2.0 licence notice, and invited users can ask for the corresponding source (the owner approved this plan for B2).
 
+**Update (December 5, 2026):** the owner decided to replace `ChordSheetJS` with an in-house parser (Slice B1.1 in `PRD.md`), because its license can't be combined with the Apache-2.0 packages in the same bundle. Builds that include Slice B2 can be merged and tested, but none are deployed until B1.1 lands.
+
 ### Chart metadata for developers
 
 `parseChart(source)` maps ChordPro directives into `ChartMetadata` for Slice B2’s indexed library fields:
