@@ -353,3 +353,38 @@ describe('Round 1 import fixes', () => {
     expect(edited.title).toBe('Luz')
   })
 })
+
+describe('Round 2 import fixes', () => {
+  it('reads every B1 key spelling, and keeps reading headers after an odd one', () => {
+    expect(convert('Title: Song\nKey: A minor\nTempo: 120\n\n[Am]Hi', 'onsong').source).toBe(
+      '{title: Song}\n{key: A minor}\n{tempo: 120}\n\n[Am]Hi',
+    )
+    expect(detectFormat('Title: Song\nKey: A minor\nTempo: 120', '.txt')).toBe('onsong')
+    const odd = convert('Title: Song\nKey: H#\nTempo: 120\n\n[G]Hi', 'onsong', {
+      extension: '.onsong',
+    })
+    expect(odd.source).toBe('{title: Song}\nKey: H#\n{tempo: 120}\n\n[G]Hi')
+    expect(odd.flags).toEqual([{ line: 2, code: 'headerValue' }])
+  })
+
+  it('flags free-text details read from a file that isn’t .onsong (AM1)', () => {
+    const text = 'Title: Psalm\nArtist: You made the heavens\n\n[G]Sing'
+    const txt = convert(text, 'onsong', { extension: '.txt' })
+    expect(txt.source).toContain('{artist: You made the heavens}')
+    expect(txt.flags).toEqual([{ line: 2, code: 'readAsDetails' }])
+    expect(convert(text, 'onsong', { extension: '.onsong' }).flags).toEqual([])
+  })
+
+  it('never writes a key the engine can’t read, and holds the card', () => {
+    const candidate = candidateFrom('c1', 'luz.chordpro', '.chordpro', '{title: Luz}\n[G]Luz')
+    candidate.chartKey = 'H#'
+    const described = describeCandidate(candidate, 'Untitled')
+    expect(described.invalidEdit).toBe(true)
+    expect(described.source).toBe('{title: Luz}\n[G]Luz')
+    candidate.chartKey = 'Ebmin'
+    expect(describeCandidate(candidate, 'Untitled')).toMatchObject({
+      invalidEdit: false,
+      key: 'Ebmin',
+    })
+  })
+})

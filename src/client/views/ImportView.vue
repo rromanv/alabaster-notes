@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, shallowRef } from 'vue'
+import { computed, nextTick, reactive, ref, shallowRef } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -169,7 +169,16 @@ const blocked = computed(() =>
   ),
 )
 
+// Cards hold typed chart text until a pause; Import takes it first.
+const cards = new Map<string, { flush: () => void }>()
+function cardRef(key: string, card: unknown): void {
+  if (card === null) cards.delete(key)
+  else cards.set(key, card as { flush: () => void })
+}
+
 async function commit(): Promise<void> {
+  for (const card of cards.values()) card.flush()
+  await nextTick()
   if (blocked.value || items.value.length === 0) return
   const deps = owner.deps()
   if (deps === null) {
@@ -281,6 +290,7 @@ const importLabel = computed(() =>
           <ImportCard
             v-for="(candidate, position) in candidates"
             :key="candidate.key"
+            :ref="(card) => cardRef(candidate.key, card)"
             :candidate="candidate"
             :described="described[position]!"
             :duplicates="

@@ -13,4 +13,5 @@ export {
   type EditableField,
   type UpdateResult,
 } from './source/directives-edit'
+export { isKeyValue, KEY_VALUE } from './source/key-grammar'
 export { MAX_CHART_CHARS } from './limits'

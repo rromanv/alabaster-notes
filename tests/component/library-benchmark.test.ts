@@ -24,14 +24,22 @@ describe('Library with 5,000 songs (AM19)', () => {
     const app = await libraryApp(items(), '/library')
     try {
       const deadline = Date.now() + 120_000
+      expect(app.wrapper.findAll('[data-testid="song-row"]').length).toBeGreaterThan(0)
       while (!app.library.indexReady && Date.now() < deadline) await app.settle()
       expect(app.library.indexReady).toBe(true)
       expect(app.library.lists?.songs).toHaveLength(SIZE)
       expect(app.library.index()?.ids()).toHaveLength(SIZE)
 
+      // Typed into the search box, so the input's own pause is part of the time.
+      const box = app.wrapper.get('[data-testid="library-search"]')
       const started = performance.now()
-      await app.router.replace({ query: { q: 'mercy' } })
-      await app.settle()
+      await box.setValue('mercy')
+      const deadline2 = started + 5000
+      const showing = () =>
+        app.wrapper.findAll('[data-testid="song-row"]').every((row) => row.text().includes('mercy'))
+      while (!showing() && performance.now() < deadline2) {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
       const elapsed = performance.now() - started
       const rows = app.wrapper.findAll('[data-testid="song-row"]')
       expect(rows.length).toBeGreaterThan(0)

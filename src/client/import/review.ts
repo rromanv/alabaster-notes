@@ -1,6 +1,6 @@
 import { foldKey } from '@/bootstrap/project'
 import type { ImportItem } from '@/db/library/operations'
-import { readHeader, updateDirectives } from '@/music/light'
+import { isKeyValue, readHeader, updateDirectives } from '@/music/light'
 
 import { convert, type Conversion, type Flag, type Suggestion } from './convert'
 import { detectFormat, type ImportFormat } from './detect'
@@ -69,7 +69,10 @@ export interface Described {
 }
 
 export function describe(candidate: Candidate, untitled: string): Described {
-  const conversion = convert(candidate.original, candidate.format, { accepted: candidate.accepted })
+  const conversion = convert(candidate.original, candidate.format, {
+    accepted: candidate.accepted,
+    extension: candidate.extension,
+  })
   let source = candidate.edited ?? conversion.source
   let invalidEdit = false
   const header = readHeader(source)
@@ -83,10 +86,10 @@ export function describe(candidate: Candidate, untitled: string): Described {
     changes.push({ field: 'title', op: { set: candidate.title.trim() } })
   }
   if (candidate.chartKey !== null && candidate.chartKey.trim() !== (header.key ?? '')) {
-    changes.push({
-      field: 'key',
-      op: { set: candidate.chartKey.trim() === '' ? null : candidate.chartKey.trim() },
-    })
+    const typed = candidate.chartKey.trim()
+    // A key the engine can't read (`H#`) is never written; the card asks for a real one.
+    if (typed !== '' && !isKeyValue(typed)) invalidEdit = true
+    else changes.push({ field: 'key', op: { set: typed === '' ? null : typed } })
   }
   if (changes.length > 0) {
     const result = updateDirectives(source, changes)

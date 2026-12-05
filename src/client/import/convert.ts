@@ -1,6 +1,16 @@
 import { readHeader } from '@/music/light'
 
-import { classifyLine, isChordToken, isOnSongHeader, linesOf, type ImportFormat } from './detect'
+import {
+  classifyLine,
+  FREE_TEXT_HEADERS,
+  hasHeaderShape,
+  headerName,
+  isChordToken,
+  isOnSongHeader,
+  linesOf,
+  type ImportFormat,
+} from './detect'
+import type { ImportExtension } from './read-files'
 
 /**
  * Text → ChordPro (B2 PLAN.md §7.3, §17 AM1, AM14). A ChordPro file is returned exactly as read.
@@ -18,6 +28,8 @@ export type FlagCode =
   | 'hashText'
   | 'unknownHeader'
   | 'headerBraces'
+  | 'headerValue'
+  | 'readAsDetails'
 
 export interface Flag {
   /** 1-based line in the original text. */
@@ -35,6 +47,8 @@ export interface Suggestion {
 export interface ConvertOptions {
   /** Suggestions the musician accepted, by field. */
   readonly accepted?: ReadonlySet<'title' | 'artist'>
+  /** The file's extension; outside `.onsong` files, free-text headers are flagged for a look. */
+  readonly extension?: ImportExtension | null
 }
 
 export interface Conversion {
@@ -245,14 +259,27 @@ export function convert(
     for (; index < lines.length; index += 1) {
       const line = lines[index] ?? ''
       if (line.trim() === '') continue
-      if (!isOnSongHeader(line)) break
+      const name = headerName(line)
+      if (name === null) break
+      const value = line.slice(line.indexOf(':') + 1).trim()
+      consumed.add(index)
+      if (!hasHeaderShape(name, value)) {
+        // A known header with an odd value (`Key: of my heart`): kept as written, flagged, and
+        // the headers after it are still read.
+        flags.push({ line: index + 1, code: 'headerValue' })
+        header.push(line)
+        continue
+      }
+      // Outside an .onsong file, a free-text header could be a lyric: read it, but say so (AM1).
+      if (options.extension !== '.onsong' && FREE_TEXT_HEADERS.has(name)) {
+        flags.push({ line: index + 1, code: 'readAsDetails' })
+      }
       const directive = headerDirective(line, flags, index + 1)
       if (/^\{title:/.test(directive)) {
         titleHeader = true
         title = directive.slice(8, -1).trim()
       }
       header.push(directive)
-      consumed.add(index)
     }
     if (!titleHeader && titleLine !== undefined) {
       const value = (lines[titleLine] ?? '').trim()

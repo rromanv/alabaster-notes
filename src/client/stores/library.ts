@@ -238,8 +238,10 @@ export const useLibraryStore = defineStore('library', () => {
     )
     const index = indexRef.value
     if (mine !== generation || index === null) return
+    // Only songs still in the library: one removed while its charts were read never comes back.
+    const live = new Set((lists.value?.songs ?? []).map((song) => song.id))
     for (const song of songs) {
-      if (requests.get(song.id) !== stamp.get(song.id)) continue
+      if (requests.get(song.id) !== stamp.get(song.id) || !live.has(song.id)) continue
       index.upsert(
         songInput(song),
         touchRevOf(song),

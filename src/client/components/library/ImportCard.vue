@@ -8,6 +8,7 @@ import type { FlagCode } from '@/import/convert'
 import { FORMATS, type ImportFormat } from '@/import/detect'
 import type { Candidate, Described, Duplicates } from '@/import/review'
 import { layoutChart, parseChart, type ChartLayout } from '@/music'
+import { readHeader } from '@/music/light'
 
 /**
  * One chart under review (B2 PLAN.md §7.4, §17 AM1, AM2, AM13). Everything shown is read from the
@@ -41,6 +42,8 @@ const FLAG_KEYS: Record<FlagCode, CopyKey> = {
   hashText: 'import.flag.hashText',
   unknownHeader: 'import.flag.unknownHeader',
   headerBraces: 'import.flag.headerBraces',
+  headerValue: 'import.flag.headerValue',
+  readAsDetails: 'import.flag.readAsDetails',
 }
 
 const c = computed(() => props.candidate)
@@ -97,12 +100,15 @@ function onText(value: string): void {
 function commitText(): void {
   clearTimeout(timer)
   if (draft.value === null) return
-  // The text now holds the title and key as typed, so those fields read from it again.
-  set('title', null)
+  // The key always lives in the chart, so it reads from the new text again. A title typed for a
+  // chart without {title} names the song only, so it stays unless the text now has its own.
   set('chartKey', null)
+  if (readHeader(draft.value).title !== null) set('title', null)
   set('edited', draft.value)
   draft.value = null
 }
+// Import Charts takes text still waiting for the pause, so nothing typed is left behind.
+defineExpose({ flush: commitText })
 onBeforeUnmount(() => {
   clearTimeout(timer)
 })
@@ -142,6 +148,7 @@ const targets = computed(() => {
         <span class="text-sm font-medium">{{ t('form.title') }}</span>
         <input
           class="min-h-11 rounded-md border bg-background px-3"
+          data-testid="import-title"
           :value="c.title ?? described.title"
           @input="set('title', ($event.target as HTMLInputElement).value)"
         />

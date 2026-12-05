@@ -108,8 +108,12 @@ const loaded = ref(false)
 /** The chart as it was when the form loaded, so Export a Copy works even after a deletion. */
 const loadedChart = ref('')
 
+// Once loaded, the form belongs to the chart it loaded: if that chart goes, the form never moves
+// its edits onto another one (LIB-05, §17 AM10).
 const arrangement = computed(() => {
   const list = detail.value?.arrangements ?? []
+  const bound = tokens.value.arrangementId
+  if (loaded.value && bound !== null) return list.find((entry) => entry.id === bound) ?? null
   return list.find((entry) => entry.id === route.query.arrangement) ?? list[0] ?? null
 })
 
@@ -162,7 +166,7 @@ watch(
     if (isNew.value) {
       adopt(empty())
       loaded.value = true
-    } else if (detail.value !== undefined) {
+    } else if (detail.value !== undefined && detail.value.song !== null) {
       adopt(fromLibrary())
       takeTokens()
       loadedChart.value = arrangement.value?.source ?? ''
@@ -301,6 +305,8 @@ function newTagLabels(): string[] {
 }
 
 async function save(): Promise<void> {
+  // Enter submits the form even when Save is disabled.
+  if (deleted.value) return
   if (Object.keys(errors.value).length > 0) {
     document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
     return
@@ -501,13 +507,24 @@ const chartHeading = computed(() =>
     ? t('form.chartGroupNew')
     : format('form.chartGroup', { name: arrangement.value.name }),
 )
+/** Never loaded: there is no such song (a stale or mistyped link). */
 const notFound = computed(
   () => !isNew.value && !loaded.value && detail.value !== undefined && detail.value.song === null,
 )
 /** Deleted in another window while open: the form and its edits stay, with Export a Copy. */
-const deleted = computed(
+const songDeleted = computed(
   () => !isNew.value && loaded.value && detail.value !== undefined && detail.value.song === null,
 )
+/** The chart this form loaded was deleted in another window; the song is still there. */
+const chartDeleted = computed(
+  () =>
+    !isNew.value &&
+    loaded.value &&
+    !songDeleted.value &&
+    tokens.value.arrangementId !== null &&
+    arrangement.value === null,
+)
+const deleted = computed(() => songDeleted.value || chartDeleted.value)
 const inputClass = 'min-h-11 rounded-md border bg-background px-3'
 </script>
 
@@ -635,6 +652,7 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
             <div v-for="(_value, index) in form[field]" :key="index" class="flex gap-2">
               <input
                 v-model="form[field][index]"
+                :name="`${field}.${index}`"
                 :class="`${inputClass} flex-1`"
                 :aria-label="labelOf(field)"
                 :aria-invalid="errors[field] !== undefined"
@@ -709,7 +727,7 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
             class="flex flex-wrap items-center gap-2"
             data-testid="deleted-elsewhere"
           >
-            <p>{{ t('form.deletedElsewhere') }}</p>
+            <p>{{ chartDeleted ? t('form.chartDeletedElsewhere') : t('form.deletedElsewhere') }}</p>
             <Button type="button" variant="outline" @click="exportCopy">{{
               t('action.exportCopy')
             }}</Button>

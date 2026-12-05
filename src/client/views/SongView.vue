@@ -179,12 +179,31 @@ function rename(name: string): void {
 }
 
 // What the open dialog confirms. It outlives the dialog's own close, which runs before the click.
+// An arrangement is captured when the dialog opens, so confirming never acts on whatever happens to
+// be selected by then (LIB-01, §6.2).
 const confirming = ref<'song' | 'arrangement' | 'archive' | null>(null)
+const confirmTarget = ref<{ id: string; name: string } | null>(null)
 const confirmOpen = ref(false)
 function ask(what: 'song' | 'arrangement' | 'archive'): void {
+  const current = arrangement.value
+  confirmTarget.value =
+    what === 'arrangement' && current !== null ? { id: current.id, name: current.name } : null
+  if (what === 'arrangement' && confirmTarget.value === null) return
   confirming.value = what
   confirmOpen.value = true
 }
+// The captured arrangement went away while the dialog was open: there is nothing left to confirm.
+watch(
+  () => arrangements.value.map((entry) => entry.id),
+  (ids) => {
+    const target = confirmTarget.value
+    if (confirming.value === 'arrangement' && target !== null && !ids.includes(target.id)) {
+      confirmOpen.value = false
+      confirming.value = null
+      confirmTarget.value = null
+    }
+  },
+)
 const confirmCopy = computed(() => {
   const title = song.value?.title ?? ''
   switch (confirming.value) {
@@ -196,7 +215,7 @@ const confirmCopy = computed(() => {
       }
     case 'arrangement':
       return {
-        title: format('confirm.deleteArrangement.title', { name: arrangement.value?.name ?? '' }),
+        title: format('confirm.deleteArrangement.title', { name: confirmTarget.value?.name ?? '' }),
         body: t('confirm.deleteArrangement.body'),
         confirm: t('action.deleteArrangement'),
       }
@@ -228,15 +247,16 @@ function onConfirm(): void {
     )
   }
   if (what === 'arrangement') {
-    const current = arrangement.value
-    if (current === null) return
+    const target = confirmTarget.value
+    confirmTarget.value = null
+    if (target === null) return
     void act(
       () => {
         const d = deps()
-        return d === null ? null : deleteArrangement(d, current.id)
+        return d === null ? null : deleteArrangement(d, target.id)
       },
       () => {
-        const next = arrangements.value.find((entry) => entry.id !== current.id)
+        const next = arrangements.value.find((entry) => entry.id !== target.id)
         if (next !== undefined) chooseArrangement(next.id)
       },
     )

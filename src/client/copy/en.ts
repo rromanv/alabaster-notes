@@ -251,6 +251,8 @@ export const proposed = {
     'This song changed in another window. Your edits are still here — load the latest version or keep editing.',
   'form.deletedElsewhere':
     'This song was deleted in another window. Your edits are still here — export a copy to keep them.',
+  'form.chartDeletedElsewhere':
+    'The chart you were editing was deleted in another window. Your edits are still here — export a copy to keep them.',
   'form.bothChanged': 'Changed in both windows — your edits are kept here: {fields}',
   'form.storageFull':
     'This device is running low on storage, so this change wasn’t saved. Free up some space or export your songs, then try again.',
@@ -300,6 +302,10 @@ export const proposed = {
     'Line {line}: this header line is kept as a visible note on the chart.',
   'import.flag.headerBraces':
     'Line {line}: this header line has curly braces, so it’s kept as written.',
+  'import.flag.headerValue':
+    'Line {line}: this looks like a header, but its value doesn’t fit, so it’s kept as written.',
+  'import.flag.readAsDetails':
+    'Line {line}: this was read as song details. If it’s a lyric, edit the chart text.',
   'import.flag.invalidEdit': 'The title or key can’t be written into this chart as typed.',
   'import.rejected': 'Not imported',
   'import.reject.type': '{name}: this kind of file can’t be imported yet.',

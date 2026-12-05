@@ -353,7 +353,7 @@ describe('runWrite guards (B2 PR Council Round 1)', () => {
       5000,
       ids,
     )
-    expect(result.kind).not.toBe('ok')
+    expect(result.kind).toBe('failed')
     expect(await tables.songs.toArray()).toEqual(before)
     expect(await tables.outbox.count()).toBe(0)
     library.close()

@@ -223,8 +223,14 @@ test('B2-3. a cold relaunch offline: import, edit, search and a first ZIP, all f
   session = await launch(profile, { offline: true })
   const { page } = session
   await page.goto(`${proxy.origin}/import`)
-  await page.getByTestId('import-paste').fill('{title: Relaunch Song}\n[G]Sung after relaunch')
+  await page.getByTestId('import-paste').fill('{title: Relaunch Song}\n[G]Sung after relunch')
   await page.getByRole('button', { name: t('action.reviewPaste') }).click()
+  // Fix the typo in the card's text box, then import straight away.
+  await page.getByRole('button', { name: t('action.editChartText') }).click()
+  await page
+    .getByTestId('import-card')
+    .locator('textarea')
+    .fill('{title: Relaunch Song}\n[G]Sung after relaunch')
   await page.getByTestId('import-commit').click()
   await expect(page.getByTestId('import-done')).toContainText(t('import.done.one'))
 
@@ -277,4 +283,41 @@ test('B2-4. two tabs: a song deleted in one keeps the other tab’s edits, with 
   const [file] = await Promise.all([page.waitForEvent('download'), copy.click()])
   expect(file.suggestedFilename()).toMatch(/\.txt$/)
   await other.close()
+})
+
+test('B2-5. the switch warning counts a real edit, and offers Export Songs First', async () => {
+  session = await launch(profile)
+  let { page } = session
+  await page.goto(`${proxy.origin}/library`)
+  await waitForShell(page, 'verified')
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE_SONGS }),
+    { timeout: 30_000 },
+  )
+  // A real edit through the app: favorite the first song.
+  await page.getByTestId('song-row').first().locator('[aria-pressed]').click()
+  await expect(page.getByTestId('song-row').first().locator('[aria-pressed]')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  expect(await outboxCount(page)).toBe(1)
+  await session.close()
+
+  proxy.mode = signedIn('bob')
+  session = await launch(profile)
+  page = session.page
+  await page.goto(`${proxy.origin}/settings`)
+  const notice = page.getByTestId('account-notice')
+  await notice
+    .getByRole('button', { name: format('account.switchAction', { current: 'bob@example.test' }) })
+    .click()
+  const dialog = page.getByTestId('switch-dialog')
+  await expect(dialog).toContainText(
+    format('account.switch.unsynced', { owner: 'alice@example.test' }),
+  )
+  await expect(dialog.getByRole('button', { name: t('export.songsFirst') })).toBeVisible()
+  await dialog.getByRole('button', { name: t('action.cancel') }).click()
+  await expect(page.getByTestId('account-owner')).toHaveText(
+    format('account.owner', { email: 'alice@example.test' }),
+  )
 })

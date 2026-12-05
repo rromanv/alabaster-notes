@@ -1,4 +1,5 @@
 import { analyzeChord } from '@/music'
+import { KEY_VALUE } from '@/music/light'
 
 import type { ImportExtension } from './read-files'
 
@@ -76,7 +77,7 @@ const ONSONG_HEADER =
  * `Key: of my heart` or `Time: is passing by`, is a lyric, not a header (§17 AM1).
  */
 const HEADER_VALUES: Readonly<Record<string, RegExp>> = {
-  key: /^[A-G][#b♯♭]?m?$/,
+  key: KEY_VALUE,
   tempo: /^\d{2,3}(?:\s*bpm)?$/i,
   time: /^\d{1,2}\/\d{1,2}$/,
   capo: /^\d{1,2}$/,
@@ -85,12 +86,37 @@ const HEADER_VALUES: Readonly<Record<string, RegExp>> = {
   duration: /^\d{1,2}:\d{2}$/,
 }
 
-export function isOnSongHeader(line: string): boolean {
+/** The header a line names (`key`, `artist`…), lower-cased, whatever its value; or null. */
+export function headerName(line: string): string | null {
   const match = ONSONG_HEADER.exec(line)
-  if (match === null) return false
-  const shape = HEADER_VALUES[(match[1] ?? '').toLowerCase()]
-  return shape === undefined || shape.test(line.slice(line.indexOf(':') + 1).trim())
+  return match === null ? null : (match[1] ?? '').toLowerCase()
 }
+
+/** A header whose value has the shape its name calls for; used to recognise an OnSong file. */
+export function isOnSongHeader(line: string): boolean {
+  const name = headerName(line)
+  return name !== null && hasHeaderShape(name, line.slice(line.indexOf(':') + 1).trim())
+}
+
+export function hasHeaderShape(name: string, value: string): boolean {
+  const shape = HEADER_VALUES[name]
+  return shape === undefined || shape.test(value)
+}
+
+/** Headers whose value is free text, so a lyric line could look like one (§17 AM1). */
+export const FREE_TEXT_HEADERS: ReadonlySet<string> = new Set([
+  'artist',
+  'author',
+  'composer',
+  'lyricist',
+  'copyright',
+  'album',
+  'flow',
+  'keywords',
+  'topic',
+  'book',
+  'number',
+])
 
 /** Repeat and bar markers that may sit on a chord line. */
 const MARKER = /^(?:\|+|[|:]+|\/+|-+|%|x\d+|\(x?\d+x?\)|\d+x|N\.?C\.?)$/i

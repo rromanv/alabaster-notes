@@ -36,6 +36,11 @@ class Changed extends Error {
   override readonly name = 'Changed'
 }
 
+/** The operation awaited something outside the transaction (§17 AM9). */
+class LeftTransaction extends Error {
+  override readonly name = 'LeftTransaction'
+}
+
 class Invalid extends Error {
   override readonly name = 'Invalid'
 }
@@ -105,7 +110,13 @@ export async function runWrite<T>(
     const tables = libraryTables(db)
     const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
     let value: T | undefined
-    await db.transaction('rw', [...entityTables, tables.outbox], async () => {
+    await db.transaction('rw', [...entityTables, tables.outbox], async (transaction) => {
+      // Every write is queued and only flushed at the end, so an operation that awaits anything
+      // but this transaction (AM9) can only fail the whole write, never save part of it. This
+      // check makes that failure immediate and explicit.
+      const inside = (): void => {
+        if (!transaction.active) throw new LeftTransaction()
+      }
       const queue = new Map<string, Queued>()
       const table = <K extends EntityType>(type: K): Table<RecordOfType[K], string> =>
         db.table(TABLE_OF[type])
@@ -127,9 +138,11 @@ export async function runWrite<T>(
         now,
         libraryId: session.libraryId,
         async get(type, id) {
+          inside()
           return pending(type, id) ?? (await table(type).get(id))
         },
         async liveBy(type, index, value) {
+          inside()
           const rows = await table(type)
             .where(index)
             .equals(value as string)
@@ -139,6 +152,7 @@ export async function runWrite<T>(
             .filter((row) => row.deletedAt === null && row.libraryId === session.libraryId)
         },
         async live(type, id) {
+          inside()
           const record = await context.get(type, id)
           if (record?.deletedAt !== null || record.libraryId !== session.libraryId) {
             throw new Changed(`${type} ${id}`)
@@ -146,13 +160,16 @@ export async function runWrite<T>(
           return record
         },
         put(type, record) {
+          inside()
           enqueue(type, record, 'put')
         },
         remove(type, record) {
+          inside()
           // Queued as deleted, so later reads in this write already see the deletion.
           enqueue(type, { ...record, deletedAt: now }, 'delete')
         },
         touch(song) {
+          inside()
           enqueue('song', pending('song', song.id) ?? song, 'touch')
         },
         changed() {
@@ -163,6 +180,7 @@ export async function runWrite<T>(
         },
       }
       value = await operation(context)
+      inside()
       for (const entry of queue.values()) await flush(entry)
 
       async function flush(entry: Queued): Promise<void> {

@@ -495,3 +495,74 @@ describe('Library, Round 1', () => {
     },
   )
 })
+
+describe('Round 2', () => {
+  const TWO_CHARTS = [
+    song(7, { title: 'Two Charts' }),
+    chart(71, 7, '{title: Two Charts}\n{artist: First}\n[G]One', 'Original'),
+    chart(72, 7, '{title: Two Charts}\n{artist: Second}\n[A]Two', 'Acoustic'),
+    chart(73, 7, '{title: Two Charts}\n[D]Three', 'Live'),
+  ]
+  const chartId = (i: number) => `60000000-0000-4000-8000-${i.toString(16).padStart(12, '0')}`
+
+  it('never moves edits onto another chart when the one being edited is deleted', async () => {
+    app = await libraryApp(TWO_CHARTS, `/songs/${songId(7)}/edit?arrangement=${chartId(72)}`)
+    expect(value('input[name="artists.0"]')).toBe('Second')
+    await type('input[name="artists.0"]', 'Edited')
+    const doomed = await tables().arrangements.get(chartId(72))
+    if (doomed === undefined) throw new Error('missing')
+    await tables().arrangements.put({ ...doomed, deletedAt: 9000 })
+    await app.settle()
+    expect(text()).toContain(t('form.chartDeletedElsewhere'))
+    expect(value('input[name="artists.0"]')).toBe('Edited')
+    expect(button(t('action.save'))?.attributes('disabled')).toBeDefined()
+    await app.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await app.settle()
+    expect((await tables().arrangements.get(chartId(71)))?.source).toBe(
+      '{title: Two Charts}\n{artist: First}\n[G]One',
+    )
+  })
+
+  it('says a stale edit link has no song, rather than that one was deleted', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(99)}/edit`)
+    expect(text()).toContain(t('song.notFound'))
+    expect(app.wrapper.find('[data-testid="deleted-elsewhere"]').exists()).toBe(false)
+  })
+
+  it('deletes only the arrangement the dialog was opened for', async () => {
+    app = await libraryApp(TWO_CHARTS, `/songs/${songId(7)}?arrangement=${chartId(72)}`)
+    await button(t('action.deleteArrangement'))?.trigger('click')
+    await app.settle()
+    expect(document.querySelector('[data-testid="confirm-dialog"]')).not.toBeNull()
+    // Another window deletes it first; the open dialog has nothing left to confirm.
+    const doomed = await tables().arrangements.get(chartId(72))
+    if (doomed === undefined) throw new Error('missing')
+    await tables().arrangements.put({ ...doomed, deletedAt: 9000 })
+    await app.settle()
+    expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull()
+    expect((await tables().arrangements.get(chartId(71)))?.deletedAt ?? null).toBeNull()
+    expect((await tables().arrangements.get(chartId(73)))?.deletedAt ?? null).toBeNull()
+  })
+
+  it('keeps a typed title and takes text still being typed when Import is pressed', async () => {
+    app = await libraryApp(LIBRARY, '/import')
+    await paste('[G]Luz del alva')
+    const card = app.wrapper.get('[data-testid="import-card"]')
+    await card.get('[data-testid="import-title"]').setValue('Luz del Alba')
+    await button(t('action.editChartText'))?.trigger('click')
+    await app.settle()
+    // Typed, then Import at once: no pause, no blur.
+    const box = card.get('textarea')
+    ;(box.element as HTMLTextAreaElement).value = '[G]Luz del alba'
+    await box.trigger('input')
+    await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await app.settle()
+    const saved = (await tables().songs.toArray()).find((entry) => entry.title === 'Luz del Alba')
+    expect(saved).toBeDefined()
+    const arrangement = await tables()
+      .arrangements.where('songId')
+      .equals(saved?.id ?? '')
+      .first()
+    expect(arrangement?.source).toBe('[G]Luz del alba')
+  })
+})
