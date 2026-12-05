@@ -96,7 +96,8 @@ function startOver(): void {
   set('edited', null)
 }
 
-// The text box re-reads the chart when typing pauses, not on every keystroke.
+// The text box re-reads the chart when typing pauses, not on every keystroke. There's no commit
+// on blur: Import takes pending text itself, and a blur commit would move the page mid-click.
 const draft = ref<string | null>(null)
 let timer: ReturnType<typeof setTimeout> | undefined
 function onText(value: string): void {
@@ -144,7 +145,7 @@ const targets = computed(() => {
         <select
           class="min-h-11 rounded-md border bg-background px-2"
           :value="c.format"
-          :disabled="c.edited !== null"
+          :disabled="c.edited !== null || draft !== null"
           @change="chooseFormat(($event.target as HTMLSelectElement).value)"
         >
           <option v-for="option in FORMATS" :key="option" :value="option">
@@ -273,7 +274,12 @@ const targets = computed(() => {
         {{ t('action.editChartText') }}
       </Button>
     </div>
-    <div v-if="c.edited !== null" class="flex flex-wrap items-center gap-2" role="status">
+    <!-- Shown from the first keystroke, so nothing appears above Import mid-click. -->
+    <div
+      v-if="c.edited !== null || draft !== null"
+      class="flex flex-wrap items-center gap-2"
+      role="status"
+    >
       <p class="text-sm">{{ t('import.editedNote') }}</p>
       <Button variant="outline" @click="startOver">{{ t('action.resetChartText') }}</Button>
     </div>
@@ -284,7 +290,6 @@ const targets = computed(() => {
         class="rounded-md border bg-background p-3 font-mono text-sm"
         :value="draft ?? described.source"
         @input="onText(($event.target as HTMLTextAreaElement).value)"
-        @blur="commitText"
       />
     </label>
     <ChartView v-if="layout" :layout="layout" />

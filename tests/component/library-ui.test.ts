@@ -642,7 +642,7 @@ describe('Round 2 (Neon, Opus)', () => {
     await app.settle()
     const card = app.wrapper.get('[data-testid="import-card"]')
     await card.get('textarea').setValue('{title: Luz}\n[G]Luz del [C]alba')
-    await card.get('textarea').trigger('blur')
+    await new Promise((resolve) => setTimeout(resolve, 350))
     await app.settle()
     expect(card.get('select').attributes('disabled')).toBeDefined()
     expect(text()).toContain(t('import.editedNote'))
