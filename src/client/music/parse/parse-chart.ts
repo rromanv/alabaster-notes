@@ -69,6 +69,11 @@ function isBlank(
   return blanked.has(index) || (lines[index]?.text.trim() ?? '') === ''
 }
 
+/** `# …` lines are ChordPro comments: brackets there are just text (PR Round 2). */
+function isComment(text: string): boolean {
+  return /^\s*#/.test(text)
+}
+
 /**
  * The line to blank for a syntax error reported at `line` (1-based), `column` (PLAN.md §3.2,
  * §17 AM1). An unclosed `{` is reported on a later line: the nearest non-blank line above is
@@ -87,6 +92,7 @@ function culprit(
   const unbalanced = (index: number): boolean =>
     index >= 0 &&
     !literal.has(index) &&
+    !isComment(lines[index]?.text ?? '') &&
     !isBlank(lines, blanked, index) &&
     !isBalanced(lines[index]?.text ?? '')
   let above = at - 1
@@ -132,6 +138,7 @@ function parseWithRepair(
       (line, index) =>
         !blanked.has(index) &&
         !literal.has(index) &&
+        !isComment(line.text) &&
         line.text.includes('{') &&
         !isBalanced(line.text),
     )
@@ -272,7 +279,8 @@ export function parseChart(source: string): ParsedChart {
   const lines = splitLines(source)
   if (source.length > MAX_CHART_CHARS) return rawChart(source, lines, 'tooLarge')
   const blanked = new Set<number>()
-  const literal = literalLines(lines.map((line) => line.text))
+  const blocks = literalLines(lines.map((line) => line.text))
+  const literal = blocks.lines
   const outcome = parseWithRepair(lines, blanked, literal)
   if (!outcome.ok) return rawChart(source, lines, outcome.code)
 
@@ -287,6 +295,7 @@ export function parseChart(source: string): ParsedChart {
   for (const index of [...blanked].sort((a, b) => a - b)) {
     builder.issues.push({ code: 'unreadableLine', line: index })
   }
+  if (blocks.unclosed) builder.issues.push({ code: 'unclosedBlock', line: null })
 
   // A line is literal when ChordSheetJS says so or it sits inside a literal block, even one
   // whose end is missing (PR Round 1): its brackets are never chords.

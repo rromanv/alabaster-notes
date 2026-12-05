@@ -56,6 +56,17 @@ const CHORDS: Row[] = [
   ['C7(-9)', 'C', '7(-9)', null, '1P 3M 5P 7m 9m'],
   ['Cm7(-5)', 'C', 'm7(-5)', null, '1P 3m 5d 7m'],
   ['CM9', 'C', 'M9', null, '1P 3M 5P 7M 9M'],
+  // PR Round 2: the grammar backtracks (`madd9`), reads `Maj`, and allows spaces inside groups.
+  ['Cmadd9', 'C', 'madd9', null, '1P 3m 5P 9M'],
+  ['Emadd9', 'E', 'madd9', null, '1P 3m 5P 9M'],
+  ['Cmadd11', 'C', 'madd11', null, '1P 3m 5P 11P'],
+  ['CMaj7', 'C', 'Maj7', null, '1P 3M 5P 7M'],
+  ['CmMaj7', 'C', 'mMaj7', null, '1P 3m 5P 7M'],
+  ['CMaj9', 'C', 'Maj9', null, '1P 3M 5P 7M 9M'],
+  ['C7(b9, #11)', 'C', '7(b9, #11)', null, '1P 3M 5P 7m 9m 11A'],
+  ['C7(b9 #11)', 'C', '7(b9 #11)', null, '1P 3M 5P 7m 9m 11A'],
+  ['CM6', 'C', 'M6', null, '1P 3M 5P 6M'],
+  ['CM7b6', 'C', 'M7b6', null, '1P 3M 6m 7M'],
 ]
 
 describe('T4 chord symbols', () => {
@@ -82,6 +93,9 @@ describe('T4 chord symbols', () => {
     'Riff',
     'H',
     'Re',
+    'Fade',
+    'Cmajor',
+    'C Major',
     '',
   ])('%j is text, never a chord', (token) => {
     expect(analyzeToken(token).kind).toBe('text')
@@ -103,10 +117,15 @@ describe('T4 chord symbols', () => {
   it.each(['[Solo]', '[Last chorus]', '[Middle 8]', '[Rest]', '[Last time]'])(
     '%s does not make a chart solfège (PR Round 1)',
     (cue) => {
-      const parsed = parseChart(`{key: Bb}\n[Do]and ${cue} [La]x`)
+      const parsed = parseChart(`{key: Bb}\n[Do]and ${cue} [G]x`)
       expect(issueCodes(parsed)).not.toContain('solfegeChords')
     },
   )
+
+  it('treats a short solfège progression as solfège (PR Round 2)', () => {
+    const parsed = parseChart('[Do]Santo [Fa]es [Sol]Dios [Do]')
+    expect(issueCodes(parsed)).toContain('solfegeChords')
+  })
 
   it('ignores solfège-looking brackets in literal blocks and comments', () => {
     const parsed = parseChart('{sot}\ne|--[Sol]--[La]--|\n{eot}\n# [Sol] [La]\n[Do]x')

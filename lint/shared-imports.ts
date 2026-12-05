@@ -60,7 +60,10 @@ const MUSIC = resolve(SRC, 'client', 'music')
 const musicEntryOnly: Rule.RuleModule = {
   meta: {
     type: 'problem',
-    messages: { deep: 'Import the music engine from @/music only ({{source}}).' },
+    messages: {
+      deep: 'Import the music engine from @/music only ({{source}}).',
+      lazy: 'Lazy imports may load the music engine from @/music only ({{source}}).',
+    },
     schema: [],
   },
   create(context) {
@@ -84,7 +87,18 @@ const musicEntryOnly: Rule.RuleModule = {
         if (node.source !== null && node.source !== undefined) check(node, node.source.value)
       },
       ImportExpression(node) {
-        if (node.source.type === 'Literal') check(node, node.source.value)
+        if (node.source.type !== 'Literal') return
+        const source = node.source.value
+        check(node, source)
+        // `no-restricted-imports` doesn't see import(): keep its music bans for lazy loads too.
+        if (
+          typeof source === 'string' &&
+          (/^@\/music\/./.test(source) ||
+            /^chordsheetjs(?:\/|$)/.test(source) ||
+            source.startsWith('@tonaljs/'))
+        ) {
+          context.report({ node, messageId: 'lazy', data: { source } })
+        }
       },
     }
   },

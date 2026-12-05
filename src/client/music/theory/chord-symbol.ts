@@ -18,55 +18,18 @@ const ROOT = /^[A-G][#b♯♭]?/
 const SLASH_BASS = /\/([A-G][#b♯♭]?)$/
 const NO_CHORD = /^n\.?c\.?$/i
 
-/** Suffix vocabulary, longest first so `maj` wins over `ma` and `m`. */
-const SUFFIX_WORDS = [
-  'maj',
-  'min',
-  'dim',
-  'aug',
-  'sus',
-  'add',
-  'alt',
-  'omit',
-  'no',
-  'ma',
-  'mi',
-  'M',
-  'm',
-  'o',
-  'ø',
-  'Δ',
-  '°',
-  '+',
-  '-',
-  '#',
-  'b',
-  '♯',
-  '♭',
-  '(',
-  ')',
-  ',',
-] as const
+/**
+ * The chord-suffix grammar (PLAN.md §4.1, PR Rounds 1–2). A backtracking pattern, so `madd9`
+ * reads as `m` + `add9` rather than failing on `ma`. `/` only between digits (`6/9`); spaces only
+ * inside parentheses (`7(b9, #11)`).
+ */
+const SUFFIX_TOKEN =
+  '(?:maj|Maj|min|dim|aug|sus|add|alt|omit|no|ma|mi|M|m|o|ø|Δ|°|\\+|-|#|b|♯|♭|\\d+|(?<=\\d)/(?=\\d))'
+const SUFFIX = new RegExp(`^(?:${SUFFIX_TOKEN}|\\((?:${SUFFIX_TOKEN}|[ ,])*\\))*$`)
 
-/** Whether `suffix` is made only of chord vocabulary; `/` only between digits (`6/9`). */
+/** Whether `suffix` is made only of chord vocabulary. */
 export function isChordSuffix(suffix: string): boolean {
-  let i = 0
-  while (i < suffix.length) {
-    const rest = suffix.slice(i)
-    const digits = /^\d+/.exec(rest)
-    if (digits !== null) {
-      i += digits[0].length
-      continue
-    }
-    if (rest.startsWith('/') && /\d$/.test(suffix.slice(0, i)) && /^\/\d/.test(rest)) {
-      i += 1
-      continue
-    }
-    const word = SUFFIX_WORDS.find((candidate) => rest.startsWith(candidate))
-    if (word === undefined) return false
-    i += word.length
-  }
-  return true
+  return SUFFIX.test(suffix)
 }
 
 /**
@@ -100,13 +63,26 @@ function aliasSuffix(suffix: string): string {
   s = s.replace(/^-/, 'm')
   s = s.replace(/(\d)-(\d)/g, '$1b$2')
   s = s.replace(/sus(?![24])/, 'sus4')
-  s = s.replace(/^M(?=\d)/, 'maj')
+  s = s.replace(/^Maj/, 'maj').replace(/mMaj/, 'mmaj')
+  s = s.replace(/^M(?=(?:7|9|11|13)(?!\d))/, 'maj')
   if (s === '4') s = 'sus4'
   return s
 }
 
+/** Suffixes whose meaning the plan fixes, ahead of Tonal's own reading (§17 AM2, A7). */
+const OVERRIDES = new Set(['4'])
+
+/**
+ * Candidates in order: the suffix as Tonal spells it (so `M6` and `M7b6` keep Tonal's meaning),
+ * then the aliased form (PR Round 2). The plan's overrides skip the first.
+ */
 function suffixCandidates(suffix: string): string[] {
-  const aliased = aliasSuffix(suffix)
+  const ascii = toAscii(suffix)
+  const exact = OVERRIDES.has(ascii) ? [] : expandGroups(ascii)
+  return [...new Set([...exact, ...expandGroups(aliasSuffix(suffix))])]
+}
+
+function expandGroups(aliased: string): string[] {
   const open = aliased.indexOf('(')
   const close = aliased.indexOf(')', open)
   if (open === -1 || close === -1) return [aliased.replaceAll('(', '').replaceAll(')', '')]
@@ -198,11 +174,12 @@ function solfegeName(token: string): string | null {
 }
 
 /**
- * Whether a chart writes its chords in solfège (PLAN.md §4.1, PR Round 1): at least two lyric
- * chord tokens that can only be solfège, so one cue such as `[Solo]` never switches a chart over.
+ * Whether a chart writes its chords in solfège (PLAN.md §4.1): any lyric chord token that is a
+ * whole solfège chord with a name that can't be a letter chord. Cues such as `[Solo]` or
+ * `[Last chorus]` don't match the whole-token grammar (PR Rounds 1–2).
  */
 export function usesSolfege(tokens: readonly string[]): boolean {
-  return tokens.filter((token) => UNAMBIGUOUS.has(solfegeName(token) ?? '')).length >= 2
+  return tokens.some((token) => UNAMBIGUOUS.has(solfegeName(token) ?? ''))
 }
 
 export function isSolfegeToken(token: string): boolean {

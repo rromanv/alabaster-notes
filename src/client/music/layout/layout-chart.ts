@@ -129,8 +129,10 @@ function displayChord(
 const WORDS = /\s+|\S+/g
 
 /**
- * Binds every chord to the word it sits on (PLAN.md §5, Round 1 R6): `[G] Wait` binds G to
- * "Wait"; `lyr[D/F#]ics` stays one word; `[G] [C] [D]` gives three chord-only units.
+ * Binds every chord to the word it sits on (PLAN.md §5, Round 1 R6, PR Round 2): `[G] Wait` and
+ * `Praise[C] the` bind the chord to the next word; `lyr[D/F#]ics` stays one word; `[G] [C] [D]`
+ * gives three chord-only units. A chord after a word's last letter waits for the next text to
+ * know which of these it is.
  */
 export function buildUnits(
   tokens: readonly LyricToken[],
@@ -138,6 +140,8 @@ export function buildUnits(
 ): (Unit | Gap)[] {
   const items: (Unit | Gap)[] = []
   let word: Segment[] | null = null
+  /** Chords right after a word's last letter, not yet placed. */
+  let trailing: DisplayChord[] = []
   let pending: DisplayChord[] = []
   let pendingGap: string | null = null
   const closeWord = (): void => {
@@ -154,7 +158,7 @@ export function buildUnits(
   }
   const addMark = (display: DisplayChord): void => {
     if (word !== null) {
-      word.push({ mark: display, text: '' })
+      trailing.push(display)
       return
     }
     if (pendingGap !== null) flushPending()
@@ -180,11 +184,24 @@ export function buildUnits(
       const piece = match[0]
       if (/^\s/.test(piece)) {
         closeWord()
+        if (trailing.length > 0) {
+          // `Praise[C] the`: the chord goes with the next word.
+          pending = trailing
+          trailing = []
+        }
         if (pending.length > 0) pendingGap = (pendingGap ?? '') + piece
         else items.push({ kind: 'gap', text: piece })
       } else if (word !== null) {
-        const last = word[word.length - 1]
-        if (last !== undefined) word[word.length - 1] = { ...last, text: last.text + piece }
+        if (trailing.length > 0) {
+          // `lyr[D/F#]ics`: a chord inside the word.
+          const marks = trailing
+          trailing = []
+          word.push(...marks.slice(0, -1).map((m) => ({ mark: m, text: '' })))
+          word.push({ mark: marks[marks.length - 1] ?? null, text: piece })
+        } else {
+          const last = word[word.length - 1]
+          if (last !== undefined) word[word.length - 1] = { ...last, text: last.text + piece }
+        }
       } else {
         // A word: pending chords bind to it, the last one sitting on its first letter.
         if (pendingGap !== null) items.push({ kind: 'gap', text: pendingGap })
@@ -201,6 +218,12 @@ export function buildUnits(
               ]
       }
     }
+  }
+  if (word !== null && trailing.length > 0) {
+    // `word[G]` at the end of a line: the chord sits after the word.
+    const closing: Segment[] = word
+    closing.push(...trailing.map((m) => ({ mark: m, text: '' })))
+    trailing = []
   }
   closeWord()
   flushPending()

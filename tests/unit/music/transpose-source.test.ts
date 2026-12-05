@@ -175,10 +175,32 @@ describe('T11 transposeSource', () => {
     })
   })
 
-  it('never rewrites a literal block whose end is missing (PR Round 1)', () => {
-    expect(ok(parseChart('{key: G}\n[G]lyric\n{start_of_abc}\nK:G\n[G]notes'), 2)).toBe(
-      '{key: A}\n[A]lyric\n{start_of_abc}\nK:G\n[G]notes',
+  it('refuses a chart whose literal block never ends, so nothing is half-moved (PR Rounds 1–2)', () => {
+    for (const source of [
+      '{key: G}\n[G]lyric\n{start_of_abc}\nK:G\n[G]notes',
+      '{key: G}\n{start_of_tab}\ne|--3--|\n{end_of_grid}\n[C]x',
+    ]) {
+      expect(transposeSource(parseChart(source), { semitones: 2 })).toEqual({
+        ok: false,
+        reason: 'unclosedBlock',
+      })
+    }
+  })
+
+  it('moves madd9, Maj7 and spaced groups with the rest of the chart (PR Round 2)', () => {
+    expect(ok(parseChart('{key: G}\n[G]a [Emadd9]b [CMaj7]c [D7(b9, #11)]d'), 2)).toBe(
+      '{key: A}\n[A]a [F#madd9]b [DMaj7]c [E7(b9, #11)]d',
     )
+  })
+
+  it('leaves a short solfège progression as written (PR Round 2)', () => {
+    const source = '[Do]Santo [Fa]es [Sol]Dios [Do]'
+    expect(transposeSource(parseChart(source), { semitones: 2 })).toMatchObject({
+      ok: true,
+      text: source,
+      changed: 0,
+      keptAsWritten: ['Do', 'Fa', 'Sol', 'Do'],
+    })
   })
 
   it('rewrites {meta: key …} and inline keys at their exact spans (§17 AM8)', () => {

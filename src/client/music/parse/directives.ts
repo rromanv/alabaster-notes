@@ -31,7 +31,7 @@ const ALIASES: Readonly<Record<string, string>> = {
 
 export function normaliseName(name: string): string {
   const lower = name.toLowerCase()
-  return ALIASES[lower] ?? lower
+  return Object.hasOwn(ALIASES, lower) ? (ALIASES[lower] ?? lower) : lower
 }
 
 export const METADATA_NAMES = new Set([
@@ -106,7 +106,7 @@ export function classify(name: string, viaMeta: boolean, selector: string | null
     name.startsWith('start_of_') ||
     name.startsWith('end_of_') ||
     METADATA_NAMES.has(name) ||
-    name in COMMENT_STYLES ||
+    Object.hasOwn(COMMENT_STYLES, name) ||
     FORMATTING.has(name) ||
     ['key', 'capo', 'transpose', 'chorus'].includes(name)
   if (selector !== null) return { kind: 'kept', known }
@@ -116,7 +116,7 @@ export function classify(name: string, viaMeta: boolean, selector: string | null
   if (name === 'chorus') return { kind: 'chorusRecall', known }
   if (name.startsWith('start_of_')) return { kind: 'sectionStart', known }
   if (name.startsWith('end_of_')) return { kind: 'sectionEnd', known }
-  const commentStyle = COMMENT_STYLES[name]
+  const commentStyle = Object.hasOwn(COMMENT_STYLES, name) ? COMMENT_STYLES[name] : undefined
   if (commentStyle !== undefined) return { kind: 'comment', known, commentStyle }
   if (viaMeta || METADATA_NAMES.has(name) || name.startsWith('x_'))
     return { kind: 'metadata', known }

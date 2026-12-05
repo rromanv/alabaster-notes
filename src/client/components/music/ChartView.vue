@@ -95,13 +95,16 @@ const COMMENT_CLASSES = {
               >
                 <span
                   v-if="hasMarks(line)"
-                  class="min-h-[1.5em] pr-1 font-semibold text-primary"
-                  :class="{
-                    'italic font-normal text-muted-foreground':
-                      segment.mark?.status === 'annotation',
-                    'underline decoration-dotted':
-                      layout.changed && segment.mark?.status === 'asWritten',
-                  }"
+                  class="min-h-[1.5em] pr-1"
+                  :class="[
+                    segment.mark?.status === 'annotation'
+                      ? 'italic text-muted-foreground'
+                      : 'font-semibold text-primary',
+                    {
+                      'underline decoration-dotted':
+                        layout.changed && segment.mark?.status === 'asWritten',
+                    },
+                  ]"
                   data-testid="chart-chord"
                   >{{ segment.mark?.text ?? '' }}</span
                 >

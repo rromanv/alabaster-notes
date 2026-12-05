@@ -150,4 +150,17 @@ describe('eslint.config.ts boundaries at real paths', () => {
     const code = `<script setup lang="ts">\nimport X from '${source}'\nconst y = X\n</script>\n`
     expect(await ruleIds(code, filePath)).not.toContain('app-local/music-entry-only')
   })
+
+  it.each(["'@/music/theory/keys'", "'chordsheetjs'", "'@tonaljs/chord'", "'chordsheetjs/pdf'"])(
+    'src/client rejects a lazy import of %s (PR Round 2)',
+    async (source) => {
+      const code = `export const load = () => import(${source})\n`
+      expect(await ruleIds(code, 'src/client/lib/utils.ts')).toContain('app-local/music-entry-only')
+    },
+  )
+
+  it('src/client may lazy-load the engine entry', async () => {
+    const code = "export const load = () => import('@/music')\n"
+    expect(await ruleIds(code, 'src/client/lib/utils.ts')).toEqual([])
+  })
 })

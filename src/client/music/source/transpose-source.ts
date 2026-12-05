@@ -4,6 +4,7 @@ import type { ParsedChart } from '../types'
 
 export type TransposeSourceRefusal =
   | 'unreadable'
+  | 'unclosedBlock'
   | 'transposeInstruction'
   | 'chordGrid'
   | 'conditionalKey'
@@ -33,6 +34,8 @@ function refusal(parsed: ParsedChart): TransposeSourceRefusal | null {
   if (parsed.mode === 'raw' || parsed.chartLines.some((line) => line.kind === 'unreadable')) {
     return 'unreadable'
   }
+  // A literal block left open hides everything after it from the rewrite (PR Round 2).
+  if (parsed.issues.some((issue) => issue.code === 'unclosedBlock')) return 'unclosedBlock'
   if (parsed.directives.some((directive) => directive.kind === 'transposeInstruction')) {
     return 'transposeInstruction'
   }

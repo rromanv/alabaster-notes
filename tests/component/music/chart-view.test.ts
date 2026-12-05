@@ -66,6 +66,15 @@ describe('C1 ChartView', () => {
     expect(wrapper.findAll('[data-testid="chart-notice"]').map((n) => n.text())).toEqual(expected)
   })
 
+  it('styles a cue apart from chords, with no clashing classes (PR Round 2)', () => {
+    const wrapper = render('[*Softly]here [G]now')
+    const [cue, chordMark] = wrapper.findAll('[data-testid="chart-chord"]')
+    expect(cue?.classes()).toContain('italic')
+    expect(cue?.classes()).not.toContain('font-semibold')
+    expect(chordMark?.classes()).toContain('font-semibold')
+    expect(chordMark?.classes()).not.toContain('italic')
+  })
+
   it('marks chords kept as written only while transposing', () => {
     const plain = render('{key: G}\n[Coda]x')
     expect(plain.get('[data-testid="chart-chord"]').classes()).not.toContain('decoration-dotted')

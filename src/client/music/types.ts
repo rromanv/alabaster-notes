@@ -82,6 +82,7 @@ export type ChartIssueCode =
   | 'unreadableLine'
   | 'structureMismatch'
   | 'sectionMismatch'
+  | 'unclosedBlock'
   | 'unsupportedChord'
   | 'unrecognizedQuality'
   | 'solfegeChords'

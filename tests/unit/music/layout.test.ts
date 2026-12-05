@@ -34,7 +34,10 @@ describe('T10 layout', () => {
     ['lyr[D/F#]ics here', '|lyr[D/F#]ics|_|here|'],
     ['[G] [C] [D]', '|[G]|_|[C]|_|[D]|'],
     ['[G][C]word', '|[G][C]word|'],
-    ['word[G] next', '|word[G]|_|next|'],
+    ['word[G] next', '|word|_|[G]next|'],
+    ['[G]Praise[C] the Lord', '|[G]Praise|_|[C]the|_|Lord|'],
+    ['word[G]', '|word[G]|'],
+    ['[G]a[C][D] b', '|[G]a|_|[C][D]b|'],
     ['  [G]Indented', '__|[G]Indented|'],
     ['[G]a   b', '|[G]a|___|b|'],
   ])('%j binds chords to words', (source, expected) => {

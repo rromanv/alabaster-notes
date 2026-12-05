@@ -145,20 +145,46 @@ export function readDirective(inner: string, innerStart: number): DirectiveSpan 
   return { name, metaName, value, valueStart, valueEnd: valueStart + value.length }
 }
 
-const LITERAL_START = /^\s*\{\s*(?:start_of_(tab|grid|abc|ly|textblock|svg)|(sot|sog))\s*[:}\s]/i
-const LITERAL_END = /^\s*\{\s*(?:end_of_(?:tab|grid|abc|ly|textblock|svg)|eot|eog)\s*[:}\s]/i
+const LITERAL_KINDS = 'tab|grid|abc|ly|textblock|svg'
+const LITERAL_START = new RegExp(
+  `^\\s*\\{\\s*(?:start_of_(${LITERAL_KINDS})|(sot|sog))\\s*(?:[:}\\s]|$)`,
+  'i',
+)
+const LITERAL_END = new RegExp(
+  `^\\s*\\{\\s*(?:end_of_(${LITERAL_KINDS})|(eot|eog))\\s*(?:[:}\\s]|$)`,
+  'i',
+)
+const SHORT: Readonly<Record<string, string>> = { sot: 'tab', sog: 'grid', eot: 'tab', eog: 'grid' }
+
+function kindOf(match: RegExpExecArray): string {
+  const short = match[2]?.toLowerCase()
+  return (match[1] ?? (short === undefined ? '' : (SHORT[short] ?? ''))).toLowerCase()
+}
+
+export interface LiteralBlocks {
+  /** Lines inside literal blocks. */
+  readonly lines: ReadonlySet<number>
+  /** Whether a block is still open at the end of the chart. */
+  readonly unclosed: boolean
+}
 
 /**
  * Lines inside literal blocks (`tab`, `grid`, `abc`, `ly`, `textblock`, `svg`), found from the
- * source alone, so a block whose end is missing still keeps its body literal (PR Round 1).
+ * source alone (PR Rounds 1–2): a block closes only on its own kind of end, an end line missing
+ * its `}` still closes it, and an opener that is itself unbalanced opens nothing.
  */
-export function literalLines(lines: readonly string[]): Set<number> {
+export function literalLines(lines: readonly string[]): LiteralBlocks {
   const inside = new Set<number>()
-  let open = false
-  lines.forEach((line, index) => {
-    if (open && LITERAL_END.test(line)) open = false
-    else if (open) inside.add(index)
-    else if (LITERAL_START.test(line)) open = true
-  })
-  return inside
+  let open: string | null = null
+  for (const [index, line] of lines.entries()) {
+    if (open !== null) {
+      const end = LITERAL_END.exec(line)
+      if (end !== null && kindOf(end) === open) open = null
+      else inside.add(index)
+      continue
+    }
+    const start = LITERAL_START.exec(line)
+    if (start !== null && isBalanced(line)) open = kindOf(start)
+  }
+  return { lines: inside, unclosed: open !== null }
 }

@@ -135,6 +135,27 @@ describe('T2 parse and preservation', () => {
     },
   )
 
+  it('reads an indented block end as the end of the block (PR Round 2)', () => {
+    const parsed = parseChart('{start_of_tab}\ne|--[5]--|\n  {end_of_tab}\n[G]lyrics')
+    expect(parsed.mode).toBe('structured')
+    expect(parsed.chartLines.map((line) => line.kind)).toEqual([
+      'directive',
+      'literal',
+      'directive',
+      'lyrics',
+    ])
+  })
+
+  it('closes a block only with its own kind of end (PR Round 2)', () => {
+    const parsed = parseChart('{start_of_tab}\ne|--3--|\n{end_of_grid}\n[C]x')
+    expect(parsed.chartLines.slice(1).map((line) => line.kind)).toEqual([
+      'literal',
+      'literal',
+      'literal',
+    ])
+    expect(issueCodes(parsed)).toContain('unclosedBlock')
+  })
+
   it('keeps a literal block literal when its end is missing (PR Round 1)', () => {
     const parsed = parseChart('{start_of_abc}\nK:G\n[G]notes')
     expect(parsed.chartLines.map((line) => line.kind)).toEqual(['directive', 'literal', 'literal'])
@@ -183,6 +204,14 @@ describe('T3 invalid input never throws', () => {
     ['{end_of_verse\n\n{start_of_chorus}\nz', [0]],
     ['{title: x', [0]],
     ['{start_of_tab}\ne|--[--\n{end_of_tab}\n{}\n[G]x', [3]],
+    // PR Round 2: comments are never blamed; an end line missing its brace is the broken line.
+    ['{start_of_chorus\n# Enter on [G\n[C]sing\n[D]again', [0]],
+    ['# [note\n[G]Amazing\n{}\n[C]Grace', [2]],
+    [
+      '{title: T}\n{start_of_tab}\ne|--3--|\n{end_of_tab\n{start_of_chorus}\n[C]x [G]y\n{end_of_chorus}',
+      [3],
+    ],
+    ['{start_of_tab: Intro\n[G]Amazing [C]grace\n[D]How sweet', [0]],
   ])('%j marks exactly the broken lines', (source, lines) => {
     const parsed = parseChart(source)
     expect(parsed.mode).toBe('structured')
