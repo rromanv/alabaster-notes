@@ -125,7 +125,7 @@ export const proposed = {
 
   // Slice B1 (B1 PLAN.md §8, §17 AM6): chart notices, default section headings, diagram labels.
   'chart.keptAsWritten':
-    'Some bracketed markings aren’t chords Alabaster Notes recognizes, so they stay as written.',
+    'Some markings in this chart aren’t chords Alabaster Notes recognizes, so they stay as written.',
   'chart.linesAsWritten': 'Part of this chart couldn’t be read, so it’s shown exactly as written.',
   'chart.transposeInstruction':
     'This chart includes a transpose instruction that isn’t applied automatically.',
