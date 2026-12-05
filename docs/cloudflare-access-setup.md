@@ -4,6 +4,8 @@ This is the owner's checklist for putting Alabaster Notes behind Cloudflare Acce
 
 Sections A–D set up both environments; section E deploys and checks **preview**, and section F repeats those checks for **production**. Record what actually happened at each step (and any dashboard label that differs) in the A2 pull request.
 
+**Since Slice A3**, opening `/api/me` in a browser takes you back to the app (`303` to `/library`) instead of showing JSON. The steps below therefore read your account from the app: Settings → Account shows "This device’s songbook:" with your email, and **For support** → **Account ID**, which is the same value as `user.id`. A refused account sees "This account hasn’t been invited to Alabaster Notes. Contact the person who invited you." `curl` still receives JSON, but only with a valid Access session. Device checks for A3 are in [`device-verification.md`](device-verification.md).
+
 ## Before you start
 
 - Run every command from the repository root.
@@ -125,11 +127,11 @@ Preview first. Before each sign-in check, close **every** private window (or use
     *Expected:* The printed bindings show `ENVIRONMENT ("preview")`, the preview database, and no `ALLOW_MOCK_AUTH`.
 12. **Signed out.** From a fresh terminal, `curl -i` each of `/`, `/library`, `/sw.js`, `/manifest.webmanifest`, one file under `/assets/`, and `/api/me`.
     *Expected:* Every response is an Access sign-in redirect or block page, never app HTML, JavaScript, or JSON data.
-13. **You, with Google:** open `<url>/api/me` and sign in.
-    *Expected:* After signing in, you land on `/api/me` and see your email and songbook. This first visit links your sign-in to your account. Note your `user.id`.
-14. **You, with a PIN and a passkey:** sign in with One-time PIN → the same `user.id`. Enroll a passkey, then sign in with it → the same `user.id`.
+13. **You, with Google:** open `<url>/library` and sign in.
+    *Expected:* After signing in, the app downloads your songbook, and Settings → Account shows your email. This first visit links your sign-in to your account. Note your **Account ID** (your `user.id`).
+14. **You, with a PIN and a passkey:** sign in with One-time PIN → the same Account ID. Enroll a passkey, then sign in with it → the same Account ID.
 15. **The non-Google address:** do its first sign-in (One-time PIN) **in Safari on macOS** and note the result. Then enroll and use a passkey.
-    *Expected:* Its own `user.id` and songbook, the same for both methods. If Safari shows a `403` on that first sign-in, open `/api/me` again by typing the address in the address bar, note that it happened, and report it in the pull request.
+    *Expected:* Its own Account ID and songbook, the same for both methods. If that first sign-in shows the "hasn’t been invited" line, or Safari shows a `403`, open `<url>/api/me` again by typing it in the address bar (it returns you to the app), note that it happened, and report it in the pull request.
 16. **An address you did not invite** (for example, another Gmail account): try Google, PIN, and passkey.
     *Expected:* Access refuses it every time.
 17. **Forged requests:** `curl` `/api/me` with a made-up `Cf-Access-Jwt-Assertion` header, or with `X-Test-Identity: alice`.
@@ -137,9 +139,9 @@ Preview first. Before each sign-in check, close **every** private window (or use
 18. **Signed in:** open `/api` and `/api/unknown`, and check `/library`'s response headers.
     *Expected:* `/api` and `/api/unknown` return a JSON `404` with `Cache-Control: no-store`, never the app page. `/library`'s response headers include the Content-Security-Policy with `frame-ancestors 'none'`.
 19. **Ending a session and getting back in** (the non-Google address, still invited):
-    - Zero Trust → Users → revoke that person's sessions → their open window must sign in again on its next request;
-    - sign in again with a PIN → the same `user.id`;
-    - delete that person's passkey → it can no longer sign in; a PIN still returns the same `user.id`.
+    - Zero Trust → Users → revoke that person's sessions → reload their open window: their saved songbook stays, and Settings → Account shows "You’re signed out for now." with **Sign In** (nothing redirects by itself);
+    - sign in again with a PIN → the same Account ID;
+    - delete that person's passkey → it can no longer sign in; a PIN still gives the same Account ID.
 20. **Disabling an account in the database** (same person, still invited):
 
     ```sh
@@ -148,7 +150,7 @@ Preview first. Before each sign-in check, close **every** private window (or use
     pnpm exec wrangler d1 execute DB -c wrangler.json --remote --env=preview --file /tmp/disable.sql
     ```
 
-    *Expected:* Both commands print the **preview** ID from step 7. Their `/api/me` returns `403`, even though Access still lets them in. Run `enable` the same way → `200` again. Delete both SQL files.
+    *Expected:* Both commands print the **preview** ID from step 7. Access still lets them in, but reloading the app shows "This account hasn’t been invited to Alabaster Notes. Contact the person who invited you." (the server answers `403`): on Library in a fresh window, or in Settings → Account if their songbook is already saved on that browser. Run `enable` the same way, then tap **Try Again** in the app → the notice clears (or, in a fresh window, their songbook downloads). Delete both SQL files.
 21. **Removing someone permanently**, in this order:
     1. `disable` them in the database (as in step 20);
     2. remove their address from the Allow policy;
@@ -156,7 +158,7 @@ Preview first. Before each sign-in check, close **every** private window (or use
 
     *Expected:* Their open window and a fresh sign-in are both refused. Removing an address from the policy does not end an existing session—that session lasts until its token expires (24 hours by default), which is why step 3 is required. Removing someone also does not erase copies already saved on their devices.
 22. **No other way in:** each Worker's settings show Preview URLs off, Observability off, and no custom domains or routes.
-23. **If someone is refused after being removed and re-added** in Zero Trust (they are invited and `active`, but `/api/me` returns `403`): revoke their sessions, then:
+23. **If someone is refused after being removed and re-added** in Zero Trust (they are invited and `active`, but the app shows the "hasn’t been invited" line): revoke their sessions, then:
 
     ```sh
     node scripts/user-admin.ts unlink --email them@example.com > /tmp/unlink.sql

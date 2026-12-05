@@ -7,10 +7,13 @@ import { createDb } from './db/client'
 import { parseServerConfig, type Env } from './env'
 import { ApiError, errorResponse } from './http/errors'
 import { applyApiHeaders } from './http/headers'
+import { errorReturnsToApp, returnsToApp, returnToApp } from './http/return-to-app'
 import { isCrossSiteBlocked } from './http/same-origin'
 import { logEvent } from './log'
+import { deviceRoutes } from './routes/devices'
 import { libraryRoutes } from './routes/libraries'
 import { meRoutes } from './routes/me'
+import { syncRoutes } from './routes/sync'
 
 /** The last matched route pattern (for example `/api/libraries/:libraryId`), never the raw URL. */
 function routeOf(c: Context): string {
@@ -44,6 +47,8 @@ function api(deps: AuthDeps): Hono<ApiEnv> {
 
   app.route('/me', meRoutes)
   app.route('/libraries', libraryRoutes)
+  app.route('/devices', deviceRoutes)
+  app.route('/sync', syncRoutes)
   return app
 }
 
@@ -69,7 +74,9 @@ export function createApp(overrides: Partial<AuthDeps> = {}): Hono<{ Bindings: E
 
   app.onError((error, c) => {
     const code = error instanceof ApiError ? error.code : 'INTERNAL_ERROR'
-    const response = errorResponse(code)
+    // A failed sign-in return still lands in the app, which shows the calm line (A3 §15 C2).
+    const response =
+      returnsToApp(c.req.raw) && errorReturnsToApp(code) ? returnToApp() : errorResponse(code)
     logEvent({
       code: error instanceof ApiError ? (error.logCode ?? code) : code,
       status: response.status,

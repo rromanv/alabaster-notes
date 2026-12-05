@@ -22,7 +22,19 @@ Slice A2 builds the private API and database foundation that sign-in and sync wi
 - **Cloud database:** Cloudflare D1 stores accounts, sign-in links, and songbook records, defined in committed, forward-only migrations.
 - **Local-only test sign-in:** A test sign-in works only on your own machine (loopback) when two local settings are both turned on. Deployed Workers always require a real Cloudflare Access sign-in.
 
-Live sign-in is not active yet. The owner sets up Cloudflare Access and deploys by following [`docs/cloudflare-access-setup.md`](docs/cloudflare-access-setup.md), and the app connects to the API in Slice A3. Songs, chord charts, setlists, backups, and sync arrive in upcoming slices (A3–C3).
+The owner sets up Cloudflare Access and deploys by following [`docs/cloudflare-access-setup.md`](docs/cloudflare-access-setup.md).
+
+## What Slice A3 adds
+
+Slice A3 connects the app to your account and brings your songbook onto the device, so it opens offline from then on.
+
+- **First download:** After you sign in, the app registers the device and downloads your whole songbook ("Bringing your songs to this device…"). It is checked in full and saved in one step, so a failed or interrupted download leaves nothing half-saved. An interrupted download starts over by itself when the connection or the page comes back; a failed one offers **Try Again**.
+- **Ready offline means both:** **Ready offline** appears only when the app files are verified *and* your songbook is fully saved. After that, Library, Drafts, Setlists, and Settings open in airplane mode with no request to the server.
+- **Signed out is not an emergency:** If your Cloudflare Access session ends, your saved songbook stays on the device and keeps opening offline. Settings says you're signed out and offers **Sign In**; nothing redirects you by itself. A sign-in page is never saved in place of app files.
+- **One songbook per account:** Each account's songbook is kept separately on the device. Signing in as someone else shows who owns the saved songbook and changes nothing until you confirm **Switch Account**; switching back reopens the first songbook without downloading it again.
+- **Settings → Account** shows whose songbook is on the device and, under **For support**, the Account ID.
+
+What A3 does not do yet: songs and setlists can't be browsed, searched, created, or edited yet (Library, Drafts, and Setlists show saved counts only), nothing syncs after the first download, and there is no in-app sign-out or device removal (those move to Slice C2, with backup export). Testing on real iPhones, iPads, and Macs is the owner's checklist in [`docs/device-verification.md`](docs/device-verification.md) (`[Human Gate] A3`, pending).
 
 ## Requirements
 
@@ -54,11 +66,13 @@ pnpm db:seed:local
 pnpm dev:api
 ```
 
-`pnpm db:seed:local` adds local test accounts (such as `alice` and `bob`). `pnpm dev:api` enables the local test sign-in so you can send requests as one of them with a header:
+`pnpm db:seed:local` adds local test accounts (such as `alice` and `bob`). For songbook content to download, also run `pnpm exec wrangler d1 execute DB --local --env= --file tests/fixtures/d1/seed-content.sql`. `pnpm dev:api` enables the local test sign-in so you can send requests as one of them with a header:
 
 ```sh
 curl -H 'X-Test-Identity: alice' http://localhost:8787/api/me
 ```
+
+A browser can't add that header, so the app opened at `http://localhost:8787` shows "Sign in to bring your songbook to this device." The E2E suite puts a small stand-in for Cloudflare Access in front of `wrangler dev` that adds it.
 
 The test sign-in works only when `ENVIRONMENT=local` and `ALLOW_MOCK_AUTH=true` are both set, and only for local loopback requests (`localhost`, `127.0.0.1`, or `[::1]`). Neither `ENVIRONMENT=local` nor `ALLOW_MOCK_AUTH` belongs in `wrangler.json`, and `pnpm check:deploy-config` fails if either is added.
 
@@ -72,7 +86,7 @@ The test sign-in works only when `ENVIRONMENT=local` and `ALLOW_MOCK_AUTH=true` 
 | `pnpm format:check` | Verify Prettier formatting |
 | `pnpm test` | Unit, component, and Worker integration tests (Vitest); Worker tests run the Wrangler-built API in the local Workers runtime against Wrangler-migrated databases |
 | `pnpm build` | Production build, `scripts/verify-build.ts`, and a Wrangler dry-run bundle of the API |
-| `pnpm test:e2e` | Builds three distinct production releases (A, B, and C) and runs the Playwright offline suite and the `wrangler dev` API suite in Chromium |
+| `pnpm test:e2e` | Builds three distinct production releases (A, B, and C) and runs the Playwright offline suite, the `wrangler dev` API suite, and the enrollment suite (sign-in, download, account switching, and signed-out behavior behind a local Access stand-in) in Chromium |
 | `pnpm check:deploy-config` | Fails on any unsafe or unreviewed setting in `wrangler.json` or `bootstrap/wrangler.json`, and on any migration that could remove or change existing data without a reviewed marker (also part of `pnpm test`) |
 | `pnpm check:migrations` | Fails if the database schema and the committed migrations disagree (also part of `pnpm test`) |
 | `pnpm verify` | Runs typecheck, lint, format check, tests (unit, component, and Worker), build, and E2E tests in order |
@@ -92,5 +106,6 @@ pnpm exec playwright install chromium
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the current slice (A2)
+- `PLAN.md` — approved technical implementation plan for the current slice (A3)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
+- `docs/device-verification.md` — owner's checklist for installing and testing on real devices (`[Human Gate] A3`)

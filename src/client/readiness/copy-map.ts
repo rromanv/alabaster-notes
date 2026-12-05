@@ -1,4 +1,5 @@
-import type { CopyKey } from '@/copy/en'
+import type { BootstrapState, Session } from '@/bootstrap/runner'
+import type { CopyKey, CopyParams } from '@/copy/en'
 
 import type {
   AppLine,
@@ -13,12 +14,16 @@ import type {
  * extra state fails typecheck. COPY.md's Incomplete Setup text appears only offline,
  * and only where connecting is actually the next step.
  */
-export type RecoveryAction = 'reload' | 'try-again'
+export type RecoveryAction = 'reload' | 'try-again' | 'sign-in' | 'switch'
 
 export interface CopyEntry {
   readonly title?: CopyKey
   readonly body: CopyKey
+  readonly params?: CopyParams
   readonly action?: RecoveryAction
+  readonly actionParams?: CopyParams
+  /** Shows the download's progress bar under the line. */
+  readonly progress?: boolean
 }
 
 export interface CopyVariants {
@@ -88,12 +93,18 @@ export function pick(variants: CopyVariants, online: boolean): CopyEntry {
 }
 
 /** What LibraryGate shows instead of (or as) its content. */
-export function libraryGateCopy(view: LibraryGateView, online: boolean): CopyEntry | null {
+export function libraryGateCopy(
+  view: LibraryGateView,
+  online: boolean,
+  account?: AccountSignals,
+): CopyEntry | null {
   switch (view.kind) {
     case 'storage-error':
       return pick(storageErrorCopy[view.reason], online)
     case 'songbook-line':
-      return pick(songbookLineCopy[view.library], online)
+      return account === undefined
+        ? pick(songbookLineCopy[view.library], online)
+        : songbookEntry(view.library, account, online)
     case 'pending':
     case 'content':
       return null
@@ -112,6 +123,7 @@ export type SettingsReadinessView =
 export function settingsReadinessView(
   readiness: Readiness,
   online: boolean,
+  account?: AccountSignals,
 ): SettingsReadinessView {
   switch (readiness.state) {
     case 'checking':
@@ -122,8 +134,126 @@ export function settingsReadinessView(
     case 'setup-incomplete':
       return {
         kind: 'lines',
-        songbook: pick(songbookLineCopy[readiness.library], online),
+        songbook:
+          account === undefined
+            ? pick(songbookLineCopy[readiness.library], online)
+            : songbookEntry(readiness.library, account, online),
         app: pick(appLineCopy[readiness.shell], online),
       }
+  }
+}
+
+/** What the songbook line and the account section read (A3 PLAN.md §4.6). */
+export interface AccountSignals {
+  readonly session: Session
+  readonly bootstrap: BootstrapState
+  readonly mismatch: { readonly email: string } | null
+  readonly ownerEmail: string | null
+}
+
+/** A confirmed switch the server could not check: say so, and keep Switch to try again. */
+function switchFailureEntry(account: AccountSignals, online: boolean): CopyEntry | null {
+  const { mismatch, bootstrap } = account
+  if (mismatch === null || (bootstrap !== 'unreachable' && bootstrap !== 'server-error')) {
+    return null
+  }
+  return {
+    body: bootstrap === 'unreachable' ? 'enroll.unreachable' : 'enroll.serverError',
+    ...(online ? { action: 'switch' as const } : {}),
+    actionParams: { current: mismatch.email },
+  }
+}
+
+/** Sign In needs a connection; it is never offered offline (A3 PLAN.md §15 C6). */
+function signInWhen(online: boolean): { readonly action?: RecoveryAction } {
+  return online ? { action: 'sign-in' } : {}
+}
+
+/**
+ * The songbook line for a library that is not complete (A3 PLAN.md §4.6). First match wins. A
+ * complete songbook keeps A1's line; its account state lives in the account section only.
+ */
+export function songbookEntry(
+  library: SongbookLine,
+  account: AccountSignals,
+  online: boolean,
+): CopyEntry {
+  if (library === 'complete' || !online) return pick(songbookLineCopy[library], online)
+  switch (account.session) {
+    case 'denied':
+      return { body: 'access.denied', action: 'try-again' }
+    case 'blocked':
+      return { body: 'access.denied', action: 'sign-in' }
+    default:
+      break
+  }
+  // A confirmed switch to an account without a songbook stops there; say why (enroll.noLibrary).
+  if (account.mismatch !== null && account.bootstrap === 'no-library') {
+    return { body: 'enroll.noLibrary' }
+  }
+  const switchFailure = switchFailureEntry(account, online)
+  if (switchFailure !== null) return switchFailure
+  if (account.mismatch !== null) {
+    return {
+      body: 'account.mismatchIncomplete',
+      params: { current: account.mismatch.email, owner: account.ownerEmail ?? '' },
+      action: 'switch',
+      actionParams: { current: account.mismatch.email },
+    }
+  }
+  if (account.session === 'signed-out') return { body: 'enroll.signInToFinish', action: 'sign-in' }
+  const bootstrapEntry = (
+    {
+      'no-library': { body: 'enroll.noLibrary' },
+      downloading: { body: 'readiness.downloading', progress: true },
+      'retry-wait': { body: 'readiness.downloading', progress: true },
+      unreachable: { body: 'enroll.unreachable', action: 'try-again' },
+      'server-error': { body: 'enroll.serverError', action: 'try-again' },
+      'storage-full': { body: 'enroll.storageFull', action: 'try-again' },
+      failed: { body: 'enroll.failed', action: 'try-again' },
+      idle: null,
+    } satisfies Record<BootstrapState, CopyEntry | null>
+  )[account.bootstrap]
+  if (bootstrapEntry !== null) return bootstrapEntry
+  if (account.session === 'unreachable') return { body: 'enroll.unreachable', action: 'try-again' }
+  return pick(songbookLineCopy[library], online)
+}
+
+/**
+ * The account section's notice for a complete songbook (A3 PLAN.md §4.6, §15 C6): it leads with
+ * what is safe, never claims a session that does not exist, and is null when nothing needs saying.
+ * Incomplete songbooks show these states on the songbook line instead, never twice.
+ */
+export function accountNotice(account: AccountSignals, online: boolean): CopyEntry | null {
+  if (account.mismatch !== null && account.bootstrap === 'no-library') {
+    return { title: 'account.safe', body: 'enroll.noLibrary' }
+  }
+  const switchFailure = switchFailureEntry(account, online)
+  if (switchFailure !== null) return switchFailure
+  if (account.mismatch !== null) {
+    return {
+      body: 'account.mismatch',
+      params: { current: account.mismatch.email, owner: account.ownerEmail ?? '' },
+      ...(online ? { action: 'switch' as const } : {}),
+      actionParams: { current: account.mismatch.email },
+    }
+  }
+  switch (account.session) {
+    case 'signed-out':
+      return { title: 'account.safe', body: 'account.signedOut', ...signInWhen(online) }
+    case 'denied':
+      return {
+        title: 'account.safe',
+        body: 'access.denied',
+        ...(online ? { action: 'try-again' as const } : {}),
+      }
+    case 'blocked':
+      return { title: 'account.safe', body: 'access.denied', ...signInWhen(online) }
+    case 'unknown':
+    case 'checking':
+    case 'signed-in':
+    case 'unreachable':
+    case 'offline':
+      return null
   }
 }

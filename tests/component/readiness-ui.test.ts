@@ -29,7 +29,7 @@ async function gate(
     {
       components: { LibraryGate },
       template:
-        '<LibraryGate empty-headline="empty.library.headline" empty-body="empty.library.body" />',
+        '<LibraryGate empty-headline="empty.library.headline" empty-body="empty.library.bodyNow" count-kind="songs" />',
     },
     '/library',
     (store) => {
@@ -91,10 +91,12 @@ describe('LibraryGate', () => {
     expect(view.wrapper.text()).toBe(t('readiness.incompleteSetup'))
   })
 
-  it('shows its content (the COPY.md empty state) when the library is complete', async () => {
+  // A3 PLAN.md §15 C6: with no records, the COPY.md headline and A3's own body (COPY.md's body
+  // invites New Song and Import, which arrive in B2).
+  it('shows its content (the empty state) when the library is complete and empty', async () => {
     const { wrapper } = await gate('open', 'complete')
     expect(wrapper.get('h2').text()).toBe(t('empty.library.headline'))
-    expect(wrapper.text()).toContain(t('empty.library.body'))
+    expect(wrapper.text()).toContain(t('empty.library.bodyNow'))
   })
 
   it('ignores the shell state', async () => {

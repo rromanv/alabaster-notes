@@ -2,18 +2,24 @@
 import { computed } from 'vue'
 
 import { Button } from '@/components/ui/button'
-import { t, type CopyKey } from '@/copy/en'
+import { format, t } from '@/copy/en'
 import type { CopyEntry, RecoveryAction } from '@/readiness/copy-map'
+
+import DownloadProgress from './DownloadProgress.vue'
 
 const props = defineProps<{ entry: CopyEntry }>()
 const emit = defineEmits<{ action: [action: RecoveryAction] }>()
 
-const actionLabel = computed<CopyKey | null>(() => {
+const actionLabel = computed<string | null>(() => {
   switch (props.entry.action) {
     case 'reload':
-      return 'action.reload'
+      return t('action.reload')
     case 'try-again':
-      return 'action.tryAgain'
+      return t('action.tryAgain')
+    case 'sign-in':
+      return t('action.signIn')
+    case 'switch':
+      return format('account.switchAction', props.entry.actionParams)
     case undefined:
       return null
   }
@@ -27,12 +33,15 @@ function onAction(): void {
 
 <template>
   <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-    <p class="text-base leading-relaxed">
-      <strong v-if="props.entry.title" class="font-semibold">{{ t(props.entry.title) }}</strong>
-      {{ t(props.entry.body) }}
-    </p>
+    <div class="flex min-w-0 flex-1 flex-col gap-2">
+      <p class="text-base leading-relaxed">
+        <strong v-if="props.entry.title" class="font-semibold">{{ t(props.entry.title) }}</strong>
+        {{ format(props.entry.body, props.entry.params) }}
+      </p>
+      <DownloadProgress v-if="props.entry.progress" />
+    </div>
     <Button v-if="actionLabel" variant="outline" class="shrink-0" @click="onAction">
-      {{ t(actionLabel) }}
+      {{ actionLabel }}
     </Button>
   </div>
 </template>

@@ -1,0 +1,45 @@
+/**
+ * Cross-tab notices (A3 PLAN.md §4.3, §15 C1) on `BroadcastChannel('alabaster-account')`. Messages
+ * carry no personal data. Tabs that miss one catch up on visibility and pageshow.
+ */
+export type AccountMessage =
+  | { readonly type: 'active-profile-changed' }
+  | { readonly type: 'library-completed'; readonly libraryId: string }
+  /** A tab about to switch accounts asks any running enrollment to stop and release the lock. */
+  | { readonly type: 'abort-requested' }
+
+export const ACCOUNT_CHANNEL = 'alabaster-account'
+
+export interface AccountChannel {
+  post(message: AccountMessage): void
+  close(): void
+}
+
+export function parseAccountMessage(data: unknown): AccountMessage | null {
+  if (typeof data !== 'object' || data === null) return null
+  const { type, libraryId } = data as { type?: unknown; libraryId?: unknown }
+  if (type === 'active-profile-changed' || type === 'abort-requested') return { type }
+  if (type === 'library-completed' && typeof libraryId === 'string') return { type, libraryId }
+  return null
+}
+
+/** Opens the channel when the browser has one; otherwise a no-op channel. */
+export function openAccountChannel(
+  onMessage: (message: AccountMessage) => void,
+  create: ((name: string) => BroadcastChannel) | undefined,
+): AccountChannel {
+  if (create === undefined) return { post: () => undefined, close: () => undefined }
+  const channel = create(ACCOUNT_CHANNEL)
+  channel.addEventListener('message', (event: MessageEvent<unknown>) => {
+    const message = parseAccountMessage(event.data)
+    if (message !== null) onMessage(message)
+  })
+  return {
+    post: (message) => {
+      channel.postMessage(message)
+    },
+    close: () => {
+      channel.close()
+    },
+  }
+}

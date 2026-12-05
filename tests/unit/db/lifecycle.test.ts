@@ -2,7 +2,8 @@ import { Dexie } from 'dexie'
 import { forceCloseDatabase, IDBKeyRange } from 'fake-indexeddb'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { createDeviceRegistry, readLibraryStatus } from '@/db/device-db'
+import { createDeviceRegistry } from '@/db/device-db'
+import { readActiveProfile } from '@/db/profiles'
 import { createDexie, CreationForbidden, TEST_LIBRARY_CREATION } from '@/db/factory'
 import { LIBRARY_SCHEMA } from '@/db/library-schema'
 import { DEVICE_DB_NAME, libraryDbName } from '@/db/names'
@@ -221,7 +222,7 @@ describe('publication requires the declared schema', () => {
     expect(handle).not.toBeNull()
     if (handle !== null) {
       forceCloseDatabase(handle.backendDB() as unknown as Parameters<typeof forceCloseDatabase>[0])
-      await expect(readLibraryStatus(handle)).rejects.toBeDefined()
+      await expect(readActiveProfile(handle)).rejects.toBeDefined()
     }
     db.markUnavailable()
     expect(db.state).toBe('unavailable')

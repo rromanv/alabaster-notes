@@ -103,7 +103,8 @@ test('4. an update installs in the background and never disrupts the running win
   await server.stop()
   await page.getByRole('link', { name: 'Drafts', exact: true }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Drafts')
-  await expect(page.getByTestId('library-gate')).toHaveText(t('readiness.notOnDevice'))
+  // A3: the browser is still online and the API answered signed out at launch (§15 C7).
+  await expect(page.getByTestId('library-gate').locator('p')).toHaveText(t('enroll.signInToFinish'))
   expect(await session.violations()).toEqual([])
   await session.close()
 

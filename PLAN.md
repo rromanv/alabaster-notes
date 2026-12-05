@@ -1,554 +1,398 @@
-# PLAN.md — Slice A2: API + D1 + auth
+# PLAN.md — Slice A3: Enrollment + offline bootstrap
 
 | Field | Value |
 | --- | --- |
-| Slice | A2 — API + D1 + auth (Milestone A, P0). One slice, one Draft PR. |
-| Branch | `feat/a2-api-auth`, from `main` at `00886cf` (A1 and PR #2 merged) |
-| Authority | `PRD.md` v1.2, `AGENTS.md`, `COPY.md`, Council skill. This plan edits none of them and deviates from none of them (§15 records how Round 1 conflicts were resolved by conforming). |
-| Revision | 3. Round 1 reviewed rev 1 `498b227e…` (Sol 6, Neon 7, Opus 7); Round 2 reviewed rev 2 `1437ccf9…` (Sol 7, Neon 8, Opus 8); all REVISE. On 2026-12-03 the owner approved a third plan round and chose option (b) for first-link (§16). Dispositions are in §15 and §16. |
-| Human Gate | **`[Human Gate] A2` — Pending.** Live Cloudflare Access, identity providers, allowlist and route protection are owner steps (§12). They do not block the code PR. |
+| Slice | A3 — Enrollment + offline bootstrap (Milestone A, P0). One slice, one Draft PR. |
+| Branch | `feat/a3-enrollment-bootstrap`, from `main` at `40ed32b` (A1, A2, `[Human Gate] A2` and the deploy-config PR merged) |
+| Authority | `PRD.md` v1.2, `AGENTS.md`, `COPY.md`, Council skill. This plan edits none of them. A2's binding amendments (A2 PLAN §17, notably B11) still hold. |
+| Revision | 2. Round 1 reviewed rev 1 `ea2226c4…` (Sol 7, Neon 6, Opus 8; all REVISE); dispositions in §14. Round 2 reviewed rev 2 `92067d99…` (Sol 7 REVISE, Neon 9 APPROVE, Opus 9 APPROVE): Plan Gate escalated at the two-round cap; on 2026-12-04 the owner approved §15's amendments C1–C8 as **binding** and authorised the build. |
+| Human Gate | **`[Human Gate] A3` — Pending.** Physical iPhone/iPad (iOS/iPadOS 27) Home Screen install, protected asset downloads, account mapping, session expiry, airplane-mode cold launch and the Mac web app (§11). They do not block the code PR. |
 
 ## 1. Requirements covered
 
-"Partial" means A2 builds the server side listed here and the named slice finishes it.
+"Partial" means A3 builds the part listed and the named slice finishes it.
 
-| ID | A2 delivers | Finished by |
+| ID | A3 delivers | Finished by |
 | --- | --- | --- |
-| AUTH-01 (partial) | Worker config that routes `/api*` and `/cdn-cgi*` to the Worker before static assets; ships with **no public endpoint** (`workers_dev: false`, `preview_urls: false`, no routes); a separate preview Worker; a config check that fails CI on any unsafe or inconsistent deploy config; a deny-all bootstrap Worker so the first upload of each name contains no app files or data; an owner checklist that attaches Access and checks it before the app is deployed | `[Human Gate] A2` (live protection) |
-| AUTH-02 (partial) | A login alone never grants data: a verified email must match an owner-provisioned, active user | `[Human Gate] A2` (exact-email Access policy) |
-| AUTH-03 | Every `/api/*` request: Access JWT validation (signature, `iss`, `aud`, `exp`, `nbf`, algorithm, token type), resolution to an active internal user, server-side library ownership. Client identity headers and IDs are never trusted. Mock auth only with `ENVIRONMENT=local` **and** `ALLOW_MOCK_AUTH=true`; every other flag state uses JWT validation | Full |
-| AUTH-10 (partial) | `users` + `user_identities` with unique `(issuer, subject)` and at most one identity per user per issuer; a first verified login links only to a pre-provisioned active user with the same verified email, only on `GET /api/me` reached by the app itself, a typed URL or a top-level navigation (including the redirect back from Access sign-in); distinct accounts are never merged | A3 (device enrollment, client-side account isolation) |
-| AUTH-11 (partial) | `users.status = 'disabled'` denies online access on the next request, including for already-linked users; owner scripts for disable, re-enable and unlink; owner revocation checks in the checklist | `[Human Gate] A2` |
-| PRD §6.3 | Drizzle schema and the first committed D1 migration for `users`, `user_identities`, `libraries` | A3 (`devices`, the first content and change-log tables the snapshot needs), C3 (sync tables) |
-| PRD §6.4 | Hono skeleton: `GET /api/me`, `GET /api/libraries/:libraryId`, JSON error envelope, stable codes, `no-store` | A3 (`/api/devices`, `/api/sync/snapshot`), C3 (`/api/sync/changes`, `/api/sync/push`) |
-| PRD §6.6 | Access JWT checks, local-only mock auth rules, cross-site guard, no secrets in Git or the client, logs without tokens, emails or content | Full for A2's surface |
-| PRD §8 | D1 failures (outage, quota) surface as retryable `503`, not `500` | C3 (client retry) |
-| PRD §10 row 1 (partial) | Automated proof that production and preview reject mock headers and missing or invalid JWTs and enforce library ownership; mock auth works only with both local flags | Full for A2 |
+| AUTH-04 | A local enrollment record per account (profile: internal user ID, library ID, device ID, enrolled time). After a completed bootstrap the app opens offline with no login and no network request in its critical path | Full (physical check: `[Human Gate] A3`) |
+| AUTH-05 (partial) | Session expiry never hides or blocks a downloaded songbook. A sign-in line appears only where an online step needs it (finishing enrollment) or, calmly, in Settings; there is no automatic redirect or dialog | C1 (performance mode), C3 (sync) |
+| AUTH-10 (partial → client side) | Local data keyed by the server's internal `user.id` (never by email); one library database per library ID; an identity change never writes into another account's database; switching needs explicit confirmation, reaches every open tab, and never deletes the previous account's data | C3 (outbox isolation on push) |
+| AUTH-01 / PRD §6.5 (partial) | Protected-asset behaviour proven against a simulated Access front end during real installs, repairs and update checks: sign-in redirects, sign-in pages and block pages are never cached or treated as app files or API data | `[Human Gate] A3` (real Access on devices) |
+| OFF-02 (partial) | The full library snapshot is stored in IndexedDB at enrollment; nothing depends on opening a chart online first | B2/C3 |
+| OFF-03 (partial) | Cold launch offline after enrollment shows the downloaded songbook and **Ready offline** | B2–C2 (read/search/edit offline) |
+| OFF-04 (partial) | A failed or over-quota local write is reported, never shown as saved; library-database errors surface as storage errors, never as "not downloaded" | C2 (backup guidance) |
+| OFF-05 (partial) | States: initial download, ready offline, authentication required, sync (bootstrap) error, account mismatch | C3 (pending sync, syncing, conflict) |
+| SYN-03 (partial) | Paginated, consistent full snapshot with a server-issued high-water cursor; the cursor is C3's `changes?cursor=` input | C3 |
+| SYN-04 (partial) | Stable entity IDs and server revisions stored locally; device registration is idempotent | C3 |
+| PRD §6.3 | D1 tables `devices`, `entities`, `sync_changes` (forward-only migration `0001`) | C3 (writes, compaction) |
+| PRD §6.4 | `POST /api/devices`, `GET /api/sync/snapshot`; one ordered client mapping for every status in AGENTS.md "HTTP Error Envelope" and for Access/Cloudflare non-JSON responses | C3 (`/api/sync/changes`, `/api/sync/push`, 409 conflicts) |
 
-PRD A2 exit criteria → tests (§10):
+PRD A3 exit criteria → tests (§9):
 
 | Exit criterion | Covered by |
 | --- | --- |
-| Local Wrangler integration tests | §10.2 (Wrangler-built bundle in workerd via Miniflare, on a D1 that the Wrangler CLI migrated and seeded) and §10.3 (real `wrangler dev`, both environments) |
-| Migration tests | §10.4 (Wrangler CLI apply/re-apply, constraint rejections) and §10.1 (immutability, drift) |
-| Invalid/missing JWT and spoofed-header rejection in production and preview modes | §10.2 matrix, run with production bindings and with preview bindings read from `wrangler.json`, each with its own audience |
-| Mock auth allowed only with both local flags | §10.1 truth table, §10.2 local suite, §10.3 |
-| Cross-library access denied | §10.2, §10.3 |
+| Mock-auth Playwright enrollment and offline reload | §9.4 E1, E2 |
+| Snapshot integrity | §9.2 S1–S10, §9.1 snapshot/commit units, §9.4 E9 |
+| Expired-session tests | §9.4 E3b, E4, E5; §9.1 classification |
+| Account-switch isolation tests | §9.4 E6, E10 (two tabs); §9.1 decision table |
+| No login/error page cached | §9.4 E3a, E3c, E4 cache audits; §9.1 fetch options; §7 build check |
 
-**Not in A2:** device registration, `/api/devices`, snapshot or any sync route (A3, C3); client sign-in UI, auth-required UI, client error mapping (A3); outbox processing (C3); content tables (A3/C3). No UI strings change. Nothing from P1 or P2. No R2, KV, Durable Objects or paid services.
+**Not in A3:** `/api/sync/changes`, `/api/sync/push`, outbox processing, conflicts (409), tombstone propagation to existing devices, `devices.last_sync_at` (C3); **online sign-out and remove-device (AUTH-06) → C2**, which owns the backup that must be offered first — recorded in the README and PR risks so C2 picks it up; song list, search, editing (B2/B3); preferences sync; device list UI; choosing among several libraries (P2); performance mode (C1). No P1/P2 features. No R2, KV, Durable Objects or paid services. `wrangler.json` is unchanged.
 
 ## 2. Architecture and files
 
-One pnpm package. The Vite build (A1) is unchanged; Wrangler serves `dist/` as Workers Static Assets and runs the Hono Worker for the reserved paths.
-
-**Why not `@cloudflare/vite-plugin`:** it rewrites the build pipeline that A1's integrity-hashed precache and `verify-build.ts` depend on. AGENTS.md allows "or equivalent Worker static-assets setup"; Wrangler `assets.directory` is that equivalent and leaves A1's bytes untouched (A1 handoff: no byte rewriting).
-
-**Why not `ctx.access`:** Cloudflare documents that Workers with Static Assets run behind an internal router that does not pass `ctx.access` to the user Worker. AGENTS.md also requires explicit validation. The Worker validates `Cf-Access-Jwt-Assertion` itself, following Cloudflare's reference (`jose`). The `CF_Authorization` cookie is never read.
+The bootstrap is a client-side orchestrator over three server calls: `GET /api/me` (identity, link), `POST /api/devices` (enrollment record), `GET /api/sync/snapshot` (pages). It downloads every page into memory, validates the whole snapshot and re-checks the identity, and only then creates the library database and writes everything in **one** IndexedDB transaction. Nothing partial is ever persisted, so no recovery path ever deletes local data.
 
 ```
-wrangler.json                      # plain JSON so tests and the config check parse it without a JSONC parser
-drizzle.config.ts                  # drizzle-kit: dialect sqlite, schema src/server/db/schema.ts, out ./drizzle
-drizzle/0000_<name>.sql            # generated, committed, forward-only
-drizzle/meta/_journal.json, drizzle/meta/0000_snapshot.json   # generated; in .prettierignore
-public/_headers                    # static-asset security headers (§7)
-src/shared/                        # runtime-neutral: Zod + types only
-  ids.ts                           # IdSchema (lowercase UUID)
-  errors.ts                        # ERROR_CODES, status per code, ErrorEnvelopeSchema
-  api/me.ts                        # MeResponseSchema
-  api/library.ts                   # LibraryResponseSchema
+drizzle/0001_<name>.sql, drizzle/meta/*            # generated, committed, forward-only
+src/shared/
+  entities.ts            # ENTITY_TYPES; per-type body schemas (loose: unknown fields kept)
+  api/devices.ts         # DeviceRegisterRequestSchema, DeviceResponseSchema
+  api/snapshot.ts        # CursorSchema, SnapshotQuerySchema, SnapshotPageSchema, limits
+  errors.ts              # + SNAPSHOT_EXPIRED (410)
 src/server/
-  index.ts                         # Worker entry: export default app
-  app.ts                           # root Hono app: headers on every response, /api sub-app, /cdn-cgi and fallback 404, onError
-  env.ts                           # Env binding types + parseServerConfig (Zod)
-  http/errors.ts                   # ApiError, errorResponse(code) — always sets §7 API headers
-  http/headers.ts                  # API response headers
-  http/same-origin.ts              # cross-site guard (safe-method allowlist) + mayLink (§5.4)
-  auth/access-jwt.ts               # verifyAccessJwt(token, keyGetter, config) → VerifiedIdentity
-  auth/jwks.ts                     # Access key source: own fetch, Zod + importJWK validation, cache, cooldown, injectable clock
-  auth/mock.ts                     # mockAuthActive(config, url); MOCK_ISSUER
-  auth/resolve-user.ts             # identity → active user (lookup; first link)
-  auth/middleware.ts               # requireUser: exactly one identity source
-  authz/library.ts                 # requireOwnedLibrary(db, userId, libraryId)
-  db/schema.ts                     # Drizzle tables (server-only)
-  db/client.ts                     # drizzle(env.DB); D1 errors → ApiError(SERVICE_UNAVAILABLE)
-  routes/me.ts, routes/libraries.ts
-  log.ts                           # logEvent({ code, status, method, route }) — nothing else
-scripts/
-  user-admin.ts                    # prints reviewed SQL: provision | disable | enable | unlink (§12)
-  check-deploy-config.ts           # exported checks over wrangler.json; also a CLI
-  check-migrations.ts              # drift check (§10.1); also a CLI
-tests/
-  unit/server/*.test.ts            # Node: config truth table, schemas, JWT verifier, guards, user-admin SQL, deploy config, migrations
-  worker/*.test.ts                 # new Vitest project "worker": Miniflare + Wrangler-built bundle + Wrangler-migrated D1
-  worker/support/global-setup.ts   # one Wrangler dry-run build with an empty assets dir
-  worker/support/harness.ts        # per-suite D1 (Wrangler CLI), Miniflare per env, JWKS stub, token factory
-  fixtures/d1/seed-local.sql       # mock identities (local only; never a migration)
-  fixtures/d1/migration-hashes.json
-  fixtures/drizzle/                # drift-check fixtures (renamed column, added column, broken snapshot)
-  e2e/api-local.spec.ts            # real `wrangler dev`
-  e2e/support/wrangler-dev.ts
-docs/cloudflare-access-setup.md    # [Human Gate] A2 owner checklist (§12)
-bootstrap/index.ts, bootstrap/wrangler.json   # deny-all Worker for each name's first deploy (§4, §12 B)
+  db/schema.ts           # + devices, entities, syncChanges
+  db/snapshot.ts         # D1 batch queries for one page (inside the drizzle-allowed db/ scope)
+  db/devices.ts          # register upsert + read
+  http/json-body.ts      # readJsonBody(c, schema, maxBytes): content type, streamed byte cap, parse, Zod
+  routes/devices.ts      # POST /api/devices
+  routes/sync.ts         # GET /api/sync/snapshot
+  routes/me.ts           # + navigation answer (303 → /library), §3.4
+  app.ts                 # mounts /devices and /sync
+src/client/
+  api/http.ts            # the only fetch in app code; classify() → ApiOutcome (§4.1)
+  api/retry.ts           # backoff with full jitter, Retry-After parsing
+  api/endpoints.ts       # getMe, registerDevice, getSnapshotPage (Zod-validated)
+  bootstrap/account.ts   # pure decision table (§4.3)
+  bootstrap/snapshot.ts  # download + validate all pages (pure over an injected getPage)
+  bootstrap/project.ts   # wire item → local record (derived index fields)
+  bootstrap/runner.ts    # single-flight runner: triggers, retries, Web Locks, abort, state
+  bootstrap/channel.ts   # BroadcastChannel 'alabaster-account': active-profile changes
+  bootstrap/device-label.ts
+  db/profiles.ts         # Zod-validated profiles + activeUserId; switch transaction
+  db/library-status.ts   # library ManagedDatabase state + validated meta.bootstrap → status
+  db/bootstrap-commit.ts # create library DB (capability) + one-transaction commit + read-back
+  db/library-counts.ts   # songs / drafts (isDraft index) / setlists counts
+  db/open.ts, db/factory.ts   # capability forwarded to assertCreationAllowed and createDexie
+  readiness/{derive,copy-map,runtime}.ts, stores/readiness.ts   # + library DB, account, bootstrap signals
+  stores/account.ts      # transient: profile summary, session, mismatch, progress
+  components/AccountSection.vue, SwitchAccountDialog.vue, SavedCount.vue, DownloadProgress.vue
+  components/ui/alert-dialog/*                     # shadcn-vue source over existing reka-ui
+  copy/en.ts             # + keys (§6) and format(key, params)
+tests/  (§9)
+docs/device-verification.md                        # [Human Gate] A3 checklist (§11)
+docs/cloudflare-access-setup.md                    # steps 13–14 updated for §3.4
 ```
 
-**tsconfig projects (all strict, `noUncheckedIndexedAccess`, no `any`):**
-- `tsconfig.shared.json` — `src/shared/**`, `lib: ["ES2023"]`, `types: []`. No DOM, Node or Workers globals, so a browser-only or server-only import fails to compile.
-- `tsconfig.server.json` — `src/server/**`, `src/shared/**`, `lib: ["ES2023"]`, `types: ["@cloudflare/workers-types"]`.
-- `tsconfig.server-test.json` — `tests/unit/server/**`, `tests/worker/**`, `src/server/**`, `src/shared/**`; `lib: ["ES2023"]`, `types: ["@cloudflare/workers-types", "node"]`, no DOM. `tsconfig.test.json` excludes `tests/unit/server/**` so Workers and DOM types never share a project.
-- `tsconfig.node.json` gains `drizzle.config.ts` and the three new scripts.
-- Root `tsconfig.json` references the new projects, so `pnpm typecheck` (`vue-tsc --build`) covers them.
+Boundaries stay as in A1/A2: `src/shared` imports only `zod`; `src/client` never imports `src/server`, `hono`, `jose`, `drizzle-*`, `miniflare`; only `src/client/db/**` imports `dexie` (A1 `noDexieOutsideDb`), so `bootstrap/*` reaches storage only through `db/*` functions; `drizzle-orm` stays inside A2's `SERVER_DATA_FILES` scope (`src/server/db/**`, routes, authz).
 
-**ESLint boundaries (`no-restricted-imports`; selectors live in `lint/restrictions.ts`):**
-- `src/client/**`: existing bans stay (`drizzle-orm`, `drizzle-kit`, `hono`, `wrangler`, `cloudflare:*`, `src/server/**`); add `jose`, `miniflare`.
-- `src/shared/**`: only `zod` and relative `src/shared` imports. Bans `vue*`, `pinia`, `dexie`, `workbox-*`, `hono`, `jose`, `drizzle-*`, `cloudflare:*`, `node:*`, `src/client/**`, `src/server/**`.
-- `src/server/**`: bans `vue*`, `pinia`, `dexie`, `workbox-*`, `src/client/**`, `node:*`. `drizzle-orm` only in `src/server/db/**`, `src/server/auth/resolve-user.ts`, `src/server/authz/**`, `src/server/routes/**`.
-- `src/server/**`: `no-console` except `src/server/log.ts`.
-- `globalIgnores` gains `**/.wrangler/**`.
-- `tests/unit/build/lint-restrictions.test.ts` gains fixture snippets proving each new boundary fires.
+## 3. Server
 
-## 3. Tooling and dependencies
-
-**Pin rule (A1):** each dependency pinned to the newest version published at least 24 hours before install; exact versions; `pnpm-lock.yaml` committed; `--frozen-lockfile` in CI. The PR lists the resolved set. Expected on 2026-12-03:
-
-| Group | Package | Expected |
-| --- | --- | --- |
-| Runtime (Worker bundle) | hono | 4.13.23 |
-| | jose | 6.2.19 |
-| | drizzle-orm | 0.45.4 |
-| Dev | wrangler | 4.170.0 (4.171.0 is under 24 h old) |
-| | miniflare | the exact version wrangler 4.170.0 depends on (5.20261129.0-beta), so tests and `wrangler dev` share one workerd and one storage format |
-| | drizzle-kit | 0.31.11 |
-| | @cloudflare/workers-types | newest ≥ 24 h old |
-
-- **No `@cloudflare/vitest-pool-workers`.** Its latest release (0.23.0) peers on `vitest ^4.1`; the repo pins Vitest 5.1.2 (A1). Downgrading Vitest would reopen A1 tooling.
-- **Verified on 2026-12-03 in `/tmp` with the pinned versions** (Builder spike, and independently by Sol and Opus in Round 1):
-  - `wrangler deploy --dry-run --assets <empty dir> --outdir <dir>` exits 0 without `dist/` and keeps `run_worker_first`.
-  - The bundle runs in workerd through `new Miniflare({ ...convertV4MiniflareOptions({ workers: [{ modules, scriptPath, bindings, d1Databases, outboundService }] }), resourcePersistencePath: '<persist-to>/v3' })`, with the JWKS fetch intercepted and no network.
-  - With `resourcePersistencePath` and the same `database_id` Wrangler used, Miniflare reads the D1 that `wrangler d1 migrations apply --local --persist-to` created (`d1_migrations` lists the file). `d1Persist`/`defaultPersistRoot` are silently ignored by this Miniflare, so the harness asserts the ledger after start-up (§10.2).
-  - `wrangler dev` sends `/api` and `/api/*` to the Worker (JSON, never `index.html`) and applies `_headers` to assets.
-- **`allowBuilds`:** only packages whose install scripts are needed (expected: `esbuild`, `workerd`), each with a reason comment in `pnpm-workspace.yaml`.
-- **`compatibility_date`:** the newest date the pinned workerd supports, no later. No `nodejs_compat`.
-- **Scripts:**
-  - `build`: `vite build && node scripts/verify-build.ts dist && wrangler deploy --dry-run --outdir .wrangler/build` — proves the Worker bundles with the real assets; no Cloudflare login needed.
-  - `dev:api`: `wrangler dev --local --var ENVIRONMENT:local --var ALLOW_MOCK_AUTH:true --var ACCESS_TEAM_DOMAIN:https://alabaster-local.cloudflareaccess.com --var ACCESS_AUD:<64 zeros>`. Local only; needs `pnpm build` first so `dist/` exists (README says so). The Access values are syntactically valid placeholders, so requests without a mock header get 401.
-  - `db:migrate:local`, `db:seed:local`: `wrangler d1 migrations apply DB --local`, `wrangler d1 execute DB --local --file tests/fixtures/d1/seed-local.sql`.
-  - `db:generate`: `drizzle-kit generate`.
-  - `check:deploy-config`, `check:migrations`: the two scripts as CLIs (also run inside `pnpm test`).
-  - `typecheck`, `lint`, `format:check`, `test`, `test:e2e`, `verify` keep their A1 meaning; `test` now also runs the `worker` project and does not need `dist/`.
-- **CI** (`.github/workflows/ci.yml`) keeps its order; no deploy step, no Cloudflare credentials.
-- `.gitignore` gains `.wrangler` and `.dev.vars.*`. `.prettierignore` gains `.wrangler` and `drizzle/meta` (generated with `JSON.stringify(…, null, 2)`).
-
-## 4. Configuration (`wrangler.json`)
-
-```json
-{
-  "name": "alabaster-notes",
-  "main": "src/server/index.ts",
-  "compatibility_date": "<pinned>",
-  "workers_dev": false,
-  "preview_urls": false,
-  "observability": { "enabled": false },
-  "assets": {
-    "directory": "./dist",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api", "/api/*", "/cdn-cgi", "/cdn-cgi/*"]
-  },
-  "vars": { "ENVIRONMENT": "production", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
-  "d1_databases": [{ "binding": "DB", "database_name": "alabaster-notes", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "drizzle" }],
-  "env": {
-    "preview": {
-      "name": "alabaster-notes-preview",
-      "workers_dev": false,
-      "preview_urls": false,
-      "vars": { "ENVIRONMENT": "preview", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
-      "d1_databases": [{ "binding": "DB", "database_name": "alabaster-notes-preview", "database_id": "00000000-0000-0000-0000-000000000001", "migrations_dir": "drizzle" }]
-    }
-  }
-}
-```
-
-- **No public endpoint as committed.** `workers_dev: false`, `preview_urls: false` and no routes mean a deploy of this config creates the Worker but no reachable hostname. The owner turns `workers_dev` on only after Access protects the Worker (§12), in a separate reviewed PR after this one merges. Because Wrangler uploads a Worker before it applies hostname settings, the very first deploy of each name uses the deny-all bootstrap Worker below, never the app (Round 2, Sol).
-- `"observability": { "enabled": false }` is explicit (Cloudflare enables Workers Logs by default for new Workers; logs would record URLs and headers). `env.preview` inherits it; the check requires it in both environments.
-- `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are not secrets. They ship empty; empty fails closed (§5.1).
-- The two placeholder `database_id`s are distinct so local storage for the two environments never collides, and tests bind each environment to its own ID (§10.2).
-- `ALLOW_MOCK_AUTH` appears nowhere. `ENVIRONMENT` is `production` at the top level and `preview` in `env.preview`; there is no other env.
-- `run_worker_first` matches A1's `RESERVED` (`/^\/(?:api|cdn-cgi)(?:\/|$)/`), so none of these paths can ever receive the SPA `index.html`. On Cloudflare the edge answers `/cdn-cgi/access/*` before the Worker.
-
-**Bootstrap Worker (`bootstrap/index.ts`, `bootstrap/wrangler.json`).** Used only for the first deploy of each Worker name (§12 B). It has the same two names, `workers_dev: true`, `preview_urls: false`, observability off, **no assets and no bindings**, and answers every request with `403`, `Cache-Control: no-store` and the body `Not available.`. It holds nothing worth protecting, so its brief public window before Access is attached exposes nothing. Its own unit test proves it returns that response for every method and path. `tsconfig.server.json` and the lint rules cover it.
-
-**`scripts/check-deploy-config.ts`** (pure functions, unit-tested, also a CLI) checks `wrangler.json` **and** `bootstrap/wrangler.json` in two layers.
-
-*Layer 1 — exact keys in the raw file* (anything not listed fails, so `previews`, `access`, `routes`, `route`, `keep_vars`, `logpush`, `logfwdr`, `tail_consumers`, `streaming_tail_consumers`, `triggers`, other bindings and other envs cannot appear unreviewed):
-- `wrangler.json` top level: exactly `name`, `main`, `compatibility_date`, `workers_dev`, `preview_urls`, `assets`, `observability`, `vars`, `d1_databases`, `env`. `env`: exactly `preview`. `env.preview`: exactly `name`, `workers_dev`, `preview_urls`, `vars`, `d1_databases`.
-- `assets`: exactly `directory`, `not_found_handling`, `run_worker_first`. `observability`: exactly `{ "enabled": false }`. Each `vars`: exactly `ENVIRONMENT`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`. Each `d1_databases`: one entry with exactly `binding`, `database_name`, `database_id`, `migrations_dir`.
-- `bootstrap/wrangler.json` (§12 B): exactly `name`, `main`, `compatibility_date`, `workers_dev`, `preview_urls`, `observability`, `env`, with `env.preview` exactly `name`. No `assets`, `vars` or bindings of any kind.
-
-*Layer 2 — values in each environment's effective config*, read with Wrangler's own `unstable_readConfig({ config, env })` so inheritance is Wrangler's, not re-implemented (a Wrangler upgrade that changes this export fails the test loudly):
-- **Identity:** names are exactly `alabaster-notes` (top level) and `alabaster-notes-preview` (preview), in both files; `main` resolves (Wrangler returns an absolute path) to `<repo>/src/server/index.ts` (`<repo>/bootstrap/index.ts` for the bootstrap file) in both environments.
-- **Vars:** `ENVIRONMENT` is `production` / `preview`; a non-empty `ACCESS_TEAM_DOMAIN` matches `^https://[a-z0-9-]+\.cloudflareaccess\.com$`; a non-empty `ACCESS_AUD` matches `^[0-9a-f]{64}$`; the two environments' non-empty AUDs differ.
-- **Exposure:** `preview_urls` is `false`; in `wrangler.json`, `workers_dev` is `false` whenever that environment's `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is empty (the bootstrap Worker is exempt because it has no assets and no bindings, which Layer 1 enforces); no routes; observability disabled.
-- **Routing:** `run_worker_first` is exactly `["/api", "/api/*", "/cdn-cgi", "/cdn-cgi/*"]` (so `!` rules fail) and `not_found_handling` is `single-page-application`, in both environments.
-- **D1:** binding `DB`, `migrations_dir: "drizzle"`; the environments share neither `database_name` nor `database_id`.
-- **Migrations:** no `drizzle/*.sql` contains the mock issuer; `UPDATE` and `DELETE FROM` statements fail; an `INSERT` fails unless it is drizzle-kit's table-rebuild form ``INSERT INTO `__new_<t>`(<cols>) SELECT <cols> FROM `<t>`;`` (so literal rows never ship). `ON DELETE RESTRICT` is not a statement and passes.
-
-## 5. Authentication
-
-### 5.1 Server config (`env.ts`)
-
-`parseServerConfig(env)` runs per request and returns either `{ ok: true, access: { teamDomain, aud }, mockAuth }` or `{ ok: false }`.
-
-- **Misconfigured (`ok: false`) only when real JWT validation cannot run:** `ACCESS_TEAM_DOMAIN` fails `^https://[a-z0-9-]+\.cloudflareaccess\.com$` or `ACCESS_AUD` fails `^[0-9a-f]{64}$` (including the committed empty defaults). Then every `/api/*` response is `500 SERVER_MISCONFIGURED`; nothing is ever allowed.
-- **`mockAuth` is `true` only when `ENVIRONMENT === 'local'` and `ALLOW_MOCK_AUTH === 'true'`** (exact strings). Every other state — either value missing, empty, `false`, `TRUE`, `1`, `Local`, `production`, `preview`, or anything unexpected — gives `mockAuth: false`, and the request uses JWT validation (PRD §6.6, AGENTS.md Auth 2). A remote config carrying the flag is caught by `check-deploy-config` in CI, not by a runtime outage.
-- `ENVIRONMENT` has no other runtime effect.
-
-### 5.2 Choosing the identity source (`auth/middleware.ts`)
-
-Exactly one source per request:
-1. **Mock**, only if `mockAuth` **and** the request URL hostname is exactly `localhost`, `127.0.0.1` or `[::1]` **and** an `X-Test-Identity` header is present. The hostname check only narrows: requests at Cloudflare's edge carry the routed hostname, so a mis-deployed flag still cannot reach the mock path. It never enables anything by itself.
-2. **Otherwise, Access JWT.** `X-Test-Identity`, `Cf-Access-Authenticated-User-Email` and every other identity-looking header are ignored. Tests prove these headers alone get `401`, and a valid JWT for user A plus a header naming user B acts as A.
-
-### 5.3 Access JWT (`auth/access-jwt.ts`, `auth/jwks.ts`)
-
-- Token from `Cf-Access-Jwt-Assertion` only. Missing, empty, or longer than 8 KiB → `401 AUTH_REQUIRED`.
-- `jwtVerify(token, keyGetter, { issuer: teamDomain, audience: aud, algorithms: ['RS256'], requiredClaims: ['exp', 'iat', 'nbf', 'sub', 'email'], clockTolerance: 30 })`.
-- Then a Zod check of the payload, matching the documented Access identity token exactly:
-  - `aud` is an **array** containing the AUD tag (a scalar `aud` is rejected even if it matches);
-  - `type === 'app'` (`org` rejected);
-  - `sub` a non-empty string ≤ 255 chars (service tokens carry `sub: ""` → rejected);
-  - `email` a valid address ≤ 254 chars, normalized with `trim().toLowerCase()`.
-- **Keys (`auth/jwks.ts`, own fetch and cache; jose only verifies).** `createKeySource({ teamDomain, fetch, now })`:
-  - fetches `new URL('/cdn-cgi/access/certs', teamDomain)` with a 5 s timeout, requires status 200 and a JSON body;
-  - validates it with Zod: `keys` is a non-empty array, and every entry used is `kty: 'RSA'`, a non-empty `kid`, base64url `n` and `e`, `alg` absent or `RS256`, `use` absent or `sig`. Each usable entry is imported with `importJWK(…, 'RS256')`. A set with no usable key, or an import failure, is **malformed key material**;
-  - builds a jose `createLocalJWKSet` from the usable keys and caches it per isolate, keyed by team domain, for 10 minutes;
-  - on an unknown `kid` with a cached set: refetches at most once per 30 s cooldown (measured with the injected `now`), so a burst of bad tokens cannot hammer Access. Within the cooldown, an unknown `kid` is `401` with no fetch.
-  `kid` matching handles rotation: Access publishes the current and previous key, and previous keys stay valid 7 days.
-- **Classification** (the key source reports which stage failed, so nothing is guessed from error class names):
-  - fetch failure, timeout, non-200, non-JSON, a body that is not a key set, or malformed key material, whenever no usable cached set can answer → `503 AUTH_UNAVAILABLE` with `Retry-After: 30`;
-  - an unknown `kid` in a healthy set (after any allowed refetch), and every signature or claim failure → `401 AUTH_REQUIRED`.
-- Nothing about the token, its claims or the email is logged.
-
-### 5.4 Resolving the user (`auth/resolve-user.ts`)
-
-Input: `{ issuer, subject, email }` (JWT) or `{ issuer: MOCK_ISSUER, subject }` (mock). `MOCK_ISSUER = 'urn:alabaster:local-mock'` can never equal a validated `https://…cloudflareaccess.com` issuer, so neither path can reach the other's identities.
-
-1. **Linked identity.** Look up `user_identities` by `(issuer, subject)` joined to `users`. If found:
-   - `users.status` must be `active`, else `403 ACCESS_DENIED`;
-   - on the JWT path, `users.email` must equal the verified email, else `403 ACCESS_DENIED` (log `IDENTITY_CONFLICT`). A mismatched or stale row never overrides the verified email.
-   - Otherwise authenticated.
-2. **Mock path stops here.** Unknown mock subject → `401 AUTH_REQUIRED`. The mock path never creates, links or updates rows.
-3. **JWT path, not linked.** Linking is allowed **only** for `GET` (not `HEAD`) `/api/me` where `mayLink(request)` holds (`http/same-origin.ts`):
-   - if an `Origin` header is present, it must equal the request URL's origin; and
-   - `Sec-Fetch-Site` is `same-origin` (the app's own `fetch`, A3) or `none` (typed URL, bookmark), **or** the request is a top-level navigation: `Sec-Fetch-Mode: navigate` **and** `Sec-Fetch-Dest: document`, from any site. This covers the redirect back from Access sign-in, which arrives as `cross-site` (Round 2, reproduced in Chromium by Opus);
-   - with no `Sec-Fetch-*` headers at all (non-browser clients such as `curl`), linking is allowed when `Origin` is absent.
-   Cross-site or same-site subresource and `fetch` requests (`Sec-Fetch-Dest` `image`, `script`, `empty`, `iframe`, …) are refused. Every refused request with an unlinked identity gets `403 ACCESS_DENIED` and writes nothing. A3's bootstrap calls `/api/me` first.
-   **Why navigations may write (owner decision, §16):** the link binds only the caller's own Access-verified `(issuer, subject)` to the active user the owner provisioned for that same verified email. A cross-site trigger therefore cannot choose, change or merge an identity; it can only do what the user's own first visit does. Embedded and scripted cross-site requests stay refused as defense in depth.
-4. **Link (one statement, race-safe):**
-   ```sql
-   INSERT INTO user_identities (id, user_id, issuer, subject, email, created_at)
-   SELECT ?, u.id, ?, ?, ?, ? FROM users u
-   WHERE u.email = ? AND u.status = 'active'
-     AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id AND i.issuer = ?)
-   ON CONFLICT DO NOTHING
-   ```
-   Untargeted `ON CONFLICT DO NOTHING` absorbs a lost race on either unique index. Then re-read by `(issuer, subject)` and apply step 1. If no row exists, decide the reason with one read, for logs only: no active user with that email → not provisioned; a different identity already exists for the user and issuer → `IDENTITY_CONFLICT`. Both answer `403 ACCESS_DENIED`.
-5. Not-provisioned, disabled and conflicting users get the same code and message, so the response does not reveal which emails exist.
-
-Access issues one `sub` per email per account, so Google, passkey and OTP logins for the same email resolve to the same identity and the same user. A `sub` that changes (user removed and re-added in Zero Trust) is a conflict the owner clears with `user-admin unlink` (§12); it is never merged silently.
-
-### 5.5 Library ownership (`authz/library.ts`)
-
-`requireOwnedLibrary(db, userId, libraryId)`:
-- `libraryId` parsed with the shared `IdSchema`; malformed → `400 VALIDATION_FAILED`.
-- `SELECT … FROM libraries WHERE id = ? AND owner_user_id = ? AND deleted_at IS NULL`. No row → `404 LIBRARY_NOT_FOUND`, identical for "does not exist", "deleted" and "belongs to someone else".
-- The user ID always comes from §5.4, never from the request.
-
-## 6. API
-
-**Root app (`app.ts`):**
-1. Root `app.use('*')`: §7 API headers on every Worker response, whatever the path. `errorResponse` also sets them, so errors thrown before or outside middleware still carry them.
-2. `/api` sub-app (below).
-3. `/cdn-cgi`, `/cdn-cgi/*` and any other path that reaches the Worker → `404 NOT_FOUND` JSON with the API headers, never `index.html`. (On Cloudflare the edge answers `/cdn-cgi/access/*` first; this is what the Worker returns if anything else arrives.)
-4. `onError` → `500 INTERNAL_ERROR`, logged as a code only; no stack or message in the response.
-
-**`/api` sub-app, in order:**
-1. Config parse → `500 SERVER_MISCONFIGURED` if not ok.
-2. Cross-site guard (`http/same-origin.ts`): methods other than `GET`, `HEAD` and `OPTIONS` require `Sec-Fetch-Site: same-origin`, and when an `Origin` header is present it must equal the request URL's origin; with `Sec-Fetch-Site` absent, `Origin` must be present and equal. Otherwise `403 CROSS_SITE_REQUEST`. A2 has no mutation routes; the guard is in place for A3/C3 and tested now (PRD §6.6).
-3. `requireUser` (§5.2–5.4) → `c.var.user = { id, email }`.
-4. Routes; unknown `/api/*` → `404 NOT_FOUND`.
-
-Unauthenticated requests to unknown `/api/*` paths get `401`, not `404`, so the route map is not exposed.
-
-**Routes**
-
-| Route | Response (validated against shared Zod in tests) |
-| --- | --- |
-| `GET /api/me` | `200 { user: { id, email }, libraries: [{ id, name }] }` — only the user's own libraries, not deleted, ordered by `created_at`, at most 100. The only route that may link an identity (§5.4). |
-| `GET /api/libraries/:libraryId` | `200 { library: { id, name, createdAt } }` after `requireOwnedLibrary` |
-
-`/api/libraries/:libraryId` is not in PRD §6.4's outline. It is the smallest real route that exercises server-side ownership end to end, and A3's snapshot reuses `requireOwnedLibrary` (Round 1: all three reviewers accepted it).
-
-**D1 failures (`db/client.ts`):** every D1 call goes through one wrapper. A thrown D1 error (outage, quota, timeout) becomes `503 SERVICE_UNAVAILABLE` with `Retry-After: 30`, logged as `D1_ERROR`. The link statement cannot raise a constraint error (§5.4), so constraint errors never masquerade as outages in A2.
-
-**Error envelope and codes** (`src/shared/errors.ts`): `{"error":{"code":"…","message":"…"}}`. Messages are short, plain English and for logs and developers; the client will map codes to `COPY.md` strings in A3 and never show raw messages.
-
-| Code | Status | Meaning |
-| --- | --- | --- |
-| `AUTH_REQUIRED` | 401 | Missing, invalid or expired Access token; unknown mock identity |
-| `ACCESS_DENIED` | 403 | Verified identity but no active provisioned user, not yet linked outside `/api/me`, or an identity conflict |
-| `CROSS_SITE_REQUEST` | 403 | Unsafe method from another site |
-| `VALIDATION_FAILED` | 400 | Malformed path or query parameter |
-| `NOT_FOUND` | 404 | Unknown route (after authentication), or a non-API path that reached the Worker |
-| `LIBRARY_NOT_FOUND` | 404 | Library missing, deleted or not owned |
-| `AUTH_UNAVAILABLE` | 503 | Access signing keys unreachable or unreadable; `Retry-After` set |
-| `SERVICE_UNAVAILABLE` | 503 | Database unavailable or over quota; `Retry-After` set |
-| `SERVER_MISCONFIGURED` | 500 | Access settings missing or invalid; fails closed |
-| `INTERNAL_ERROR` | 500 | Unexpected error |
-
-`IDENTITY_CONFLICT` and `D1_ERROR` are log codes only.
-
-## 7. Response headers
-
-- **Every Worker response:** `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-origin`. No `Set-Cookie`.
-- **Static assets (`public/_headers`, A1 handoff):** `/*` gets `Content-Security-Policy` = A1's `CONTENT_SECURITY_POLICY` plus `; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. The meta CSP from A1 stays (defense in depth; meta cannot express `frame-ancestors`). `_headers` sets no `Cache-Control`, so A1's caching is unchanged.
-- `verify-build.ts` adds `_headers` to `NOT_PRECACHED` and fails unless the file has exactly one `/*` block with exactly those three headers and values, and no `Cache-Control`. The service worker never precaches `_headers`.
-
-## 8. Data model and migrations
-
-`src/server/db/schema.ts` (Drizzle, SQLite dialect). IDs are lowercase UUIDs from `crypto.randomUUID()`. Timestamps are integer milliseconds. Every column is `NOT NULL` unless stated.
+### 3.1 Migration `0001` (Drizzle, generated; IDs lowercase UUIDs, times integer ms, `NOT NULL` unless stated)
 
 | Table | Columns | Constraints and indexes |
 | --- | --- | --- |
-| `users` | `id` PK, `email`, `status` default `'active'`, `created_at`, `updated_at` | unique `email`; `CHECK (status IN ('active','disabled'))`; `CHECK (email = lower(email) AND length(email) BETWEEN 3 AND 254)` |
-| `user_identities` | `id` PK, `user_id` FK → `users.id` `ON DELETE RESTRICT`, `issuer`, `subject`, `email` (as verified when linked), `created_at` | unique `(issuer, subject)`; unique `(user_id, issuer)`; `CHECK (length(issuer) > 0 AND length(subject) BETWEEN 1 AND 255)` |
-| `libraries` | `id` PK, `owner_user_id` FK → `users.id` `ON DELETE RESTRICT`, `name`, `created_at`, `updated_at`, `deleted_at` **nullable** | index `(owner_user_id, deleted_at)`; `CHECK (length(name) BETWEEN 1 AND 120)` |
+| `devices` | `user_id` FK → `users.id` `RESTRICT`, `id`, `label`, `created_at`, `updated_at`, `last_sync_at` **nullable** (C3) | PK `(user_id, id)` — device IDs are scoped to their user, so one user's ID can never collide with or reveal another's; `CHECK (length(label) BETWEEN 1 AND 60)` |
+| `entities` | `library_id` FK → `libraries.id` `RESTRICT`, `entity_id`, `entity_type`, `revision`, `data` (JSON text), `changed_seq`, `created_at`, `updated_at`, `deleted_at` **nullable** | PK `(library_id, entity_id)`; `CHECK (entity_type IN ('song','arrangement','setlist','setlistEntry','tag','songTag'))`; `CHECK (revision >= 1 AND changed_seq >= 1)`; `CHECK (length(CAST(data AS BLOB)) BETWEEN 2 AND 65536 AND json_valid(data) AND json_type(data) = 'object')` — **UTF-8 bytes**, not characters |
+| `sync_changes` | `seq` `INTEGER PRIMARY KEY AUTOINCREMENT`, `library_id` FK → `libraries.id` `RESTRICT`, `entity_type`, `entity_id`, `revision`, `change_type`, `created_at` | index `(library_id, seq)`; `CHECK (change_type IN ('upsert','delete'))`; same `entity_type` check |
 
-- No per-request writes (no `last_seen_at`), to stay inside D1 free-tier write limits. The only A2 write is the one-time identity link.
-- `drizzle-kit generate` writes `drizzle/0000_*.sql` plus `drizzle/meta/*`. Wrangler applies only the `.sql` files in `migrations_dir` and records them in `d1_migrations`. Committed migrations are never edited; changes are new numbered files. No `drizzle-kit push`.
-- `tests/fixtures/d1/migration-hashes.json` records the SHA-256 of every committed migration (§10.1).
-- `tests/fixtures/d1/seed-local.sql` (never in `drizzle/`) seeds, all with `MOCK_ISSUER` identities: `alice` and `bob`, each with one library; `carol`, `status = 'disabled'`, with a library. It also seeds active users with a library and **no** identity, one per stateful JWT case so no case depends on another's leftovers: `dave` (first link, reuse, cross-site cases), `erin` (identical concurrent first logins), `frank` (competing subjects), `grace` (no-link refusals), `heidi` (disabled after linking), `ivan` (email mismatch). Finally `judy`, active with a library, is **pre-linked** to the test Access issuer (`https://alabaster-test.cloudflareaccess.com`, subject `judy-sub`) for cases that need an already-linked JWT user (header spoofing, ownership). The test issuer appears only in this fixture, never in `drizzle/`. All seed emails use `@example.test`.
+- **One generic entity table.** Search and filtering are local (MiniSearch), so the server never queries song fields. Each body is JSON validated by shared Zod where it is written (C3 push) and where it is read (the client, §4.4). B2 adds song fields in `src/shared/entities.ts` without a D1 migration; older clients keep fields they do not know.
+- `sync_changes.seq` is the library cursor; `AUTOINCREMENT` keeps it monotonic after C3 compaction. `entities.changed_seq` is the `seq` of an entity's latest change. Every future write (C3) inserts the change row and updates the entity in one D1 batch; A3 writes no content.
+- Tombstones (`deleted_at`) are kept for C3; the snapshot excludes them.
+- A2 guards: `migration-hashes.json` gains `0001`; the drift check must print the no-change message; `tests/fixtures/d1/upgrade-seed/0001_<name>.sql` puts at least one row in every table (including the three new ones and a tombstoned entity) and a non-NULL value in every column; `check-deploy-config`'s migration rules pass (`CREATE TABLE`/`CREATE INDEX` only). If drizzle-kit's emitted `CHECK` text differs from the above, the generated SQL is kept and the plan's intent is tested in §9.2 M-tests.
 
-## 9. Logging and privacy
+### 3.2 `POST /api/devices`
 
-- `log.ts` writes one JSON line per handled error: `{ code, status, method, route }`, where `route` is the matched pattern (`/api/libraries/:libraryId`) or `unmatched`, never the raw URL. No tokens, claims, emails, IDs, headers or bodies.
-- `console` is banned elsewhere in `src/server`.
-- No analytics or telemetry: `wrangler.json` sets `observability.enabled: false` explicitly, and `check-deploy-config` requires it and bans `logpush`, `logfwdr`, `tail_consumers` and `streaming_tail_consumers` (§4). The owner confirms Observability shows disabled in the dashboard (§12).
+- Passes the A2 `/api` chain: config, cross-site guard (unsafe method → `Sec-Fetch-Site: same-origin` and matching `Origin`), `requireUser` (never links: B11), then the route.
+- `readJsonBody`: `Content-Type` must be `application/json` (parameters allowed); a `Content-Length` above 2 KiB is refused before reading; the body is read as a stream and refused as soon as it passes 2 KiB; valid JSON; `DeviceRegisterRequestSchema` = `strictObject({ deviceId: IdSchema, label: string 1–60, no control characters })`. Any failure → `400 VALIDATION_FAILED`.
+- `db/devices.ts`, one statement: `INSERT … ON CONFLICT (user_id, id) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at WHERE devices.label <> excluded.label`, then a read of the row. The user ID comes only from `requireUser`.
+- `200 { device: { id, label, registeredAt } }`. Idempotent; writes only on first registration or a changed label. No device cap in A3 (§10).
 
-## 10. Tests
+### 3.3 `GET /api/sync/snapshot?libraryId=<id>[&cursor=<n>&after=<entityId>]`
 
-### 10.1 Unit (Vitest `node` project; server tests typed by `tsconfig.server-test.json`)
+- `SnapshotQuerySchema`: `libraryId` `IdSchema`; `cursor` and `after` **both present or both absent**; `cursor` `^(0|[1-9][0-9]{0,15})$` and `Number.isSafeInteger`; `after` `IdSchema`; no other parameters. Failure → `400 VALIDATION_FAILED`. Then `requireOwnedLibrary` (A2): missing, deleted or someone else's → `404 LIBRARY_NOT_FOUND`.
+- **Page selection happens in SQL, so only the bodies being returned cross the D1 binding.** A candidate window of at most 101 live entity IDs after `after` (or from the start), ordered by `entity_id`, carries a running total of `length(CAST(data AS BLOB))` and a row number — no bodies. The page is the candidates with row number ≤ 100 whose running total ≤ **256 KiB**, plus always the first candidate. Bodies are joined only for those rows. A count of candidates in the same batch tells whether more remain.
+- **First page** (no `cursor`), one D1 `batch` (a single implicit transaction): `head = coalesce(max(seq), 0)` for the library; `totals` per `entity_type` (live only); candidate count; page rows.
+- **Later pages**, one batch: `head`; candidate count; page rows. `head ≠ cursor` → **`410 SNAPSHOT_EXPIRED`**; `cursor > head` → `400`.
+- **Consistency:** every page proves, inside the same transaction as its reads, that the library's change log has not moved since the first page, so all pages describe the library exactly as of `cursor`. In A3 nothing writes content, so restarts happen only in tests.
+- **Size:** bodies ≤ 64 KiB each (table check), ≤ 256 KiB per page. `data` is returned as the stored JSON **string**, never parsed on the server (CPU). Escaping as a JSON string at most doubles realistic body text, so a page stays under ~600 KiB; S6 asserts this on a budget-filling, multi-byte, newline-heavy page.
+- `200 { libraryId, cursor, totals | null, items: [{ type, id, revision, updatedAt, data }], next }` — `totals` (every type, zeros included) only on the first page; `next` is the last item's ID when more remain, else `null`. An empty library answers `cursor "0"`, zero totals, no items, `next: null`.
 
-- **Config truth table** (`parseServerConfig`): `ENVIRONMENT` ∈ {`local`, `production`, `preview`, `LOCAL`, `dev`, empty, absent} × `ALLOW_MOCK_AUTH` ∈ {`true`, `TRUE`, `1`, `false`, empty, absent} × Access vars {valid, empty, malformed}. Expected: `ok: false` exactly when Access vars are empty or malformed; `mockAuth: true` exactly for `local` + `true` with valid Access vars; every other cell `mockAuth: false` with JWT validation.
-- **Mock hostname gate:** `localhost`, `127.0.0.1`, `[::1]` pass; `alabaster-notes.example.workers.dev`, `localhost.evil.test`, `127.0.0.1.nip.io`, `LOCALHOST.` do not.
-- **JWT verifier** (jose local keys): valid token; wrong signature; wrong `iss`; wrong `aud`; scalar `aud` equal to the tag (rejected); missing `nbf` (rejected); `nbf` in the future; expired beyond tolerance; missing `exp`/`sub`/`email`; `alg: none`; HS256 signed with the public key bytes; `type: 'org'`; service-token payload; oversize token; uppercase email normalized.
-- **Key source** (`createKeySource` with a stub `fetch` and an injected clock; no real waiting):
-  - unavailable (→ 503): timeout, network error, non-200, non-JSON, `{"keys":"x"}`, `{"keys":[]}`, `{"keys":[{}]}`, an RSA entry missing `n`, a `kty: "EC"`-only set, an `alg: "HS256"`-only set, and an entry whose `n` fails `importJWK`;
-  - a set mixing one unusable and one usable entry still verifies tokens for the usable `kid`;
-  - healthy set, unknown `kid`, within the 30 s cooldown → `AUTH_REQUIRED` with **zero** extra fetches; after advancing the clock past the cooldown → exactly one refetch; if the stub now publishes that `kid`, the token verifies (rotation); a burst of 50 unknown-`kid` tokens inside one cooldown causes at most one fetch;
-  - cache expiry after 10 minutes refetches; a refetch failure while no usable cached key can answer → unavailable.
-- **Shared schemas:** good and bad shapes for every schema; every `ERROR_CODES` entry has a status.
-- **Cross-site guard:** each method × `Sec-Fetch-Site` {same-origin, same-site, cross-site, none, absent} × `Origin` {match, mismatch, `null`, absent}. `mayLink` (§5.4): passes for `Sec-Fetch-Site` same-origin or none; for cross-site or same-site **with** `Sec-Fetch-Mode: navigate` + `Sec-Fetch-Dest: document`; and with no `Sec-Fetch-*` and no `Origin`. Fails for cross-site or same-site with `Sec-Fetch-Dest` `image`, `script`, `iframe` or `empty`, for `Sec-Fetch-Mode: cors` or `no-cors`, for any mismatched `Origin` (including with navigate/document), and for `HEAD`.
-- **Deploy config:** the committed `wrangler.json` and `bootstrap/wrangler.json` pass; one mutated copy per rule in §4 fails with that rule's message, including: `env.preview.name` set to `alabaster-notes`; `env.preview.main` overridden; a `previews` block with `vars.ALLOW_MOCK_AUTH`; `access` at top level and in `env.preview`; `logfwdr`, `tail_consumers`, `streaming_tail_consumers`, `logpush`, `keep_vars`, `routes`; `observability` missing or enabled; a negated `run_worker_first` rule; `remote: true`; shared AUDs; `workers_dev: true` with empty Access values; any key, var or binding added to the bootstrap config. Migration rule fixtures: a literal `INSERT INTO users VALUES …`, an `UPDATE`, a `DELETE FROM` and the mock issuer fail; drizzle-kit's `INSERT INTO \`__new_users\`(…) SELECT … FROM \`users\`;` rebuild and `ON DELETE RESTRICT` pass.
-- **Bootstrap Worker:** every method on `/`, `/api/me`, `/assets/x.js` and `/cdn-cgi/x` returns `403`, `no-store`, body `Not available.`.
-- **Migrations:**
-  - Hash manifest: fails if a recorded file changes or disappears, a migration lacks a recorded hash, or `_journal.json` and the `.sql` files disagree.
-  - Drift (`scripts/check-migrations.ts`): copies `drizzle/` and the schema into a fresh gitignored scratch directory **inside the repo** (`.wrangler/drift/<run>/`, so `drizzle-kit` and `drizzle-orm` resolve from the project's `node_modules`), runs the pinned `drizzle-kit generate` there with a relative `out`, non-interactively, and passes only when the exit code is 0, the output contains drizzle-kit's explicit no-change message (`No schema changes, nothing to migrate`), and no file was added or changed. Any other output fails. A positive control (the committed schema, unchanged) must pass; fixture schemas must fail for an added column, a renamed column (drizzle-kit prints a stack trace and still exits 0 without a TTY) and a corrupted snapshot.
-- **`user-admin.ts`:** each subcommand's SQL for valid input (fresh UUIDs, lowercase email, doubled single quotes, one transaction-safe statement group); rejects invalid emails, control characters, names over 120 chars, and unknown subcommands.
+### 3.4 `GET /api/me` navigations
 
-### 10.2 Worker integration (Vitest project `worker`, workerd)
+For a request with `Sec-Fetch-Mode: navigate` **and** `Sec-Fetch-Dest: document` (and no mismatched `Origin`), `/api/me` answers `303 See Other`, `Location: /library` (fixed path, no parameter: no open redirect), with the A2 API headers, when the outcome is **success** (after resolution and any link exactly as A2 §5.4), `ACCESS_DENIED`, `AUTH_UNAVAILABLE` or `SERVICE_UNAVAILABLE`. The reloaded app then calls `/api/me` itself and shows the right calm line, so an installed app with no address bar is never stranded on raw JSON. Every other request (`fetch`, `curl`, `401`, `500`, `CROSS_SITE_REQUEST`, mismatched `Origin`) keeps A2's JSON. Linking is unchanged; B11 still holds (`/api/me` is the only GET that writes). `tests/worker/api.test.ts` (the dave first-link case at line ~211) changes on purpose: it now expects `303` plus exactly one identity row, and a following `fetch`-shaped request expects A2's JSON. `docs/cloudflare-access-setup.md` steps 13–14 change from "read `user.id` on the JSON page" to "after sign-in you land on Library; Settings → Account shows your account ID".
 
-**Harness:**
-- `global-setup.ts` creates an empty `.wrangler/test-assets/` and runs `wrangler deploy --dry-run --assets .wrangler/test-assets --outdir .wrangler/test-build` once (no `dist/` needed; CI runs `pnpm test` before `pnpm build`).
-- Per suite, a fresh temporary `persist-to` directory; the Wrangler CLI runs `wrangler d1 migrations apply DB --local --persist-to <dir>` and then `wrangler d1 execute DB --local --persist-to <dir> --file tests/fixtures/d1/seed-local.sql`, with `--env preview` for preview suites and no `--env` for production and local suites.
-- Miniflare (Wrangler's version) loads the bundle with `resourcePersistencePath: <dir>/v3`, `d1Databases: { DB: <that environment's database_id from wrangler.json> }`, and `compatibility_date` and `vars` from the chosen environment in `wrangler.json`. Tests override only `ACCESS_TEAM_DOMAIN` (`https://alabaster-test.cloudflareaccess.com`), `ACCESS_AUD` (one 64-hex value for production, a different one for preview), and, in local suites, `ENVIRONMENT`/`ALLOW_MOCK_AUTH`.
-- **Before any test**, the harness asserts through the D1 binding that `d1_migrations` lists every committed migration and that the seed users exist. A silently ignored persistence option fails the suite instead of testing an empty database.
-- **Stateful cases** each use their own seed user (§8) and first assert that user's expected identity-row count (zero for every first-link case), then assert status, `user.id` and the row count afterwards. No case relies on another case having run.
-- `outboundService` answers only `https://alabaster-test.cloudflareaccess.com/cdn-cgi/access/certs` with the test key set (current and previous key) and counts fetches. Any other outbound request fails the test. Switches simulate an outage and malformed key material. Each key-behavior case starts a fresh Miniflare instance, so the per-isolate cache starts cold. (Timed cooldown and rotation run in §10.1 with an injected clock; workerd uses a real clock.)
-- A token factory signs Access-shaped tokens with the test keys, an unrelated key for forgery, and each environment's audience.
+### 3.5 Errors added
 
-**Matrix, run with production bindings and again with preview bindings:**
-1. No token, malformed token, forged signature, wrong `iss`, wrong `aud`, the **other environment's** audience, scalar `aud`, expired, `nbf` future, missing `nbf`, `alg: none`, `type: 'org'`, service token → 401.
-2. `X-Test-Identity: alice` alone → 401. `Cf-Access-Authenticated-User-Email: alice@…` alone → 401. Valid JWT for judy + `X-Test-Identity: alice` → `/api/me` returns judy.
-3. Mock never active with the environment's own `wrangler.json` vars. Adding `ALLOW_MOCK_AUTH=true` to the production or preview bindings, or `ENVIRONMENT=local` without the flag, still leaves mock off: `X-Test-Identity` → 401, and a valid JWT for judy → 200.
-4. **First link (dave):** zero rows → valid JWT on `GET /api/me` with `Sec-Fetch-Site: cross-site`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document` (the shape of the Access sign-in redirect) → 200, one row; the next request (any `Sec-Fetch-*`, including a cross-site `fetch`) reuses it without writing.
-   **Identical concurrent first logins (erin):** zero rows → two concurrent `GET /api/me` with the same `sub` → both 200 with the same `user.id`, one row.
-5. **Refused links (grace):** zero rows → each of: a first request to `/api/libraries/:id`; `HEAD /api/me`; `GET /api/me` cross-site with `Sec-Fetch-Mode: cors` / `Sec-Fetch-Dest: empty`; cross-site with `Sec-Fetch-Dest: image`; a navigate/document request with a mismatched `Origin` → 403, still zero rows after all of them. Then a same-origin `GET /api/me` → 200 and one row (the refusals did not poison later linking).
-6. **Competing subjects (frank):** zero rows → two concurrent first requests with different `sub`s → exactly one 200 and one 403, one row, no 500.
-7. Unprovisioned email → 403; disabled `carol` (by email) → 403; identical bodies.
-8. **Disabled after linking (heidi):** link heidi, set `status = 'disabled'` through the binding → next request 403; set `active` → 200.
-9. **Email mismatch (ivan):** link ivan, change his `users.email` through the binding → the same token → 403, no new row.
-10. **Ownership (judy):** her library 200; alice's library 404 `LIBRARY_NOT_FOUND`; a deleted library of hers 404; random UUID 404; malformed ID 400; `/api/me` lists only her libraries.
-11. **Keys (fresh instance each):** cold-cache outage → 503 `AUTH_UNAVAILABLE` with `Retry-After`, then recovery → 200; `{"keys":[{}]}` and an RSA entry with broken `n` → 503; a set holding the current and previous keys verifies tokens signed by either with exactly one fetch; a token with an unknown `kid` right after warm-up (inside the cooldown) → 401 and no second fetch.
-12. **D1 failure:** covered in §10.1 (Miniflare cannot substitute a failing D1 binding without faking its type): the `db/client.ts` wrapper, given a fake `D1Database` whose `prepare(…).all/first/run` reject, makes `/api/me` (app built with that fake through `createApp`) answer 503 `SERVICE_UNAVAILABLE` with `Retry-After`; a non-D1 `TypeError` thrown by route code still answers 500 `INTERNAL_ERROR`.
-13. Empty `ACCESS_AUD` (the committed default) → 500 `SERVER_MISCONFIGURED` on every `/api` route, with or without any auth header, including `X-Test-Identity` in a local-flag configuration.
-14. Unknown route: unauthenticated → 401; authenticated → 404 `NOT_FOUND`. `/cdn-cgi/x` → 404 JSON. `POST /api/me` cross-site → 403 `CROSS_SITE_REQUEST`; same-origin → 404.
-15. Every response: body validates against the shared schemas; headers from §7; no `Set-Cookie`.
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `SNAPSHOT_EXPIRED` | 410 | The library changed while its snapshot was being read; start again |
 
-**Local-mode suite** (`ENVIRONMENT=local`, `ALLOW_MOCK_AUTH=true`, valid test Access vars):
-- `X-Test-Identity: alice` on `http://localhost` → 200 as alice; bob's library → 404; `carol` → 403; unknown subject → 401; no header → JWT path → 401.
-- Same flags, request URL `http://alabaster-notes.example.workers.dev` → mock ignored → 401.
-- The mock path writes nothing: identity and user tables unchanged after the suite.
+## 4. Client
 
-### 10.3 E2E (`tests/e2e/api-local.spec.ts`, Playwright request context + one page)
+### 4.1 API client (`api/http.ts`, `api/endpoints.ts`)
 
-`support/wrangler-dev.ts` starts real `wrangler dev --local` on a free loopback port with `--assets <A1 E2E build dir>`, `--persist-to .e2e/wrangler/<instance>`, test Access vars via `--var`, after the Wrangler CLI applies migrations and the seed to that directory with the same `--env`. Three instances:
-- **Local mock** (`--var ENVIRONMENT:local --var ALLOW_MOCK_AUTH:true`): alice `/api/me` 200; alice → bob's library 404; no header → 401 JSON; `GET /api`, `/api/unknown`, `/cdn-cgi` and `/cdn-cgi/x` return JSON with `no-store`, never `index.html` (also as a browser navigation); `/library` serves the app with the `_headers` CSP including `frame-ancestors 'none'`.
-- **Production config** (no mock vars): `X-Test-Identity: alice` → 401; the reserved paths behave as above; `/library` still loads.
-- **Preview config** (`--env preview`, no mock vars): same checks as production.
+- The only network call in app code (lint, §7). Every call: same-origin path, `credentials: 'same-origin'`, `redirect: 'manual'`, `cache: 'no-store'`, `Accept: application/json`; `POST` adds `Content-Type: application/json`; 20 s timeout and an external `AbortSignal` (the runner aborts on suspend). It never sends identity headers (lint and build check, §7).
+- **`classify()` — ordered; the first matching rule wins:**
 
-A1's offline specs are unchanged; they keep the static server, which tests the service worker independently of the Worker.
+| # | Observation | Outcome | Automatic retry |
+| --- | --- | --- | --- |
+| 1 | Aborted by the app | `aborted` | — |
+| 2 | `TypeError`/timeout, `navigator.onLine` false | `offline` | on `online` |
+| 3 | `TypeError`/timeout, online | `retry` | bounded |
+| 4 | `opaqueredirect` or any 3xx | `auth-required` (Access redirect) | no |
+| 5 | `429` or `503`, **any** body or content type (including Cloudflare HTML pages) | `retry`, honouring `Retry-After` | bounded |
+| 6 | Other 5xx, any body | `server-error` | no (Try Again) |
+| 7 | 2xx not `application/json` | `auth-required` (sign-in page) | no |
+| 8 | `401` without our envelope, or envelope `AUTH_REQUIRED` | `auth-required` | no |
+| 9 | `403` without our envelope (Access block page) | `blocked` | no |
+| 10 | Envelope `ACCESS_DENIED` | `denied` | **never** (only relaunch or Try Again) |
+| 11 | Envelope `LIBRARY_NOT_FOUND` | `no-library` | no |
+| 12 | Envelope `SNAPSHOT_EXPIRED` | `expired` | restart snapshot (§4.4) |
+| 13 | Any other 4xx (including `400`, `422`, `CROSS_SITE_REQUEST`, and `409`, which no A3 route emits; C3 adds conflicts) | `invalid` | no |
+| 14 | 2xx JSON failing the endpoint schema | `invalid` | no |
+| 15 | 2xx JSON passing the schema | `ok` | — |
 
-### 10.4 Migration tests (in the `worker` project)
+- Responses are never written to any cache; the service worker never handles `/api/*` (A1 `RESERVED`).
+- `api/retry.ts`: at most 3 attempts per run; delay = full jitter over `min(30 s, 1 s × 2^attempt)`, or `Retry-After` (seconds or HTTP date); a `Retry-After` beyond 60 s ends the run instead of waiting. Clock and random are injected.
 
-- From an empty directory, the Wrangler CLI applies all migrations; `wrangler d1 execute --json` and the Miniflare binding show exactly the tables, columns (`NOT NULL` where §8 says), unique indexes and foreign keys in §8.
-- Applying again prints Wrangler's no-migrations message and leaves `d1_migrations` unchanged.
-- D1 rejects: duplicate email; uppercase email; unknown `status`; empty or null `issuer`/`subject`; null `user_id`; null `owner_user_id`; duplicate `(issuer, subject)`; a second identity for the same `(user_id, issuer)`; an identity or library pointing at a missing user; deleting a user who owns a library or an identity.
+### 4.2 Local records and library status
 
-### 10.5 Commands before Council review
+- **Device registry (`alabaster-device`, schema v1 unchanged).** Profiles gain non-indexed fields, validated with Zod on every read (invalid = absent, never rewritten, as A1): `{ userId, libraryId, email, libraryName, deviceId, enrolledAt, deviceRegisteredAt | null, lastActiveAt }`. `userId` and `libraryId` are the server's IDs; `email` is for display only, never a key. `deviceState.activeUserId` (A1) names the active profile. Profile and pointer change in one transaction (`db/profiles.ts`). The unique `&libraryId` index means two profiles can never share a library database.
+- **Library database (`alabaster-library-<libraryId>`, schema v1 unchanged).** Records keep A1's shapes; `meta` gains `{ key: 'bootstrap', libraryId, value: { status: 'complete', userId, cursor, totals, completedAt } }`.
+- **Creation (`db/bootstrap-commit.ts`).** A new `BOOTSTRAP_LIBRARY_CREATION` capability is accepted by `assertCreationAllowed` (widened parameter) and forwarded by `ManagedDatabase` to **both** its constructor check and `createDexie`. The commit module is the only runtime caller. It runs only after the snapshot validated and `/api/me` was re-checked (§4.5). The create-mode handle is disposed right after commit; the runtime then opens the library `open-existing` as usual.
+- **Library status (`db/library-status.ts`).** The active library is a long-lived `open-existing` `ManagedDatabase`, added to `bindPageLifecycle` with the registry and disposed on account switch. Its state feeds readiness directly:
+  - `blocked`, `newer-version`, `closed-by-newer-version`, `unavailable` → the **same storage-error reasons and actions as A1** (registry or library, whichever is worse), never `incomplete`; no enrollment runs while a storage error stands;
+  - `opening`, `reconnecting`, `suspended` → `unknown` (A1's "Checking this device…");
+  - `absent` → `incomplete` when a profile exists (needs download), `absent` when none;
+  - `open` + a valid `bootstrap` record whose `libraryId` and `userId` match the profile → `complete`; `open` without one → `incomplete`; a read error while open → `markUnavailable()` (A1 pattern), i.e. storage error.
+- Launch does not re-count stores (B2 adds local records); counts are checked once, at commit.
 
-`pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, `pnpm build`, `pnpm test:e2e` — on the exact final revision, from a clean `dist/` and `.wrangler/`, with real output quoted in the PR.
+### 4.3 Accounts and isolation
 
-## 11. Risks
+`bootstrap/account.ts`, a pure decision over `(me.user.id, me.libraries, activeProfile, knownProfiles)`:
+
+| Situation | Decision |
+| --- | --- |
+| No active profile (fresh device, or none active) | Use `me.user`'s known profile if one exists, else create it with `me.libraries[0]` and a new `deviceId`; make it active. No confirmation: nothing on screen is replaced, and other profiles are untouched |
+| Active profile's `userId` = `me.user.id` | Continue (its `libraryId` must be in `me.libraries`, else `no-library`) |
+| Active profile's `userId` ≠ `me.user.id` | **Mismatch.** Change nothing; keep the active profile's state on screen; offer **Switch** (§4.6) |
+| `me.libraries` empty | `no-library` |
+
+- **Switching** runs inside the same `alabaster-enrollment` Web Lock as enrollment. Under the lock it re-reads `activeUserId`; if it already changed, it does nothing. One registry transaction creates or reuses the target profile and moves the pointer. The previous library database is disposed in this tab and is **never deleted or written**. The new account bootstraps into its own database; switching back to a complete profile downloads nothing.
+- **Every open tab follows.** After a switch, the tab posts `{ type: 'active-profile-changed' }` on `BroadcastChannel('alabaster-account')`. Every tab (including ones that missed the message) re-reads `activeUserId` on that message, on `visibilitychange` → visible and on persisted `pageshow`, then disposes its old library handle, opens the new one and resets its account signals. Each read carries a profile generation; a result for an older generation is discarded. A run in another tab that started for the old profile finds the pointer changed under the lock and stops without committing.
+- Every snapshot item and the commit are checked against the target `libraryId`; the runner re-reads `/api/me` and `activeUserId` immediately before committing and aborts if either changed.
+
+### 4.4 Snapshot download, validation and commit
+
+- `bootstrap/snapshot.ts` pulls pages through an injected `getPage`. Per page: `SnapshotPageSchema`; `libraryId` equals the target; later pages repeat the first `cursor`; item IDs strictly ascend across the snapshot; `next` equals the last item's ID or is `null`; an empty page must be the last. Each `data` is `JSON.parse`d and checked with its type's body schema. Guards: pages ≤ `sum(totals) + 1`; total `data` received ≤ 64 MiB. At the end, counts per type must equal `totals` exactly.
+- `expired` (410) restarts from the first page, at most 3 times per run, then the run ends retryable. Any validation failure discards everything in memory and ends the run as `failed`; nothing has been written.
+- **Body schemas (`src/shared/entities.ts`).** `z.looseObject`, known fields required and typed, unknown fields kept verbatim, reserved keys (`id`, `libraryId`, `revision`, `updatedAt`, `deletedAt`) rejected. A3's fields mirror A1's records: song `{ title (1–300), language | null, isFavorite, isDraft, isArchived }` (booleans), arrangement `{ songId, name, source }`, setlist `{ name }`, setlistEntry `{ setlistId, position, arrangementId, keyOverride | null, capoOverride | null }`, tag `{ label }`, songTag `{ songId, tagId }`. Dangling references are kept (SET-04: never silently remove an entry).
+- `bootstrap/project.ts`: `{ ...body, id, libraryId, revision, updatedAt, deletedAt: null }`, booleans → `0 | 1`, derived index fields (`titleSort`, `normalizedLabel`: NFD, strip combining marks, `toLocaleLowerCase('en')`). Original text never changes.
+- **Commit (`db/bootstrap-commit.ts`):** create the library database; one read-write transaction over every entity store, `meta`, `outbox` and `conflicts`: abort unless `meta.bootstrap` is absent and every store is empty; `bulkAdd` each type; re-count each store inside the transaction and abort unless counts equal `totals`; put `meta.bootstrap`. Any error rolls everything back. `QuotaExceededError` (along Dexie's `inner` chain) → `storage-full`; other errors → `failed`. Another tab having committed first → "already complete", not an error. Success is reported only after the transaction completes. A persisted `pagehide` during the commit lets IndexedDB abort or finish the transaction atomically; either way the next launch reads a consistent state.
+
+### 4.5 Runner, triggers and states (`bootstrap/runner.ts`)
+
+- **Single flight**, inside `navigator.locks.request('alabaster-enrollment', …)` when Web Locks exist. Without them the commit precondition still prevents a double write.
+- **Enrollment run** (library not complete, no storage error, online): `getMe` → account decision → (if `deviceRegisteredAt` is null) `registerDevice` → download → re-check `getMe` and `activeUserId` → commit (creates the database) → re-read status. Retryable failures retry the run, device registration included.
+- **Session check** (library complete, online): `getMe` only, to keep session and mismatch signals current. Never blocks the songbook.
+- **Abort:** a persisted `pagehide` or an account switch aborts the run's fetches; an aborted run never commits; `pageshow` re-triggers.
+- **Triggers:** launch (after the registry opens), `online`, `visibilitychange` → visible (throttled: enrollment 30 s, session check 5 min), **Try Again**, and the page load after **Sign In**. Nothing runs while `navigator.onLine` is false. `denied` stops automatic runs until relaunch or Try Again. No polling.
+- **Signals** (transient Pinia `account` store): `session` ∈ `unknown | checking | signed-in | signed-out | blocked | denied | unreachable | offline`; `bootstrap` ∈ `idle | downloading (received/total) | retry-wait | failed | storage-full | no-library | server-error`; `mismatch` (signed-in email) or `null`; `profile` summary. **Ready offline** keeps its single A1 path: shell `verified` **and** library `complete`.
+
+### 4.6 UI
+
+- **Songbook line** (LibraryGate on Library/Drafts/Setlists, and Settings): one pure, exhaustive `songbookLine(signals, online) → CopyEntry`, first match wins: storage error (A1) → complete → offline (A1 copy) → denied → blocked → mismatch on an incomplete library → signed-out (**Sign In**) → no-library → downloading or retry-wait (progress; no Try Again while an automatic retry is pending) → unreachable after retries (**Try Again**) → server-error (**Try Again**) → storage-full (**Try Again**) → failed (**Try Again**) → A1's not-on-device line. Every `(state, online)` pair maps through `satisfies`.
+- **Progress:** `DownloadProgress.vue` renders `readiness.downloading` with a native `<progress>` (`max` = total items, `value` = received; named by the same text), so no bare numbers appear in templates.
+- **Content when complete:** LibraryGate shows A1's empty state when the relevant count is 0, otherwise `SavedCount` ("N songs / drafts / setlists are saved on this device"). Counts come from `db/library-counts.ts`: all songs, songs with `isDraft = 1` (index), all setlists. No song list (B2). An empty-state headline never appears when records exist.
+- **Settings → Account** (`AccountSection.vue`, above Offline readiness): account email and **account ID** (the internal `user.id`, for the device checklist); then, when the library is complete: signed-out → the signed-out line + **Sign In**; denied → COPY's 403 line + **Try Again**; blocked → COPY's 403 line + **Sign In**; mismatch → the mismatch line + **Switch to …**. Incomplete libraries use the incomplete variants (§6). Nothing here blocks the songbook.
+- **Sign In** is a top-level navigation to `/api/me` (outside the service worker). Access signs the user in and returns to `/api/me`, which answers `303 → /library` (§3.4); the reloaded app resumes. Offered only online; never automatic.
+- **Switch dialog** (shadcn-vue AlertDialog: focus trapped, Escape cancels, initial focus on Cancel): the complete or incomplete body (§6); if the current profile's outbox is non-empty (impossible in A3, defended anyway) it adds the unsynced line. Confirm runs §4.3's switch.
+- All strings through `t()`/`format()`; values are text interpolation, never `v-html`. 44 px targets; axe checks cover the new states.
+
+## 5. Service worker and protected assets
+
+A1 already precaches only manifest URLs, each fetched with `credentials: 'same-origin'` and sha384 `integrity` (install uses `cache: 'default'` or `'reload'` depending on the revisioned key; repairs use `'no-store'`), accepting only `200`, `basic`, not redirected, same-origin final URL and an allowed media type. It never caches a navigation's network response, never answers `/api` or `/cdn-cgi`, and requests the manifest with credentials (`useCredentials`). A3 changes no service-worker code unless a test in §9.4 shows a real gap; any such fix is made in this slice and listed in the PR.
+
+## 6. Copy
+
+New keys in `src/client/copy/en.ts`. **Approved** (verbatim from COPY.md; the catalog test checks them): `readiness.downloading` "Bringing your songs to this device…", `access.denied` "This account hasn’t been invited to Alabaster Notes. Contact the person who invited you." **Proposed** (drafts; Gemini 4 Neon's Voice & Copy pass refines them; the owner approves in the PR):
+
+| Key | Draft |
+| --- | --- |
+| `enroll.signInToFinish` | Sign in to finish bringing your songbook to this device. |
+| `enroll.noLibrary` | This account doesn’t have a songbook yet. Contact the person who invited you. |
+| `enroll.unreachable` | Alabaster Notes can’t reach your songbook online right now. Try again in a moment. |
+| `enroll.serverError` | Something went wrong on our side while bringing your songbook to this device. Try again in a moment. |
+| `enroll.failed` | Your songbook couldn’t be brought to this device, so nothing was saved yet. Try again. |
+| `enroll.storageFull` | This device doesn’t have enough free storage for your songbook. Free up some space, then try again. |
+| `account.heading`, `account.email`, `account.id` | Account / Signed in to this device as {email} / Account ID: {id} |
+| `account.signedOut` | You’re signed out on this device. Your songbook stays saved on this device. *(complete libraries only)* |
+| `account.mismatch` | You’re signed in as {current}. The songbook saved on this device belongs to {owner}. |
+| `account.mismatchIncomplete` | You’re signed in as {current}. This device started setting up {owner}’s songbook, but it isn’t downloaded yet. |
+| `account.switchAction` | Switch to {current} |
+| `account.switch.title` | Switch this device to {current}? |
+| `account.switch.body` | {owner}’s songbook stays saved on this device and won’t change. To use it again, sign in as {owner} and switch back. |
+| `account.switch.bodyIncomplete` | {owner}’s songbook hasn’t been downloaded to this device yet. You can switch back later by signing in as {owner}. |
+| `account.switch.unsynced` | {owner} has edits that haven’t synced yet. They stay on this device. |
+| `account.switch.confirm`, `action.signIn`, `action.cancel` | Switch Account / Sign In / Cancel |
+| `saved.songs.one/.other`, `saved.drafts.one/.other`, `saved.setlists.one/.other` | 1 song is saved on this device. / {count} songs are saved on this device. (same pattern) |
+
+Not used in A3, because each would be untrue before its feature exists: COPY.md's 401 line ("Sign in again to sync your latest changes…", C3), the 429/503 line ("…or export a backup anytime", C2/C3) and the Local Storage Full line ("Export a backup before…", C2). `format(key, params)` fills `{name}` placeholders; a unit test fails on a missing or extra placeholder.
+
+## 7. Lint and build guards
+
+- `no-restricted-syntax` via `lint/restrictions.ts` (fixtures in `lint-restrictions.test.ts`), one reconciled allow-list, all inside `src/client/db/`: the `create-or-open` literal in `factory.ts`, `open.ts`, `device-db.ts`, `bootstrap-commit.ts`; the `BOOTSTRAP_LIBRARY_CREATION` identifier in `factory.ts`, `open.ts`, `bootstrap-commit.ts`. A `Literal` matching `/x-test-identity|cf-access-jwt-assertion|cf-access-authenticated-user-email/i` is banned in `src/client/**` and `src/shared/**`.
+- `fetch` in `src/client/**` outside `api/http.ts` and `sw/**` is banned as a bare global (`no-restricted-globals`) **and** as a member (`window.fetch`, `self.fetch`, `globalThis.fetch`, computed forms).
+- `scripts/verify-build.ts` fails if any emitted file contains any of the three identity header names (case-insensitive).
+- Zod `jitless` (A1) stays on.
+
+## 8. Dependencies and tooling
+
+No new runtime dependency. shadcn-vue's AlertDialog is copied in as source over the existing `reka-ui` 2.12.0. `pnpm-lock.yaml` is expected to stay unchanged; if the source needs a package, it is pinned by A1's 24-hour rule and listed in the PR.
+
+## 9. Tests
+
+### 9.1 Unit and component (Vitest; `fake-indexeddb`, jsdom)
+
+- **Shared schemas:** device, snapshot query (both-or-neither, safe-integer cursor, 16-digit unsafe value rejected), page, each body type (unknown field kept, reserved key rejected, Unicode/Spanish text unchanged).
+- **`classify`:** one case per row of §4.1, in order, including HTML `429`/`503` (with `Retry-After`) → retry, HTML `500`/`502` → server-error, `opaqueredirect`, `200 text/html`, non-envelope `401`, HTML `403` → blocked, each envelope code, JSON `409` → invalid, abort, timeout, `TypeError` online/offline. Fetch options asserted (`redirect: 'manual'`, `cache: 'no-store'`, no identity headers).
+- **Retry:** delays with injected random/clock; cap of 3; `Retry-After` > 60 s ends the run.
+- **Snapshot assembly:** multi-page success; duplicate ID; descending ID; `next` mismatch; empty non-final page; page/byte guards; wrong `libraryId`; cursor change; invalid body; unknown type; totals mismatch; 410 restart then success; 4 × 410 → retryable failure.
+- **Commit:** success with read-back counts; injected failure mid-transaction leaves no database content and no `meta.bootstrap`; non-empty store or existing `bootstrap` → refused; `QuotaExceededError` → `storage-full`; second commit → already complete; capability required (create without it throws `CreationForbidden`, including through `ManagedDatabase` and `createDexie`).
+- **Library status:** each library `DatabaseState` → its readiness mapping (`unavailable`/`blocked`/`newer-version` → storage error, not `incomplete`, and no run starts); read error while open → storage error; valid/invalid/mismatched `bootstrap` records.
+- **Account and tabs:** every row of §4.3; switch writes profile + pointer atomically under the lock; a switch already done by another tab is a no-op; the previous library database is never opened for writing (spy) and keeps its records; channel message, visibility and pageshow re-reads; stale-generation results discarded.
+- **Runner:** single flight; triggers and throttles; no run offline or under storage error; `denied` stops automatic runs; identity or pointer change before commit → no commit; persisted `pagehide` aborts fetches and no commit happens.
+- **Readiness and copy:** `songbookLine` for every signal combination online/offline (`satisfies`); Ready offline only from `verified` + `complete`; `format` placeholders; approved strings equal COPY.md; complete vs. incomplete variants.
+- **Components:** AccountSection states (including account ID); SwitchAccountDialog focus, Escape, confirm/cancel, both bodies; LibraryGate empty state vs. `SavedCount` per view; DownloadProgress accessible name.
+- **Lint fixtures** for every rule in §7 (including `window.fetch`, `globalThis['fetch']`); `verify-build` fails on each planted header name.
+
+### 9.2 Worker integration (A2 harness; production and preview bindings)
+
+`tests/fixtures/d1/seed-content.sql` (local only, never in `drizzle/`) generates content with recursive CTEs: judy and alice each get 150 songs (Spanish titles with accents, 20 drafts), 150 arrangements, 3 setlists, 6 entries (one pointing at a missing arrangement), 4 tags, 8 song tags, 5 tombstoned songs, and a matching `sync_changes` row per entity; bob gets 3 songs; one library gets 12 bodies near 60 KiB of multi-byte, newline-heavy text.
+
+- **Devices** D1–D7: create → 200, one row with the caller's `user_id`; same label → 200, `updated_at` unchanged; new label → updated; another user, same `deviceId` → their own row, the first unchanged; wrong content type, malformed JSON, oversized body (with and without `Content-Length`, and with a lying `Content-Length`), extra field, bad UUID, 61-char or control-character label → 400 and no row; cross-site `POST` → 403 `CROSS_SITE_REQUEST`; no JWT → 401; `X-Test-Identity` in production/preview → 401; unlinked identity → 403, nothing written (B11).
+- **Snapshot** S1–S10: S1 empty library; S2 judy paged to completion — every live entity once, ascending, no tombstones, totals match, bodies pass the shared schemas, Unicode bytes unchanged; S3 pages ≤ 100 items; S4 the near-60 KiB library pages by the 256 KiB **byte** budget (≥ 1 item each; character count would differ); S5 a single body at the 64 KiB byte limit is allowed, one byte more is refused by D1; S6 the largest page's response stays under 600 KiB; S7 a `sync_changes` row inserted between pages → 410; S8 `cursor` > head → 400; S9 malformed or unsafe `cursor`, `cursor` without `after`, `after` without `cursor`, extra parameter → 400; S10 alice's library as judy, random UUID, deleted library → 404; all with `no-store` and A2 headers; mock header ignored in production/preview.
+- **`/api/me` navigation:** navigate/document → 303 `Location: /library`; dave-style fresh user linked once (the updated `api.test.ts` case); disabled user (heidi) and a JWKS outage → 303; `fetch` shape → JSON as before; `401`, `500` and mismatched `Origin` → JSON.
+- **Migrations:** `0001` applies after `0000` with the A2 upgrade harness (no existing row or value changes); tables, columns, PKs, FKs and checks as §3.1; D1 rejects a bad `entity_type`, `revision 0`, invalid JSON, a JSON array, data over 64 KiB **bytes**, a 61-char label, a bad `change_type`, an entity for a missing library; re-apply is a no-op; hashes and drift as A2.
+
+### 9.3 Local-mock suite
+
+Gains devices and snapshot happy paths for alice (mock never links or writes identity rows; device writes belong to the resolved user).
+
+### 9.4 E2E (Playwright, Chromium, persistent profiles)
+
+**Access simulator (`tests/e2e/support/access-proxy.ts`).** A loopback Node proxy in front of a real `wrangler dev --local` (mock flags; A2 `startWranglerDev` plus `seed-content.sql`) serving build A. It strips client-sent identity headers, rewrites `Host` and a same-origin `Origin` to the upstream origin (as Cloudflare's edge presents them), and keeps a session: **signed in as `<subject>`** (forwards everything and adds `X-Test-Identity` itself — the app never sends it); **signed out** (every request, including `/sw.js`, the manifest, icons, `/assets/*` and `/api/*`, gets `302` to a separate loopback "Access login" origin); **HTML page** (same-origin `200 text/html` sign-in page); **block** (`403 text/html`); **outage** (`503 text/html` with `Retry-After`). Modes can apply to all paths or to a path set (for example only `/api/*`, or one asset). It logs every request and supports one-shot faults (`503`, `410`). Playwright routing is not used, so service-worker requests are covered.
+
+**Cache audit:** lists every CacheStorage entry and requires each to be either the attempt's completion marker (`/__alabaster/complete`, A1) or a build-A manifest cache key (revisioned keys included) whose stored bytes hash to that entry's integrity; nothing from the login origin, no `/api/*`, no HTML other than build A's `/`. **Request accounting:** browser-side requests are counted from the context (pages and the service worker), not only from the proxy.
+
+- **E1 Enrollment:** fresh profile, signed in as alice → "Bringing your songs to this device…" with progress, then saved counts on Library, Drafts and Setlists; Settings shows **Ready offline**, the email and the account ID; IndexedDB holds exactly the snapshot (counts per store, one Spanish title byte for byte); the profile has `deviceRegisteredAt`; the log shows `/api/me`, one `POST /api/devices` (200) and ≥ 2 snapshot pages.
+- **E2 Offline reload:** close; stop the proxy; relaunch the same profile offline → counts and **Ready offline**; the browser attempted **no** `/api/*` request; reload offline → same.
+- **E3a Fresh and signed out:** `/library` → redirected to the login origin; no service worker registration, no caches, no IndexedDB databases created by the app.
+- **E3b Session expires before enrollment finishes:** signed in for assets but `/api/*` in signed-out mode → the shell installs (`verified`), the songbook line asks to sign in, nothing is written to a library database; then all paths signed out and a relaunch → the cached app still opens with the same line; cache audit passes. **Sign In** → login origin; switch to signed in and continue to `/api/me` → `303` → `/library` → enrollment completes.
+- **E3c Signed out during a real install and repair:** first visit signed in; while the worker installs, `/assets/<one chunk>` and the manifest are in signed-out mode, then HTML-page mode → that install fails and nothing is cached (the log shows the targeted requests); clear the fault → the next install completes. Then remove one entry from the published cache, set that asset to signed-out mode and press Try Again in Settings → the repair is refused, the app line stays incomplete, cache audit passes; clear the fault → Try Again repairs it.
+- **E4 Session expired after enrollment:** relaunch online in signed-out, HTML-page and block modes in turn → songbook and **Ready offline** unchanged; Settings shows the signed-out line (block mode: the 403 line with Sign In); no automatic navigation; a service-worker update check fails harmlessly (log shows `/sw.js` was requested); cache audit passes each time.
+- **E5 HTML interception on `/api` only** during enrollment → sign-in line, nothing cached, nothing written.
+- **E6 Account switch:** alice complete; simulator → bob → mismatch line, alice's counts still shown; no snapshot request before confirming; Cancel → nothing changes; confirm → bob enrolls into his own database; alice's database still has every record; back to alice → mismatch → confirm → alice active with **no** snapshot request.
+- **E7 Denied:** carol (disabled) → COPY's 403 line with Try Again; offline/online and visibility changes make **no** further `/api/me` requests; Try Again makes exactly one.
+- **E8 Retries:** two one-shot `503 Retry-After: 1` on the first snapshot page → completes; outage mode (HTML `503`) → three attempts, then the unreachable line with Try Again (never a sign-in line), no library database.
+- **E9 Snapshot restart:** a one-shot `410` on page 2 → restarts and completes with correct counts.
+- **E10 Two tabs:** alice complete in tabs 1 and 2; simulator → bob; switch in tab 1 → tab 2 shows bob's state without a reload (channel), then after enrollment both show bob's counts; alice's database unchanged; tab 2 never starts a second snapshot for alice or bob while tab 1 holds the lock.
+- **Existing specs, changed on purpose (AGENTS.md Verification Integrity):** `StaticServer` answers `/api/*` with a `401 AUTH_REQUIRED` envelope (a signed-out API) instead of `{"fixture":"reserved"}`; `offline.spec.ts` lines 37/39/60/130 and `updates.spec.ts` line 106 expect A3's line for that state online (`enroll.signInToFinish`) and A1's offline line offline; `offline.spec.ts` line 98 compares reserved requests excluding the app's own `GET /api/me` calls, which are asserted separately. `layout-a11y.spec.ts` adds axe checks for the sign-in, mismatch and dialog states. The A2 API spec is unchanged.
+
+### 9.5 Commands
+
+`pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, `pnpm build`, `pnpm test:e2e` on the exact final revision, from a clean `dist/`, `.wrangler/` and `.e2e/`, with real output in the PR.
+
+## 10. Risks
 
 | Risk | Mitigation |
 | --- | --- |
-| Mock auth reaches a remote deploy | Two exact-string flags; loopback-hostname gate; mock path never writes; mock issuer is a URN unreachable from JWT; vars allowlist in `check-deploy-config`; negative tests in both remote modes |
-| App shell public before Access | First deploy of each name is the deny-all bootstrap Worker (no assets, no bindings); committed app config has no public endpoint; `check-deploy-config` refuses `workers_dev: true` until both Access values are set; checklist attaches Access and checks signed-out denial on the stub before the real deploy |
-| `unstable_readConfig` changes in a Wrangler upgrade | The config test calls it directly and fails loudly; Layer 1's raw-key allowlist does not depend on it |
-| First link refused on a real sign-in | Top-level navigations may link (§5.4, owner decision); test 4 uses the Access redirect's header shape; checklist step expects 200 straight after sign-in |
-| Empty Access vars deployed | Fails closed with `500 SERVER_MISCONFIGURED`, never open |
-| JWKS or D1 failure locks users out of sync | `503` with `Retry-After`; A3/C3 client keeps local work (AGENTS.md 429/503 rule) |
-| Miniflare 5 is a beta API | Only `convertV4MiniflareOptions` plus `resourcePersistencePath`; pinned to Wrangler's own Miniflare; the harness asserts the migration ledger before tests; `wrangler dev` E2E covers the same paths through the CLI |
-| drizzle-kit reports drift as success | Drift check requires the explicit no-change message; failing fixtures prove it |
-| Access `sub` changes after the owner removes and re-adds a user | Conflict → 403; `user-admin unlink`; never auto-merged |
-| `run_worker_first` behaves differently at the edge | E2E covers it under `wrangler dev` in all three configs; the checklist repeats it on the deployed Workers |
-| D1 free-tier limits | No per-request writes; single indexed reads |
+| iOS Home Screen apps keep their own cookies and storage, so the installed app may need its own sign-in and enrollment | Supported: enrollment runs wherever the app runs; `[Human Gate] A3` records it |
+| Access's sign-in inside a standalone PWA may open an in-app browser and not return | Sign In is a plain top-level navigation to an in-scope URL that ends in `303 → /library`, including on denial and outages; Human Gate records it |
+| Snapshot held in memory before the one write | 64 MiB cap (≈ 2.5× PRD §7's 5,000-chart estimate); larger libraries fail safely with Try Again |
+| One large IndexedDB transaction on iOS | One `bulkAdd` per store; Human Gate records device behaviour |
+| Free-plan Worker CPU and size on snapshot pages | Byte budget enforced in SQL; bodies never parsed on the server; ≤ 256 KiB of bodies per page; S6 bounds the response. Preview libraries are empty in A3, so device measurement waits for C3/Milestone D |
+| Snapshot restarts could repeat while another device keeps writing (C3) | Not reachable in A3 (no content writes). C3 design input: build the snapshot from `changed_seq ≤ cursor` plus a catch-up pull |
+| Web Locks or BroadcastChannel missing | Commit precondition prevents double writes; visibility/pageshow re-reads still bring tabs in line |
+| No device cap | Only invited, active users can register; one write per enrollment; C3 can add a cap with device status |
+| AUTH-06 not in any slice row of the PRD | Recorded here, in the README and in the PR as moved to C2 |
 
-## 12. `[Human Gate] A2` — owner checklist (Pending)
+## 11. `[Human Gate] A3` — owner checklist (Pending)
 
-Delivered as `docs/cloudflare-access-setup.md` and summarized at the bottom of the PR. Agents do not perform or claim any step. Each step lists the expected result; the owner records actual results in the PR. Preview goes first; production repeats the same steps. Cloudflare's dashboard labels change; where a label below differs, follow the closest match and note it. Every D1 command below names its target explicitly: `--remote`, plus `--env preview` for preview and no `--env` for production. Keep generated SQL files in `/tmp`, never inside the repository, and delete them after use.
+Delivered as `docs/device-verification.md` and summarised at the bottom of the PR. Agents do not perform or claim any step. Record device model, OS version, browser, the Access challenge that actually ran, and the result for each step. Start with `unset CLOUDFLARE_ENV`. Every Wrangler command names `-c wrangler.json` and `--env preview` or `--env=""`.
 
-**A. Account and identity**
-1. **Zero Trust team and plan.** Confirm the team name, the Free plan seat limit, and that native Passkeys are offered on this plan. Expected: team domain `https://<team>.cloudflareaccess.com`.
-2. **Login methods.** Add Google (a personal Google OAuth client; its secret stays in Cloudflare), One-time PIN, and Passkeys. If any other login method is listed (for example a default Cloudflare one), remove it or make sure no application allows it. Expected: only these three are usable.
+**A. Deploy A3 to preview** (after this PR merges)
+1. `wrangler d1 migrations apply DB --remote -c wrangler.json --env preview` → Wrangler names database `alabaster-notes-preview` (`b8396471-f35b-4466-8463-488780dff714`) and applies `0001_*` once.
+2. `pnpm build && pnpm check:deploy-config && wrangler deploy -c wrangler.json --env preview` → bindings show `ENVIRONMENT: preview`, that database ID, and no `ALLOW_MOCK_AUTH`.
+3. Signed out, `curl -i` `/`, `/sw.js`, `/manifest.webmanifest`, `/apple-touch-icon-180x180.png`, one `/assets/*` file and `/api/sync/snapshot` → an Access redirect or block page every time.
 
-**B. Create each Worker with nothing in it**
-3. **Bootstrap deploy.** `wrangler deploy -c bootstrap/wrangler.json --env preview` and `wrangler deploy -c bootstrap/wrangler.json`. This uploads only the deny-all Worker (§4): no app files, no database. Expected: `curl -i https://alabaster-notes-preview.<subdomain>.workers.dev/` returns `403` with the body `Not available.` (for a moment, before Access is attached). Settings show Observability disabled.
+**B. iPhone, then iPad (iOS/iPadOS 27, Safari)**
+1. Open the preview URL in Safari and sign in with Google → "Bringing your songs to this device…", then the songbook; Settings → Account shows your email and **account ID** (write it down); Offline readiness shows **Ready offline**.
+2. Share → Add to Home Screen → record whether the Alabaster icon and name appear (icons and manifest are protected downloads; a generic icon means the download was refused).
+3. Open the installed app. Record whether it asked you to sign in. Expected: it reaches **Ready offline** and Settings shows the **same account ID**.
+4. `wrangler d1 execute DB --remote -c wrangler.json --env preview --command "SELECT label, created_at FROM devices"` → record how many rows exist and which step created each (do not assume Safari and the installed app share one).
+5. Force-quit the installed app, turn on airplane mode, reopen → the songbook and **Ready offline**, no sign-in; open Library, Drafts, Setlists, Settings.
+6. Airplane mode off. In Zero Trust revoke your sessions. Reopen → the songbook still shows; Settings shows the signed-out line; nothing redirects by itself. Force-quit, airplane mode on, reopen → still opens offline. Airplane mode off, tap **Sign In** → record where the sign-in page opens and whether you return to the app; expected: Library, signed in, same account ID.
+7. Revoke sessions, sign in with OTP → same account ID; revoke, sign in with your passkey → same account ID. No mismatch line.
+8. Second account: invite and provision a second address (A2 checklist steps 4 and 10). In Zero Trust revoke your sessions; reopen the installed app; tap **Sign In**; choose **One-time PIN** and enter the second address (record that OTP ran, not Google) → the mismatch line appears and your songbook stays; **Switch** → the second songbook downloads (its own account ID); revoke, Sign In with your own account, switch back → your songbook returns without a download. Then disable that address (A2 step 20 or 21).
 
-**C. Put Access in front**
-4. **Protect each Worker.** Workers & Pages → Worker → Access → Protect this Worker → **All traffic**. The quick-setup dialog offers only broad policies; choose one, then in Zero Trust → Access → Applications open the new application and:
-   - **delete** that quick-setup policy;
-   - add one **Allow** policy whose only Include rule is **Emails** with the exact addresses you invite (no Everyone, no email domain, no bypass, no service token);
-   - in the login methods, turn off "accept all available identity providers" and select only Google, One-time PIN and Passkeys.
-5. **Check the stub is protected.** Signed out, from a fresh client, `curl -i` `/` and `/api/me` on both hostnames. Expected: an Access login redirect or block page, **not** `Not available.`. If you still see `Not available.`, stop: Access is not in front.
-6. **Copy values.** From each application copy the AUD tag; note the team domain.
+**C. Mac (Safari web app).** Repeat B1, B3 (File → Add to Dock), B5 (Wi-Fi off) and B6.
 
-**D. Databases**
-7. **Create.** `wrangler d1 create alabaster-notes-preview` and `wrangler d1 create alabaster-notes`. Keep both IDs.
-8. **Config PR.** After this A2 PR merges, open a separate small PR, reviewed like any other, that sets both `database_id`s, `ACCESS_TEAM_DOMAIN`, both `ACCESS_AUD`s and `workers_dev: true` for both environments in `wrangler.json`. `pnpm check:deploy-config` must pass (it refuses `workers_dev: true` without both Access values, and identical AUDs). Merge it before step 9.
-9. **Migrate.** `wrangler d1 migrations apply DB --remote --env preview`; `wrangler d1 migrations apply DB --remote`. Expected: `0000_*` applied once each.
-10. **Provision users, per environment.** For each address you invite (yours, plus one non-Google address used in section E):
-    - `node scripts/user-admin.ts provision --email <address> --library-name "<name>" > /tmp/user.sql`, read it, then `wrangler d1 execute DB --remote --env preview --file /tmp/user.sql`;
-    - generate a **fresh** file for production (new IDs; never copy preview rows) and run `wrangler d1 execute DB --remote --file /tmp/user.sql`;
-    - delete `/tmp/user.sql`;
-    - check each environment: `wrangler d1 execute DB --remote [--env preview] --command "SELECT email, status FROM users"`. Expected: exactly the invited addresses, `active`.
+**D. Production.** After preview passes: B-step commands with `--env=""`; Wrangler must name `alabaster-notes` (`c7ceeb69-6041-4d3e-951f-aab070995c87`) and `ENVIRONMENT: production`; repeat A1–A3 and B1–B7.
 
-**E. Deploy and verify** (preview first; use a fresh private window for each sign-in; record each result)
-11. **Deploy.** From the merged config PR: `pnpm build && pnpm check:deploy-config && wrangler deploy --env preview`. The printed bindings show `ENVIRONMENT: preview` and no `ALLOW_MOCK_AUTH`.
-12. **Signed out**, from a fresh client: `curl -i` `/`, `/library`, `/sw.js`, `/manifest.webmanifest`, one file under `/assets/`, and `/api/me`. Expected: every one is an Access login redirect or block page — never app HTML, JavaScript or JSON data.
-13. **Owner, Google:** open `<url>/api/me` in a fresh window and sign in. Expected: after sign-in you land on `/api/me` and see your email and library (this first visit links your sign-in to your account). Note `user.id`.
-14. **Owner, OTP** in a fresh window → same `user.id`. Enroll a passkey; sign in with it in a fresh window → same `user.id`.
-15. **Non-Google invited address:** OTP sign-in → its own `user.id` and library; enroll and use a passkey → same `user.id`.
-16. **Uninvited address** (for example another Gmail account) with Google, OTP and passkey → denied by Access every time.
-17. **Forged requests:** `curl` with a made-up `Cf-Access-Jwt-Assertion`, or with `X-Test-Identity: alice` → never data.
-18. **Signed-in checks:** `/api` and `/api/unknown` → JSON `404` with `Cache-Control: no-store`, never the app page; `/library` response headers include the CSP with `frame-ancestors 'none'`.
-19. **Session revocation and recovery** (non-Google user, still invited):
-    - Zero Trust → Users → revoke that user's sessions → their open window must sign in again on its next request.
-    - Sign in again with OTP → same `user.id` (recovery).
-    - Delete that user's passkey → it can no longer sign in; OTP still returns the same `user.id`.
-20. **Disable in the database** (same user, still invited): `node scripts/user-admin.ts disable --email <address> > /tmp/disable.sql`, `wrangler d1 execute DB --remote --env preview --file /tmp/disable.sql` → that user's `/api/me` returns `403` even though Access lets them in. Then `enable` the same way → `200`. Delete the files.
-21. **Permanent removal**, in this order:
-    1. `disable` the user in D1 (as in step 20);
-    2. remove the address from the Allow policy;
-    3. revoke the user's sessions.
-    Expected: the existing window and a fresh sign-in are both denied. Note: removing an address from the policy alone does not end a session already issued — it lasts until its token expires (24 h by default) — which is why step 3 is required. Removing access does not erase copies already on that person's devices (PRD §4.1 security boundary).
-22. **No other way in:** each Worker's settings show Preview URLs off, Observability off, and no custom domains or routes.
-23. **If a conflict appears** after a user is removed and re-added in Zero Trust (their `/api/me` returns 403 though they are invited and `active`): revoke their sessions, then `node scripts/user-admin.ts unlink --email <address> > /tmp/unlink.sql`, `wrangler d1 execute DB --remote [--env preview] --file /tmp/unlink.sql`, delete the file, and sign in again.
+A3's code PR is complete with this gate Pending. Milestone D repeats it.
 
-**F. Production**
-24. Repeat steps 11–23 against production: `wrangler deploy` and every D1 command without `--env`. For steps 15 and 19–21, use a temporary non-Google address provisioned for production in step 10; finish with step 21 so it ends removed, and confirm `SELECT email, status FROM users` shows it `disabled`.
+## 12. Delivery
 
-A2's code PR is complete with this gate Pending. A3's release checks depend on it.
+- Branch `feat/a3-enrollment-bootstrap` from `main` `40ed32b`; commits `feat(a3): …` / `fix(a3): …`; no `Co-authored-by` or tool attribution.
+- Voice & Copy pass (Gemini 4 Neon): §6 strings, README ("What Slice A3 adds", truthful; AUTH-06 → C2 noted), `docs/device-verification.md`, the `cloudflare-access-setup.md` step 13–14 update, and the PR summary.
+- Draft PR, then the PR Council loop. No merge, no deploy, no remote migration by agents.
 
-## 13. Delivery
+## 13. Assumptions for owner confirmation
 
-- Branch `feat/a2-api-auth` from `main` `00886cf`. Commits follow the A1 style (`feat(a2): …`, `fix(a2): …`). No `Co-authored-by` trailers or tool attribution in commits or the PR.
-- Voice & Copy pass (Gemini 4 Neon): README, `docs/cloudflare-access-setup.md`, API error messages in `src/shared/errors.ts`, and the PR summary. The README leads truthfully with what works after A2 — the private API and database foundation and local API development — and says live sign-in arrives with the Access setup and A3; it does not claim live protection. No UI strings change, so `src/client/copy/en.ts` is untouched.
-- Draft PR, then the PR Council loop. No merge and no deploy by agents.
+- One library per account on a device: the first library `/api/me` lists. Choosing among several is P2.
+- Online sign-out and remove-device (AUTH-06) move to C2 with backup export.
+- Browser navigations to `GET /api/me` answer `303 → /library` (§3.4); `curl` still sees JSON.
+- Proposed copy in §6 is approved through the PR.
 
-## 14. Assumptions for owner confirmation
+## 14. Round 1 dispositions
 
-- The owner provisions users by email with `scripts/user-admin.ts` and `wrangler d1 execute`; A2 adds no self-registration.
-- Two Workers (production and preview) on `workers.dev`, each with its own Access application and D1; no custom domain in A2.
-- Real `database_id`s, Access values and `workers_dev: true` land in a separate reviewed PR after this one merges (§12 step 8).
-
-## 15. Round 1 dispositions
-
-| # | Finding (reviewers) | Disposition |
+| # | Finding (reviewers) | Disposition in rev 2 |
 | --- | --- | --- |
-| 1 | First deploy publishes assets before Access (Neon Blocker, Sol Blocker, Opus Major) | **Accepted.** `workers_dev: false` committed; config check refuses `workers_dev: true` without Access values; §12 bootstraps with no hostname, attaches Access, then enables `workers.dev` in a separate PR, and checks assets signed out (§4, §12 B–E) |
-| 2 | Worker harness needs `dist/` and opens the wrong D1 (Sol Blocker, Neon Major, Opus Major) | **Accepted.** Empty assets dir for the dry run; `resourcePersistencePath` + per-environment `database_id`; `--env` on Wrangler CLI steps; ledger assertion before tests (§10.2). Verified in `/tmp` |
-| 3 | Mock-flag misconfiguration returns 500 instead of falling back to JWT (Sol Major, Opus Major) | **Accepted (conform).** Only invalid Access values give 500; every flag state other than `local`+`true` means JWT validation; deploy check catches stray flags (§5.1, §10.1, §10.2 item 3) |
-| 4 | Linking races on `(user_id, issuer)`; linked row not checked against email (Sol Major, Neon Minor) | **Accepted.** One guarded `INSERT … SELECT … ON CONFLICT DO NOTHING`, re-read, email and status checked on every request; concurrency tests (§5.4, §10.2 items 4, 6, 9) |
-| 5 | `GET`/`HEAD` can write identity state outside the cross-site guard (Sol Major) | **Accepted.** Linking only on `GET /api/me` with a same-origin or direct navigation; elsewhere read-only 403; tests prove no rows are written (§5.4 step 3, §10.2 item 5) |
-| 6 | Preview config not proven; negative rules; remote D1; shared audience (Sol Major, Neon Minor) | **Accepted.** Effective-config checks per environment, exact `run_worker_first`, vars allowlist, `remote`, `access`, `keep_vars`, distinct AUDs; cross-audience test; E2E for preview too; mock dev uses `--local` (§4, §10.2, §10.3) |
-| 7 | Drizzle drift check passes on drift (Sol Major) | **Accepted.** Explicit no-change message required; failing fixtures (§10.1) |
-| 8 | Missing `NOT NULL` on keys (Sol Major) | **Accepted** (§8, §10.4) |
-| 9 | Malformed JWKS classified as 401; weak rotation test (Sol Major, Neon Minor) | **Accepted.** Key-getter wrapper classifies by source; cold-cache and new-`kid` tests (§5.3, §10.1, §10.2 item 11) |
-| 10 | Checklist gaps: login-method traps, quick-setup policy, AUTH-11, edge checks, `owner.sql` in the repo, invites (Neon Major, Sol Major, Opus Minor) | **Accepted** (§12 A, C, D, E). Labels that may differ in the dashboard are worded as "closest match", not asserted |
-| 11 | `/cdn-cgi` and non-API paths skip headers under `basePath` (Neon Major, Opus Minor) | **Accepted.** Root-level headers and fallback 404 JSON; `/cdn-cgi` in `run_worker_first`; tests (§6, §10.2 item 14, §10.3) |
-| 12 | Lint and format break on `.wrangler` and `drizzle/meta`; `.dev.vars.*` (Neon Minor, Opus Minor) | **Accepted** (§2, §3) |
-| 13 | Server unit tests typed in the DOM project (Opus Minor, Neon note) | **Accepted.** `tsconfig.server-test.json` (§2) |
-| 14 | Linked-then-disabled, mock carol, `/cdn-cgi` untested (Opus Minor) | **Accepted** (§8 seed, §10.2 items 8, 14) |
-| 15 | Scalar `aud` / missing `nbf` ambiguous (Sol Minor) | **Accepted.** Both rejected, matching the documented Access token (§5.3) |
-| 16 | Cross-site guard should allowlist safe methods; `_headers` fully verified; truthful README (Neon Minor) | **Accepted** (§6, §7, §13) |
-| 17 | D1 failures should be retryable (Opus Suggestion) | **Accepted.** `503 SERVICE_UNAVAILABLE` (§6) |
-| 18 | Telemetry and `keep_vars` in the config check (Opus Suggestion) | **Accepted** (§4) |
-| 19 | §1 named the wrong slices for server tables (Opus Suggestion) | **Accepted** (§1) |
+| R1-1 | Non-JSON 429/503/5xx (Cloudflare HTML) treated as sign-in; 409 unmapped (Sol M, Neon M, Opus M) | **Accepted.** Ordered `classify()` with status before body shape; HTML block → `blocked`; 409 → `invalid` until C3 (§4.1, §9.1, E8) |
+| R1-2 | E3 unreachable on a fresh signed-out profile; E4 does not exercise install/repair; audit rejects the completion marker; E2 counted at the proxy (Sol M, Neon M) | **Accepted.** E3a/E3b/E3c split; faults during a real install and a forced repair; audit allows the marker and revisioned keys; browser-side request counting (§9.4) |
+| R1-3 | Account switch does not reach other tabs (Sol M) | **Accepted.** Lock-serialized switch, BroadcastChannel plus visibility/pageshow re-reads, generations, E10 (§4.3) |
+| R1-4 | Byte budget reads 101 bodies; `length()` counts characters (Sol M, Opus m) | **Accepted.** Byte-based CHECK and budget, selection in SQL, 256 KiB, S4–S6 (§3.1, §3.3) |
+| R1-5 | Library database errors collapsed into `incomplete`; no page lifecycle (Neon M, Opus M) | **Accepted.** Library state joins storage-error derivation; lifecycle-bound handle; suspend aborts the run (§4.2, §4.5) |
+| R1-6 | Existing A1/A2 tests would break silently (Neon M, Opus m) | **Accepted.** Each change listed and justified (§3.4, §9.4) |
+| R1-7 | `/api/me` navigation errors strand installed apps on JSON (Neon M, Opus m) | **Accepted.** 303 also on denial and outages (§3.4) |
+| R1-8 | Untrue copy on incomplete mismatch and signed-out (Neon M, Opus m) | **Accepted.** Complete/incomplete variants; "stays saved"; no-active-profile case needs no prompt (§4.3, §6) |
+| R1-9 | Creation before download; capability not forwarded to `createDexie`; Dexie outside `db/` (Sol m, Neon m, Opus m) | **Accepted.** `db/bootstrap-commit.ts`, creation at commit, capability through both calls, reconciled allow-list (§2, §4.2, §7) |
+| R1-10 | Snapshot query gaps (Neon m) | **Accepted.** Both-or-neither; safe-integer cursor (§3.3) |
+| R1-11 | Lint scope for `src/server/sync/` (Neon m) | **Accepted.** `src/server/db/snapshot.ts` (§2) |
+| R1-12 | Progress copy, retry-wait vs Try Again, Drafts count source (Neon m) | **Accepted** (§4.6, §9.2 seed has drafts) |
+| R1-13 | §5 cache-mode wording; checklist IDs, `--env=""`, B8 method, compare IDs, offline after expiry, device rows (Sol m, Neon m, Opus m) | **Accepted** (§5, §11). Sol's "measure the largest page on preview": preview libraries are empty in A3, so it is bounded by S6 and deferred to C3/Milestone D |
+| R1-14 | `json_type`, all header names in verify-build, `window.fetch`, streamed body cap (Neon s, Opus s) | **Accepted** (§3.1, §3.2, §7) |
+| R1-15 | AUTH-06 orphaned; storage-full copy; C3 restart starvation (Opus s) | **Accepted** (§1, §6, §10) |
 
-## 16. Round 2 outcome, owner decision, and dispositions
+## 15. Round 2 outcome and owner-approved binding amendments (build)
 
-Round 2 reviewed rev 2 `1437ccf9…`: Sol 7/10, Neon 8/10, Opus 8/10, all REVISE with blocking findings, which reached the two-round cap. The Builder stopped before writing code and escalated. (An earlier Round 2 dispatch quoted a stale hash and produced no scores.)
-
-**Owner decision (2026-12-03):** for R2-1, option (b) — `GET /api/me` may also link on top-level navigations — and approval of a third plan round on rev 3. Options not chosen: (a) strict same-origin/none only, with the owner typing `/api/me` after sign-in; (c) first-link only through a same-origin `POST`.
-
-| # | Finding (reviewers) | Disposition in rev 3 |
-| --- | --- | --- |
-| R2-1 | Real Access sign-in lands on `/api/me` as `cross-site`, so first link never happens; Sol preferred moving the link off `GET` (Neon M, Opus M, Sol M) | **Owner chose (b).** `mayLink` admits same-origin, none, and top-level navigations (`navigate` + `document`), refuses embedded/scripted cross-site requests and mismatched `Origin`; rationale recorded in §5.4; tests use the redirect's header shape (§10.1, §10.2 items 4–5); §12 step 13 expects 200 right after sign-in. Sol's `POST` alternative recorded as option (c), not chosen |
-| R2-2 | No production provisioning; D1 writes missing `--remote`/`--env` (Neon M, Sol M, Opus m) | **Accepted.** §12 step 10 provisions each environment with fresh IDs and a row check; every D1 command names its target |
-| R2-3 | Removal order wrong; fresh session never revoked; false expected result (Neon M, Sol M, Opus M) | **Accepted.** §12 steps 19–21 separate revocation/recovery, D1 disable while invited, and permanent removal (disable → remove from policy → revoke → verify); token lifetime note; revoke before `unlink` (step 23) |
-| R2-4 | First upload carries the real assets before Access is confirmed (Sol M) | **Accepted.** Deny-all bootstrap Worker with no assets or bindings for each name's first deploy; signed-out check on the stub before any app deploy (§4, §12 B–C) |
-| R2-5 | workerd rotation test cannot pass inside the cooldown (Neon M, Opus m) | **Accepted.** Own key source with an injected clock; cooldown and rotation tested in §10.1; workerd tests two-key sets and an unknown `kid` within cooldown → 401 with no refetch (§10.2 item 11) |
-| R2-6 | Malformed key material maps to 401 or unclassified (Sol M) | **Accepted.** Zod + `importJWK` validation of usable RS256 keys; malformed material → 503; fixtures for `{"keys":[{}]}`, broken `n`, EC-only, HS256-only (§5.3, §10.1, §10.2) |
-| R2-7 | Link tests share one user (Sol M, Opus m) | **Accepted.** One seed user per stateful case, pre-linked `judy` for read cases, zero-row preconditions (§8, §10.2) |
-| R2-8 | Config check misses preview `name`/`main`, `previews`, per-env `access`, other telemetry keys (Sol M, Neon m, Opus m) | **Accepted.** Exact raw-key allowlists plus Wrangler-resolved effective config via `unstable_readConfig` (verified against the pinned Wrangler in `/tmp`); names and `main` pinned (§4, §10.1) |
-| R2-9 | Observability claimed off but not pinned (Opus m) | **Accepted.** Explicit `observability.enabled: false`, required by the check, confirmed in §12 |
-| R2-10 | Drift check outside the package cannot resolve deps; needs a positive control (Sol m, Opus s) | **Accepted.** Scratch dir under `.wrangler/drift/`, positive control (§10.1) |
-| R2-11 | Migration rule would reject drizzle-kit table rebuilds (Opus s) | **Accepted.** Only the generated `__new_<t>` rebuild `INSERT … SELECT` is allowed (§4) |
-
-## 17. Round 3 outcome and owner-approved binding amendments (build)
-
-Round 3 reviewed rev 3 `3ab2dd4b…`: Sol 7/10 (REVISE, 5 Majors), Neon 9/10 (APPROVE), Opus 9/10 (APPROVE). On 2026-12-03 the owner approved recording every Round 3 finding as a binding amendment and proceeding to build (A1 precedent: its §17). These amendments override the sections they name. The PR Council verifies them in code.
+Round 2 reviewed rev 2 `92067d992b570ca2e6e37f79a33ef25aae2553faa12e94aea82c9832c4546506`: Sol 7/10 REVISE (3 Majors), Neon 9/10 APPROVE, Opus 9/10 APPROVE. The two-round cap is reached, so the Builder stopped before writing code. Every Round 2 finding was triaged as valid; the amendments below would resolve all of them. **On 2026-12-04 the owner approved them as binding and authorised the build** (A2 precedent: A2 PLAN §17). These amendments override the sections they name. The PR Council verifies them in code.
 
 | # | Amendment (source) | Overrides |
 | --- | --- | --- |
-| B1 | **Pin what is uploaded.** Layer 2 requires the effective `assets.directory` to resolve to `<repo>/dist` in both environments; a wrong-directory mutation test fails. Every owner Wrangler command in §12 names `-c wrangler.json` (or `-c bootstrap/wrangler.json`) and `--env preview` or `--env=""`; §12 starts with `unset CLOUDFLARE_ENV` and each deploy/D1 step states the database ID or `ENVIRONMENT` Wrangler must print. The §10.2 harness and §10.3 E2E pass `--env=""` for production and local runs and clear `CLOUDFLARE_ENV` in child processes. (Sol M1, Opus m2, Neon m2) | §4, §10.2, §10.3, §12 |
-| B2 | **No redirects on key fetch.** The key source fetches with `redirect: 'manual'`; any 3xx is unavailable (503); a test proves no second host is contacted. (Sol M2) | §5.3 |
-| B3 | **Validate key material before caching.** Before import, base64url-decode `n` and `e`: modulus ≥ 2048 bits with no leading zero byte; `e` an odd integer ≥ 3. Usable `kid`s must be unique (duplicates → the whole set is malformed). Import with `importJWK`; cache the imported public keys. Any error attributable to the key rather than the token (import error, jose key-length `TypeError`, `JOSENotSupported`) → 503. Node fixtures run through the explicit validator (short/zero `n`, 1024-bit modulus, even or tiny `e`, duplicate `kid`); the broken-import fixture runs in workerd. (Sol M3, Opus m1, Neon m1) | §5.3, §10.1, §10.2 item 11 |
-| B4 | **Refresh state.** The key source records the outcome of its last fetch. While a failed fetch is within the cooldown, requests the cached keys cannot answer get 503 without refetching; known keys in a cached set stay usable. Unknown `kid` + failed allowed refetch → 503. A cached set past its 10-minute TTL may still answer known `kid`s for up to 1 hour when refetch fails (bounded stale use; Access keeps previous keys valid 7 days); beyond that → 503. The cooldown timestamp is set synchronously when a fetch starts, and an in-flight fetch promise is **never shared across requests** (workerd restriction; jose does the same). Tests: failure, immediate retry, recovery, stale-within-bound, stale-beyond-bound (injected clock); workerd: about 10 concurrent requests on a cold instance all complete with 200 or 503. (Sol M4, Opus m1, m4) | §5.3, §10.1, §10.2 |
-| B5 | **`mayLink` passes the app's own fetch.** `same-origin` + `cors` + `empty` (no `Origin`, or a matching one) passes; the `cors`/`no-cors` refusals apply only to cross-site and same-site requests. §10.2 item 5's final request uses exactly that shape. (Sol M5, Opus s1) | §5.4, §10.1, §10.2 item 5 |
-| B6 | **Finite timestamps.** The payload Zod requires finite numeric `exp`, `nbf`, `iat`; a signed `exp: 1e309` fixture → 401. (Sol m) | §5.3, §10.1 |
-| B7 | **D1 outage test reaches the real path.** The fake D1 stubs the prepared-statement chain Drizzle actually uses (`prepare().bind().raw()/all()/run()/first()`), and the test asserts the injected rejection was reached. (Sol m) | §10.2 item 12 |
-| B8 | **Bootstrap location.** The bootstrap Worker lives at `src/server/bootstrap/index.ts` (inside the server tsconfig and lint scopes); `bootstrap/wrangler.json` `main` points there and Layer 2 expects that path; a lint fixture covers it. (Opus m3, Neon m2) | §2, §4 |
-| B9 | **Seed.** `judy` has one active library and one with `deleted_at` set; `/api/me` returns exactly the active one. (Opus m5, Neon s) | §8, §10.2 item 10 |
-| B10 | **Checklist sessions and browsers.** Between sign-in-method checks, close every private window (or use a clean browser profile) and record that the intended Access challenge actually ran. Step 3 curls both stub URLs. Step 15's first OTP sign-in is done in Safari on macOS and its result recorded; if it returns 403, note the fallback (type `/api/me` in the address bar) and report it. (Sol m, Opus s2, Neon s) | §12 |
-| B11 | **Scope of the GET write.** Option (b) is the owner's documented resolution of how PRD §6.6 applies to this one bookkeeping write; no other `GET` may write, and later slices must not cite it as precedent. (Opus s3) | §5.4, §16 |
+| C1 | **Tabs converge after commit, and download once.** Under the `alabaster-enrollment` lock, before any network call, the runner re-reads `activeUserId`, the profile and library status (re-opening the library handle) and returns early if complete. After a successful commit the tab posts `{ type: 'library-completed', libraryId }` on `alabaster-account`; peers re-open the library and re-read status and counts. A switching tab posts an abort request so another tab's run stops instead of holding the lock through a long download or retry-wait. E10: tab 2 shows `incomplete` before tab 1 commits, then bob's counts with no reload, focus change or second snapshot; **exactly one** snapshot download for bob across both tabs. (Sol M1, Neon m, Opus m) | §4.3, §4.5, §9.4 E10 |
+| C2 | **Every Worker error on a `/api/me` navigation returns to the app.** For navigate + document requests without a mismatched `Origin`, `/api/me` answers `303 → /library` for success and for every error code except `CROSS_SITE_REQUEST`; `fetch`/`curl` keep A2's JSON. Produced in `app.onError` (route `/api/me`, navigation check, allowed code) and in the `/me` route for success, so errors thrown by `requireUser` are covered; `logEvent` still records the real code. Worker tests: navigation receiving a Worker `401` and a `500` → 303. B11 unchanged. (Sol M2, Opus m) | §2, §3.4, §9.2 |
+| C3 | **One install fault per test.** E3c runs separate fresh-profile installs, each with exactly one faulted entry (the revisioned manifest in one, a chunk not otherwise requested in another), asserts that the faulted fetch reached the proxy and that no attempt was published; the signed-out repair case stays separate. (Sol M3) | §9.4 E3c |
+| C4 | **`blocked` stops automatic runs** like `denied`; only Sign In, Try Again or relaunch run it; E4 block mode asserts no further `/api/me` after online/visibility changes. (Opus m) | §4.5, §9.4 E4 |
+| C5 | **Storage Try Again and lifecycle cover the active library.** `retryStorage()` re-opens the active library handle when the registry is open and the library is not; `bindPageLifecycle` receives a delegating suspendable for the current active library; unit test: library `unavailable` → Try Again → recovers. (Neon m) | §4.2, §9.1 |
+| C6 | **Account copy describes ownership, not a session.** `account.email` becomes an ownership line ("This device’s songbook: {email}", final wording in the Voice & Copy pass); the account ID sits under a small "For support" detail; complete-library denied/signed-out states lead with "Your songbook stays saved on this device"; Sign In hidden while offline; the Settings songbook line and AccountSection never show the same mismatch notice twice; A3-specific empty-state bodies replace A1 bodies that invite actions A3 lacks; E1 gates one snapshot page so progress is asserted deterministically. (Sol m, Neon m, Opus m/s) | §4.6, §6, §9.4 E1 |
+| C7 | **Existing tests and docs changed on purpose, listed in full:** `tests/worker/support/statuses.ts` (+ `SNAPSHOT_EXPIRED`), `tests/worker/migrations.test.ts` exact table list, `offline.spec.ts` lines 37/39/92–98 (`/api` fixture bodies become the 401 envelope; `/cdn-cgi/x` keeps its fixture), `updates.spec.ts` 106, `tests/unit/db/data-rules.test.ts:154` (`readLibraryStatus` replaced), `tests/unit/db/lifecycle.test.ts:338–348` and the `createMode`/`testCreationCapability` lint fixtures (capability widened), `tests/worker/api.test.ts` dave case; `docs/cloudflare-access-setup.md` steps 13–15, 19, 20, 23 rewritten for the 303 (Settings → Account ID and the app's denied line, or `curl` for status codes). Each with a one-line justification in the PR. (Sol m, Neon m, Opus m) | §3.4, §9.4 |
+| C8 | **Small corrections:** the empty-`libraries` check is evaluated first (no profile without a library); recovery test — profile present, library database missing → `incomplete`, re-download, no second device row; `cursor > head` checked before `head ≠ cursor`; E9's one-shot fault is the `SNAPSHOT_EXPIRED` JSON envelope; §11 uses `pnpm exec wrangler … --env=preview` / `--env=""`, adds A2's read-only `SELECT 1` target check before applying migrations, and §11 D says "A- and B-step Wrangler commands". (Opus s, Neon s) | §3.3, §4.3, §9, §11 |
+
+## 16. Owner-approved amendment after PR Round 3
+
+| # | Amendment (source) | Overrides |
+| --- | --- | --- |
+| D1 | **`POST /api/devices` names its songbook.** `DeviceRegisterRequestSchema` requires `libraryId` (`IdSchema`), and the route calls `requireOwnedLibrary` before any write: a library the signed-in user does not own (or that does not exist) is `404 LIBRARY_NOT_FOUND` and nothing is written. The client treats that answer mid-enrollment as a changed identity and goes back to `/api/me` once. Approved by the owner on 2026-12-04 after PR Round 3 (raised by Sol in PR Round 1; Opus asked for explicit owner acknowledgement). | §3.2 request schema |

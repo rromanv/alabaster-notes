@@ -54,12 +54,76 @@ describe('migrations applied by the Wrangler CLI (PLAN.md §10.4)', () => {
     expect(applied.map((row) => row.name)).toEqual(Object.keys(MIGRATION_FILES).sort())
   })
 
-  it('creates exactly the A2 tables', () => {
+  // A3 adds devices, entities and sync_changes (A3 PLAN.md §3.1); the exact list stays exact.
+  it('creates exactly the A2 and A3 tables', () => {
     const tables = query<{ name: string }>(
       dir,
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' ORDER BY name",
     )
-    expect(tables.map((row) => row.name)).toEqual(['libraries', 'user_identities', 'users'])
+    expect(tables.map((row) => row.name)).toEqual([
+      'devices',
+      'entities',
+      'libraries',
+      'sync_changes',
+      'user_identities',
+      'users',
+    ])
+  })
+
+  it('gives the A3 tables the columns, keys and foreign keys A3 PLAN.md §3.1 lists', () => {
+    const columns = (table: string) =>
+      query<{ name: string; notnull: number; pk: number }>(dir, `PRAGMA table_info(${table})`)
+    const names = (table: string, pick: (column: { notnull: number; pk: number }) => boolean) =>
+      columns(table)
+        .filter(pick)
+        .map((column) => column.name)
+        .sort()
+    expect(names('devices', (c) => c.notnull === 1)).toEqual([
+      'created_at',
+      'id',
+      'label',
+      'updated_at',
+      'user_id',
+    ])
+    expect(names('devices', (c) => c.pk > 0)).toEqual(['id', 'user_id'])
+    expect(names('entities', (c) => c.notnull === 1)).toEqual([
+      'changed_seq',
+      'created_at',
+      'data',
+      'entity_id',
+      'entity_type',
+      'library_id',
+      'revision',
+      'updated_at',
+    ])
+    expect(names('entities', (c) => c.pk > 0)).toEqual(['entity_id', 'library_id'])
+    expect(names('sync_changes', (c) => c.notnull === 1)).toEqual([
+      'change_type',
+      'created_at',
+      'entity_id',
+      'entity_type',
+      'library_id',
+      'revision',
+      'seq',
+    ])
+    const autoincrement = query<{ sql: string }>(
+      dir,
+      "SELECT sql FROM sqlite_master WHERE name = 'sync_changes'",
+    )[0]?.sql
+    expect(autoincrement).toMatch(/AUTOINCREMENT/)
+    const keys = (table: string) =>
+      query<{ table: string; on_delete: string }>(dir, `PRAGMA foreign_key_list(${table})`)
+    expect(keys('devices')).toEqual([
+      expect.objectContaining({ table: 'users', on_delete: 'RESTRICT' }),
+    ])
+    for (const table of ['entities', 'sync_changes']) {
+      expect(keys(table)).toEqual([
+        expect.objectContaining({ table: 'libraries', on_delete: 'RESTRICT' }),
+      ])
+    }
+    expect(
+      query<{ name: string }>(dir, 'PRAGMA index_list(sync_changes)').map((index) => index.name),
+    ).toContain('sync_changes_library_seq_idx')
   })
 
   it('marks columns NOT NULL as PLAN.md §8 says', () => {
@@ -175,6 +239,61 @@ describe('D1 enforces the §8 constraints', () => {
       now,
     )
 
+  const ALICE_LIBRARY = '20000000-0000-4000-8000-000000000001'
+  const device = (userId: string, label: string) =>
+    run(
+      'INSERT INTO devices (user_id, id, label, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+      userId,
+      randomUUID(),
+      label,
+      now,
+      now,
+    )
+  const entity = (
+    overrides: Partial<{
+      libraryId: string
+      type: string
+      revision: number
+      changedSeq: number
+      data: string
+    }> = {},
+  ) =>
+    run(
+      'INSERT INTO entities (library_id, entity_id, entity_type, revision, data, changed_seq, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      overrides.libraryId ?? ALICE_LIBRARY,
+      randomUUID(),
+      overrides.type ?? 'song',
+      overrides.revision ?? 1,
+      overrides.data ?? '{"title":"x"}',
+      overrides.changedSeq ?? 1,
+      now,
+      now,
+    )
+  const change = (
+    overrides: Partial<{ libraryId: string; type: string; changeType: string }> = {},
+  ) =>
+    run(
+      'INSERT INTO sync_changes (library_id, entity_type, entity_id, revision, change_type, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      overrides.libraryId ?? ALICE_LIBRARY,
+      overrides.type ?? 'song',
+      randomUUID(),
+      1,
+      overrides.changeType ?? 'upsert',
+      now,
+    )
+  /** A JSON object whose UTF-8 encoding is exactly `bytes` long, padded with `fill`. */
+  const bodyOfBytes = (bytes: number, fill: string) => {
+    const frame = '{"t":""}'
+    const unit = new TextEncoder().encode(fill).length
+    const room = bytes - frame.length
+    const text = fill.repeat(Math.floor(room / unit)) + 'x'.repeat(room % unit)
+    return `{"t":"${text}"}`
+  }
+
+  it('accepts data of exactly 64 KiB in UTF-8 bytes', async () => {
+    await expect(entity({ data: bodyOfBytes(65_536, '€') })).resolves.toBeDefined()
+  })
+
   const UNIQUE = /UNIQUE constraint failed: users\.email/
   const UNIQUE_ISSUER_SUBJECT =
     /UNIQUE constraint failed: user_identities\.issuer, user_identities\.subject/
@@ -259,6 +378,21 @@ describe('D1 enforces the §8 constraints', () => {
         ),
       CHECK,
     ],
+    ['a device label over 60 characters', () => device(ALICE, 'x'.repeat(61)), CHECK],
+    ['an empty device label', () => device(ALICE, ''), CHECK],
+    ['a device for a missing user', () => device(randomUUID(), 'Phone'), FOREIGN_KEY],
+    ['an unknown entity type', () => entity({ type: 'note' }), CHECK],
+    ['revision 0', () => entity({ revision: 0 }), CHECK],
+    ['changed_seq 0', () => entity({ changedSeq: 0 }), CHECK],
+    ['invalid JSON data', () => entity({ data: '{"title":' }), CHECK],
+    ['a JSON array as data', () => entity({ data: '[]' }), CHECK],
+    ['a JSON number as data', () => entity({ data: '12' }), CHECK],
+    // 65,537 bytes in 21,846 characters: a character count would allow it (A3 PLAN.md §3.1).
+    ['data over 64 KiB in UTF-8 bytes', () => entity({ data: bodyOfBytes(65_537, '€') }), CHECK],
+    ['an entity for a missing library', () => entity({ libraryId: randomUUID() }), FOREIGN_KEY],
+    ['an unknown change type', () => change({ changeType: 'rename' }), CHECK],
+    ['an unknown change entity type', () => change({ type: 'note' }), CHECK],
+    ['a change for a missing library', () => change({ libraryId: randomUUID() }), FOREIGN_KEY],
     [
       'deleting a user who owns a library and an identity',
       () => run('DELETE FROM users WHERE id = ?', ALICE),

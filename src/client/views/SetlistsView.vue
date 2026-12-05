@@ -11,7 +11,8 @@ import { t } from '@/copy/en'
     <LibraryGate
       class="mt-6"
       empty-headline="empty.setlists.headline"
-      empty-body="empty.setlists.body"
+      empty-body="empty.setlists.bodyNow"
+      count-kind="setlists"
     />
   </section>
 </template>

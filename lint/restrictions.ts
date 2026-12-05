@@ -69,11 +69,26 @@ export const ban = {
   createMode: {
     selector: "Literal[value='create-or-open']",
     message:
-      'Create mode is reserved for the device registry; library databases are created only in tests (A3 owns creation).',
+      'Create mode is reserved for the device registry and the enrollment commit (db/bootstrap-commit.ts).',
   },
   testCreationCapability: {
     selector: "Identifier[name='TEST_LIBRARY_CREATION']",
     message: 'The library creation capability is test-only (PLAN.md §17 A5).',
+  },
+  bootstrapCreationCapability: {
+    selector: "Identifier[name='BOOTSTRAP_LIBRARY_CREATION']",
+    message:
+      'Only the enrollment commit (db/bootstrap-commit.ts) creates a library database (A3 PLAN.md §4.2).',
+  },
+  identityHeader: {
+    selector:
+      'Literal[value=/x-test-identity|cf-access-jwt-assertion|cf-access-authenticated-user-email/i], TemplateElement[value.raw=/x-test-identity|cf-access-jwt-assertion|cf-access-authenticated-user-email/i]',
+    message:
+      'The app never sends or names identity headers; the server alone reads them (A3 PLAN.md §7).',
+  },
+  fetchCall: {
+    selector: `CallExpression[callee.name='fetch'], ${memberCall('fetch')}`,
+    message: 'Network calls go through src/client/api/http.ts only (A3 PLAN.md §4.1).',
   },
 } satisfies Record<string, Restriction>
 

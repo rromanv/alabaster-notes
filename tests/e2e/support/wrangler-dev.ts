@@ -20,6 +20,8 @@ export interface WranglerDevOptions {
   readonly env: 'production' | 'preview'
   readonly assets: string
   readonly vars?: Readonly<Record<string, string>>
+  /** Extra local-only seed files applied after seed-local.sql (A3: seed-content.sql). */
+  readonly seeds?: readonly string[]
 }
 
 export interface WranglerDev {
@@ -91,6 +93,9 @@ export async function startWranglerDev(options: WranglerDevOptions): Promise<Wra
     '--file',
     'tests/fixtures/d1/seed-local.sql',
   ])
+  for (const seed of options.seeds ?? []) {
+    run(['d1', 'execute', 'DB', '--local', env, '--persist-to', persist, '--file', seed])
+  }
 
   const port = await freePort()
   const vars = { ACCESS_TEAM_DOMAIN: TEST_TEAM_DOMAIN, ACCESS_AUD: TEST_AUD, ...options.vars }

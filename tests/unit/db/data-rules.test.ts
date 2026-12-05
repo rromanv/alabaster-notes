@@ -1,7 +1,8 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
 
-import { createDeviceRegistry, readLibraryStatus } from '@/db/device-db'
+import { createDeviceRegistry } from '@/db/device-db'
 import { openExistingLibrary } from '@/db/library-schema'
+import { readActiveProfile, type Profile } from '@/db/profiles'
 import { InvalidLibraryId, libraryDbName } from '@/db/names'
 import {
   libraryTables,
@@ -119,28 +120,46 @@ describe('library IDs', () => {
   })
 })
 
+// A3 replaces A1's readLibraryStatus with validated profile reads (A3 PLAN.md §4.2, §15 C7):
+// invalid stored state still counts as absent and is still never rewritten.
 describe('device state read-back', () => {
-  async function statusWith(record: unknown): Promise<'absent' | 'incomplete'> {
+  const PROFILE: Profile = {
+    userId: '10000000-0000-4000-8000-000000000001',
+    libraryId: '20000000-0000-4000-8000-000000000001',
+    email: 'alice@example.test',
+    libraryName: 'Alice songbook',
+    deviceId: 'dddddddd-0000-4000-8000-000000000001',
+    enrolledAt: 1,
+    deviceRegisteredAt: null,
+    lastActiveAt: 1,
+  }
+
+  async function activeWith(pointer: unknown, profile?: unknown): Promise<Profile | null> {
     const idb = freshIndexedDb()
     const registry = createDeviceRegistry(idb.deps)
     expect(await registry.open()).toBe('open')
     const db = registry.db
     if (db === null) throw new Error('registry not open')
-    if (record !== undefined) await db.table('deviceState').put(record)
-    const status = await readLibraryStatus(db)
-    // Invalid state is never rewritten.
-    expect(await db.table('deviceState').get('activeUserId')).toEqual(record)
+    if (pointer !== undefined) await db.table('deviceState').put(pointer)
+    if (profile !== undefined) await db.table('profiles').put(profile)
+    const active = await readActiveProfile(db)
+    expect(await db.table('deviceState').get('activeUserId')).toEqual(pointer)
+    if (profile !== undefined) {
+      expect(await db.table('profiles').get((profile as { userId: string }).userId)).toEqual(
+        profile,
+      )
+    }
     registry.dispose()
     expect(await databaseNames(idb.raw)).toEqual(['alabaster-device'])
-    return status
+    return active
   }
 
-  it('reads a missing record as absent', async () => {
-    expect(await statusWith(undefined)).toBe('absent')
+  it('reads a missing pointer as no active profile', async () => {
+    expect(await activeWith(undefined)).toBeNull()
   })
 
-  it('reads a null active user as absent', async () => {
-    expect(await statusWith({ key: 'activeUserId', userId: null })).toBe('absent')
+  it('reads a null active user as no active profile', async () => {
+    expect(await activeWith({ key: 'activeUserId', userId: null })).toBeNull()
   })
 
   it.each([
@@ -148,10 +167,24 @@ describe('device state read-back', () => {
     { key: 'activeUserId', userId: '' },
     { key: 'activeUserId' },
   ])('treats invalid state %j as absent', async (record) => {
-    expect(await statusWith(record)).toBe('absent')
+    expect(await activeWith(record)).toBeNull()
   })
 
-  it('reads a recorded active user as incomplete (A1 cannot verify a library)', async () => {
-    expect(await statusWith({ key: 'activeUserId', userId: 'u1' })).toBe('incomplete')
+  it('a pointer with no profile record is absent', async () => {
+    expect(await activeWith({ key: 'activeUserId', userId: PROFILE.userId })).toBeNull()
+  })
+
+  it.each([
+    ['a non-UUID library', { ...PROFILE, libraryId: 'lib1' }],
+    ['a missing device ID', { ...PROFILE, deviceId: undefined }],
+    ['a negative time', { ...PROFILE, enrolledAt: -1 }],
+  ])('treats a profile with %s as absent and never rewrites it', async (_name, profile) => {
+    expect(await activeWith({ key: 'activeUserId', userId: PROFILE.userId }, profile)).toBeNull()
+  })
+
+  it('reads a valid pointer and profile', async () => {
+    expect(await activeWith({ key: 'activeUserId', userId: PROFILE.userId }, PROFILE)).toEqual(
+      PROFILE,
+    )
   })
 })

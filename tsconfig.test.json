@@ -3,6 +3,7 @@
   "include": [
     "src/client/**/*.ts",
     "src/client/**/*.vue",
+    "src/shared/**/*.ts",
     "tests/unit/**/*.ts",
     "tests/component/**/*.ts",
     "tests/support/**/*.ts",

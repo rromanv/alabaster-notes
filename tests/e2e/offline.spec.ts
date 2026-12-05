@@ -14,7 +14,7 @@ import {
   waitForShell,
 } from './support/app.ts'
 import { BUILD_A } from './support/builds.ts'
-import { StaticServer } from './support/static-server.ts'
+import { SIGNED_OUT_API, StaticServer } from './support/static-server.ts'
 
 let server: StaticServer
 let profile: string
@@ -33,10 +33,12 @@ async function expectReadinessCopy(
   page: import('@playwright/test').Page,
   online: boolean,
 ): Promise<void> {
+  // A3: online, the app asked `/api/me` and the static server answered signed out (§15 C7).
+  const songbook = online ? t('enroll.signInToFinish') : t('readiness.notOnDevice')
   await page.getByRole('link', { name: 'Library', exact: true }).click()
-  await expect(page.getByTestId('library-gate')).toHaveText(t('readiness.notOnDevice'))
+  await expect(page.getByTestId('library-gate').locator('p')).toHaveText(songbook)
   await openSettings(page)
-  await expect(page.getByTestId('songbook-line')).toHaveText(t('readiness.notOnDevice'))
+  await expect(page.getByTestId('songbook-line').locator('p')).toHaveText(songbook)
   await expect(page.getByTestId('app-line')).toHaveText(t('readiness.appSaved'))
   await expectNoForbiddenCopy(page, online)
 }
@@ -91,11 +93,14 @@ test('2. reserved paths always reach the network, and are never answered with th
   const paths = ['/api', '/api?x=1', '/api/x', '/cdn-cgi/x']
   for (const path of paths) {
     const body = await page.evaluate(async (target) => (await fetch(target)).text(), path)
-    expect(body).toBe('{"fixture":"reserved"}')
+    expect(body).toBe(path.startsWith('/api') ? SIGNED_OUT_API : '{"fixture":"reserved"}')
   }
   await page.goto(`${server.origin}/api/x?nav=1`)
-  await expect(page.locator('body')).toHaveText('{"fixture":"reserved"}')
-  expect(server.reservedRequests().map((entry) => entry.path)).toEqual([...paths, '/api/x?nav=1'])
+  await expect(page.locator('body')).toHaveText(SIGNED_OUT_API)
+  // The app's own launch-time `GET /api/me` calls are reserved requests too (A3), counted apart.
+  const reserved = server.reservedRequests().map((entry) => entry.path)
+  expect(reserved.filter((path) => path !== '/api/me')).toEqual([...paths, '/api/x?nav=1'])
+  expect(reserved.filter((path) => path === '/api/me').length).toBeGreaterThan(0)
 
   // Offline (server down): reserved paths fail with a network error, never the shell.
   await page.goto(`${server.origin}/library`)

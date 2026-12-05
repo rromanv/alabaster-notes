@@ -1,0 +1,20 @@
+-- Seed for the schema after 0001_a3_enrollment.sql, used by tests/worker/upgrade.test.ts to check
+-- that the next migration keeps every value. It extends the 0000 seed with every A3 table: a row in
+-- each and a non-NULL value in every column, including tombstones and `last_sync_at`.
+INSERT INTO users (id, email, status, created_at, updated_at) VALUES ('a0000000-0000-4000-8000-000000000001', 'ana@example.test', 'active', 0, 0);
+INSERT INTO users (id, email, status, created_at, updated_at) VALUES ('a0000000-0000-4000-8000-000000000002', 'beto@example.test', 'disabled', 1767225600000, 1767225600001);
+INSERT INTO users (id, email, status, created_at, updated_at) VALUES ('a0000000-0000-4000-8000-000000000003', '001@example.test', 'active', 9007199254740991, 9007199254740991);
+INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000001', '001', 0, 0, NULL);
+INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000001', 'Canción de Ñandú — it''s 🎸', 1, 2, 3);
+INSERT INTO libraries (id, owner_user_id, name, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-000000000003', ' padded ', 5, 6, NULL);
+INSERT INTO user_identities (id, user_id, issuer, subject, email, created_at) VALUES ('c0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000001', 'https://alabaster.cloudflareaccess.com', '001', 'ana@example.test', 0);
+INSERT INTO user_identities (id, user_id, issuer, subject, email, created_at) VALUES ('c0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-000000000003', 'https://other.cloudflareaccess.com', 'Ñ-sub', '001@example.test', 9007199254740991);
+INSERT INTO devices (user_id, id, label, created_at, updated_at, last_sync_at) VALUES ('a0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000001', 'iPhone', 0, 0, 0);
+INSERT INTO devices (user_id, id, label, created_at, updated_at, last_sync_at) VALUES ('a0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000002', '001', 1767225600000, 1767225600001, NULL);
+INSERT INTO devices (user_id, id, label, created_at, updated_at, last_sync_at) VALUES ('a0000000-0000-4000-8000-000000000003', 'd0000000-0000-4000-8000-000000000001', 'Mac — Ñ 🎸', 9007199254740991, 9007199254740991, 9007199254740991);
+INSERT INTO entities (library_id, entity_id, entity_type, revision, data, changed_seq, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000001', 'song', 1, '{"title":"Canción","language":"es","isFavorite":false,"isDraft":true,"isArchived":false}', 1, 0, 0, NULL);
+INSERT INTO entities (library_id, entity_id, entity_type, revision, data, changed_seq, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000002', 'arrangement', 9007199254740991, '{"songId":"e0000000-0000-4000-8000-000000000001","name":"001","source":"[G]it''s"}', 2, 1, 2, 3);
+INSERT INTO entities (library_id, entity_id, entity_type, revision, data, changed_seq, created_at, updated_at, deleted_at) VALUES ('b0000000-0000-4000-8000-000000000003', 'e0000000-0000-4000-8000-000000000001', 'songTag', 2, '{ "songId" : "x" , "tagId" : "y" }', 3, 4, 5, NULL);
+INSERT INTO sync_changes (library_id, entity_type, entity_id, revision, change_type, created_at) VALUES ('b0000000-0000-4000-8000-000000000001', 'song', 'e0000000-0000-4000-8000-000000000001', 1, 'upsert', 0);
+INSERT INTO sync_changes (library_id, entity_type, entity_id, revision, change_type, created_at) VALUES ('b0000000-0000-4000-8000-000000000001', 'arrangement', 'e0000000-0000-4000-8000-000000000002', 9007199254740991, 'delete', 1767225600000);
+INSERT INTO sync_changes (library_id, entity_type, entity_id, revision, change_type, created_at) VALUES ('b0000000-0000-4000-8000-000000000003', 'songTag', 'e0000000-0000-4000-8000-000000000001', 2, 'upsert', 9007199254740991);

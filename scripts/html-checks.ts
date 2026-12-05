@@ -214,3 +214,19 @@ export function checkWebManifest(
   }
   return failures
 }
+
+/**
+ * Identity header names the app must never send or name (A3 PLAN.md §7). Only the server reads
+ * them; a build that mentions one could be trying to send it.
+ */
+const IDENTITY_HEADERS =
+  /x-test-identity|cf-access-jwt-assertion|cf-access-authenticated-user-email/i
+
+/** The identity header names a built file mentions, lowercased. */
+export function identityHeaderMentions(text: string): string[] {
+  const found = new Set<string>()
+  for (const match of text.matchAll(new RegExp(IDENTITY_HEADERS, 'gi'))) {
+    found.add(match[0].toLowerCase())
+  }
+  return [...found]
+}

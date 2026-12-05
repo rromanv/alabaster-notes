@@ -3,7 +3,8 @@ import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1'
 import { ApiError } from '../http/errors'
 import * as schema from './schema'
 
-export type Db = DrizzleD1Database<typeof schema>
+/** The Drizzle database plus its D1 binding (`$client`), for D1-native batches. */
+export type Db = DrizzleD1Database<typeof schema> & { readonly $client: D1Database }
 
 export function createDb(d1: D1Database): Db {
   return drizzle(d1, { schema })

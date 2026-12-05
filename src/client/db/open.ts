@@ -5,6 +5,7 @@ import {
   createDexie,
   type DexieHandle,
   type IndexedDbDeps,
+  type LibraryCreationCapability,
   type OpenMode,
 } from './factory'
 import { probeDatabase } from './probe'
@@ -48,6 +49,8 @@ export interface ManagedDatabaseOptions {
   readonly rerunIntervalMs?: number
   /** Automatic re-runs allowed before the state settles on `unavailable`. */
   readonly maxAutoReruns?: number
+  /** Lets create mode open a library database (enrollment commit and tests only). */
+  readonly capability?: LibraryCreationCapability
 }
 
 type AttemptOrigin = 'explicit' | 'auto'
@@ -122,6 +125,7 @@ export class ManagedDatabase {
   readonly #timers: Timers
   readonly #rerunIntervalMs: number
   readonly #maxAutoReruns: number
+  readonly #capability: LibraryCreationCapability | undefined
 
   #state: DatabaseState = 'opening'
   #handle: DexieHandle | null = null
@@ -140,8 +144,9 @@ export class ManagedDatabase {
   readonly #abandoned = new Set<DexieHandle>()
 
   constructor(options: ManagedDatabaseOptions) {
-    // Library databases are never created at runtime in A1 (PLAN.md §17 A5).
-    assertCreationAllowed(options.name, options.mode)
+    // Library databases are created only with a capability (A3 PLAN.md §4.2).
+    assertCreationAllowed(options.name, options.mode, options.capability)
+    this.#capability = options.capability
     this.name = options.name
     this.#schema = options.schema
     this.#mode = options.mode
@@ -285,7 +290,7 @@ export class ManagedDatabase {
       return this.#settle('absent', origin)
     }
 
-    const handle = createDexie(this.name, this.#schema, this.#mode, this.#deps)
+    const handle = createDexie(this.name, this.#schema, this.#mode, this.#deps, this.#capability)
     this.#handles.push(handle)
     const flags = this.#attach(handle, epoch)
     const permit = handle.guard.grant()

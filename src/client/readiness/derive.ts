@@ -38,6 +38,8 @@ export interface ReadinessSignals {
   readonly shell: ShellState
   readonly database: DeviceDatabaseState
   readonly library: LibraryState
+  /** The active library database's storage error, if any (A3 PLAN.md §4.2). */
+  readonly libraryStorage?: StorageErrorReason | null
 }
 
 export type Readiness =
@@ -67,15 +69,23 @@ function storageError(database: DeviceDatabaseState): StorageErrorReason | null 
   }
 }
 
+/** The registry's error first, then the library's: either one is a storage error. */
+function anyStorageError(
+  database: DeviceDatabaseState,
+  libraryStorage: StorageErrorReason | null | undefined,
+): StorageErrorReason | null {
+  return storageError(database) ?? libraryStorage ?? null
+}
+
 /** The first matching rule wins (PLAN.md §6.2). */
 export function deriveReadiness(signals: ReadinessSignals): Readiness {
-  const reason = storageError(signals.database)
+  const reason = anyStorageError(signals.database, signals.libraryStorage)
   if (reason !== null) return { state: 'storage-error', reason }
   if (signals.database !== 'open') return { state: 'checking' }
 
   const { library, shell } = signals
   if (library === 'unknown' || shell === 'checking') return { state: 'checking' }
-  // The only path to ready-offline. A1 never reports a library as complete.
+  // The only path to ready-offline: the app saved and the songbook committed and verified.
   if (shell === 'verified' && library === 'complete') return { state: 'ready-offline' }
   return { state: 'setup-incomplete', library, shell }
 }
@@ -93,8 +103,9 @@ export type LibraryGateView =
 export function deriveLibraryGate(
   database: DeviceDatabaseState,
   library: LibraryState,
+  libraryStorage: StorageErrorReason | null = null,
 ): LibraryGateView {
-  const reason = storageError(database)
+  const reason = anyStorageError(database, libraryStorage)
   if (reason !== null) return { kind: 'storage-error', reason }
   if (database !== 'open' || library === 'unknown') return { kind: 'pending' }
   if (library === 'complete') return { kind: 'content' }
