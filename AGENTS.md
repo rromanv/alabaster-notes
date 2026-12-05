@@ -6,7 +6,7 @@ This file governs all AI agents, subagents, and Council delegates working on **A
 
 Read the current `PRD.md`, `AGENTS.md`, `COPY.md`, and applicable Council skill instructions before planning or implementing any slice.
 
-- **`PRD.md`** governs product requirements, numbered acceptance criteria (`AUTH-*`, `LIB-*`, `MUS-*`, `SYN-*`, etc.), P0/P1/P2 boundaries, and PR slices (`A1–A3`, `B1–B3`, `C1–C3`, `D`).
+- **`PRD.md`** governs product requirements, numbered acceptance criteria (`AUTH-*`, `LIB-*`, `MUS-*`, `SYN-*`, etc.), P0/P1/P2 boundaries, and PR slices (`A1–A3`, `B1`, `B1.1`, `B2`, `B3`, `C1–C3`, `D`).
 - **`AGENTS.md`** governs project-specific engineering, security, data integrity, and delivery constraints.
 - **`COPY.md`** governs user-facing terminology, brand voice, and approved UI strings.
 - **The Council skill** governs orchestration, model selection, review thresholds, and escalation mechanics.
@@ -33,11 +33,11 @@ Do not add R2, KV, Durable Objects, paid editor extensions, or external hosted s
 
 ### Dependency Licenses
 
-- Everything shipped to browsers must use licenses that can be combined: MIT, ISC, BSD-2-Clause, BSD-3-Clause, 0BSD, Zlib or Apache-2.0. This covers the app bundle, the service worker, bundled assets such as fonts, and code a package carries inside its own files. For a package offered under more than one license, the license used must be one of these (JSZip is used under MIT).
+- All third-party code and assets shipped to browsers must use licenses that can be combined: MIT, ISC, BSD-2-Clause, BSD-3-Clause, 0BSD, Zlib or Apache-2.0. This covers the app bundle, the service worker, bundled CSS and assets such as fonts, and code a package carries inside its own files. For a package offered under more than one license, the license used must be one of these (JSZip is used under MIT).
 - Any other license, including GPL, LGPL, AGPL, MPL and other copyleft licenses, or a font or asset license such as OFL-1.1, needs owner approval at the Plan Gate, which must confirm it can be combined with the rest of the bundle.
-- Check the licenses of a package and of everything it pulls in before adding it. Server-only Worker packages and development or test tools aren't shipped to browsers; still avoid AGPL there without owner approval.
-- From Slice B2 on, keep the in-app license notices (Settings → About) complete for everything shipped to browsers.
-- **Temporary exception (owner decision, December 5, 2026):** builds from Slice B2 until Slice B1.1 contain ChordSheetJS (GPL-2.0-only) through B1's `parseChart`. They may be merged, run locally and tested in CI, but none may be deployed, to preview or production. A deployed revision must include Slice B1.1.
+- Check the licenses of a package and of everything it pulls in before adding it. Server-only Worker packages and development or test tools aren't shipped to browsers, apart from any code they add to the bundle; still avoid AGPL there without owner approval.
+- Every deployed build that includes Slice B2 or later must carry complete in-app license notices (Settings → About) for all third-party code and assets shipped to browsers, including bundled CSS and code a package carries inside its own files.
+- **Temporary exception (owner decision, December 5, 2026):** builds from Slice B2 until Slice B1.1 contain ChordSheetJS (GPL-2.0-only) through B1's `parseChart`, and their notices may have known gaps. They may be merged, run locally and tested in CI, but none may be deployed, to preview or production. Any deployed revision that includes Slice B2 must also include Slice B1.1, which removes ChordSheetJS and makes the notices complete. Deploying a revision without Slice B2 (for example, for the A2 and A3 device checks) is not affected.
 
 ---
 
