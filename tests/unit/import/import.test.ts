@@ -1,0 +1,310 @@
+import { describe, expect, it } from 'vitest'
+
+import { parseChart } from '@/music'
+import { chordOnlyLine, convert, mergeChordLine, readLabel } from '@/import/convert'
+import { classifyLine, detectFormat } from '@/import/detect'
+import { decodeText, readFiles, stemOf } from '@/import/read-files'
+import {
+  candidateFrom,
+  defaultChoice,
+  describe as describeCandidate,
+  duplicateIndex,
+  findDuplicates,
+  importItem,
+} from '@/import/review'
+
+/** Import (B2 PLAN.md §7, §17 AM1, AM2, AM13, AM14). Expected outputs are written by hand. */
+function file(
+  name: string,
+  content: string | Uint8Array,
+): { name: string; size: number; arrayBuffer(): Promise<ArrayBuffer> } {
+  const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content
+  return {
+    name,
+    size: bytes.length,
+    arrayBuffer: () => Promise.resolve(bytes.slice().buffer),
+  }
+}
+
+describe('reading files', () => {
+  it('keeps a UTF-8 BOM and CRLF, so an untouched chart re-encodes to the same bytes', async () => {
+    const bytes = new Uint8Array([
+      0xef,
+      0xbb,
+      0xbf,
+      ...new TextEncoder().encode('{title: Ñ}\r\n[G]x'),
+    ])
+    const [result] = await readFiles([file('a.chordpro', bytes)])
+    expect(result?.kind).toBe('text')
+    const text = result?.kind === 'text' ? result.text : ''
+    expect(text.startsWith('\uFEFF')).toBe(true)
+    expect([...new TextEncoder().encode(text)]).toEqual([...bytes])
+  })
+
+  it('rejects what it can’t import, by name, with one reason each', async () => {
+    const results = await readFiles([
+      file('scan.pdf', '%PDF'),
+      file('utf16.txt', new Uint8Array([0xff, 0xfe, 0x41, 0x00])),
+      file('nul.txt', new Uint8Array([0x41, 0x00, 0x42])),
+      file('bad.txt', new Uint8Array([0xc3, 0x28])),
+      file('blank.cho', '\uFEFF  \n'),
+      file('big.txt', 'x'.repeat(70_000)),
+    ])
+    expect(results.map((result) => (result.kind === 'rejected' ? result.reason : 'ok'))).toEqual([
+      'type',
+      'unreadable',
+      'unreadable',
+      'unreadable',
+      'empty',
+      'tooLarge',
+    ])
+  })
+
+  it('stops at 100 files and never reads a file over the size limit', async () => {
+    let reads = 0
+    const huge = {
+      name: 'huge.txt',
+      size: 10_000_000,
+      arrayBuffer: () => {
+        reads += 1
+        return Promise.resolve(new ArrayBuffer(0))
+      },
+    }
+    const many = Array.from({ length: 101 }, (_, i) => file(`s${i}.txt`, 'la'))
+    const results = await readFiles([huge, ...many])
+    expect(reads).toBe(0)
+    expect(results[0]).toEqual({ kind: 'rejected', name: 'huge.txt', reason: 'tooLarge' })
+    // 102 files: the 101st and 102nd are over the limit.
+    expect(results.at(-1)).toEqual({ kind: 'rejected', name: 's100.txt', reason: 'tooMany' })
+    expect(
+      results.filter((result) => result.kind === 'rejected' && result.reason === 'tooMany'),
+    ).toHaveLength(2)
+  })
+
+  it('decodes strictly and names files by their stem', () => {
+    expect(decodeText(new Uint8Array([0xe2, 0x82]))).toBeNull()
+    expect(stemOf('Luz del Alba.chopro')).toBe('Luz del Alba')
+    expect(stemOf('notes.md')).toBe('notes.md')
+  })
+})
+
+describe('detecting the format', () => {
+  it.each([
+    ['ChordPro by extension', 'Title: X\n[G]Luz', '.cho', 'chordpro'],
+    [
+      'OnSong by extension even with inline chords',
+      'Title: Luz\nKey: G\n\n[G]Luz',
+      '.onsong',
+      'onsong',
+    ],
+    ['.onsong that is really ChordPro', '{title: Luz}\n[G]x', '.onsong', 'chordpro'],
+    [
+      'OnSong headers before inline chords in a .txt',
+      'Title: Luz\nKey: G\n[G]Luz',
+      '.txt',
+      'onsong',
+    ],
+    ['ChordPro directives in a .txt', '{title: Luz}\nx', '.txt', 'chordpro'],
+    ['inline chords in pasted text', '[G]Amazing [C]grace', null, 'chordpro'],
+    ['chords over lyrics', 'G     C\nAmazing grace', '.txt', 'chordsOverLyrics'],
+    ['a .crd with no brackets', 'D  A\nLuz', '.crd', 'chordsOverLyrics'],
+    ['lyrics only', 'Amazing grace\nhow sweet', '.txt', 'lyricsOnly'],
+    ['markers alone are not a chord line', '| x2 |\nwords', '.txt', 'lyricsOnly'],
+  ] as const)('%s', (_label, text, extension, expected) => {
+    expect(detectFormat(text, extension)).toBe(expected)
+  })
+
+  it('needs a real chord on a chord line, and keeps mostly-chord lines as written', () => {
+    expect(classifyLine('G  C  | x2')).toBe('chords')
+    expect(classifyLine('| x2 |')).toBe('other')
+    expect(classifyLine('G C and more')).toBe('mixed')
+    expect(classifyLine('A new day')).toBe('other')
+  })
+})
+
+describe('converting', () => {
+  it('merges chords into the lyric at their columns, accents counted once', () => {
+    expect(mergeChordLine('G       C', 'Amazing grace')).toEqual({
+      text: '[G]Amazing [C]grace',
+      padded: false,
+    })
+    // NFD "Corazón": the combining accent takes no column.
+    expect(mergeChordLine('     D', 'Corazo\u0301n abierto').text).toBe('Coraz[D]o\u0301n abierto')
+    expect(mergeChordLine('G          D', 'Luz')).toEqual({
+      text: '[G]Luz        [D]',
+      padded: true,
+    })
+  })
+
+  it('keeps repeat markers as annotations and chord-only lines with their gaps', () => {
+    expect(chordOnlyLine('G   C   x2')).toBe('[G]   [C]   [*x2]')
+    expect(mergeChordLine('G    |', 'Luz de mi')).toEqual({
+      // The bar sits at column 5: the `e` of "de".
+      text: '[G]Luz d[*|]e mi',
+      padded: false,
+    })
+  })
+
+  it('reads English and Spanish section labels, never with a hyphenated kind', () => {
+    expect(readLabel('Verse 2:')).toEqual({ kind: 'verse', text: 'Verse 2' })
+    expect(readLabel('[Coro]')).toEqual({ kind: 'chorus', text: 'Coro' })
+    expect(readLabel('Pre-Chorus')).toEqual({ kind: 'prechorus', text: 'Pre-Chorus' })
+    expect(readLabel('Puente:')).toEqual({ kind: 'bridge', text: 'Puente' })
+    expect(readLabel('Verse of the day')).toBeNull()
+  })
+
+  it('converts chords over lyrics with sections, and suggests a title without taking it', () => {
+    const text = 'Luz del Alba\n\nVerse 1:\nG       C\nAmazing grace\n\nCoro\nD\nLuz\n'
+    const result = convert(text, 'chordsOverLyrics')
+    expect(result.source).toBe(
+      'Luz del Alba\n\n{start_of_verse: Verse 1}\n[G]Amazing [C]grace\n{end_of_verse}\n\n{start_of_chorus: Coro}\n[D]Luz\n{end_of_chorus}\n',
+    )
+    expect(result.suggestions).toEqual([{ field: 'title', value: 'Luz del Alba', line: 0 }])
+    expect(result.title).toBeNull()
+    expect(result.flags).toContainEqual({ line: 1, code: 'checkTitle' })
+  })
+
+  it('takes a suggested title only when accepted (AM1)', () => {
+    const text = 'Luz del Alba\n\nG\nLuz\n'
+    const result = convert(text, 'chordsOverLyrics', { accepted: new Set(['title']) })
+    expect(result.source).toBe('{title: Luz del Alba}\n\n[G]Luz\n')
+    expect(result.title).toBe('Luz del Alba')
+  })
+
+  it('converts OnSong headers and runs the body through the chords-over-lyrics converter (AM14)', () => {
+    const text =
+      'Title: Luz\nArtist: Ana\nKey: G\nCCLI: 123\nFlow: V1 C\n\nVerse 1:\nG     C\nLuz del alba\n[D]Inline'
+    expect(convert(text, 'onsong').source).toBe(
+      '{title: Luz}\n{artist: Ana}\n{key: G}\n{meta: ccli 123}\n{c: Flow: V1 C}\n\n{start_of_verse: Verse 1}\n[G]Luz de[C]l alba\n[D]Inline\n{end_of_verse}',
+    )
+    expect(convert(text, 'onsong').flags).toContainEqual({ line: 5, code: 'unknownHeader' })
+  })
+
+  it('suggests an OnSong title and artist, keeping them as lyrics until accepted (AM1)', () => {
+    const text = 'Luz del Alba\nAna Ruiz\nKey: G\n\nLuz'
+    const plain = convert(text, 'onsong')
+    expect(plain.source).toBe('{key: G}\nLuz del Alba\nAna Ruiz\n\nLuz')
+    expect(plain.suggestions.map((s) => s.field)).toEqual(['title', 'artist'])
+    const accepted = convert(text, 'onsong', { accepted: new Set(['title', 'artist']) })
+    expect(accepted.source).toBe('{title: Luz del Alba}\n{key: G}\n{artist: Ana Ruiz}\n\nLuz')
+  })
+
+  it('keeps header values with braces as written lines', () => {
+    const result = convert('Title: A {b}\n\nLuz', 'onsong')
+    expect(result.source).toBe('Title: A {b}\n\nLuz')
+    expect(result.flags).toContainEqual({ line: 1, code: 'headerBraces' })
+  })
+
+  it('never drops a character: every input word is still in the output', () => {
+    const text =
+      'Gracia\n\nIntro\nG  C  | x2\nVerse\nD        A\nTe doy mi corazón\nG C and more\n# not a comment\n[odd] text {brace}'
+    const output = convert(text, 'chordsOverLyrics').source
+    for (const word of text.split(/\s+/).filter((w) => w !== '')) {
+      expect(output.replace(/\[\*?|\]/g, ' ')).toContain(word.replace(/[[\]]/g, ''))
+    }
+  })
+
+  it('returns ChordPro exactly as read', () => {
+    const text = '\uFEFF{title: Luz}\r\n[G]x\r\n'
+    expect(convert(text, 'chordpro')).toEqual({
+      source: text,
+      title: 'Luz',
+      suggestions: [],
+      flags: [],
+    })
+  })
+
+  it('produces charts B1 reads as structured', () => {
+    const output = convert('Verse 1:\nG     C\nLuz del alba', 'chordsOverLyrics').source
+    const parsed = parseChart(output)
+    expect(parsed.mode).toBe('structured')
+    expect(parsed.sections.map((section) => section.kind)).toEqual(['verse'])
+  })
+})
+
+describe('review', () => {
+  it('reads title, key and language from the chart that would be saved (AM2)', () => {
+    const candidate = candidateFrom(
+      'a',
+      'luz.chordpro',
+      '.chordpro',
+      '{title: Luz}\n{key: G}\n{meta: language es}\n[G]x',
+    )
+    expect(describeCandidate(candidate, 'Untitled song')).toMatchObject({
+      title: 'Luz',
+      key: 'G',
+      language: 'es',
+    })
+    candidate.edited = '{title: Sol}\n{key: A}\n[A]x'
+    expect(describeCandidate(candidate, 'Untitled song')).toMatchObject({
+      title: 'Sol',
+      key: 'A',
+      language: null,
+    })
+  })
+
+  it('changes only the {title} and {key} lines when those fields are edited', () => {
+    const candidate = candidateFrom(
+      'a',
+      'luz.chordpro',
+      '.chordpro',
+      '\uFEFF{title: Luz}\r\n{key: G}\r\n[G]x',
+    )
+    candidate.title = 'Luz Nueva'
+    candidate.chartKey = 'A'
+    expect(describeCandidate(candidate, 'Untitled song').source).toBe(
+      '\uFEFF{title: Luz Nueva}\r\n{key: A}\r\n[G]x',
+    )
+  })
+
+  it('names the song from the title field when the chart has no {title}', () => {
+    const candidate = candidateFrom('a', 'luz.chordpro', '.chordpro', '[G]x')
+    expect(describeCandidate(candidate, 'Untitled song').title).toBe('luz')
+    candidate.title = 'Luz'
+    const described = describeCandidate(candidate, 'Untitled song')
+    expect(described.title).toBe('Luz')
+    expect(described.source).toBe('[G]x')
+    expect(describeCandidate(candidateFrom('p', null, null, 'la la'), 'Untitled song').title).toBe(
+      'Untitled song',
+    )
+  })
+
+  it('finds the same chart and the same title, and picks the default choice (D2)', () => {
+    const index = duplicateIndex(
+      [{ id: 's1', title: 'Corazón, Abierto', alternateTitle: null }],
+      [{ songId: 's1', source: '{title: X}\n[G]x' }],
+    )
+    const same = describeCandidate(candidateFrom('a', 'x.cho', '.cho', '{title: X}\n[G]x'), 'U')
+    const dup = findDuplicates(same, index, [], 'a')
+    expect(dup.sameChart).toEqual(['s1'])
+    expect(defaultChoice(dup)).toBe('skip')
+    const titled = describeCandidate(
+      candidateFrom('b', 'y.cho', '.cho', '{title: corazon abierto}\n[D]y'),
+      'U',
+    )
+    const byTitle = findDuplicates(titled, index, [{ key: 'c', title: 'Corazón abierto!' }], 'b')
+    expect(byTitle).toEqual({ sameChart: [], sameTitle: ['s1'], sameTitleInImport: ['c'] })
+    expect(defaultChoice(byTitle)).toBe('new')
+  })
+
+  it('turns choices into the import plan', () => {
+    const candidate = candidateFrom('a', 'Gracia.txt', '.txt', 'G\nGracia')
+    const described = describeCandidate(candidate, 'U')
+    const names = { original: 'Original', imported: 'Imported' }
+    expect(importItem(candidate, described, names)).toMatchObject({
+      kind: 'song',
+      arrangementName: 'Original',
+      fields: { title: 'Gracia' },
+    })
+    candidate.choice = 'arrangement'
+    candidate.target = 's1'
+    expect(importItem(candidate, described, names)).toEqual({
+      kind: 'arrangement',
+      songId: 's1',
+      name: 'Gracia',
+      source: '[G]Gracia',
+    })
+    candidate.choice = 'skip'
+    expect(importItem(candidate, described, names)).toBeNull()
+  })
+})
