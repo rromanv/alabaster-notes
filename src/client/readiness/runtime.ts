@@ -2,6 +2,7 @@ import { browserHttp } from '@/api/http'
 import { AccountRuntime, type AccountState } from '@/bootstrap/runner'
 import { deviceLabel } from '@/bootstrap/device-label'
 import { createDeviceRegistry } from '@/db/device-db'
+import type { LibraryAccess, LockRequester } from '@/db/library/access'
 import type { IndexedDbDeps } from '@/db/factory'
 import type { DatabaseState, ManagedDatabase } from '@/db/open'
 import { bindPageLifecycle } from '@/db/page-lifecycle'
@@ -18,6 +19,8 @@ export interface ReadinessRuntime {
   readonly registry: ManagedDatabase
   readonly shell: ShellTracker
   readonly account: AccountRuntime
+  /** How library screens reach storage (B2 PLAN.md §4.1). */
+  readonly libraryAccess: LibraryAccess
   stop(): void
 }
 
@@ -224,10 +227,21 @@ export function startReadiness(
     store.storageEstimate = estimate
   })
 
+  const libraryLocks: LockRequester | undefined =
+    locks === undefined
+      ? undefined
+      : { request: (name, options, work) => locks.request(name, options, work) }
+  const libraryAccess: LibraryAccess = {
+    library: () => account.library,
+    registry: () => registry.db,
+    ...(libraryLocks === undefined ? {} : { locks: libraryLocks }),
+  }
+
   return {
     registry,
     shell,
     account,
+    libraryAccess,
     stop(): void {
       unsubscribeDatabase()
       unsubscribeShell()

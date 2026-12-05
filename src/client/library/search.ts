@@ -121,6 +121,10 @@ export class SongIndex {
     return this.#tokens.size
   }
 
+  ids(): string[] {
+    return [...this.#tokens.keys()]
+  }
+
   tokenOf(id: string): number | undefined {
     return this.#tokens.get(id)
   }

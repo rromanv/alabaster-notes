@@ -1,0 +1,288 @@
+import { defineStore } from 'pinia'
+import { computed, ref, shallowRef, triggerRef, watch } from 'vue'
+
+import type { LibraryAccess, LibrarySession } from '@/db/library/access'
+import {
+  forEachArrangementPage,
+  observe,
+  readArrangements,
+  readLists,
+  readOutboxCount,
+  type LibraryLists,
+  type Observer,
+} from '@/db/library/live'
+import type { WriteDeps } from '@/db/library/operations'
+import { touchedAtOf, touchRevOf } from '@/db/library/records'
+import type { ArrangementRecord, SongRecord } from '@/db/records'
+import type { ListSong } from '@/library/filters'
+import { SongIndex, titleMatches, type RowSummary } from '@/library/search'
+
+import { useAccountStore } from './account'
+import { useReadinessStore } from './readiness'
+
+/**
+ * The open songbook (B2 PLAN.md §4.1, §5, §17 AM8). A session names one user's library and ends
+ * only when the user or library changes: a storage reconnect keeps everything on screen, and live
+ * reads resume on the reopened connection. Everything here is in memory and keyed to the session,
+ * so another account's songs can never show after a switch.
+ */
+const SLICE_MS = 8
+const PAGE = 200
+
+function yieldToBrowser(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+export const useLibraryStore = defineStore('library', () => {
+  const account = useAccountStore()
+  const readiness = useReadinessStore()
+  let access: LibraryAccess | null = null
+
+  const session = shallowRef<LibrarySession | null>(null)
+  const lists = shallowRef<LibraryLists | null>(null)
+  const indexReady = ref(false)
+  /** The index itself; `triggerRef` after each change makes search and row summaries recompute. */
+  const indexRef = shallowRef(new SongIndex())
+  let observers: Observer[] = []
+  let generation = 0
+  /** Per-song request numbers, so an older re-index never overwrites a newer one. */
+  const requests = new Map<string, number>()
+
+  function connect(next: LibraryAccess): void {
+    access = next
+    sync()
+  }
+
+  function stop(): void {
+    generation += 1
+    for (const observer of observers) observer.stop()
+    observers = []
+    session.value = null
+    lists.value = null
+    indexRef.value = new SongIndex()
+    indexReady.value = false
+    requests.clear()
+  }
+
+  function start(next: LibrarySession): void {
+    const current = access
+    if (current === null) return
+    stop()
+    session.value = next
+    const mine = generation
+    const onError = (): void => {
+      current.library()?.markUnavailable()
+    }
+    observers = [
+      observe(
+        () => current.library(),
+        readLists,
+        (value) => {
+          if (mine !== generation) return
+          lists.value = value
+          void refreshIndex(value, mine)
+        },
+        onError,
+      ),
+      observe(
+        () => current.library(),
+        readOutboxCount,
+        (count) => {
+          // The switch dialog's unsynced line reads this (B2 PLAN.md §4.1).
+          if (mine === generation) account.outbox = count
+        },
+        onError,
+      ),
+    ]
+  }
+
+  /** Starts, keeps or ends the session as the account and library state change. */
+  function sync(): void {
+    const profile = account.profile
+    const current = session.value
+    if (
+      current !== null &&
+      (profile === null ||
+        profile.userId !== current.userId ||
+        profile.libraryId !== current.libraryId)
+    ) {
+      stop()
+    }
+    if (session.value === null && profile !== null && readiness.library === 'complete') {
+      start({ userId: profile.userId, libraryId: profile.libraryId })
+    }
+  }
+
+  watch(
+    () => [account.profile?.userId, account.profile?.libraryId, readiness.library] as const,
+    sync,
+  )
+
+  // Index -----------------------------------------------------------------------------------
+
+  const tagLabels = computed(() => {
+    const labels = new Map<string, string>()
+    for (const tag of lists.value?.tags ?? []) labels.set(tag.id, tag.label)
+    return labels
+  })
+
+  const tagIdsBySong = computed(() => {
+    const map = new Map<string, string[]>()
+    for (const link of lists.value?.songTags ?? []) {
+      const ids = map.get(link.songId) ?? []
+      ids.push(link.tagId)
+      map.set(link.songId, ids)
+    }
+    return map
+  })
+
+  function labelsOf(songId: string): string[] {
+    return (tagIdsBySong.value.get(songId) ?? [])
+      .map((id) => tagLabels.value.get(id))
+      .filter((label): label is string => label !== undefined)
+  }
+
+  function songInput(song: SongRecord): {
+    id: string
+    title: string
+    alternateTitle: string | null
+    language: string | null
+  } {
+    return {
+      id: song.id,
+      title: song.title,
+      alternateTitle: song.alternateTitle ?? null,
+      language: song.language,
+    }
+  }
+
+  async function buildIndex(value: LibraryLists, mine: number): Promise<void> {
+    const db = access?.library()?.db ?? null
+    if (db === null) return
+    const bySong = new Map<string, ArrangementRecord[]>()
+    await forEachArrangementPage(db, PAGE, async (page) => {
+      for (const arrangement of page) {
+        const list = bySong.get(arrangement.songId) ?? []
+        list.push(arrangement)
+        bySong.set(arrangement.songId, list)
+      }
+      await yieldToBrowser()
+    })
+    if (mine !== generation) return
+    let sliceStart = performance.now()
+    for (const song of value.songs) {
+      if (mine !== generation) return
+      const arrangements = (bySong.get(song.id) ?? []).sort(
+        (a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity),
+      )
+      indexRef.value.upsert(songInput(song), touchRevOf(song), arrangements, labelsOf(song.id))
+      if (performance.now() - sliceStart > SLICE_MS) {
+        await yieldToBrowser()
+        sliceStart = performance.now()
+      }
+    }
+    if (mine !== generation) return
+    indexReady.value = true
+    triggerRef(indexRef)
+  }
+
+  let building: Promise<void> | null = null
+
+  async function refreshIndex(value: LibraryLists, mine: number): Promise<void> {
+    if (!indexReady.value) {
+      building ??= buildIndex(value, mine).finally(() => {
+        building = null
+      })
+      await building
+      if (mine !== generation || lists.value === null) return
+      // Anything that changed while building is picked up by the incremental pass below.
+      value = lists.value
+    }
+    const live = new Set(value.songs.map((song) => song.id))
+    let removed = false
+    for (const id of indexRef.value.ids()) {
+      if (live.has(id)) continue
+      indexRef.value.remove(id)
+      removed = true
+    }
+    const changed = value.songs.filter(
+      (song) => indexRef.value.tokenOf(song.id) !== touchRevOf(song),
+    )
+    if (changed.length > 0) await reindex(changed, mine)
+    else if (removed) triggerRef(indexRef)
+  }
+
+  async function reindex(songs: readonly SongRecord[], mine: number): Promise<void> {
+    const db = access?.library()?.db ?? null
+    if (db === null) return
+    const stamp = new Map(songs.map((song) => [song.id, (requests.get(song.id) ?? 0) + 1]))
+    for (const [id, number] of stamp) requests.set(id, number)
+    const arrangements = await readArrangements(
+      db,
+      songs.map((song) => song.id),
+    )
+    if (mine !== generation) return
+    for (const song of songs) {
+      if (requests.get(song.id) !== stamp.get(song.id)) continue
+      indexRef.value.upsert(
+        songInput(song),
+        touchRevOf(song),
+        arrangements.filter((entry) => entry.songId === song.id),
+        labelsOf(song.id),
+      )
+    }
+    triggerRef(indexRef)
+  }
+
+  // Views -------------------------------------------------------------------------------------
+
+  const listSongs = computed<ListSong[]>(() =>
+    (lists.value?.songs ?? []).map((song) => ({
+      id: song.id,
+      title: song.title,
+      language: song.language,
+      isFavorite: song.isFavorite === 1,
+      isDraft: song.isDraft === 1,
+      isArchived: song.isArchived === 1,
+      touchedAt: touchedAtOf(song),
+    })),
+  )
+
+  const songsById = computed(
+    () => new Map((lists.value?.songs ?? []).map((song) => [song.id, song])),
+  )
+
+  /** Search hits in score order; titles only until the index is ready. */
+  function search(query: string): string[] {
+    if (indexReady.value) return indexRef.value.search(query)
+    return titleMatches((lists.value?.songs ?? []).map(songInput), query)
+  }
+
+  function summaryOf(songId: string): RowSummary | undefined {
+    return indexRef.value.summaryOf(songId)
+  }
+
+  function writeDeps(): WriteDeps | null {
+    const current = session.value
+    return access === null || current === null ? null : { access, session: current }
+  }
+
+  return {
+    session,
+    lists,
+    indexReady,
+    listSongs,
+    songsById,
+    tagLabels,
+    tagIdsBySong,
+    connect,
+    stop,
+    search,
+    summaryOf,
+    labelsOf,
+    writeDeps,
+    access: () => access,
+  }
+})
+
+export type LibraryStore = ReturnType<typeof useLibraryStore>
