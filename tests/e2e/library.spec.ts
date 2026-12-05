@@ -201,9 +201,8 @@ test('B2-2. offline: a batch ZIP of chart files, and the licenses page', async (
   expect(names.every((name) => name.endsWith('.chordpro'))).toBe(true)
 
   await page.goto(`${proxy.origin}/settings`)
-  await expect(page.getByTestId('source-offer')).toBeVisible()
-  await page.getByTestId('gpl-link').click()
-  await expect(page.getByTestId('license-text').first()).toContainText('GNU GENERAL PUBLIC LICENSE')
+  await page.getByTestId('notices').getByRole('link', { name: 'dexie 4.4.7 · Apache-2.0' }).click()
+  await expect(page.getByTestId('license-text').first()).toContainText('Apache License')
   expect(await seriousAxeViolations(page, 'license')).toEqual([])
   expect(await session?.violations()).toEqual([])
 })

@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-
 import { describe, expect, it } from 'vitest'
 
 import { batchFiles } from '@/export/batch'
@@ -147,14 +144,20 @@ describe('build checks', () => {
     ...extra,
   })
 
+  const PARSER = 'src/client/music/parse/parse-chart.ts'
+  const JSZIP = 'node_modules/.pnpm/jszip@3/node_modules/jszip/dist/jszip.min.js'
+
   it('passes a build with the engine and JSZip lazy and precached', () => {
     const chunks = [
-      chunk('assets/index.js', ['src/client/main.ts'], { isEntry: true }),
+      chunk('assets/index.js', ['src/client/main.ts', 'src/client/music/parse/directives.ts'], {
+        isEntry: true,
+      }),
       chunk('assets/LibraryView.js', ['src/client/views/LibraryView.vue']),
       chunk('assets/music.js', [
-        'node_modules/.pnpm/chordsheetjs@18/node_modules/chordsheetjs/lib/a.js',
+        PARSER,
+        'node_modules/.pnpm/@tonaljs+key@4/node_modules/@tonaljs/key/dist/index.mjs',
       ]),
-      chunk('assets/jszip.js', ['node_modules/.pnpm/jszip@3/node_modules/jszip/dist/jszip.min.js']),
+      chunk('assets/jszip.js', [JSZIP]),
     ]
     expect(checkPlacement(chunks, new Set(['/assets/music.js', '/assets/jszip.js']))).toEqual([])
   })
@@ -170,14 +173,29 @@ describe('build checks', () => {
       chunk('assets/LibraryView.js', ['src/client/views/LibraryView.vue'], {
         imports: ['assets/shared.js'],
       }),
-      chunk('assets/music.js', ['node_modules/chordsheetjs/lib/a.js']),
+      chunk('assets/music.js', [PARSER]),
     ]
     expect(checkPlacement(chunks, new Set())).toEqual([
       'The entry chunk loads Tonal; it must stay lazy.',
       'The entry chunk loads MiniSearch; it must stay lazy.',
       'The Library screen loads Tonal; it must use @/music/light only.',
-      "assets/music.js (ChordSheetJS) isn't precached, so it wouldn't work offline.",
+      "assets/music.js (the chart parser) isn't precached, so it wouldn't work offline.",
       'No chunk holds JSZip.',
+    ])
+  })
+
+  it('fails when the entry statically imports the chart parser (B1.1 §5)', () => {
+    const chunks = [
+      chunk('assets/index.js', ['src/client/main.ts'], {
+        isEntry: true,
+        imports: ['assets/music.js'],
+      }),
+      chunk('assets/LibraryView.js', ['src/client/views/LibraryView.vue']),
+      chunk('assets/music.js', [PARSER]),
+      chunk('assets/jszip.js', [JSZIP]),
+    ]
+    expect(checkPlacement(chunks, new Set(['/assets/music.js', '/assets/jszip.js']))).toEqual([
+      'The entry chunk loads the chart parser; it must stay lazy.',
     ])
   })
 
@@ -189,16 +207,6 @@ describe('build checks', () => {
     expect(packageOf('src/client/main.ts')).toBeNull()
   })
 
-  it('ships the ChordSheetJS GPL-2.0 text byte for byte', () => {
-    const licence = readFileSync(
-      fileURLToPath(new URL('../../../node_modules/chordsheetjs/LICENSE', import.meta.url)),
-      'utf8',
-    )
-    const notice = NOTICES.find((entry) => entry.name === 'chordsheetjs')
-    expect(notice?.license).toBe('GPL-2.0-only')
-    expect(notice?.texts.map((text) => text.text)).toEqual([licence])
-  })
-
   it('lists every client dependency the app bundles, and nothing server-only', () => {
     const names = new Set(NOTICES.map((entry) => entry.name))
     for (const name of [
@@ -207,12 +215,14 @@ describe('build checks', () => {
       'zod',
       'minisearch',
       'jszip',
-      'chordsheetjs',
       'workbox-precaching',
     ]) {
       expect(names.has(name)).toBe(true)
     }
-    for (const name of ['hono', 'jose', 'drizzle-orm']) expect(names.has(name)).toBe(false)
+    for (const name of ['hono', 'jose', 'drizzle-orm', 'chordsheetjs']) {
+      expect(names.has(name)).toBe(false)
+    }
     for (const notice of NOTICES) expect(notice.license).not.toBe('UNKNOWN')
+    expect(NOTICES.find((notice) => notice.name === 'jszip')?.license).toBe('MIT')
   })
 })

@@ -104,9 +104,7 @@ const musicEntryOnly: Rule.RuleModule = {
         // `no-restricted-imports` doesn't see import(): keep its music bans for lazy loads too.
         if (
           typeof source === 'string' &&
-          (/^@\/music\/(?!light$)./.test(source) ||
-            /^chordsheetjs(?:\/|$)/.test(source) ||
-            source.startsWith('@tonaljs/'))
+          (/^@\/music\/(?!light$)./.test(source) || source.startsWith('@tonaljs/'))
         ) {
           context.report({ node, messageId: 'lazy', data: { source } })
         }

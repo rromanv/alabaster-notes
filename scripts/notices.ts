@@ -1,17 +1,32 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { chunkMapPath, type ChunkRecord } from './chunk-map.ts'
+import {
+  ALLOWED_LICENSES,
+  COPIED,
+  CSS_PACKAGES,
+  HELPER_PACKAGES,
+  HELPERS,
+  PACKAGES,
+  type Embedded,
+  type Review,
+  type TextSource,
+} from './provenance.ts'
 
 /**
- * Third-party notices (B2 PLAN.md §6.4, §17 AM18). Lists every npm package that contributes code to
- * the client or service-worker output, with its version, declared license and license files, read
- * from the build's own chunk maps. `pnpm notices` writes src/client/legal/notices.generated.ts;
- * `verify-build` fails when the committed file no longer matches the build.
+ * Third-party notices (B2 PLAN.md §6.4; B1.1 PLAN.md §4, §12 AM1, AM11, AM12). Lists every piece
+ * of third-party code the client and service-worker output ship: bundled packages, packages a
+ * stylesheet imports, helpers the build tools inject, code carried inside a package's files and
+ * code copied into `src/`, each with its version, license and license texts. `pnpm notices` writes
+ * src/client/legal/notices.generated.ts; `verify-build` runs the checks below and fails when the
+ * committed file no longer matches the build.
  */
 export interface Notice {
+  /** `name@version`, or the name alone when the code has no version. */
+  readonly id: string
   readonly name: string
-  readonly version: string
+  readonly version: string | null
   readonly license: string
   readonly texts: readonly { readonly file: string; readonly text: string }[]
 }
@@ -30,51 +45,421 @@ export function packageOf(modulePath: string): string | null {
   return first.startsWith('@') && second !== undefined ? `${first}/${second}` : first
 }
 
-function packageDir(modulePath: string, name: string): string {
-  const at = modulePath.lastIndexOf(`node_modules/${name}/`)
-  return join(ROOT, modulePath.slice(0, at), 'node_modules', name)
+/** What the build ships, read from its chunk maps. */
+export interface BuildFacts {
+  /** Bundled packages by `name@version`: their directory and the bundled paths inside it. */
+  readonly packages: ReadonlyMap<
+    string,
+    { readonly dir: string; readonly files: readonly string[] }
+  >
+  /** Packages a `src/**\/*.css` module imports, by `name@version`, with their directory. */
+  readonly cssPackages: ReadonlyMap<string, string>
+  /** Modules that are neither in `node_modules` nor first-party (`src/`, `index.html`). */
+  readonly injected: ReadonlySet<string>
+  /** Every chunk file in the maps. */
+  readonly chunkFiles: ReadonlySet<string>
+  /** CSS modules in the maps. */
+  readonly cssModules: ReadonlySet<string>
 }
 
-export function bundledPackages(outDir: string): Map<string, string> {
-  const packages = new Map<string, string>()
+function versionOf(dir: string): string {
+  return (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version: string })
+    .version
+}
+
+function declaredLicenseOf(dir: string): string {
+  const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { license?: unknown }
+  return typeof pkg.license === 'string' ? pkg.license : 'UNKNOWN'
+}
+
+/** A package's dependency, from the parent's real directory (never root hoisting). */
+function dependencyDir(parentDir: string, parentName: string, name: string): string | null {
+  const nodeModules = parentDir.slice(0, parentDir.length - parentName.length)
+  const dir = join(nodeModules, name)
+  return existsSync(join(dir, 'package.json')) ? realpathSync(dir) : null
+}
+
+/** A dependency path walked from `dir` (`['lie', 'immediate']`). */
+function walk(dir: string, name: string, path: readonly string[]): string | null {
+  let current = dir
+  let currentName = name
+  for (const next of path) {
+    const found = dependencyDir(current, currentName, next)
+    if (found === null) return null
+    current = found
+    currentName = next
+  }
+  return current
+}
+
+/** Bare `@import` specifiers of a stylesheet, as package names (`@scope/pkg/sub` → `@scope/pkg`). */
+export function cssImports(css: string): string[] {
+  const names: string[] = []
+  for (const match of css.matchAll(/@import\s+(?:url\(\s*)?["']([^"']+)["']/g)) {
+    const source = match[1] ?? ''
+    if (/^(?:\.{1,2}\/|\/|[a-z]+:)/i.test(source)) continue
+    const parts = source.split('/')
+    names.push(source.startsWith('@') ? parts.slice(0, 2).join('/') : (parts[0] ?? source))
+  }
+  return names
+}
+
+export function readBuild(outDir: string, root = ROOT): BuildFacts {
+  const packages = new Map<string, { dir: string; files: string[] }>()
+  const cssPackages = new Map<string, string>()
+  const injected = new Set<string>()
+  const chunkFiles = new Set<string>()
+  const cssModules = new Set<string>()
   for (const label of ['main', 'sw'] as const) {
-    const path = chunkMapPath(ROOT, outDir, label)
+    const path = chunkMapPath(root, outDir, label)
     if (!existsSync(path)) throw new Error(`Missing ${path}: run the build first.`)
     const { chunks } = JSON.parse(readFileSync(path, 'utf8')) as { chunks: ChunkRecord[] }
     for (const chunk of chunks) {
+      chunkFiles.add(chunk.fileName)
       for (const module of chunk.modules) {
+        if (module.endsWith('.css')) cssModules.add(module)
         const name = packageOf(module)
-        if (name !== null && !packages.has(name)) packages.set(name, packageDir(module, name))
+        if (name === null) {
+          if (!module.startsWith('src/') && module !== 'index.html') injected.add(module)
+          continue
+        }
+        const at = module.lastIndexOf(`node_modules/${name}/`)
+        const dir = join(root, module.slice(0, at), 'node_modules', name)
+        const id = `${name}@${versionOf(dir)}`
+        const entry = packages.get(id) ?? { dir, files: [] }
+        entry.files.push(module.slice(at + `node_modules/${name}/`.length))
+        packages.set(id, entry)
       }
     }
   }
-  return packages
+  for (const module of cssModules) {
+    if (!module.startsWith('src/')) continue
+    for (const name of cssImports(readFileSync(join(root, module), 'utf8'))) {
+      const dir = join(root, 'node_modules', name)
+      if (!existsSync(join(dir, 'package.json'))) continue
+      const real = realpathSync(dir)
+      cssPackages.set(`${name}@${versionOf(real)}`, real)
+    }
+  }
+  return { packages, cssPackages, injected, chunkFiles, cssModules }
 }
 
-export function collectNotices(outDir: string): Notice[] {
-  return [...bundledPackages(outDir)]
-    .map(([name, dir]) => {
-      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
-        version: string
-        license?: string
+/** One notice before rendering, with what the checks need. */
+export interface Entry extends Notice {
+  /** The license the code declares (its package.json, or the inventory for other code). */
+  readonly declared: string
+  /** The reviewed `OR` choice, when there is one. */
+  readonly reviewedDeclared: string | undefined
+}
+
+function nameOf(id: string): string {
+  return id.slice(0, id.lastIndexOf('@'))
+}
+
+function readText(dir: string | null, source: TextSource): { file: string; text: string } {
+  if ('repo' in source)
+    return {
+      file: source.repo.split('/').pop() ?? source.repo,
+      text: readFileSync(join(ROOT, source.repo), 'utf8'),
+    }
+  if (dir === null) throw new Error(`No package directory for ${source.file}.`)
+  const whole = readFileSync(join(dir, source.file), 'utf8')
+  if (!('start' in source)) return { file: source.file, text: whole }
+  const start = whole.indexOf(source.start)
+  const end = start === -1 ? -1 : whole.indexOf(source.end, start + source.start.length)
+  if (start === -1 || end === -1)
+    throw new Error(`The reviewed excerpt of ${source.file} no longer matches.`)
+  return { file: source.label, text: whole.slice(start, end).trimEnd() + '\n' }
+}
+
+function defaultTexts(dir: string): { file: string; text: string }[] {
+  return readdirSync(dir)
+    .filter((file) => /^(licen[cs]e|notice|copying)/i.test(file))
+    .sort()
+    .map((file) => ({ file, text: readFileSync(join(dir, file), 'utf8') }))
+}
+
+function packageEntry(id: string, dir: string, review: Review | undefined): Entry {
+  const declared = declaredLicenseOf(dir)
+  const texts = [
+    ...(review?.texts?.map((source) => readText(dir, source)) ?? defaultTexts(dir)),
+    ...(review?.extraTexts?.map((source) => readText(dir, source)) ?? []),
+  ]
+  return {
+    id,
+    name: nameOf(id),
+    version: versionOf(dir),
+    license: review?.license ?? declared,
+    texts,
+    declared,
+    reviewedDeclared: review?.declared,
+  }
+}
+
+/**
+ * Embedded or copied code. `dir` is its installed package, if any; its texts are read from there,
+ * or else from `owner`'s directory (a reviewed excerpt of the owner's files) or the repository.
+ */
+function embeddedEntry(embedded: Embedded, dir: string | null, owner: string | null): Entry {
+  return {
+    id: embedded.version === null ? embedded.name : `${embedded.name}@${embedded.version}`,
+    name: embedded.name,
+    version: embedded.version,
+    license: embedded.license,
+    texts: embedded.texts.map((source) => readText(dir ?? owner, source)),
+    declared: dir === null ? embedded.license : declaredLicenseOf(dir),
+    reviewedDeclared: undefined,
+  }
+}
+
+export interface Collected {
+  readonly entries: readonly Entry[]
+  /** Problems found while resolving the inventory (a moved file, a changed embedded version). */
+  readonly failures: readonly string[]
+}
+
+/** Every notice for a build, from its facts and the inventory. */
+export function collectEntries(facts: BuildFacts): Collected {
+  const entries: Entry[] = []
+  const failures: string[] = []
+  const add = (make: () => Entry): void => {
+    try {
+      entries.push(make())
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error))
+    }
+  }
+  const addEmbeds = (owner: string, dir: string, review: Review | undefined): void => {
+    for (const embedded of review?.embeds ?? []) {
+      const embeddedDir = embedded.path === null ? null : walk(dir, nameOf(owner), embedded.path)
+      if (embedded.path !== null && embeddedDir === null) {
+        failures.push(`${owner} no longer has ${embedded.path.join(' → ')}.`)
+        continue
       }
-      const texts = readdirSync(dir)
-        .filter((file) => /^(licen[cs]e|notice|copying)/i.test(file))
-        .sort()
-        .map((file) => ({ file, text: readFileSync(join(dir, file), 'utf8') }))
-      return { name, version: pkg.version, license: pkg.license ?? 'UNKNOWN', texts }
-    })
-    .sort((a, b) => a.name.localeCompare(b.name))
+      if (embeddedDir !== null && versionOf(embeddedDir) !== embedded.version) {
+        failures.push(
+          `${owner} now carries ${embedded.name}@${versionOf(embeddedDir)}, not ${String(embedded.version)}: review it.`,
+        )
+      }
+      add(() => embeddedEntry(embedded, embeddedDir, dir))
+    }
+  }
+  for (const [id, { dir }] of facts.packages) {
+    add(() => packageEntry(id, dir, PACKAGES[id]))
+    addEmbeds(id, dir, PACKAGES[id])
+  }
+  for (const [id, dir] of facts.cssPackages) {
+    add(() => packageEntry(id, dir, CSS_PACKAGES[id]))
+    addEmbeds(id, dir, CSS_PACKAGES[id])
+  }
+  const helperNames = new Set([...facts.injected].flatMap((module) => HELPERS[module] ?? []))
+  for (const [id, review] of Object.entries(HELPER_PACKAGES)) {
+    if (!helperNames.has(nameOf(id))) continue
+    const [first = '', ...rest] = review.path
+    const start = join(ROOT, 'node_modules', first)
+    const real = existsSync(start) ? walk(realpathSync(start), first, rest) : null
+    if (real === null) {
+      failures.push(`${id} can't be found.`)
+      continue
+    }
+    const found = `${nameOf(id)}@${versionOf(real)}`
+    if (found !== id) failures.push(`The build now uses ${found}, not ${id}: review it.`)
+    add(() => packageEntry(id, real, review))
+    addEmbeds(id, real, review)
+  }
+  for (const copied of COPIED) add(() => embeddedEntry(copied, null, null))
+  // One notice per id: a package can be both bundled and carried by another.
+  const unique = new Map<string, Entry>()
+  for (const entry of entries) {
+    const seen = unique.get(entry.id)
+    if (seen === undefined) unique.set(entry.id, entry)
+    else if (seen.license !== entry.license)
+      failures.push(`${entry.id} is listed with two licenses.`)
+  }
+  const sorted = [...unique.values()].sort(
+    (a, b) => a.name.localeCompare(b.name) || (a.version ?? '').localeCompare(b.version ?? ''),
+  )
+  return { entries: sorted, failures }
+}
+
+/** Every bundled, imported or injected piece has an entry, and every entry matches the build. */
+export function checkInventory(
+  facts: BuildFacts,
+  inventory: {
+    readonly packages: Readonly<Record<string, Review>>
+    readonly cssPackages: Readonly<Record<string, Review>>
+    readonly helpers: Readonly<Record<string, string>>
+    readonly helperPackages: Readonly<Record<string, unknown>>
+  } = {
+    packages: PACKAGES,
+    cssPackages: CSS_PACKAGES,
+    helpers: HELPERS,
+    helperPackages: HELPER_PACKAGES,
+  },
+): string[] {
+  const failures: string[] = []
+  for (const [id, { files }] of facts.packages) {
+    const review = inventory.packages[id]
+    if (review === undefined) {
+      failures.push(`${id} is bundled but has no entry in scripts/provenance.ts.`)
+      continue
+    }
+    for (const { path, reason } of review.unreviewed ?? []) {
+      if (files.some((file) => file === path || file.startsWith(`${path}/`))) {
+        failures.push(`${id} now bundles ${path}, which needs a new review: ${reason}.`)
+      }
+    }
+  }
+  for (const id of Object.keys(inventory.packages)) {
+    if (!facts.packages.has(id))
+      failures.push(`${id} is in scripts/provenance.ts but not in the build.`)
+  }
+  for (const id of facts.cssPackages.keys()) {
+    if (inventory.cssPackages[id] === undefined) {
+      failures.push(`A stylesheet imports ${id}, which has no entry in scripts/provenance.ts.`)
+    }
+  }
+  for (const id of Object.keys(inventory.cssPackages)) {
+    if (!facts.cssPackages.has(id))
+      failures.push(`${id} is in scripts/provenance.ts but no stylesheet imports it.`)
+  }
+  for (const module of facts.injected) {
+    if (inventory.helpers[module] === undefined) {
+      failures.push(`The build injects ${module}, which has no entry in scripts/provenance.ts.`)
+    }
+  }
+  for (const module of Object.keys(inventory.helpers)) {
+    if (!facts.injected.has(module))
+      failures.push(`${module} is in scripts/provenance.ts but not in the build.`)
+  }
+  const used = new Set([...facts.injected].flatMap((module) => inventory.helpers[module] ?? []))
+  for (const name of used) {
+    if (!Object.keys(inventory.helperPackages).some((id) => nameOf(id) === name)) {
+      failures.push(`The helper package ${name} has no entry in scripts/provenance.ts.`)
+    }
+  }
+  return failures
+}
+
+/** Parts of a license expression: `(MIT OR GPL-3.0-or-later)` → OR [MIT, GPL-3.0-or-later]. */
+export function licenseParts(expression: string): {
+  readonly operator: 'AND' | 'OR' | null
+  readonly parts: string[]
+} {
+  const inner = expression
+    .trim()
+    .replace(/^\((.*)\)$/, '$1')
+    .trim()
+  if (/[()]/.test(inner)) return { operator: null, parts: [inner] }
+  const and = inner.split(/\s+AND\s+/)
+  const or = inner.split(/\s+OR\s+/)
+  if (and.length > 1 && or.length > 1) return { operator: null, parts: [inner] }
+  if (and.length > 1) return { operator: 'AND', parts: and }
+  if (or.length > 1) return { operator: 'OR', parts: or }
+  return { operator: null, parts: [inner] }
+}
+
+/** `(MIT AND Zlib)` → `MIT AND Zlib`. */
+function normalLicense(expression: string): string {
+  const { operator, parts } = licenseParts(expression)
+  return parts.join(operator === null ? '' : ` ${operator} `)
+}
+
+/** Each notice has its texts and a license AGENTS.md allows (B1.1 PLAN.md §4.3). */
+export function checkEntries(entries: readonly Entry[]): string[] {
+  const failures: string[] = []
+  for (const entry of entries) {
+    if (entry.texts.length === 0 || entry.texts.some((text) => text.text.trim() === '')) {
+      failures.push(`${entry.id} has no license text.`)
+    }
+    const declared = licenseParts(entry.declared)
+    if (declared.operator === 'OR') {
+      if (entry.reviewedDeclared !== entry.declared) {
+        failures.push(`${entry.id} is licensed ${entry.declared}: record the reviewed choice.`)
+      } else if (!declared.parts.includes(entry.license)) {
+        failures.push(`${entry.id}: ${entry.license} isn't one of ${entry.declared}.`)
+      }
+    } else if (normalLicense(entry.license) !== normalLicense(entry.declared)) {
+      failures.push(`${entry.id} declares ${entry.declared} but is shown as ${entry.license}.`)
+    }
+    const shown = licenseParts(entry.license)
+    if (shown.operator === 'OR')
+      failures.push(`${entry.id} is shown with an unresolved OR license.`)
+    for (const part of shown.parts) {
+      if (!ALLOWED_LICENSES.has(part)) {
+        failures.push(`${entry.id} is licensed ${part}, which AGENTS.md doesn't allow.`)
+      }
+    }
+    if (shown.operator === 'AND' && entry.texts.length < shown.parts.length) {
+      failures.push(
+        `${entry.id} is licensed ${entry.license} but ships ${String(entry.texts.length)} text(s).`,
+      )
+    }
+  }
+  return failures
+}
+
+/**
+ * Every emitted file is accounted for (§12 AM1): a chunk file from the maps, CSS built from
+ * reviewed modules, a verbatim copy of `public/`, or a listed first-party build output.
+ */
+export function checkEmitted(
+  files: readonly string[],
+  facts: Pick<BuildFacts, 'chunkFiles' | 'cssModules' | 'packages'>,
+  publicFiles: ReadonlyMap<string, string>,
+  emittedHashes: ReadonlyMap<string, string>,
+  buildOutputs: Readonly<Record<string, string>>,
+): string[] {
+  const failures: string[] = []
+  const reviewedCss = [...facts.cssModules].every(
+    (module) =>
+      module.startsWith('src/') ||
+      [...facts.packages.keys()].some((id) => packageOf(module) === nameOf(id)),
+  )
+  for (const file of files) {
+    if (facts.chunkFiles.has(file)) continue
+    if (/^assets\/[^/]+\.css$/.test(file) && facts.cssModules.size > 0 && reviewedCss) continue
+    const fromPublic = publicFiles.get(file)
+    if (fromPublic !== undefined) {
+      if (fromPublic !== emittedHashes.get(file))
+        failures.push(`${file} differs from public/${file}.`)
+      continue
+    }
+    if (buildOutputs[file] !== undefined) continue
+    failures.push(`${file} isn't accounted for: list its source in scripts/provenance.ts.`)
+  }
+  return failures
+}
+
+/** No trace of ChordSheetJS anywhere (B1.1 PLAN.md §4.3, case-insensitive per §12 AM15). */
+export function findChordSheetJS(
+  texts: readonly { readonly name: string; readonly text: string }[],
+): string[] {
+  return texts
+    .filter(({ text }) => /chordsheetjs/i.test(text))
+    .map(({ name }) => `${name} mentions ChordSheetJS.`)
+}
+
+export function noticesOf(entries: readonly Entry[]): Notice[] {
+  return entries.map(({ id, name, version, license, texts }) => ({
+    id,
+    name,
+    version,
+    license,
+    texts,
+  }))
 }
 
 export function renderNotices(notices: readonly Notice[]): string {
   return [
     '// Generated by `pnpm notices` from the build (scripts/notices.ts). Do not edit by hand.',
-    '// verify-build fails when this no longer matches what the build bundles.',
+    '// verify-build fails when this no longer matches what the build ships.',
     '',
     'export interface Notice {',
+    '  /** `name@version`, or the name alone when the code has no version. */',
+    '  readonly id: string',
     '  readonly name: string',
-    '  readonly version: string',
+    '  readonly version: string | null',
     '  readonly license: string',
     '  readonly texts: readonly { readonly file: string; readonly text: string }[]',
     '}',
@@ -85,6 +470,7 @@ export function renderNotices(notices: readonly Notice[]): string {
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(import.meta.filename)) {
-  writeFileSync(NOTICES_FILE, renderNotices(collectNotices(process.argv[2] ?? 'dist')))
+  const { entries } = collectEntries(readBuild(process.argv[2] ?? 'dist'))
+  writeFileSync(NOTICES_FILE, renderNotices(noticesOf(entries)))
   console.info(`Wrote ${NOTICES_FILE}`)
 }

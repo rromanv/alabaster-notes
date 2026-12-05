@@ -184,9 +184,6 @@ importers:
       '@vue/devtools-api':
         specifier: 8.2.1
         version: 8.2.1
-      chordsheetjs:
-        specifier: 18.0.0
-        version: 18.0.0
       class-variance-authority:
         specifier: 0.7.1
         version: 0.7.1
@@ -2585,15 +2582,6 @@ packages:
   chokidar@6.0.0:
     resolution: {integrity: sha512-Ec2Z7wpcKBiMpR7DxteoqS/sq5G5d2A4fpxzPv6+fD7xNNdrTghn7L11YwV5EN1B3i72Erc3XVT5FkWIDx90+A==}
     engines: {node: '>= 22.22'}
-
-  chordsheetjs@18.0.0:
-    resolution: {integrity: sha512-i5ElOU6I9ra5BEc1hfMwMnl67xnsVYs2C4eg7Mbs4BiVP9gdvjjCFutJ/I4MBZR3sBEHqmK+ug+X80YPdk48Iw==}
-    engines: {node: '>=16'}
-    peerDependencies:
-      jspdf: ^4.0.0
-    peerDependenciesMeta:
-      jspdf:
-        optional: true
 
   class-variance-authority@0.7.1:
     resolution: {integrity: sha512-Ka+9Trutv7G8M6WT6SeiRWz792K5qEqIGEGzXKhAE6xOWAY6pPH8U+9IY3oCMv6kqTmLsv7Xh/2w2RigkePMsg==}
@@ -6662,8 +6650,6 @@ snapshots:
   chokidar@6.0.0:
     dependencies:
       readdirp: 5.1.1
-
-  chordsheetjs@18.0.0: {}
 
   class-variance-authority@0.7.1:
     dependencies:

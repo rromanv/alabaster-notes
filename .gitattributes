@@ -1,1 +1,2 @@
 tests/fixtures/chordpro/crlf.chordpro -text
+src/client/legal/texts/** -text

@@ -48,8 +48,9 @@ describe('the frozen oracle', () => {
 
   it.each(sources())('reads %s as before B1.1', (name, path) => {
     const frozen = JSON.parse(readFileSync(join(PARSED, `${name}.json`), 'utf8')) as Frozen
-    const parsed: Partial<ParsedChart> = { ...parseChart(readFileSync(path, 'utf8')) }
-    delete parsed.source
+    const parsed = Object.fromEntries(
+      Object.entries(parseChart(readFileSync(path, 'utf8'))).filter(([key]) => key !== 'source'),
+    )
     const expected = EXPECTED_CHANGES[name]?.(frozen) ?? frozen
     // Compared through JSON, as the oracle was written.
     expect(JSON.parse(JSON.stringify(parsed))).toEqual(expected)

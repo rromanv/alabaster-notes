@@ -182,11 +182,52 @@ async function verifyPlacement(dist: string, sw: string): Promise<void> {
   for (const failure of checkPlacement(chunks, precached)) fail(failure)
 }
 
-/** The committed notices list exactly what this build bundles (B2 PLAN.md §6.4, §17 AM18). */
-async function verifyNotices(dist: string): Promise<void> {
-  const { collectNotices, renderNotices, NOTICES_FILE } = await import('./notices.ts')
-  const committed = await readFile(NOTICES_FILE, 'utf8')
-  if (committed !== renderNotices(collectNotices(dist))) {
+/**
+ * Complete notices (B2 PLAN.md §6.4; B1.1 PLAN.md §4.3): every shipped piece is in the provenance
+ * inventory, every license is allowed and has its texts, every emitted file is accounted for,
+ * nothing mentions ChordSheetJS, and the committed notices list exactly what this build ships.
+ */
+async function verifyNotices(dist: string, files: string[]): Promise<void> {
+  const notices = await import('./notices.ts')
+  const { BUILD_OUTPUTS } = await import('./provenance.ts')
+  const root = join(import.meta.dirname, '..')
+  const facts = notices.readBuild(dist)
+  const collected = notices.collectEntries(facts)
+  for (const failure of collected.failures) fail(failure)
+  for (const failure of notices.checkInventory(facts)) fail(failure)
+  for (const failure of notices.checkEntries(collected.entries)) fail(failure)
+
+  const hash = async (path: string): Promise<string> =>
+    digest('sha384', await readFile(path), 'hex')
+  const publicFiles = new Map<string, string>()
+  for (const file of await listFiles(join(root, 'public'))) {
+    publicFiles.set(file, await hash(join(root, 'public', file)))
+  }
+  const emitted = new Map<string, string>()
+  for (const file of files) emitted.set(file, await hash(join(dist, file)))
+  for (const failure of notices.checkEmitted(files, facts, publicFiles, emitted, BUILD_OUTPUTS)) {
+    fail(failure)
+  }
+
+  const texts = [
+    { name: 'pnpm-lock.yaml', text: await readFile(join(root, 'pnpm-lock.yaml'), 'utf8') },
+    ...(await Promise.all(
+      (['main', 'sw'] as const).map(async (label) => {
+        const path = chunkMapPath(root, dist, label)
+        return { name: relative(root, path), text: await readFile(path, 'utf8') }
+      }),
+    )),
+    ...(await Promise.all(
+      files.map(async (file) => ({
+        name: `${dist}/${file}`,
+        text: await readFile(join(dist, file), 'latin1'),
+      })),
+    )),
+  ]
+  for (const failure of notices.findChordSheetJS(texts)) fail(failure)
+
+  const committed = await readFile(notices.NOTICES_FILE, 'utf8')
+  if (committed !== notices.renderNotices(notices.noticesOf(collected.entries))) {
     fail('src/client/legal/notices.generated.ts is out of date: run `pnpm notices` and commit it.')
   }
 }
@@ -207,7 +248,7 @@ async function main(): Promise<void> {
   await verifyHeadersFile(dist)
   await verifyNoIdentityHeaders(dist, files)
   await verifyPlacement(dist, sw)
-  await verifyNotices(dist)
+  await verifyNotices(dist, files)
 
   if (failures.length > 0) {
     process.stderr.write(`verify-build: ${dist} failed:\n- ${failures.join('\n- ')}\n`)

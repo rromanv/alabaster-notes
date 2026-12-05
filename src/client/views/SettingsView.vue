@@ -6,7 +6,8 @@ import AccountSection from '@/components/AccountSection.vue'
 import ReadinessNotice from '@/components/ReadinessNotice.vue'
 import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
 import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
-import { format, t } from '@/copy/en'
+import { t } from '@/copy/en'
+import { noticeLabel } from '@/legal/label'
 import { NOTICES } from '@/legal/notices.generated'
 import { settingsReadinessView, type RecoveryAction } from '@/readiness/copy-map'
 import { useAccountStore } from '@/stores/account'
@@ -92,26 +93,14 @@ function onAppAction(action: RecoveryAction): void {
         data-testid="open-source"
       >
         <h3 id="open-source-heading" class="font-semibold">{{ t('settings.openSource') }}</h3>
-        <p>
-          {{ t('settings.gplNotice') }}
-          <RouterLink
-            :to="{ name: 'license', params: { package: 'chordsheetjs' } }"
-            class="inline-flex min-h-11 items-center underline"
-            data-testid="gpl-link"
-            >{{ t('settings.readLicense') }}</RouterLink
-          >
-        </p>
-        <p data-testid="source-offer">
-          {{ format('settings.sourceOffer', { version: versionLine }) }}
-        </p>
         <p class="text-muted-foreground">{{ t('settings.openSourceBody') }}</p>
-        <ul class="flex flex-col gap-1">
-          <li v-for="notice in NOTICES" :key="notice.name">
+        <ul class="flex flex-col gap-1" data-testid="notices">
+          <li v-for="notice in NOTICES" :key="notice.id">
             <RouterLink
-              :to="{ name: 'license', params: { package: notice.name } }"
+              :to="{ name: 'license', params: { package: notice.id } }"
               class="inline-flex min-h-11 items-center underline"
             >
-              {{ notice.name }} {{ notice.version }} · {{ notice.license }}
+              {{ noticeLabel(notice) }}
             </RouterLink>
           </li>
         </ul>
