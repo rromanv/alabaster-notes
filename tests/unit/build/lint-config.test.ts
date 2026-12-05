@@ -91,4 +91,42 @@ describe('eslint.config.ts boundaries at real paths', () => {
     expect(await ruleIds("console.log('x')\n", 'src/server/log.ts')).not.toContain('no-console')
     expect(await ruleIds("console.log('x')\n", 'src/server/app.ts')).toContain('no-console')
   })
+
+  it.each([
+    ['src/client/music/theory/keys.ts', "import { open } from '../../db/open'"],
+    ['src/client/music/theory/keys.ts', "import { t } from '../../copy/en'"],
+    ['src/client/music/index.ts', "export * from '../stores/account'"],
+  ])('%s may not import outside src/client/music: %s', async (filePath, line) => {
+    const ids = await ruleIds(`${line}\nexport const y = 1\n`, filePath)
+    expect(ids).toContain('app-local/music-relative-imports')
+  })
+
+  it('src/client/music refuses a dynamic import', async () => {
+    const code = "export const load = () => import('@tonaljs/note')\n"
+    expect(await ruleIds(code, 'src/client/music/theory/keys.ts')).toContain(
+      'app-local/no-dynamic-import',
+    )
+  })
+
+  it('src/client/music allows its libraries and own modules', async () => {
+    const code =
+      "import * as Note from '@tonaljs/note'\nimport { toAscii } from './accidentals'\nexport const x = [Note, toAscii]\n"
+    expect(await ruleIds(code, 'src/client/music/theory/keys.ts')).toEqual([])
+  })
+
+  it.each([
+    [
+      'src/client/components/music/ChartView.vue',
+      "import { parseChart } from '@/music/parse/parse-chart'",
+    ],
+    ['src/client/lib/utils.ts', "import { ChordProParser } from 'chordsheetjs'"],
+    ['src/client/db/open.ts', "import * as Note from '@tonaljs/note'"],
+    ['src/client/sw/routing.ts', "import { ChordProParser } from 'chordsheetjs'"],
+    ['src/server/app.ts', "import * as Chord from '@tonaljs/chord'"],
+  ])('%s keeps the music libraries out: %s', async (filePath, line) => {
+    const code = filePath.endsWith('.vue')
+      ? `<script setup lang="ts">\n${line}\nconst x = parseChart\n</script>\n`
+      : `${line}\nexport const y = 1\n`
+    expect(await ruleIds(code, filePath)).toContain('no-restricted-imports')
+  })
 })

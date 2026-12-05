@@ -3,6 +3,8 @@ import tseslint from 'typescript-eslint'
 import { describe, expect, it } from 'vitest'
 
 import {
+  musicBoundary,
+  musicConsumerRules,
   restrictImports,
   serverBoundary,
   serverOutsideDataBoundary,
@@ -84,4 +86,54 @@ describe('src/server boundaries', () => {
   ])('allows `%s`', (code) => {
     expect(violations(code, serverOutsideDataBoundary)).toBe(0)
   })
+})
+
+describe('the music engine stays inside src/client/music (B1 PLAN.md §9)', () => {
+  it.each([
+    "import { ref } from 'vue'",
+    "import Dexie from 'dexie'",
+    "import { defineStore } from 'pinia'",
+    "import { t } from '@/copy/en'",
+    "import { open } from '@/db/open'",
+    "import { jsPDF } from 'jspdf'",
+    "import { PdfFormatter } from 'chordsheetjs/pdf'",
+    "import { get } from '@tonaljs/scale'",
+    "import { z } from 'zod'",
+  ])('src/client/music rejects `%s`', (code) => {
+    expect(violations(code, musicBoundary)).toBeGreaterThan(0)
+  })
+
+  it.each([
+    "import { ChordProParser } from 'chordsheetjs'",
+    "import * as Note from '@tonaljs/note'",
+    "import * as Chord from '@tonaljs/chord'",
+    "import { parseKey } from '../theory/keys'",
+    "import type { MusicKey } from './types'",
+  ])('src/client/music allows `%s`', (code) => {
+    expect(violations(code, musicBoundary)).toBe(0)
+  })
+
+  it.each([
+    "import { ChordProParser } from 'chordsheetjs'",
+    "import * as Note from '@tonaljs/note'",
+    "import { parseChart } from '@/music/parse/parse-chart'",
+    "import { parseChart } from '../music/parse/parse-chart'",
+    "import { parseChart } from '../../music/parse/parse-chart'",
+  ])('the rest of src/client rejects `%s`', (code) => {
+    expect(violations(code, musicConsumerRules)).toBeGreaterThan(0)
+  })
+
+  it.each(["import { parseChart } from '@/music'", "import { x } from '../musician'"])(
+    'the rest of src/client allows `%s`',
+    (code) => {
+      expect(violations(code, musicConsumerRules)).toBe(0)
+    },
+  )
+
+  it.each(["import { ChordProParser } from 'chordsheetjs'", "import * as Key from '@tonaljs/key'"])(
+    'src/server rejects `%s`',
+    (code) => {
+      expect(violations(code, serverBoundary)).toBe(1)
+    },
+  )
 })

@@ -1,0 +1,2 @@
+{title: <b>Bold</b>}
+[G]<script>window.alert(1)</script> and <img src=x onerror="window.alert(2)">

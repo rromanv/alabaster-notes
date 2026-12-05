@@ -1,0 +1,15 @@
+{title: Morning Light}
+{artist: Alabaster Test}
+{key: G}
+{tempo: 72}
+{time: 4/4}
+
+{start_of_verse: Verse 1}
+[G]Morning light is [C]on the hill
+[Em]Quiet hearts are [D]waiting still
+{end_of_verse}
+
+{start_of_chorus}
+[C]Sing a [G/B]song of [Am7]open [D]skies
+[G]Every [D/F#]note a [Em]morning [C]rise
+{end_of_chorus}
