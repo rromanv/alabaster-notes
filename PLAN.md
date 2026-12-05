@@ -1,619 +1,558 @@
-# PLAN.md — Slice B1: ChordPro + Tonal music engine
+# PLAN.md — Slice B2: Library + search + text import/export
 
 | Field | Value |
 | --- | --- |
-| Slice | B1 — ChordPro + Tonal music engine (Milestone B, P0). One slice, one Draft PR. |
-| Branch | `feat/b1-music-engine`, from `main` at `cef0432` (Milestone A: A1–A3 and `[Human Gate] A3` merged) |
-| Authority | `PRD.md` v1.2, `AGENTS.md`, `COPY.md`, Council skill. This plan edits none of them. A1–A3 binding amendments still hold. |
-| Revision | 2. Round 1 reviewed rev 1 `36475088…` (Sol 6, Neon 7, Opus 7; all REVISE). Dispositions are in §16. Round 2 reviewed rev 2 `dcc4bb66…` (Sol 7 REVISE, Neon 9 APPROVE, Opus 8 APPROVE). The Plan Gate **escalated at the two-round cap**. On 2026-12-04 the owner approved §17's amendments AM1–AM8 as **binding**, confirmed A7 (bare `2` = add9) and authorised the build. §17 and this row were added after Round 2; §1–§16 are unchanged from the reviewed rev 2. |
-| Human Gate | **Not required for B1.** B1 needs no dashboard, live sign-in or physical device. On-device reading checks belong to C1 and Milestone D (§12). |
+| Slice | B2 — Library + search + text import/export (PRD §9, Milestone B) |
+| Base | `main` @ `916d960` (A1–A3 and B1 merged) |
+| Branch | `feat/b2-library-search-import-export` |
+| Revision | 2 + §17 amendments. Round 1 reviewed rev 1 `9d7e5714…` (Sol 6, Opus 7, Neon 7). Round 2 reviewed rev 2 `bf9238b1…` (Sol 7, Neon 9, Opus 7) and escalated; on 2026-12-05 the owner approved AM1–AM20 as binding (§17) and O1's interim line |
+| Depends on | A1 Dexie schema and lint boundaries; A3 enrolled library, `AccountRuntime`, switch dialog, record projection; B1 engine (`@/music`) |
 
 ## 1. Requirements covered
 
-"Partial" means B1 builds the engine part, and the named slice adds the screen, storage or device check.
-
-| ID | B1 delivers | Finished by |
+| PRD ID | What B2 delivers | Later slices |
 | --- | --- | --- |
-| MUS-01 | Parse ChordPro into a structured chart: lyrics, chord anchors, section boundaries, metadata and every directive (known or not). The input text is kept byte-for-byte and never re-serialized | Full |
-| MUS-02 | Transpose supported chords through all 12 pitch classes: major/minor keys, accidentals, extended chords, slash bass, mid-chart key changes. Target-key spelling (§4.3). Bracketed text that isn't a recognised chord is never changed and gets a visible warning while transposing | Full (engine + `ChartView` notices) |
-| MUS-03 | Capo: shape root = sounding root − capo (mod 12), with the slash bass moved the same way. Sounding key and shape key are reported separately | Full (engine); controls in C1 |
-| MUS-04 (partial) | Major/minor scale notes and key-aware suggestions from music-theory rules; pure, never mutates | B3 palette ("keep original chords visible while previewing") |
-| MUS-05 | Guitar diagrams from a small, **original**, independently validated voicing collection (standard tuning, common types). Anything else shows "unavailable"; fingerings are never invented | Full (adapter + `GuitarChordDiagram`); B3 places it |
-| MUS-06 | Basic piano view: chord tones and bass on a keyboard, with the same chord labels as the chart | Full (adapter + `PianoChordView`) |
-| MUS-07 (partial) | Instrument adapters are separate from song harmony; each declares `supportsCapo` (guitar yes, piano no) | B3/C1 (stored preferences, controls) |
-| EDT-09 (partial) | `analyzeChord(text)` accepts valid non-diatonic, extended, sus, dim, aug and slash chords for manual entry, and rejects words and cues | B3 |
-| EDT-05 (partial) | One layout engine (`layoutChart`) for preview and performance | B3 (preview), C1 (performance) |
-| PERF-02 (partial) | Layout binds every chord to the word it sits on, so a chord never wraps away from its lyric | C1 (on-device reading) |
-| PERF-07 (partial), AGENTS "Music Engine Rules" | Display transposition and capo are projections. The canonical source changes only through `transposeSource`, which a later slice calls for an explicit "save as new arrangement" | C1 |
-| PRD §6.2 | Documented directive ↔ metadata mapping (§3.4) for B2's indexed fields | B2 (writes them) |
+| LIB-01 | Create, view, edit details, duplicate, archive, restore and delete songs; destructive actions confirmed | B3 (chart editing) |
+| LIB-02 | Title (only required field), alternate title, artist, composer, language, key, tempo, time, tags, notes, copyright, source reference (§3) | — |
+| LIB-03 | Local MiniSearch over title, alternate title, author, lyrics, tags, key, language; case- and accent-insensitive; text displayed unchanged | — |
+| LIB-04 | Sort by title or recent edits; filter by favorites, language, tags, status (active / drafts / archived) | — |
+| LIB-05 | Several arrangements per song, each with its own ChordPro source; add (duplicate), rename, delete; stable UUIDs | C1 |
+| LIB-06 | Draft flag and last-edited time stored and shown; Drafts screen | C1 (drafts excluded from performance lists) |
+| IMP-01 | UTF-8 `.chordpro`, `.cho`, `.chopro`, `.crd`, `.txt`, text `.onsong`; multi-file picker and paste; other files reported by name | P1 (OCR) |
+| IMP-02 | Chords-over-lyrics and lyrics-only conversion; line breaks kept; ambiguous lines flagged | — |
+| IMP-03 | Review before saving: format (overridable), title, key, problems, chart text, duplicates; per chart: skip, new song, or add as arrangement | — |
+| IMP-04 | An untouched ChordPro import is stored byte for byte (BOM and CRLF included); conversion never drops a character; no second copy of the original | — |
+| BAK-01 | Export any arrangement as UTF-8 ChordPro and plain text with sanitized filenames; batch export of chosen songs as a ZIP of those files | C2 (full backup) |
+| EDT-01 (partial) | New songs and drafts created offline (details) | B3 |
+| SYN-01 | Entity writes and outbox entries in one Dexie transaction, with current-state checks inside it; failure never reported as saved | C3 (push) |
+| SYN-06 (partial) | Deletes are tombstones with outbox delete entries; a write never revives a tombstone | C3 |
+| AUTH-10 (client) | Writes and in-memory state are tied to the active library; a switch in any tab stops them; the switch warning counts B2's edits | — |
+| OFF-03 (partial) | Read, search, create, edit details, import and export in airplane mode | B3–C2 |
+| PRD §6.2, §6.6 | Directive ↔ metadata mapping that agrees with B1; imported text rendered as text only; limits | — |
+| B1 §18 A5 | First browser distribution of ChordSheetJS: notices, licence texts and the source offer in Settings → About; release gate L1 (§14) | — |
 
-PRD B1 exit criteria → tests (§11):
-
-| Exit criterion | Covered by |
-| --- | --- |
-| Fixtures for all 12 transpositions | T5 (24 hand-written key tables + modulation), T11 (hand-written golden outputs) |
-| Slash chords | T4, T5, T6, T8, T9 |
-| Capo | T6, T8 |
-| Representative guitar/piano chord tones | T8, T9 (independent tuning/MIDI oracle) |
-| Invalid input | T3, T4, C1 |
-| Preservation of supported directives | T2, T11 |
-
-**Not in B1:**
-- B2: storing songs or arrangements, search, import/export files, plain-text export.
-- B3: editors, chord palette, autosave, section editing.
-- C1: setlists, performance screen, display preferences, transposition/capo controls, saving a transposed arrangement.
-- C2: backup. C3: sync.
-
-There is no new route or screen; nothing mounts the new components until B2/B3/C1.
-
-No P1/P2 work:
-- MUS-08: voicing generation or ranking. Instantiating our own movable templates at a fret is lookup, not generation.
-- MUS-09: substitutions. MUS-10: Nashville or Roman numeral views.
-- EDT-11: custom `{define}` diagrams. MUS-11: other instruments.
-
-There are no server, D1, API, service-worker or Dexie changes, and `wrangler.json` is unchanged.
+**Not in B2:** the Tiptap and CodeMirror editors, the chord palette, autosave while typing (B3). Import review has a plain text box for corrections; it isn't an editor. Transposition and capo controls, setlists, performance (C1). Full backup with manifest, restore, sign-out and remove-device (C2). Sync push/pull and conflicts (C3). Tag management screen, related songs (LIB-07, P1). OCR (P1). No new Dexie schema version, no D1 migration, no paid services.
 
 ## 2. Architecture and files
 
-The engine is pure TypeScript in `src/client/music/`, with one public entry, `index.ts`.
-
-**ChordSheetJS** reads structure: line types, sections, directive names and aliases, attributes, literal blocks, metadata, and syntax-error locations.
-
-**Tonal** (`@tonaljs/*`) supplies note, interval, key and chord facts.
-
-Three behaviours of ChordSheetJS 18.0.0, found by probing, decide the design:
-- It keeps a 1:1 line mapping with the source.
-- Its `ChordProFormatter` rewrites unknown directives: `{unknown_thing: hello}` → `{meta: unknown_thing hello}`.
-- `Chord.transpose` spells without regard to key: `Bb`+1 → `Cb`.
-
-So the source is **never** re-serialized, and spelling is ours.
-
 ```
-src/client/music/
-  index.ts                     # public surface; the only module other code imports
-  types.ts                     # ParsedChart, ChartLine, Token, ChordSymbol, ChartIssue, ChartLayout, …
-  limits.ts                    # MAX_CHART_CHARS = 60_000 (T3 asserts it equals ArrangementBodySchema's cap)
-  source/lines.ts              # split keeping each line's exact terminator; BOM handling
-  source/lexer.ts              # one line → text | chord | annotation | inline-directive tokens with offsets; balance check
-  source/transpose-source.ts   # byte-exact rewrite of chord roots/basses and key values (§6)
-  parse/parse-chart.ts         # ChordSheetJS parse + bounded repair + per-line cross-check (§3)
-  parse/directives.ts          # directive classification table (§3.3)
-  parse/metadata.ts            # directive → ChartMetadata mapping (§3.4)
-  theory/accidentals.ts        # ♯/♭ ⇄ #/b normalisation; per-token style kept
-  theory/chord-symbol.ts       # token → chord | noChord | text (§4.1)
-  theory/keys.ts               # key parsing, conventional key table, neutral table, spelling (§4.3)
-  theory/transpose.ts          # one semitone offset applied across key regions
-  theory/capo.ts               # shapeChord, shapeKey, capoForShapes
-  theory/suggestions.ts        # scaleNotes, suggestChords
-  layout/layout-chart.ts       # ParsedChart + DisplayOptions → ChartLayout (§5)
-  instruments/types.ts         # InstrumentAdapter, DiagramResult
-  instruments/chord-tones.ts   # essential/optional tones per quality (§7.1)
-  instruments/guitar/voicings.ts  # original collection (data only)
-  instruments/guitar/adapter.ts
-  instruments/piano/adapter.ts
-src/client/components/music/
-  ChartView.vue                # renders a ChartLayout; text interpolation only
-  GuitarChordDiagram.vue       # SVG diagram or the approved "unavailable" line
-  PianoChordView.vue           # SVG keyboard or the approved "unavailable" line
-src/client/copy/en.ts          # + keys (§8), each used by a component
-lint/boundaries.ts, lint/shared-imports.ts, eslint.config.ts   # + music boundary (§9)
-tests/unit/music/*.test.ts, tests/component/music/*.test.ts
-tests/fixtures/chordpro/*.chordpro, tests/fixtures/chordpro/golden/*.chordpro   # §11.3
-.gitattributes                 # keep the CRLF fixture byte-exact
+src/shared/entities.ts                 optional song/arrangement fields (§3.1)
+src/shared/mutations.ts                NEW outbox mutation shape and coalescing contract (§4.3)
+src/client/music/light.ts              NEW dependency-free sub-entry: readHeader, lyricsOf (§3.4)
+src/client/music/source/directives-edit.ts  NEW updateDirectives (§3.3), exported from @/music
+src/client/db/library/                 NEW — the only B2 code that imports Dexie (A1 lint boundary)
+  writes.ts      runWrite(): lock, identity check, one transaction, preconditions, outbox (§4)
+  operations.ts  song/arrangement/tag operations (§4.4)
+  live.ts        liveQuery wrappers: song list, song detail, outbox count (§4.5)
+  records.ts     recordOf/bodyOf (§3.5)
+src/client/library/                    NEW, no Dexie and no engine (lint)
+  session.ts     LibrarySession identity; teardown on change (§4.1)
+  search.ts      MiniSearch index and row summaries (§5)
+  filters.ts     sort/filter, URL query schema (§6.1)
+src/client/import/                     NEW lazy chunk; may import @/music
+  read-files.ts, detect.ts, convert.ts, review.ts (§7)
+src/client/export/                     NEW lazy chunk
+  filename.ts, plain-text.ts, download.ts (§8)
+src/client/legal/                      NEW notices.generated.ts (generated, committed), gpl-2.0.ts (lazy)
+scripts/notices.ts                     NEW writes notices.generated.ts from the build's module graph (§6.4)
+src/client/stores/library.ts           NEW session, index status, list query state
+src/client/views/                      LibraryView, DraftsView; NEW SongView, SongFormView, ImportView, LicenseView
+src/client/components/library/         NEW SongList, SongRow, SearchBar, FilterBar, ConfirmDialog, SaveStatus, TagInput, ExportMenu, ArrangementPicker, ImportCard
+src/client/components/LibraryGate.vue  default slot for `content` (§6.1)
+src/client/components/SwitchAccountDialog.vue  live outbox count + "Export songs first" (§4.1)
+src/client/router/index.ts             + /songs/new, /songs/:songId, /songs/:songId/edit, /import, /settings/licenses/:id
+vite.config.ts                         chunk-map plugin writing build/chunks.json outside dist (§9)
+scripts/verify-build.ts                bundle placement checks (§9)
 ```
 
-## 3. Parsing (`parseChart(source): ParsedChart`, never throws)
+- **New dependencies** (exact pins, ≥24 h old): `minisearch` 7.2.0 (MIT) and `jszip` 3.10.2 (MIT or GPL-3.0-or-later, used under MIT). UI uses native form controls with Tailwind, and reka-ui (installed) for dialogs and menus, as A3 does.
+- **Lint:**
+  - A1's `noDexieOutsideDb` stays. All Dexie code lives in `src/client/db/library/`.
+  - New rule `library-light`: `src/client/library/**` may import `@/music/light` only. Static or dynamic imports of `@/music` are rejected.
+  - B1's `music-entry-only` gains `@/music/light` as a second allowed entry. A test proves `light.ts`'s import graph never reaches `chordsheetjs` or `@tonaljs/*`.
+  - SongView, SongFormView, ImportView and `export/plain-text.ts` load the engine with `import('@/music')`.
 
-### 3.1 Input and lines
-- `source` is any string.
-  - Longer than `MAX_CHART_CHARS` (60 000 UTF-16 units, the `ArrangementBodySchema.source` cap): returned in `mode: 'raw'`, with every line shown as written and issue `tooLarge`.
-  - Lines are split on `\r\n | \n | \r`, and each line keeps its exact terminator. N line breaks give N + 1 line records; the last record has terminator `''` and may be empty. This matches ChordSheetJS's line count: `"a\n"` → 2 lines, `""` → 1. `join(lines) === source` for every input.
-  - A leading U+FEFF is removed from the parser's working copy only. The working copy uses `\n`; the source is untouched.
-  - Unicode is never normalised; NFC/NFD are kept as typed.
+## 3. Data model and metadata mapping
 
-### 3.2 Parse, repair, cross-check
-**1. Parse with bounded repair.** Parse with `new ChordProParser().parse(working)`. Unclosed `{` spans lines, so ChordSheetJS reports an unclosed directive at **column 1 of the next line**. An unclosed `[` is reported on its own line. Probed on `{key: G⏎[G]Hello`, `{title: Bad⏎{key: G}`, `[G]a {c: x⏎…`, `{c: Intro⏎…` and two separate `[` errors.
+### 3.1 Shared bodies (`src/shared/entities.ts`)
+Bodies stay loose. New fields are **optional** (absent reads as `null`), and their wire limits are wide enough for existing data. Stricter limits live in the form schema.
+- **Song:**
+  - `alternateTitle?: string (1–300) | null`.
+  - `notes?: string (1–60,000) | null`. Bob's A3 seed songs carry ~25,000-character notes; the form caps new input at 5,000.
+  - `sourceReference?: string (1–500) | null`.
+- **Arrangement:** `createdAt?: integer ≥ 0`. It orders arrangements; when it's absent, arrangements follow the dated ones in `id` order.
+- **Every write** checks the arrangement source (≤ 60,000 characters) and the whole body (≤ `MAX_BODY_BYTES`, 65,536 UTF-8 bytes) before the transaction (§4.2).
 
-On a syntax error at line L:
-- **Pick the line to blank.** Blank line L−1 if both of these hold: L−1 has an unbalanced `{` or `[` per `lexer.isBalanced`, and either the column is 1 or line L itself is balanced. Otherwise blank line L.
-- **Record it.** Blanking happens in the working copy only, and the line is recorded as `unreadableLine`.
-- **Stop when stuck.** If the chosen line is already blank (no progress), or after 20 repairs, the chart falls back to `mode: 'raw'` with issue `unreadable`.
-- **Other errors.** Any exception that is not a located `SyntaxError` → `mode: 'raw'`, issue `unreadable`. ChordSheetJS 18 throws `TypeError` on `{meta: constructor …}`.
-- **Scope.** Only lines actually blanked are marked. Literal blocks never trigger repairs, because ChordSheetJS parses unclosed brackets inside tab/grid blocks without error.
-
-**2. Check the line count.** The invariant is `song.lines.length === lines.length`. If it fails → raw mode, issue `structureMismatch`.
-
-**3. Classify each line** using ChordSheetJS:
-
-| Kind | Lines |
-| --- | --- |
-| `directive` | Lines whose items are all Tags; a line may hold several tags |
-| `comment` | `#` lines: kept, never rendered |
-| `literal` | Lines inside `tab`, `grid`, `abc`, `ly`, `textblock` and other literal sections: raw text, never chord-scanned |
-| `blank` | Empty lines |
-| `lyrics` | Everything else |
-
-**4. Cross-check every `lyrics` line.** `source/lexer.ts` also tokenises the line into `[chord]`, `[*annotation]`, inline `{…}` spans and text, each with UTF-16 start/end. `\[` is not a chord opener, which matches ChordSheetJS.
-- **Chords and annotations:** the lexer's ordered chord list must equal ChordSheetJS's non-empty `ChordLyricsPair.chords` for that line, and annotations must match.
-- **Inline `{…}` spans:** each must match a Tag item. These spans are recorded in `directives` and are not part of lyric text. Inline `{key: …}` is a key change at that offset; an inline comment renders as a comment after the line.
-- **Disagreement:** the line becomes `unreadable` (shown as written, never rewritten), with issue `unreadableLine`.
-- **Lyric text** comes from the lexer, so `%{…}` and backslashes appear exactly as typed.
-
-**5. Parser warnings.** ChordSheetJS parser warnings (for example, a section opened inside another) become `sectionMismatch` issues with line numbers. Content is unaffected.
-
-### 3.3 Directive classification (`parse/directives.ts`)
-Every directive becomes a `DirectiveRef { line, start, end, name (normalised), originalName, value, attributes, selector, kind, known }`. Nothing is lost, even when it isn't rendered.
-
-| Kind | Directives | Effect |
+### 3.2 Where each field lives
+| Field | Lives in | Edited by |
 | --- | --- | --- |
-| `metadata` | §3.4 | Not a line; consumers show metadata |
-| `key` | `key`, `meta: key` (no selector) | Key event at its position (opening key or a change) |
-| `sectionStart` / `sectionEnd` | `start_of_X` / `end_of_X` and short forms (`sov`, `soc`, `sob`, `sot`, `sog`, …), for any X | Section boundary. Label = value, else the `label=` attribute, else the default label for known kinds |
-| `comment` | `comment`/`c`, `comment_italic`/`ci`, `comment_box`/`cb`, `highlight` | Comment line (style kept) |
-| `chorusRecall` | `{chorus}` (optional label) | A "Chorus" reference line, not expanded |
-| `transposeInstruction` | `{transpose}` | Not applied. Flag `hasTransposeInstruction`; chords are shown as written relative to it |
-| `capoHint` | `{capo}` | Metadata `capo`, flag `capoHint` (§3.4, §14 A1) |
-| `kept` | Formatting (`textfont`, `chordcolour`, `columns`, `new_page`, …), `define`/`chord`, `new_song`, selector-qualified directives (`{title-es: …}`, `{key-es: …}`), and every unknown directive | Hidden. Listed with `known: false` when unknown (input for B3's "Source mode" warning) |
+| Title | Song `title`. Also written into the **edited** arrangement's `{title}` when the musician changes it | Song form; import review (§7.4) |
+| Alternate title, notes, source reference, favorite, draft, archived | Song only | Song form, song screen |
+| Language | Song `language`. Also written as the edited arrangement's language directive when changed | Song form |
+| Tags | `tag` + `songTag` entities (label matched by `foldKey`) | Song form |
+| Artist, composer, key, tempo, time, copyright | **Only that arrangement's ChordPro source** | Song form's "Chart details for *{arrangement}*" group |
 
-Selector-qualified directives never feed metadata or key state, so `{title-es}` can't silently replace the title.
+- **Song-level and arrangement-level fields are separate.** The form shows two groups: song details, and chart details for the selected arrangement. Other arrangements keep their own directives (a Spanish arrangement may have its own `{title}`).
+- **The library never stores a second copy of chart fields.** Rows and filters read them from `readHeader` (§3.4), through the in-memory summaries built with the search index (§5).
+- **Songs with no arrangement** (Bob's A3 seed songs) are valid:
+  - The song screen says the song has no chart yet.
+  - Saving chart details creates an arrangement named "Original" (from `en.ts`).
+  - Export leaves them out and says so.
 
-A `{start_of_X}` without a matching end closes at the next section start or at the end of the chart, with a `sectionMismatch` issue.
+### 3.3 `updateDirectives(source, changes)` (engine; agrees with B1 §3.3–§3.4)
+- **Changes:** `{ field, op }`.
+  - Fields: `title | artist | composer | key | tempo | time | copyright | language`.
+  - Ops: `{ set: value }`, `{ setAt: index, value }`, `{ removeAt: index }`, `{ add: value }` (the indexed ops are for repeated fields).
+- **Recognised forms:** `{name: v}`, `{name v}`, `{name}` (empty), and `{meta: name v}`. Aliases are `t` (title) and `st` (subtitle, never written). Lines inside literal blocks and selector-qualified directives are never read or touched, exactly as B1 classifies them.
+- **Field shapes:**
+  - `artist` and `composer` are lists, one entry per occurrence in source order, edited by index.
+  - `title`, `tempo`, `time`, `copyright` and `language` edit the **first** occurrence.
+  - `key` edits the **first key event** only. Later `{key}` lines are key changes and are never touched.
+- **Replace:** only the value span changes. The directive's name, its form (`{meta: key G}` stays `meta`) and every other byte stay as written. An empty `{key}` gains `: value`.
+- **Remove:** removes that directive's `{…}` span. If the line is then whitespace only, the whole line goes, including its line ending.
+- **Insert:**
+  - Where: after the last metadata directive of the **header**. The header is the leading run of metadata directives, `#` comments and blank lines, and it stops before any section, comment, chorus, literal-block or other non-metadata directive and before any lyric. With no header, the line goes in at line 0.
+  - Form: `{name: value}` (`{meta: language es}` for language), using the source's line ending.
+- **Refuse** (`{ ok: false, reason }`, nothing changed) when:
+  - a value has `{`, `}`, `\r` or `\n`;
+  - an index doesn't exist;
+  - the result would exceed 60,000 characters.
+- **Only changed fields are sent.** A value the form doesn't recognise (e.g. `{tempo: 72 bpm}`, `{key: Gb}`) is shown and kept as it is unless the musician edits it.
+- **Edit-time validation:** `key` must satisfy `parseKey`. `tempo` is digits (1–400) when typed. `time` matches `^\d{1,2}/\d{1,2}$` when typed.
 
-### 3.4 Metadata mapping (`ChartMetadata`; documented in code and README for B2)
-| Field | Source directive(s) | Notes |
+### 3.4 `@/music/light` (no ChordSheetJS, no Tonal)
+- Built on B1's own `lexer.ts`, `lines.ts` and `literalLines`, so B2 doesn't duplicate the scanner.
+- **`readHeader(source)`** returns:
+  - `title` (first);
+  - `artists[]`, `composers[]` and `lyricists[]`;
+  - `key` (the first key event, as written);
+  - `tempo`, `time`, `copyright` and `language` (first; direct or `meta:` form).
+- **`lyricsOf(source)`** returns lyric words. It skips directive lines, `#` comments and literal-block bodies, and strips chord brackets and annotations.
+- **Tests:**
+  - Hand-authored expected values for each fixture.
+  - A parity check against `parseChart(...).metadata` on every B1 fixture and B2 golden (title, artist and composer lists, key text, tempo, time, copyright, language).
+
+### 3.5 Records ↔ bodies (`db/library/records.ts`)
+- `recordOf` is A3's `projectItems` projection: `titleSort`, flags 0/1, `normalizedLabel`.
+- `bodyOf` strips the envelope (`id`, `libraryId`, `revision`, `updatedAt`, `deletedAt`), the derived fields (`titleSort`, `normalizedLabel`) and the local-only `touchedAt`. It converts flags back to booleans and keeps unknown fields verbatim.
+- **`touchedAt` (song records, local-only, never synced):**
+  - Set to `now` by every write that changes the song or any of its arrangements or tag links.
+  - It is the change token for "Recently edited" and for the search index.
+  - Records without it read `updatedAt`. C3 must set it on pull (recorded for C3).
+
+## 4. Local writes
+
+### 4.1 Session and identity
+- A `LibrarySession` is `{ userId, libraryId, handle }`. It exists only while the readiness gate is `content` for the active profile.
+- **Teardown on change:** any change of profile, library handle or gate tears the session down. That disposes live queries, the search index, row summaries, list state and any import review, all of which are keyed by `libraryId`. A test proves that after a switch, search returns nothing from the previous library.
+- **Coordination with the switch:**
+  - Every B2 write runs inside `navigator.locks.request('alabaster-account', { mode: 'shared' })`.
+  - A3's switch (`AccountRuntime`, the confirm path) takes the same lock in `exclusive` mode around its registry update.
+  - Inside the shared lock, before the library transaction, the write re-reads the active profile from the device registry and refuses (`stale`) unless it matches the session and the handle is still `open`. So a switch in another tab either waits for the write to finish or is seen by it.
+  - Without Web Locks (old browsers), the same registry re-read happens immediately before the transaction, as the documented fallback (A3 precedent).
+- **Switch warning:**
+  - `account.outbox` is kept live by a `liveQuery` on the outbox count (`db/library/live.ts`), and the dialog re-reads the count when it opens.
+  - With pending edits, the dialog adds an `Export songs first` action. It is a batch ChordPro ZIP (§8.3), labelled as chart files and not a full backup, which arrives in C2.
+
+### 4.2 `runWrite(session, operation, now)`
+1. Take the shared lock and re-check identity (§4.1).
+2. Open one `rw` transaction over the entity tables the operation names, plus `outbox`.
+3. **Inside the transaction:**
+   - The operation reads the current records it depends on.
+   - It checks its preconditions (§4.4).
+   - It builds the new records from **current** state plus its patch.
+   - Each body is validated with the shared Zod schema and the byte limit. Anything invalid aborts the transaction as `invalid`.
+   - It puts the records and writes outbox entries (§4.3).
+4. **Results:** `ok`, `changed` (a precondition failed; nothing written), `invalid`, `stale`, `storage-full` (A3's `isQuotaError`) or `failed`. The UI says *Saved* only after `ok`.
+5. **Change kinds:**
+   - `put` sets `updatedAt = now` and writes an outbox entry.
+   - `delete` sets `deletedAt = now` and `updatedAt = now`, keeps the record, and writes an outbox `delete`.
+   - `touch` sets `touchedAt` only, and writes no outbox entry and no `updatedAt` change.
+
+### 4.3 Outbox entries (`src/shared/mutations.ts`)
+- **Mutation:** `{ op: 'put', body }` (the full body) or `{ op: 'delete' }`, Zod-validated.
+- **Entry:** `{ opId, userId, libraryId, entityType, entityId, baseRevision, mutation, status: 'pending', attempts: 0, createdAt }`, where `baseRevision` is the record's last **server** revision (`null` if never synced).
+- **Coalescing inside the transaction:**
+  - If a `pending` entry with `attempts === 0` already exists for the same `[entityType+entityId]`, it is updated in place: the mutation becomes the latest one and a new `opId` is assigned, while the original `baseRevision` and `createdAt` are kept.
+  - Otherwise a new entry is added.
+  - So at most one unsent entry exists per entity, and C3 never sees one edit conflict with an earlier local edit.
+  - This contract is documented in `mutations.ts` for C3.
+
+### 4.4 Operations and their preconditions (`db/library/operations.ts`)
+| Operation | Preconditions read inside the transaction | Writes |
 | --- | --- | --- |
-| `title`, `subtitle` | `title`/`t`, `subtitle`/`st` | The first value is primary; all values are kept in order |
-| `artist`, `composer`, `lyricist` | Same names | Arrays |
-| `album`, `year`, `duration`, `copyright` | Same names | Text as written |
-| `key` | The first `key` event | **Sounding key**, parsed to `{ tonic, mode }`. Invalid → `null` with issue `invalidKey` |
-| `tempo`, `time` | `tempo`, `time` | Text as written; `tempoBpm` if a plain number |
-| `capo` | `capo` | The chart's own capo hint (integer 0–11, else `invalidCapo`). It is **not** used to reinterpret chords (§14 A1) |
-| `language` | `meta: language` | As written (e.g. `es`, `en`) |
-| `custom` | Any other `meta: name value` and `x_*` | Name → values |
+| createSong(fields, draft) | — | Song (`touchedAt`), an "Original" arrangement (`createdAt`) whose source has `{title}` and any chart fields given, and tag links |
+| updateSong(songId, token, patch) | Song is live and its `updatedAt` equals the form's `token.song`; if chart fields changed, the arrangement is live and its `updatedAt` equals `token.arrangement` | Song patch (only changed fields); arrangement source through `updateDirectives` (§3.3), run on the **current** source; tag link adds/removes |
+| setFlag(songId, flag, value) — favorite, draft, archive, restore | Song live | Song patch applied to the current record (no token, so a toggle never overwrites another tab's edit) |
+| duplicateSong(songId) | Song live | New song "{title} (copy)" (suffix from `en.ts`), new ids for every live arrangement and tag link; favorite and archived false, draft kept |
+| deleteSong(songId) | Song live | Tombstones for the song, its live arrangements and its live tag links |
+| addArrangement(songId, fromId) | Song live; source arrangement live | Copy named "{name} (copy)"; touch song |
+| renameArrangement(id, token, name) | Live, token matches | Name (1–120); touch song |
+| deleteArrangement(id) | Live; at least one other live arrangement of the song | Tombstone; touch song |
+| importBatch(plan) | For each "add as arrangement": target song live | All new songs, arrangements and tag links in **one** transaction (all or nothing) |
 
-## 4. Chords and keys
+- **`changed` result:** the form keeps the musician's input and says the song changed somewhere else. *Load latest* re-reads it; the input stays until they choose.
+- **Tags:** labels are trimmed (1–60 characters). The lookup by `normalizedLabel` (live tags only) runs inside the transaction. Removing a link tombstones it, and re-adding creates a new link.
 
-### 4.1 Chord symbols (`analyzeChord(token, context)`)
-1. **Grammar.**
-   - **Root:** `[A-G]`, then an optional single accidental (`# b ♯ ♭`), then the suffix.
-   - **Bass:** if the rest ends with `/[A-G][#b♯♭]?`, that part is the bass. So `C6/9` is not a slash chord.
-   - **No chord:** `N.C.`, `NC` and `N.C` (case-insensitive) → `noChord`.
-2. **Strict suffix grammar.** The suffix must consist only of these tokens: `maj`, `ma`, `M`, `min`, `mi`, `m`, `dim`, `aug`, `sus`, `add`, `alt`, `no`, `omit`, `o`, `ø`, `Δ`, `°`, `+`, `-`, digits, accidentals, `(`, `)`, `,`. This rejects `Chorus`, `Coda`, `Bridge`, `Break`, `Ending`, `Coro`, `Final`, `Fa`, `Ch`, `Cfoo`, `x2`, `Riff` and `H`.
-3. **Aliases.** Normalise for analysis only, with ordered, anchored rules:
-   - `ø7`/`ø` → `m7b5`
-   - `Δ7`/`Δ` → `maj7`
-   - `°7` → `dim7`, `°` → `dim`
-   - A leading `-` → `m`
-   - `-` before a digit after a digit → `b` (`C7-9` → `C7b9`)
-   - `(add9)` → `add9`, other parentheses removed
-   - `sus` not followed by `2` or `4` → `sus4`
-4. **Ask Tonal.** Call `Chord.get(root + normalisedSuffix)` with ASCII accidentals. The bass is never included, because a slash chord passed to Tonal returns inversion-ordered intervals and folds in the bass.
-5. **Result.**
-   - Recognised and non-empty → `kind: 'chord'`, `quality: { id, intervals, pitchClasses }`. The `id` is derived from the interval list, because Tonal's `type` is `''` for add9.
-   - Otherwise → `kind: 'text'`: kept as written, never transposed, rejected by `analyzeChord` for manual entry, issue `unsupportedChord`.
-6. **Solfège charts.** If any chord bracket in the chart holds an unambiguous solfège name (`Re`, `Mi`, `Sol`, `La`, `Si`, with optional accidental and suffix), every solfège-form token becomes `text`, including `Do` and `Fa`. The issue is `solfegeChords`. This matters because Tonal reads `Do` as D diminished. In an English chart, an isolated `[Do]` stays D diminished; this is documented.
+### 4.5 Reads (`db/library/live.ts`)
+- **Lists:** `liveQuery` over `songs`, `tags` and `songTags`. These are small, and 5,000 song records are about 1–2 MB.
+- **Song screen:** a `liveQuery` of that song, its arrangements and its tags.
+- **Outbox:** a `liveQuery` of the outbox count.
+- **Filtering:** every read filters `deletedAt === null`. `readLibraryCounts` (A3) gains the same filter.
+- **Failures:** A3's handling applies (`markUnavailable` plus storage-error copy with Try Again).
 
-### 4.2 Accidentals
-Each rewritten root or bass keeps its token's style. If the token used `♯`/`♭`, the new accidentals use them; otherwise ASCII.
+## 5. Search and row summaries (`library/search.ts`, LIB-03)
+- **Documents:** one MiniSearch document per live song.
 
-### 4.3 Keys and spelling (`theory/keys.ts`, `theory/transpose.ts`)
-- **Transposition.** A transposition is **one semitone offset** `n` for the whole chart; `n` is an integer in −11…11 (`RangeError` otherwise).
-  - `{ semitones: n }` uses `n` directly.
-  - `{ toKey }` sets `n = toKey − openingKey`.
-  - `{ toKey }` needs an opening key (else `RangeError('noKey')`), and the same mode (else `RangeError('modeMismatch')`).
-- **Identity.** If `n ≡ 0 (mod 12)`, nothing is respelled: `{key: Gb}` + 0 stays `Gb Cb Db`.
-- **Key regions.** Key events (§3.3, in source order, including inline ones) split the chart into regions. Each region's key k becomes k′ = the conventional spelling of `k + n`. For the opening region under `{ toKey }`, k′ is exactly `toKey`. A G chart that modulates to D, transposed +2, reads A then E.
-  - **Conventional table**, major: C, Db, D, Eb, E, F, F#, G, Ab, A, Bb, B.
-  - **Conventional table**, minor: Cm, C#m, Dm, Ebm, Em, Fm, F#m, Gm, G#m, Am, Bbm, Bm.
-- **Spelling a chord in a region.**
-  1. Transpose the root and bass with `Note.transpose(note, Interval.distance(k.tonic, k′.tonic))`. This keeps functional spelling: G→Bb turns `C#` into `E`.
-  2. If the result has a double accidental, or is `Cb/Fb/E#/B#` outside k′'s scale, respell it enharmonically.
-  3. The respelling uses k′'s accidental direction. C major, A minor and keyless charts use the neutral table.
-- **Neutral table:** C C# D Eb E F F# G Ab A Bb B. It is also how chords are spelled in a chart with no key.
+  | Field | Contents | Boost |
+  | --- | --- | --- |
+  | `title` | Song title | ×3 |
+  | `alternateTitle` | Alternate title | ×2 |
+  | `authors` | Artists, composers and lyricists from every live arrangement's `readHeader` | ×1.5 |
+  | `tags` | Tag labels | ×1.5 |
+  | `keys` | Each arrangement's key as written, e.g. `G`, `Em`, `F#` | ×1 |
+  | `language` | Code plus English name, e.g. `es spanish` | — |
+  | `lyrics` | `lyricsOf` across live arrangements | ×1 |
 
-### 4.4 Capo (`theory/capo.ts`)
-- `capo` is an integer 0–11 (`RangeError` otherwise). `capo: 0` is the identity.
-- `shapeChord(sounding, capo, regionKey)` moves the root and bass down `capo` semitones. Spelling follows the same rule, in `shapeKey = conventional(regionKey − capo)`.
-- `capoForShapes(soundingKey, shapeKey)` gives the capo that makes those shapes (Bb sounding, G shapes → 3).
-- Capo never changes the sounding key, the source, or the piano view.
+- **Normalising:** `processTerm` = A3's `foldKey`, so `corazon` finds `Corazón`. Tokens split on anything but letters, digits and `#`, and displayed text is never changed.
+- **Query:** AND of terms; the last term matches as a prefix; fuzzy 0.2 for terms of 5+ characters. Score first, then the list's sort.
+- **Building:** in slices of at most 8 ms, yielding with `setTimeout(0)`. While building, search matches titles only and shows *Getting search ready…*.
+- **Row summaries:** the same pass fills an in-memory `songId → { artist, key, arrangementCount }`. Rows show the title, flags and tags at once, then artist and key once summaries are ready.
+- **Incremental updates:**
+  - The song-list `liveQuery` compares each song's `touchedAt` (or `updatedAt`) with the indexed value.
+  - Changed songs are re-read (arrangements and tags) and re-indexed; removed or tombstoned songs are discarded.
+  - Each song's re-index carries a sequence number, so an older read never overwrites a newer one.
+  - This covers song-only edits, since every song write sets `touchedAt` (§3.5), and other tabs.
+- **Targets (PRD §7):**
+  - A Node benchmark: 5,000 synthetic charts of about 5 KB, built from a realistic English/Spanish word list. A typical query must finish in **< 300 ms**, and the build time is recorded (asserted < 20 s in CI).
+  - A dom benchmark mounts `SongList` with 5,000 indexed songs and asserts the first matching row is in the DOM within 300 ms of input.
+  - The physical device check is in the Human Gate.
+- **List paging:** 100 rows at a time with *Show more songs*.
 
-### 4.5 Scales and suggestions (`theory/suggestions.ts`)
-- `scaleNotes(key)`: the major or natural/harmonic minor scale, spelled in the key.
-- `suggestChords(key | null)`, built from `Key.majorKey` and `Key.minorKey`:
-  - **Major key:** the seven diatonic triads and sevenths.
-  - **Minor key:** natural-minor triads and sevenths, plus the harmonic-minor V and V7 (marked `source: 'harmonicMinor'`).
-- Each item is `{ degree: 1–7, symbol, kind: 'triad' | 'seventh', source }`.
-- `null` key → `{ suggestions: [], reason: 'noKey' }`.
-- No sus, add or substitutions (MUS-09 is P1). Pure.
+## 6. Screens
 
-## 5. Layout (`layoutChart(parsed, options): ChartLayout`)
+### 6.1 Library and Drafts
+- **`LibraryGate` change:** it gains a default slot shown in `content`. Library, Drafts, the song screens and Import render inside it, so nothing shows before a session exists, and storage, sign-in and download states keep A3's handling. Setlists keeps `SavedCount` / `EmptyState`.
+- **Library (`/library`):**
+  - Search, sort (Title A–Z, Recently edited), and filters: Favorites, Language, Tags (all chosen must match), Status (Active, which includes drafts, by default; Drafts; Archived).
+  - Rows show title, alternate title, artist, key, tags, Draft badge, favorite toggle (44×44 px) and *Last edited {date}*.
+  - Actions: `New Song`, `Import Charts`, `Select` (batch export).
+  - *Select all* means every song matching the current filters, not only the rows shown.
+  - The query state lives in the URL (Zod; invalid values dropped).
+- **Drafts (`/drafts`):** the same list locked to drafts; `Start a Draft` opens `/songs/new?draft=1`.
+- **Empty states:** COPY.md verbatim for Library, Drafts and Search. The query is shown as text.
 
-- **Options:** `{ transpose?: { semitones } | { toKey }, capo?: number, show: 'chordsAndLyrics' | 'lyricsOnly' }`. The input is never mutated (tested with a frozen chart). With neither transposition nor capo active, every chord shows exactly as written.
-- **Output:**
-  - **Header:** `soundingKey` (after transposition), plus `shapeKey` and `capo` when capo > 0, and `metadata`.
-  - **`blocks`:** in order, each `{ kind, label | null, lines }`. Lines before any section form an unlabelled block.
-  - **`issues`.**
-  - **`notices`:** the set of §8 notices that are true for these options. It is computed here, not in Vue:
-    - `keptAsWritten`: only when transposition or capo is active and `text` tokens exist.
-    - `linesAsWritten`: when there are unreadable lines or raw mode.
-    - `transposeInstruction`: when `{transpose}` is present.
-    - `capoHint`: when the chart has `{capo}`.
-    - `gridNotChanged`: when transposition or capo is active and grid blocks exist.
-- **Lyrics lines are a list of units.** A unit is the unbreakable thing a chord sits on.
-  - **Words:** text is split at whitespace runs. A chord binds to the next word on the line, so `[G] Wait` binds G to "Wait", and a mid-word chord (`lyr[D/F#]ics`) stays inside its word.
-  - **Chord-only units:** a chord followed by another chord before any word, or at the end of the line, forms its own unit. So `[G] [C] [D]` stays three units.
-  - **Gaps:** units are separated by `gap { text }` items holding the exact whitespace from the source.
-  - **Segments:** each unit is `{ segments: [{ chord: DisplayChord | null, text }] }`.
-- **`DisplayChord`:** `{ text, status: 'ok' | 'asWritten' | 'noChord', sounding, shape }`. `text` is the transposed then capo'd root and bass, with the suffix verbatim. `asWritten` chords keep their original text.
-- **Other line kinds:**
-  - `comment { style, text }`
-  - `chorusRecall { label }`
-  - `literal { text }`
-  - `unreadable { text }`
-  - `spacer` (consecutive blank lines collapse to one)
-  - Metadata, kept and `#`-comment lines produce nothing.
-- **`lyricsOnly`:** drops chords and chord-only units, keeping gaps. Leading whitespace on the line is trimmed.
+### 6.2 Song screen (`/songs/:songId?arrangement=`)
+- **Details:** song details, the chart details of the selected arrangement, tags, notes, Draft / finished, *Last edited*, and the favorite toggle.
+- **Arrangements:** a picker when there is more than one.
+- **Chart:** shown as written through B1's `ChartView` (no transposition). With no arrangement, the screen says there is no chart yet.
+- **Actions:** Edit details, Mark as draft / finished, Duplicate song, Add arrangement, Rename arrangement, Delete arrangement, Export (ChordPro / plain text), Archive / Restore, Delete song.
+- **Confirmations:** `ConfirmDialog` (reka-ui AlertDialog: focus trapped, Escape cancels, focus starts on Cancel) for delete song, delete arrangement and archive. The body states what is removed.
+- **Unknown or deleted id:** *This song isn’t in your songbook.* with a link to Library, shown only in `content`.
 
-**`ChartView.vue`** renders a `ChartLayout` and nothing else:
-- `<section>`s, with a heading for labelled blocks.
-- Each unit is an inline-flex, nowrap group. Each segment stacks its chord above its text.
-- Gaps render as text with `white-space: pre`, so the line wraps only at gaps.
-- Comments render as comments, literal blocks in monospace, unreadable lines as written.
-- `asWritten` chords get a dotted underline while a transposition is active.
-- Each active notice is one calm line above the chart.
-- All content uses `{{ }}` interpolation only (`vue/no-v-html` is already enforced).
-- No typography or theme controls (C1).
+### 6.3 Song form (`/songs/new`, `/songs/:songId/edit`)
+- **Song details:**
+  - Title (required), alternate title.
+  - Language: English, Spanish, Not set, plus any existing other code.
+  - Tags, notes (≤ 5,000 characters for new input; longer existing notes are kept and shown), source reference.
+  - Save as a draft.
+- **Chart details for *{arrangement}*:**
+  - Artist and composer lists (add, edit, remove each).
+  - Key: 24 keys plus Not set; an existing value off the list is kept as an option.
+  - Tempo, time, copyright.
+- **Validation:** one Zod schema with errors beside fields; focus moves to the first error. Only changed fields are validated against the strict rules and saved.
+- **Save states:**
+  - *Saving…* while writing.
+  - *Saved* or *Saved on this device* (offline), then back to the song.
+  - On failure: COPY.md's *Couldn’t save — tap to retry or export a copy.* with two real actions:
+    - **Try Again** re-runs the write.
+    - **Export a copy** downloads the unsaved chart (the current source with the form's chart changes applied by `updateDirectives`) as `.chordpro`.
+  - Storage full and `changed` have their own lines (§10).
+- **Leaving** with unsaved changes asks to confirm (router guard and `beforeunload`).
 
-## 6. Source rewrite (`transposeSource(parsed, transpose) → { ok: true, text, changed } | { ok: false, reason }`)
+### 6.4 Settings → About and licences
+- **About** shows the version (existing) and *Open-source software*: every package bundled into the client, with its licence, and a link to each licence text.
+- **Notices (`legal/notices.generated.ts`):**
+  - `scripts/notices.ts` writes it after a production build from `build/chunks.json` (§9): every `node_modules` package that contributes modules to the client output, with its version, `license` field and its LICENSE/NOTICE file text.
+  - The generated file is committed.
+  - `verify-build` fails when the bundled package set or any licence text differs from the committed file, so it can't drift.
+- **ChordSheetJS:**
+  - A plain statement that it is licensed under the GNU General Public License, version 2.
+  - Its full text at `/settings/licenses/gpl-2.0`. The text comes from a lazy, precached module that matches `node_modules/chordsheetjs/LICENSE` byte for byte (test), so it works offline.
+- **Source offer** (GPL-2.0 §3(b) shape; wording through Neon and owner approval, §14):
+  - Anyone who received this version may ask the owner for the complete corresponding source code for at least three years.
+  - It is provided at no charge beyond the cost of sending it.
+  - The screen shows the version and build id that identify the source.
 
-- **Purpose.** For an explicit "save as new arrangement"; a later slice calls it. B1 exposes and tests it, and nothing in B1 calls it. If `n ≡ 0` it returns the source unchanged.
-- **Refusals.** It refuses whenever the result could be partly transposed:
+## 7. Import (`/import`)
 
-  | Reason | When |
-  | --- | --- |
-  | `unreadable` | Raw mode, or any `unreadable` line |
-  | `transposeInstruction` | A `{transpose}` directive |
-  | `chordGrid` | A grid block |
-  | `conditionalKey` | A selector-qualified key directive |
-  | `noKey` / `modeMismatch` | As in §4.3 |
+### 7.1 Reading (`import/read-files.ts`)
+- **Inputs:** a multi-file picker (`accept`: the six extensions plus `text/plain`) and a paste box with *Review pasted text*. Paste is one chart.
+- **Limits (shown with placeholders, never literal numbers in copy):**
+  - At most 100 files.
+  - Each file at most 256 KB before reading, from `File.size`.
+  - After decoding, at most 60,000 characters, and the arrangement body at most `MAX_BODY_BYTES`.
+- **Decoding:** `TextDecoder('utf-8', { fatal: true, ignoreBOM: true })`. A leading BOM is kept in the text, so the stored source re-encodes to the original bytes. CRLF is kept. A UTF-16 BOM, a NUL byte or invalid UTF-8 means the file can't be read as text.
+- **Rejections:** each rejected file is listed by name with one reason: type not supported (`.pdf`, `.docx`, `.sbp`, `.onsongarchive` and anything else not on the list), not readable as text, too large, empty, or over the file limit.
+- **Safety:** imported content is never executed or rendered as HTML.
 
-- **What it rewrites**, using lexer offsets:
-  - The root and bass characters inside `chord` tokens on `lyrics` lines.
-  - The value of every key event, whether a directive line or an inline `{key: …}`.
-  - Key events are rewritten in source order, so each region's chords use that region's new key (§4.3).
-- **Everything else stays byte-identical:** suffixes, `text` tokens, spacing, terminators, BOM, comments, literal blocks, other directives, `{capo}`.
-- **Guarantee (T11).** After masking chord roots/basses and key values, input equals output. Three hand-written golden files pin exact output independently of the lexer.
+### 7.2 Detection (`import/detect.ts`)
+1. **By extension:**
+   - `.chordpro`, `.cho` and `.chopro` → ChordPro.
+   - `.onsong` → OnSong, unless the text has ChordPro directive lines.
+   - `.crd` → ChordPro if it has directives or inline chord brackets, else by content.
+2. **By content** (`.txt`, `.crd` without directives or brackets, pasted text), in order:
+   - Known ChordPro directive lines → ChordPro.
+   - An OnSong header block at the top (≥ 1 of `Title:`, `Artist:`, `Key:`, `Tempo:`, `Time:`, `Capo:`, `CCLI:`, `Copyright:`, or the title/artist first lines followed by such a header) → OnSong.
+   - Inline brackets where most tokens are chords (`analyzeChord`) → ChordPro.
+   - At least one chord line → Chords over lyrics. A chord line has **at least one real chord**; every other token is a chord or a marker (`|`, `/`, `-`, `x2`, `(x2)`, `N.C.`).
+   - Otherwise → Lyrics only.
+3. **Override:** the review card shows the detected format with a format selector, and changing it re-runs conversion.
 
-## 7. Instrument adapters
+### 7.3 Conversion (`import/convert.ts`): never drops a character
+- **ChordPro:** the text exactly as read.
+- **Chords over lyrics:**
+  - A chord line over a lyric line is merged by inserting `[chord]` at its column.
+  - Columns count code points, with combining marks given zero width. Insertion runs right to left, and the lyric is padded with spaces past its end.
+  - Markers become annotations (`[*x2]`, `[*|]`), so they survive as written text.
+  - A chord line not followed by a lyric line becomes an inline chord-only line, keeping the gaps.
+- **Section labels:** a line that is only a label (English or Spanish), with an optional number, brackets and colon.
+  - Kinds: verse/verso → `verse`; chorus/coro/estribillo/refrain → `chorus`; bridge/puente → `bridge`; pre-chorus/precoro → `prechorus`; intro; outro/final/ending → `outro`; tag; interlude/interludio → `interlude`; instrumental; solo.
+  - The label is kept as written, minus brackets and colon: `{start_of_chorus: Coro}`. The section closes before the next label or at the end, with trailing blank lines moved after it.
+  - Kinds never contain a hyphen; B1 reads `pre-chorus` as `pre`.
+- **OnSong:**
+  - Known header lines become directives: `Title`, `Artist`, `Key`, `Tempo`, `Time`, `Copyright`, `Capo` → `{capo}`, `CCLI` → `{meta: ccli …}`.
+  - Without `Title:`, the first line is the title and a following non-header line is the artist.
+  - Unknown header lines (`Name: value`) stay as written, as comment lines `{c: Name: value}`, and are flagged.
+  - Inline `[chords]` stay as written.
+- **Titles:**
+  - ChordPro: `{title}`, else the filename stem, flagged *Check the title*.
+  - Converted text: the first non-empty line when it is ≤ 80 characters, not a label or chord line, and followed by a blank line (it then becomes `{title}`). Otherwise the filename stem, or *Untitled song* for paste, flagged.
+- **Flagged for review, kept verbatim:**
+  - Tab characters in a chord line.
+  - A line where at least half, but not all, tokens are chords.
+  - Bracketed text that isn't a chord.
+  - Unknown OnSong headers.
+  - A chord line whose next line has fewer characters than the chord line's last column (chords padded past the lyric).
+- **Output:** converted output starts with its header directives and uses `\n`. Every output is parsed with `parseChart`, and its issues join the review.
 
-```ts
-InstrumentAdapter<D> {
-  id: 'guitar' | 'piano'
-  supportsCapo: boolean
-  diagram(sounding: ChordSymbol, ctx: { capo: number; regionKey: Key | null }): D | { status: 'unavailable'; reason }
-}
-```
+### 7.4 Review and commit (`import/review.ts`, `ImportCard`)
+- **Each card:**
+  - Name, format (with override), title and key fields.
+  - Problems with line numbers.
+  - *Show chart* (preview via `ChartView`) and *Edit chart text*: a plain `<textarea>` that re-parses on pause. This makes COPY.md's *Some parts of this chart couldn’t be read. Review and correct them before saving.* truthful.
+  - Duplicate notice and choice.
+- **Byte rules:**
+  - An untouched ChordPro chart is saved byte for byte.
+  - Editing the title or key in the card changes the song title and applies `updateDirectives` to `{title}` / `{key}`. Only those lines change.
+  - Editing the chart text saves that text.
+- **Duplicates:**
+  - Same chart (SHA-256 of the source equals a live arrangement's) → default **Skip**.
+  - Same title (`foldKey`, punctuation removed, spaces collapsed; matches a live song's title or alternate title, archived included, or another card) → default **Import as a new song**, with **Add as an arrangement of “…”** offered (a picker if several match).
+- **Choices:** Skip, Import as a new song, Add as an arrangement of an existing song.
+- **Options:** "Save as drafts" (off by default).
+- **Names:**
+  - New songs get one arrangement "Original".
+  - An added arrangement is named after the filename stem, or "Imported" (from `en.ts`) for paste, cut to 120 characters.
+- **Commit:**
+  - `importBatch` writes everything in one transaction.
+  - Success: *{count} charts imported.* (singular and plural keys) with links.
+  - `changed` (a target song was deleted meanwhile): the affected cards are marked, nothing is saved, and the review stays.
+  - Failure: nothing was saved, the review stays, and Try Again is offered.
 
-Both adapters always receive the **sounding** chord.
-- **Guitar** (`supportsCapo: true`) applies `shapeChord(sounding, ctx.capo, ctx.regionKey)` itself and returns the shape and `capo`.
-- **Piano** (`supportsCapo: false`) ignores `capo`.
+## 8. Export (BAK-01)
 
-So a caller cannot shift a chord twice.
+### 8.1 Filenames (`export/filename.ts`)
+- **Base name:** `title`, plus ` - {arrangement}` when the song has more than one live arrangement.
+- **Cleaning:** NFC normalised; control characters and `<>:"/\|?*` removed; whitespace collapsed; leading and trailing dots and spaces trimmed. Windows reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM1–9`, `LPT1–9`) get a trailing `_`.
+- **Length:** cut to 100 UTF-16 units at a code-point boundary. If nothing is left, use *Untitled song*.
+- **Batch:** names are deduplicated case-insensitively with ` (2)`, ` (3)`, and so on.
+- **Extensions:** `.chordpro` or `.txt`.
 
-### 7.1 Chord-tone rules (`chord-tones.ts`; also printed in the README)
-| Quality | Essential | Optional |
-| --- | --- | --- |
-| `maj`, `m` | root, 3rd | 5th |
-| `5` | root, 5th | — |
-| `sus2`, `sus4` | root, 2nd / 4th, 5th | — |
-| `7`, `maj7`, `m7` | root, 3rd, 7th | 5th |
-| `7sus4` | root, 4th, 7th | 5th |
-| `6`, `m6` | root, 3rd, 6th | 5th |
-| `add9` | root, 3rd, 9th | 5th |
-| `9` | root, 3rd, 7th, 9th | 5th |
-| `m7b5` | root, ♭3, ♭5, ♭7 | — |
-| `dim` | root, ♭3, ♭5 | — |
-| `dim7` | root, ♭3, ♭5, 𝄫7 | — |
-| `aug` | root, 3rd, ♯5 | — |
+### 8.2 Contents
+- **ChordPro:** the source exactly, encoded as UTF-8; a stored BOM stays.
+- **Plain text** (`layoutChart` as written):
+  - Header: the title, the artist line, then `Key:`, `Tempo:` and `Time:` when present, then a blank line.
+  - Sections: the label, or the default name from `en.ts` (`section.*`) when the label is `null`.
+  - Lyric lines: a chord row above the lyric. Each chord starts at its anchor's column. When chords would touch, the lyric is padded with spaces at that anchor; lyric characters never change.
+  - Comments become plain lines. Tabs and grids are copied verbatim. Unreadable lines are copied as written.
+- **Goldens:** hand-written expected files, English and Spanish.
 
-Other recognised qualities (for example `13` or `maj7#11`) get a piano view but no guitar diagram (`reason: 'noVoicing'`).
+### 8.3 Delivery (`export/download.ts`)
+- **Preparing:** the file (or ZIP) is built first, and the button then shows it ready.
+  - **Save:** a temporary `<a download>` with an object URL. The URL is revoked 10 s later, or by the next export.
+  - **Share…:** a separate tap, offered when `navigator.canShare({ files })` is true, so iOS's user-gesture rule is met.
+- **Batch:** *Select*, then songs (or *Select all*, meaning everything matching the filters), then a format. JSZip (lazy) builds `alabaster-charts-YYYY-MM-DD.zip` with each selected song's live arrangements; songs with no chart are listed as left out. The UI says it isn't a backup.
+- **Status:** the copy says the file was handed to the browser, never that it was saved (§10).
 
-### 7.2 Guitar (`voicings.ts`, `adapter.ts`)
-- **The collection** is original and authored in this repo. Fingerings are standard facts, so there is no third-party dataset or licence. Standard tuning is E2 A2 D3 G3 B3 E4.
+## 9. Offline, build and bundle
+- **Chunk map:**
+  - A small Vite plugin writes `build/chunks.json` (outside `dist`) mapping each client output chunk to its module ids.
+  - Vite's `build.manifest` is not used: it would put an un-precached file in `dist` and fail A1's manifest check.
+  - `build/` is git-ignored.
+- **`verify-build` adds:**
+  - The entry chunk and its static imports contain no `chordsheetjs`, `@tonaljs/*` or `jszip` modules.
+  - The Library route chunk has no engine modules.
+  - The engine and JSZip chunks exist and are in the precache manifest with integrity.
+  - The committed notices match (§6.4).
+- **CSP:** unchanged. No `v-html` or `innerHTML`; text interpolation only. `<a download>` needs no `blob:` source. The E2E CSP collector must report zero violations on the new screens.
 
-  | Kind | Contents |
-  | --- | --- |
-  | Open shapes (~40) | C, D, E, G, A, Am, Dm, Em, the common 7/maj7/m7/sus shapes, Cadd9, power chords |
-  | Movable templates, E-shape (root on string 6) | maj, m, 7, m7, maj7, sus4, 7sus4, 5 |
-  | Movable templates, A-shape (root on string 5) | maj, m, 7, m7, maj7, sus2, sus4, m7b5, 6, m6, 9, add9, dim, aug, 5 |
-  | Other movable | One dim7 shape |
-  | Explicit slash shapes | G/B, C/E, C/G, D/F#, D/A, A/C#, Am/G, F/C, G/D |
-
-- **Lookup**, for the shape chord's root pitch class, quality and bass:
-  1. An exact open or slash entry.
-  2. Otherwise, the lowest-fret instantiation of a movable template at frets 1–12.
-  3. Otherwise, unavailable.
-- **Slash chords** come only from an explicit slash entry. The bass is never dropped and a shape is never invented (`reason: 'noVoicing'`).
-- **Result:** `{ status: 'ok', frets: [6 × (-1 | 0…15)], baseFret, barre?, source: 'open' | 'movable' | 'slash', capo }`. Frets count above the capo.
-- **Validation (T8)** uses an independent oracle: fixed MIDI values for the open strings (40 45 50 55 59 64) plus fret, compared with hand-written expected pitch-class sets per quality. It runs on every entry and on every template × 12 roots, and checks:
-  - Sounding pitch classes ⊆ (chord tones ∪ bass).
-  - Every essential tone (§7.1) is present.
-  - The lowest sounding note is the bass (slash) or the root.
-  - The fretted span is ≤ 4 frets, and the highest fret is ≤ 15.
-
-  Templates that fail are fixed or removed.
-
-### 7.3 Piano (`adapter.ts`)
-- **Tones:** from `Chord.get(root + suffix)`, without the bass, in interval order.
-- **Voicing:**
-  - **No slash:** close position from the root at octave 3 (MIDI 48 + chroma). Each next tone is the nearest pitch above the last. The root is marked `bass`.
-  - **Slash:** the bass at octave 2 (MIDI 36 + chroma), then the same close voicing from the root at octave 3.
-  - Spelled names are kept, and the octave comes from the chroma: `Cb` sits on the key B, named `Cb`.
-- **Range:** the result includes `range` = the whole octaves C…B covering the voicing (2–4 octaves, always within C2–B5). Tonal's widest interval is a 13th (21 semitones), so the top note is ≤ 59 + 21 = 80 ≤ B5, and nothing is ever dropped.
-- **Result:** `{ status: 'ok', keys: [{ midi, name, role: 'bass' | 'tone' }], range }`. `quality: null` → unavailable.
-
-### 7.4 Components
-- **`GuitarChordDiagram.vue`:**
-  - SVG: 6 strings × 5 frets, dots, open/muted marks, a base-fret label, and a capo label when capo > 0.
-  - `role="img"` with label and description (§8).
-  - When unavailable: the approved COPY line.
-- **`PianoChordView.vue`:**
-  - SVG keyboard over `range`: highlighted keys; the bass is marked by shape and label, not only by colour.
-  - `role="img"` with the note names.
-  - When unavailable: the same approved line.
-
-Both use SVG attributes and classes only, so they work under A1's CSP (`style-src 'self'`).
-
-## 8. Copy
-
-**Approved**, verbatim from COPY.md (the catalog test checks it):
-
-| Key | Text | Used by |
-| --- | --- | --- |
-| `diagram.unavailable` | This chord is preserved, but a diagram isn’t available yet. | both diagram components |
-
-COPY.md's suggestion tooltip and "Choose a key…" belong to B3's palette, so they are not added yet.
-
-**Proposed** drafts: Gemini 4 Neon's Voice & Copy pass refines them, and the owner approves them in the PR. Each key is used by a component, because the catalog test fails on unused keys.
-
-| Key | Draft | Used by |
-| --- | --- | --- |
-| `chart.keptAsWritten` | Some bracketed markings aren’t chords Alabaster Notes recognizes, so they stay as written in the new key. | ChartView (transposition/capo active) |
-| `chart.linesAsWritten` | Part of this chart couldn’t be read, so it’s shown exactly as written. | ChartView |
-| `chart.transposeInstruction` | This chart includes a transpose instruction that isn’t applied here. Chords after it are shown as written. | ChartView |
-| `chart.capoHint` | This chart suggests capo {fret}. Its chords are shown as written. | ChartView |
-| `chart.gridNotChanged` | Chord grids in this chart stay in the original key. | ChartView (transposition/capo active) |
-| `section.verse` / `.chorus` / `.bridge` / `.tab` / `.grid` | Verse / Chorus / Bridge / Tab / Chord grid | ChartView default headings |
-| `chart.chorusRecall` | Chorus | ChartView |
-| `diagram.guitar.label` | {chord} on guitar | GuitarChordDiagram |
-| `diagram.guitar.strings` | Strings from low to high: {frets} | GuitarChordDiagram |
-| `diagram.guitar.muted` | muted | GuitarChordDiagram (description) |
-| `diagram.capo` / `diagram.baseFret` | Capo {fret} / Fret {fret} | GuitarChordDiagram |
-| `diagram.piano.label` | {chord} on piano: {notes} | PianoChordView |
-| `diagram.piano.bass` | Bass {note} | PianoChordView |
-
-All strings go through `t()`/`format()`. Chord names and lyrics are song content, not copy.
-
-## 9. Lint and build guards
-
-- **Generalise `app-local/shared-relative-imports`** (lint/shared-imports.ts) to take its root as an option. Its use for `src/shared` is unchanged; the same rule now also applies to `src/client/music` with root `src/client/music`, so `../db/open` fails there.
-- **`app/client-music`** (`src/client/music/**/*.ts`):
-  - Allow only `chordsheetjs` and `@tonaljs/*`, plus relative imports that stay inside the music root.
-  - Ban `vue`, `pinia`, `vue-router`, `dexie` and `@/**`.
-  - Ban `chordsheetjs/*`, so the `./pdf` entry and its `jspdf` peer are unreachable.
-  - Ban dynamic `import()` via `app-local/no-dynamic-import`.
-- **Everywhere else in `src/client`:**
-  - Ban `chordsheetjs` and `@tonaljs/*` in `forbiddenEverywhereInClient`, so `app/client-db` and `app/service-worker`, which replace `no-restricted-imports`, inherit it.
-  - Ban deep imports, both `@/music/*` and the relative `^\.{1,2}/(?:\.\./)*music/.+`, in `pageImportBoundaries`.
-- **Server:** `serverBoundary` bans both libraries too. Shared code is already allowlist-only (`zod`).
-- **Fixtures:** every rule gets lint fixtures in `tests/unit/build/lint-boundaries.test.ts`.
-- **Bundle:** nothing in the app entry imports `@/music` in B1, so the shipped bundle and precache manifest don't change. The engine reaches the browser for the first time in B2, as a lazy route chunk (~75 KB gzipped, from the probe) that A1's manifest precaches.
-
-## 10. Dependencies
-
-All versions are exact pins. All were published before the 1440-minute `minimumReleaseAge` gate (ChordSheetJS 18.0.0: 2026-09-24; Tonal packages: 2026-11-29 or earlier). None has build scripts, so `allowBuilds` is unchanged.
-
-| Package | Version | Licence | Use |
-| --- | --- | --- | --- |
-| `chordsheetjs` | 18.0.0 | GPL-2.0-only | Structure parsing. No runtime dependencies; peer `jspdf` is optional and not installed |
-| `@tonaljs/note` | 4.14.1 | MIT | Notes, enharmonics |
-| `@tonaljs/interval` | 5.2.1 | MIT | Key-to-key intervals |
-| `@tonaljs/key` | 4.14.1 | MIT | Scales, diatonic chords |
-| `@tonaljs/chord` | 6.8.1 | MIT | Chord recognition, tones |
-
-ChordSheetJS uses no `eval` or `new Function`, so it is CSP-safe. Its parse path never calls `console` or `process.emitWarning`; T3 spies on both.
+## 10. Copy
+- **Approved (COPY.md, verbatim):**
+  - Library, Drafts and Search empty states with `New Song`, `Import Charts`, `Start a Draft` and `Clear Search`.
+  - *Saved*, *Saving…*, *Saved on this device*, *Couldn’t save — tap to retry or export a copy.* (both actions exist, §6.3).
+  - The invalid-chart line (correctable in review, §7.4).
+  - **Catalog test:** approved strings with placeholders are compared to COPY.md after mapping `{query}` → `[query]` through an explicit table.
+- **Removed:**
+  - `empty.library.bodyNow`, `empty.drafts.bodyNow`, `saved.songs.*` and `saved.drafts.*`.
+  - The A3 tests that assert them are migrated to the real list and empty state: `tests/e2e/enrollment.spec.ts`, `tests/component/account-ui.test.ts` and `tests/component/readiness-ui.test.ts`. Their offline, isolation and switch checks stay unchanged.
+  - Setlists keys stay.
+- **Proposed** (Neon refines; owner approves in the PR):
+  - Library, song screen, form, import, export, About and switch-dialog strings.
+  - Counts and limits use placeholders and singular/plural keys.
+  - Stored default names ("Original", "(copy)", "Imported") come from `en.ts`.
+  - The export status says the file was handed to the browser.
+  - The `changed` line: *This song changed in another window. Your edits are still here — load the latest version or keep editing.*
+  - **Storage full (owner decision O1, §14):** COPY.md's line tells musicians to export a backup, which arrives in C2. B2 proposes *This device is running low on storage, so this change wasn’t saved. Free up some space or export your songs, then try again.*
+- **US spelling** throughout: license, favorite.
 
 ## 11. Tests
+- **Unit (node):**
+  - `@/music/light` (hand-authored expectations and parity with `parseChart`); its graph has no ChordSheetJS or Tonal.
+  - `updateDirectives` (hand-authored expected bytes) for:
+    - every form (direct, `meta:`, empty `{key}`), repeated authors by index, the first key event only;
+    - shared-line removal, header-stop rules (PRD §6.2's chart), literal blocks and selectors untouched;
+    - CRLF and refusals.
+  - Detection and conversion with hand-written expected outputs:
+    - `.onsong` with inline brackets and with chords over lyrics; ChordPro byte-exact with BOM and CRLF;
+    - chords over lyrics (accents, NFD marks, padding, chord-only lines, markers, tabs flagged); lyrics-only; Spanish labels; title rules; override.
+  - Reading limits.
+  - `<script>` / `<img onerror>` content stays text.
+  - Filenames.
+  - Plain-text goldens.
+  - Search: each field, accents, prefix, fuzzy, `F#`, song-only edit after an arrangement edit, out-of-order re-index.
+  - Filters and URL schema.
+  - The 5,000-song benchmark.
+- **DB (fake-indexeddb, two connections where noted):**
+  - Atomicity: entity and outbox together, with injected failures on either rolling back both.
+  - Coalescing.
+  - Stale form token → `changed`; toggle vs. form edit in two connections, with neither lost.
+  - Delete in one connection while the other saves the form: no resurrection.
+  - Import "add as arrangement" to a song deleted meanwhile: `changed`, nothing written.
+  - Last-arrangement delete refused.
+  - Tag reuse inside the transaction.
+  - Identity: registry switched before the write → `stale`; under Web Locks, the switch waits for an in-flight write.
+  - Quota → `storage-full`.
+  - Round trips: `bodyOf(recordOf(x))` keeps unknown fields; Bob's seed bodies (long `notes`, no arrangements) stay valid.
+  - `readLibraryCounts` ignores tombstones.
+- **Component (dom):**
+  - Gate slot; list, search, filters, empty states (each approved string), Show more, Select all.
+  - Song screen with no arrangement.
+  - Confirm dialogs (focus, Escape).
+  - Form: only-changed-fields, `changed` with Load latest, both failure actions.
+  - Import cards: override, text box, duplicates.
+  - Switch dialog: live count after a B2 write, and Export songs first.
+  - About notices and license route.
+  - The dom search benchmark.
+  - axe on every new view.
+- **E2E (Playwright, mock-auth enrolled library):**
+  - Offline: create a song, reload, see it.
+  - Import `.chordpro` (with BOM), chords-over-lyrics `.txt`, `.onsong`, plus a `.pdf` and invalid UTF-8 (rejected). Review, edit one card's text, import. Search finds a song by accent-free lyric.
+  - Export ChordPro (download bytes equal the original file's bytes) and plain text; batch ZIP lists the expected files.
+  - Archive, restore and delete with confirmation.
+  - Two tabs: delete in one, save in the other → `changed`.
+  - Switch dialog shows the unsynced line after an edit.
+  - Outbox entries match.
+  - License route offline. CSP collector clean.
+  - A1–A3 suites pass with the migrated assertions.
+- **Build:** the §9 checks.
+- **Command:** `pnpm verify` (typecheck, lint, format:check, test, build, test:e2e).
 
-### 11.1 Unit (`tests/unit/music/`, node project)
-- **T1 lines:**
-  - LF, CRLF, CR and mixed endings; a BOM; a trailing newline; empty input.
-  - The N + 1 record rule.
-  - `join(split(s)) === s` for every fixture.
-- **T2 parse and preservation:**
-  - Each fixture's sections: kinds, and labels from the value or `label=`.
-  - Metadata per §3.4, including the aliases `t`, `st` and `meta:`.
-  - The full directive list: `{x_custom}`, `{unknown_thing}`, `{title-es}`, `{define}`, multi-tag lines, inline `{c:}` and inline `{key:}`.
-  - Literal blocks never chord-scanned; `#` comments kept; `{chorus}` recall; `%{…}` shown verbatim.
-  - Spanish/English text and NFD lines unchanged.
-  - `sectionMismatch` for nested sections.
-- **T3 invalid input (never throws):**
-  - Reported cases, each marking exactly the broken line: `{title: Ok}⏎{key: G⏎[G]Hello⏎[C]World` (line 2 only), `{title: Bad⏎{key: G}` (line 1), `{key: D⏎[D]later` (line 1), `[G]a {c: x⏎[C]next` (line 1), `{c: Intro⏎[G]x` (line 1), two separate unclosed `[`.
-  - Fallbacks to raw mode: `{meta: constructor Oops}`; more than 20 bad lines; 60 001 characters (`tooLarge`).
-  - `MAX_CHART_CHARS === ` the `ArrangementBodySchema` max.
-  - Control characters, empty input, a directives-only chart.
-  - Deterministic mutation: delete each `]` and each `}` of two fixtures in turn. Every result keeps all other lines readable.
-  - `console.*` and `process.emitWarning` are spied on: no calls.
-- **T4 chord symbols** (a ~70-row table):
-  - Notation variants: `♯`/`♭`, `C6/9`, `Bb/C`, `F#7(b9)/A#`, `Cø7`, `Cø`, `CΔ7`, `CΔ`, `C-7`, `C7-9`, `Csus`, `Csus2`, `Cadd9`, `C2`, `Cm(maj7)`.
-  - Kept as text, never transposed: `Chorus`, `Coda`, `Bridge`, `Break`, `Ending`, `Coro`, `Final`, `Fa`, `Ch`, `Cfoo`, `x2`, `Riff`, `H`.
-  - The solfège chart rule: `Do` is text when `Re`/`Sol` appear, and Ddim otherwise.
-- **T5 transpositions** (hand-written expectation tables, never generated by the code under test):
-  - Major: `G D/F# Em7 Cadd9 Am7 D7sus4 Bb Eb/G` in all 12 major keys.
-  - Minor: `Em C G D/F# B7 Am7 F#m7b5` in all 12 minor keys.
-  - Offsets −11…11 equal their mod-12 rows.
-  - Modulation: a G chart that moves to D, transposed by +2 and to `{toKey: Bb}`; exact output for both regions.
-  - Identity: `{key: Gb}` + 0 is unchanged.
-  - Keyless charts use the neutral table; the accidental style is kept.
-  - `RangeError` for 12, 0.5, `noKey` and `modeMismatch`.
-- **T6 capo:**
-  - Capo 0–11 × 12 sounding roots: `chroma(shape) = (chroma(sounding) − capo) mod 12`, for both root and bass.
-  - The shape-key spelling table.
-  - `capoForShapes` round trip; capo 0 is the identity.
-  - `RangeError` for −1 and 12.
-- **T7 scales and suggestions:**
-  - Full hand-written tables for C, G, F, Bb, E and F# major, and Am, Em, Dm, F#m and Bbm minor.
-  - Across all 24 keys: every suggested tone is in the key's scale (harmonic minor for V/V7).
-  - `scaleNotes` for the same keys.
-  - `null` → `noKey`.
-- **T8 guitar:**
-  - The §7.2 oracle over the whole collection, and over every template × 12 roots.
-  - Fixtures:
-
-    | Chord | Shape | Notes |
-    | --- | --- | --- |
-    | C | `x32010` | |
-    | G | `320003` | |
-    | D/F# | `200232` | |
-    | Bm | `x24432` | A-shape, fret 2 |
-    | F | `133211` | E-shape, fret 1 |
-    | Bb7 | | A-shape |
-    | Cdim | | A-shape |
-    | Caug | | A-shape |
-
-  - Capo: Bb sounding with capo 3 → G `320003`, labelled capo 3. The adapter is given the sounding chord.
-  - Unavailable: `C13`, `Cmaj7#11`, `E/C#`, a `text` token.
-- **T9 piano:**
-  - Exact MIDI and roles for C, Cm, G7, D/F#, Bb/C, Bbmaj7, F#m7b5, Badd9, B9, G13, Bmaj7#11, Cb, Caug and Cdim7.
-  - Every recognised Tonal chord type × 12 roots: pitch classes = chord ∪ bass, and every key falls within `range` ⊆ C2–B5.
-  - `supportsCapo === false`.
-- **T10 layout:**
-  - Binding: `[G] Wait` binds to "Wait"; mid-word chords stay inside their word; `[G] [C] [D]` gives three units.
-  - Gaps: the gap text equals the source whitespace.
-  - `lyricsOnly`: its text equals the lyrics with chords removed.
-  - A frozen input is unchanged.
-  - Notices appear only when true: `keptAsWritten` absent at 0/0; `gridNotChanged` only with transposition or capo.
-  - Display text matches T5/T6, and the identity case preserves spelling.
-- **T11 `transposeSource`:**
-  - For every fixture × 12 offsets: the masked input equals the masked output, and line count, terminators and BOM are identical.
-  - Three hand-written goldens in `golden/`: `en-basic` +3, `key-change` +2, and `es-acentos` to `{toKey: Bb}`. Each is compared byte-for-byte.
-  - Round trip: +n then −n gives back conventionally spelled fixtures.
-  - Every refusal reason in §6; `n ≡ 0` returns the input.
-- **Existing tests:** the copy catalog test covers the new keys; the lint-boundary fixtures cover §9.
-
-### 11.2 Component (`tests/component/music/`, jsdom)
-- **C1 `ChartView`:**
-  - Section headings.
-  - Chord-above-text structure inside nowrap units.
-  - Gap text spacing: the line's `textContent` equals the lyric text exactly.
-  - Each notice appears only when its flag is set.
-  - `<script>` / `<img onerror>` lyrics render as text, with no element created.
-  - `lyricsOnly`.
-- **C2 `GuitarChordDiagram`:** accessible name and description; dot, muted and open counts; capo label; the exact approved line when unavailable.
-- **C3 `PianoChordView`:** highlighted keys and their names; a distinct bass marker; key count matches `range`; accessible name; the approved line when unavailable.
-
-### 11.3 Fixtures (`tests/fixtures/chordpro/`)
-All content is hand-written and original; no third-party lyrics.
-- `en-basic`, `es-acentos` (ñ, ¿, accents, an NFD line).
-- `directives-unknown`, `sections-nested`, `literal-blocks` (tab, grid, abc, textblock).
-- `slash-and-extended`, `key-change` (including an inline `{key:}`), `no-key`, `unicode-accidentals`.
-- `bracket-words` (`[Chorus]`, `[x2]`, `[Coda]`), `solfege`.
-- `crlf` (committed with CRLF; `.gitattributes`: `tests/fixtures/chordpro/crlf.chordpro -text`), `bom`.
-- `malformed`, `transpose-directive`, `capo-hint`, `html-in-lyrics`.
-- `golden/*`.
-
-### 11.4 Commands
-`pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, `pnpm build` and `pnpm test:e2e`.
-
-B1 adds no E2E spec, because no route mounts the engine. The existing suites run to show nothing regressed. Real outcomes go in the PR.
-
-## 12. `[Human Gate]`
-None for B1. Charts aren't reachable in the app until B2 mounts them, so there is nothing to check on a device yet.
-
-Reading legibility, wrapping on iPhone/iPad and wake lock are checked in C1 and in Milestone D's physical-device gate.
-
-## 13. Risks
+## 12. Risks
 | Risk | Mitigation |
 | --- | --- |
-| **ChordSheetJS is GPL-2.0-only.** Giving the app bundle to anyone, invitees included, is distribution under GPL-2.0. Recipients must get the licence text and the corresponding source, or a written offer. The repo has no LICENSE file and no `license` field | Stack fixed by AGENTS.md; not reopened. B1 ships nothing to browsers (§9), so there is no obligation yet. **Before B2 first ships the engine**, the owner approves a compliance plan: a third-party notice that keeps the GPL text, plus how invitees get the source. Owner decision §14 A5 |
-| ChordSheetJS major versions move fast (16→18 in one month) | Exact pin. T2/T3 pin the behaviours we rely on: line mapping, error location, tag attributes, literal sections. Upgrades get their own PR |
-| The two readers of a line disagree | The per-line cross-check makes the line `unreadable`; it is never rewritten (§3.2), and `transposeSource` refuses (§6) |
-| Bracketed words or cues mistaken for chords | Strict suffix grammar plus Tonal plus the solfège rule (§4.1); T4 lists real cues |
-| Spelling conventions are partly taste (F# vs Gb, Ebm vs D#m) | One documented table (§4.3), easy to change |
-| Charts with `{capo}` usually write **shape** chords (ChordPro convention). Treating them as sounding and adding a user capo would shift them twice | Flagged with a visible `capoHint` notice; never reinterpreted silently. The owner decides the long-term rule (§14 A1) before C1 adds capo controls |
-| Limited guitar coverage | "Unavailable" shown honestly; MUS-08 (P1) expands it |
-| Engine weight once loaded (~75 KB gz) | Lazy route chunk from B2, precached for offline |
+| Index build janks older iPhones | 8 ms slices, title search meanwhile, benchmarks, Human Gate |
+| Chords-over-lyrics column drift | Code-point columns with zero-width marks; tabs flagged; preview and text box before saving; nothing dropped |
+| Web Locks unavailable | Registry re-read immediately before the transaction (A3 precedent); documented |
+| Outbox growth before C3 | Coalescing: at most one unsent entry per entity |
+| iOS PWA download behaviour | Separate Share tap; Human Gate |
+| Licence compatibility (§14 L1) | Release gate before any deploy; agents never deploy |
 
-## 14. Assumptions for owner confirmation
-- **A1.** Chart chords are **sounding** harmony. A chart's `{capo}` is shown as a hint (`chart.capoHint`) and never used to reinterpret its chords. Confirm, or ask C1 to offer "chords are capo shapes" per chart.
-- **A2.** The conventional key table: F# major, Eb minor, and the neutral sharps C#/F# with flats Eb/Ab/Bb.
-- **A3.** An original voicing collection rather than a third-party dataset. This closes PRD §12's dataset/licence question for P0.
-- **A4.** The new components stay unmounted until B2, B3 or C1.
-- **A5.** ChordSheetJS's GPL-2.0-only licence. Approve a compliance plan (notice plus source access for invitees) before B2 ships it.
-- **A6.** Solfège chord names are kept as written, with a warning, in P0 (§4.1).
+## 13. Assumptions (reversible; owner may change in the PR)
+- **D1.** Chart fields live only in each arrangement's ChordPro. Title and language live on the song and are written into the edited arrangement when changed (§3.2).
+- **D2.** Import defaults: same chart → Skip; same title → Import as a new song.
+- **D3.** Batch export is a ZIP of chart files, not a backup.
+- **D4.** New songs start with one arrangement named "Original". `New Song` creates a finished song; `Start a Draft` a draft.
 
-## 15. Delivery
-- Branch `feat/b1-music-engine`. Commits: plan; engine; adapters; components and copy; tests; docs.
-- Gemini 4 Neon's Voice & Copy pass refines §8, then updates the README with what B1 enables, the metadata mapping and the chord-tone table.
-- Draft PR to `main`, with the Council scorecard and §14 listed for the owner. No merge or deploy.
+## 14. Owner gates (pending; neither blocks the code PR)
+- **L1 — Licence compatibility before deploying B2.** B2 is the first slice whose bundle contains ChordSheetJS (GPL-2.0-only). Two facts mean the approved notice-plus-source plan (B1 §18) may not be enough:
+  - The bundle also includes Apache-2.0 code (Dexie, among others in the generated notices), which the FSF considers incompatible with GPLv2.
+  - A GPL-2.0 §3(b) written offer must be open to any third party, not only invitees.
 
-## 16. Round 1 dispositions (rev 1 `36475088…`)
+  Distribution happens only when the owner deploys; agents never deploy (AGENTS.md). The code PR ships the notices, the full licence texts and the offer text. **Before deploying B2, the owner chooses one:**
+  - (a) Accept the risk for this private deployment.
+  - (b) Obtain a licence exception or permission from the ChordSheetJS author.
+  - (c) Reopen the fixed stack to replace ChordSheetJS.
 
-| # | Finding (raised by) | Disposition | Where |
+  Not legal advice; the PR states this plainly.
+- **O1 — Storage-full copy.** COPY.md's approved line points to a backup that arrives in C2. Approve B2's interim line (§10), or keep COPY.md's.
+- **[Human Gate] B2** (physical iPhone or iPad, iOS/iPadOS 27 installed PWA; then Mac Safari web app):
+  - [ ] In airplane mode, import two `.chordpro` files and one `.txt` from Files → all three appear in review and import.
+  - [ ] Export a song as ChordPro and as plain text, and a batch ZIP → each saves to Files (directly or via Share) and opens with accents intact.
+  - [ ] With several hundred songs, search an accent-free lyric word → results without visible lag; typing stays smooth while *Getting search ready…* shows.
+  - [ ] Mac: repeat the export and open the files.
+  - Record the device, OS and results in the PR.
+
+## 15. Verification
+`pnpm verify` on the final SHA. The PR lists the commands run and their results.
+
+## 16. Round 1 dispositions
+| # | Finding (who) | Disposition | Where |
 | --- | --- | --- | --- |
-| R1 | Unclosed `{` is reported on the next line, so the repair blanked valid lines; non-syntax exceptions were not handled (Sol M, Neon M, Opus M) | **Accepted.** Back-step to an unbalanced previous line, a no-progress stop, and raw fallback for unlocated exceptions. Prototyped on all reported inputs; T3 lists them | §3.2, T3 |
-| R2 | Modulations collapsed into one key (Sol M) | **Accepted.** One semitone offset, with a new key per region in source order; `toKey`/mode rules; identity at n ≡ 0 (Opus m, Neon m) | §4.3, T5, T11 |
-| R3 | The rewrite could succeed on a partly transposed chart; inline `{key}` was missed (Sol M, Neon m) | **Accepted.** Explicit refusals; inline key events; hand-written goldens | §3.2, §6, T11 |
-| R4 | Words like `Chorus`, `Bridge` and `Fa` were transposed; alias rules were naive (Sol M, Opus M, Neon M, Opus s) | **Accepted.** Strict suffix grammar, anchored aliases, the bass kept out of Tonal, quality from intervals, the solfège rule | §4.1, T4 |
-| R5 | Piano voicings overflowed the keyboard; `D/F#` and `Bb/C` were mis-analysed (Sol M, Neon M, Opus m) | **Accepted.** Root at octave 3, slash bass at octave 2, a computed range within C2–B5, a proof that 13ths fit; T9 covers every Tonal type | §7.3, T9 |
-| R6 | A chord could wrap away from its word; spacing was undefined (Sol M) | **Accepted.** Chord binds to the next word; explicit gap items; DOM text test | §5, T10, C1 |
-| R7 | Capo contract ambiguous; risk of shifting twice (Neon M) | **Accepted.** Adapters take the sounding chord; guitar applies capo | §7, T8 |
-| R8 | Unused copy keys fail the catalog test; notices could be untrue; piano had no unavailable state (Neon M, Opus m) | **Accepted.** Notices computed from options, each key used, truthful wording, piano uses the approved line | §5, §7.4, §8 |
-| R9 | Lint boundary gaps (Neon m, Opus m) | **Accepted.** Bans in `forbiddenEverywhereInClient` and `serverBoundary`; relative-root rule; dynamic-import ban | §9 |
-| R10 | Guitar coverage and tone rules: `dim`, `aug`, `5`; independent oracle (Neon m, Sol m, Opus m) | **Accepted.** Per-quality table; templates added; tuning-MIDI oracle | §7.1, §7.2, T8 |
-| R11 | Line-count rule; multi-tag and inline directives; neutral table for C major / A minor (Neon m, s) | **Accepted** | §3.1, §3.2, §4.3 |
-| R12 | Grid blocks not transposed with no warning (Opus m) | **Accepted.** `gridNotChanged` notice; rewrite refuses | §5, §6 |
-| R13 | GPL wording inaccurate (Sol m, Opus m) | **Accepted.** Distribution to invitees stated plainly; compliance plan required before B2 ships | §13, §14 A5 |
-| R14 | `{capo}` convention risk (Opus m) | **Accepted.** `capoHint` notice; owner decision before C1 | §3.3, §13, §14 A1 |
-| R15 | Test strength: goldens, `emitWarning` spy, cap equality, `scaleNotes` (Opus s) | **Accepted** | T3, T7, T11 |
+| R1 | GPL-2.0 vs Apache-2.0, offer to any third party (Sol Blocker, Opus m) | **Accepted as owner release gate L1.** The PR distributes nothing; deploy is owner-only. Notices generated from the build with licence texts; no README claim that the bundle "is GPL-2.0" | §6.4, §14 |
+| R2 | Stale writes, tombstone resurrection, import into a deleted song (Sol M, Opus M) | **Accepted.** Preconditions and patches read inside the transaction; form tokens; `changed` result; two-connection tests | §4.2, §4.4, §11 |
+| R3 | Switch race and stale outbox warning (Sol M, Opus M, Neon M) | **Accepted.** Shared/exclusive Web Lock with registry re-read; live outbox count; Export songs first | §4.1 |
+| R4 | Metadata round trip: `meta:` forms, repeated authors, header insertion, shared-line removal (Sol M, Neon M) | **Accepted.** Rewritten `updateDirectives`; parity with B1 | §3.3, §3.4 |
+| R5 | BOM stripped; review edits vs byte-exact (Sol M, Opus m) | **Accepted.** `ignoreBOM: true`; byte rules for review | §7.1, §7.4 |
+| R6 | OnSong detected as ChordPro; marker-only chord lines; repeat markers (Sol M, Opus M, Neon M) | **Accepted.** Extension-first detection, OnSong headers before brackets, override, a real chord required, markers as annotations | §7.2, §7.3 |
+| R7 | Search misses song-only edits; UI-path timing (Sol M) | **Accepted.** `touchedAt` set by every song write; sequence guard; dom benchmark | §3.5, §5 |
+| R8 | Dexie outside `db/`; A3 copy-key tests (Sol M, Neon m) | **Accepted.** `db/library/`; tests migrated | §2, §10 |
+| R9 | Row artist/key source (Opus M, Neon m) | **Accepted.** In-memory summaries from the index pass | §5 |
+| R10 | Notes cap breaks Bob's seed (Neon M) | **Accepted.** Wire 60,000; form 5,000 for new input | §3.1 |
+| R11 | Promised actions that don't exist (Neon M, Sol m) | **Accepted.** Try Again + Export a copy; review text box | §6.3, §7.4 |
+| R12 | `touch` contradiction; outbox coalescing (Opus m) | **Accepted** | §4.2, §4.3 |
+| R13 | Form rewrites untouched fields; off-list keys (Opus m, Neon m) | **Accepted.** Only changed fields | §3.3, §6.3 |
+| R14 | In-memory isolation; route gating (Opus m, Neon m) | **Accepted** | §4.1, §6.1 |
+| R15 | Copy: O1, numeric placeholders, stored names, US spelling, plurals (Opus m, Neon m) | **Accepted** | §10, §14 |
+| R16 | Notices from the module graph; verify-build method (Opus m) | **Accepted.** Chunk-map plugin outside `dist` | §6.4, §9 |
+| R17 | iOS share gesture; revoke timing (Opus m, Sol m) | **Accepted** | §8.3 |
+| R18 | Zero-arrangement songs; default section headings; paste names (Neon m) | **Accepted** | §3.2, §7.4, §8.2 |
+| R19 | Shared scanner instead of duplicates (Opus s) | **Accepted.** `@/music/light` | §3.4 |
+| R20 | Test tightening: hand-written goldens, XSS fixture, concrete flag rules, realistic words, Select all (Opus s) | **Accepted** | §5, §7.3, §11 |
 
-## 17. Round 2 outcome and owner-approved binding amendments (build)
+## 17. Plan Gate Round 2: escalated; amendments approved by the owner (2026-12-05)
 
-Round 2 reviewed rev 2 `dcc4bb66851b2ef5762deabb85ad267b96cc10780f8eb614f0dc6dd24679ccfc`:
+Round 2 reviewed rev 2 `bf9238b1…0819`: Sol 7/10 REVISE (7 Major), Neon 9/10 APPROVE (Minors only), Opus 7/10 REVISE (2 Major). The two-round cap was reached. On 2026-12-05 the owner approved every amendment below as binding (they override the sections they name) and chose B2's interim storage-full line for O1 (§10, §14). The PR Council verifies them in code.
 
-| Delegate | Score | Verdict | Blocking findings |
-| --- | --- | --- | --- |
-| OpenAI GPT 6.2 Sol | 7/10 | REVISE | 3 Major (AM1, AM2, AM3) |
-| Gemini 4 Neon | 9/10 | APPROVE | none |
-| Claude Opus 5.5 | 8/10 | APPROVE | none |
-
-All three confirmed that Round 1's R1–R15 are resolved, apart from the residue below. Neon and Opus rated the same residue Minor, because every failure degrades safely to "shown as written" and is caught by T3/T4.
-
-The gate did not pass. On 2026-12-04 the owner approved AM1–AM8 as **binding**; they override the sections listed.
-
-| # | Amendment (source) | Overrides |
+| # | Amendment (who) | Overrides |
 | --- | --- | --- |
-| AM1 | **Repair looks back across blank lines.** When choosing the line to blank, scan back from L−1 past blank and already-blanked lines to the nearest non-blank line. Blank that line if it is unbalanced; otherwise blank L. If a parse succeeds but `song.lines.length ≠ lines.length`, blank the first unblanked line that has an unbalanced `{` outside literal blocks and retry; this counts toward the 20-repair cap. Only after that does `structureMismatch` apply. New T3 fixtures each assert the exact blanked line: `{title: Bad⏎⏎[G]x⏎[C]y`, `{meta: language en⏎⏎{start_of_verse}…`, `{start_of_chorus⏎[C]x…`, `{end_of_verse⏎⏎{start_of_chorus}`. The T3 mutation test uses `en-basic` and `es-acentos`, not `literal-blocks`. (Sol M; Opus m, s; Neon m) | §3.2, T3 |
-| AM2 | **Extended-chord notation.** The suffix grammar accepts `/` between digits (`6/9`). Grouped alterations `(b9,#11)` normalise to `b9#11`. `(N)` becomes `addN` when the suffix has no 7th, and otherwise the parentheses are dropped, so `C(9)` → `Cadd9` and `Cmaj7(9)` → `Cmaj9`. A bare `4` → `sus4`, so `D4` is not read as quartal. Piano and guitar reuse the normalised intervals from `analyzeChord` and never re-parse the display suffix. New rows go into T4 and T9. (Sol M; Opus m; Neon m) | §4.1, §7, T4, T9 |
-| AM3 | **No partial transposition.** (a) A token that passes both the root grammar and the strict suffix grammar is a chord. Its root and bass always transpose, and its suffix stays verbatim. If Tonal doesn't recognise it, it gets `quality: null` and issue `unrecognizedQuality`, with no diagram. Only grammar failures (cues, words) are `text`, which are never harmony. (b) `transposeSource` refuses any nonzero rewrite when any key event is invalid (`reason: 'invalidKey'`). (c) An `ok` result also returns the `keptAsWritten` tokens, so C1 can show the warning. New T11 rows. (Sol M; Opus m) | §4.1, §6, T11 |
-| AM4 | **Slash-bass spelling follows its root.** When a root is respelled, the bass is respelled from the new root using the original root→bass interval, and any double accidental is simplified. T5 expects `E/G#`, `A/C#` and `B/D#` for `Eb/G` in Ab, Db and Eb. (Opus m) | §4.3, T5 |
-| AM5 | **The round-trip test checks pitch.** T11's +n/−n round trip asserts pitch-class recovery for chromatic charts. Exact spelling is asserted only in the goldens and in the fixtures listed as reversible. (Sol m) | T11 |
-| AM6 | **Notices are true for every option.** Neon's drafts are adopted as the starting point for the Voice & Copy pass. `chart.keptAsWritten`: "Some bracketed markings aren’t chords Alabaster Notes recognizes, so they stay as written." `chart.gridNotChanged`: "Chord grids in this chart stay as written." `chart.transposeInstruction`: "This chart includes a transpose instruction that isn’t applied automatically." `chart.capoHint`: "This chart suggests capo {fret}. Alabaster Notes doesn’t adjust its chords automatically." C1 tests each notice with and without an active transposition or capo. (Sol m; Opus m; Neon m) | §8, C1 |
-| AM7 | **Annotations and default headings.** `[*annotation]` renders as a cue above its lyric in a cue style. It is never transposed and raises no notice. `parse-chart` emits `label: null` for unlabelled blocks. `ChartView` maps `SectionKind → CopyKey` with literal keys, so `src/client/music` never imports copy. (Neon s) | §3.3, §5 |
-| AM8 | **`{meta: key …}` span.** `DirectiveRef` records the UTF-16 span of the key value itself (after `key `, not after `meta:`), and T11 covers it. (Neon s) | §3.3, §6, T11 |
-
-One more owner assumption arose from AM2:
-- **A7 (confirmed by the owner, 2026-12-04).** A bare `2` suffix (`D2`) follows Tonal: add9, with the 3rd kept.
-
-## 18. Owner decisions after PR Round 3 (2026-12-04)
-
-The PR Council escalated at its three-round cap on `627ff34` (Sol 8 REVISE, Neon 8 REVISE, Opus 9 APPROVE). The owner then decided:
-
-- **Override:** apply the remaining Round 3 fixes with regression tests and run full `pnpm verify`. No Round 4 Council review; the PR is marked Ready for review.
-  - The fixes are: linear-time suffix scan; selector-qualified grids; `#` comments read the way ChordSheetJS reads them; literal-block bodies masked and brace-less block ends closed in the parser's working copy only; rewrites re-read each chord and refuse `ambiguousChord`; template-literal lazy imports.
-- **A1 approved:** chart chords are sounding harmony, and a chart's `{capo}` is a hint only.
-- **A2 approved:** the conventional key table (§4.3).
-- **A5 approved, with a lightweight compliance plan for B2.**
-  - Settings → About carries the ChordSheetJS GPL-2.0 licence notice.
-  - Invited users get the corresponding source on request.
-- **Copy:** all 18 proposed B1 copy keys (§8, §17 AM6) are approved as written in `src/client/copy/en.ts`.
+| AM1 | **Import never consumes an ambiguous line silently.** An implicit OnSong artist line and a short first line promoted to title become *suggestions* on the card ("Use “…” as the title / artist"). Until accepted, the line stays a lyric and the title comes from the filename. Hand-written goldens cover both cases (Sol M) | §7.3 |
+| AM2 | **Review metadata comes from the final chart text.** The card's title, key and language are read with `readHeader` from the current text, re-read after every text-box edit, and the duplicate check re-runs. `{meta: language …}` sets the song language. The title field edits `{title}` when the chart has one, and otherwise sets the song title only. Tests: Spanish import shows under the Spanish filter; duplicates re-checked after a text edit (Sol M) | §3.2, §7.4 |
+| AM3 | **Change tokens are counters, not clocks.** Every record gets a local-only `localRev`, incremented inside the transaction on each put, patch or touch. Form tokens compare `localRev`. Songs get a local-only `touchRev`, incremented by any write to the song or its children, which drives the index. `updatedAt`/`touchedAt` are for display only. Tests: two connections with a frozen clock (Sol M) | §3.5, §4.2, §4.4, §5 |
+| AM4 | **Search normalises before tokenising**, on both index and query paths: NFC, then `foldKey`, then `♯`→`#`, `♭`→`b`, then split. Index each arrangement's `{title}`/`{subtitle}` in `alternateTitle`, and add `español` as a language term. Tests: NFC/NFD `corazón`, and `F♯` vs `F#`; stored text unchanged (Sol M, Opus m, Neon s) | §5 |
+| AM5 | **The switch re-checks under the exclusive lock.** Just before the new profile is activated, the outgoing library's outbox is counted again. If the count differs from what the dialog showed, activation stops, the current account stays active, and the dialog asks again with the new count. The exclusive lock spans `activateProfile` and `#closeLibrary()`. Test: delayed `/api/me` with a save landing meanwhile (Sol M, Neon m) | §4.1 |
+| AM6 | **"Export a copy" saves the whole unsaved form.** A pure formatter writes a `.txt` with every song field plus the chart text, with no dependency on `updateDirectives`. If applying chart changes fails, it includes the original chart and lists the chart-field values separately (Sol M) | §6.3 |
+| AM7 | **L1 gates every distribution of built assets, preview included.** The offer text covers *any third party*, with a contact pointer. To close L1: an owner-approved compliant basis, a request contact, and the exact commit plus build scripts kept for each distributed build. The Human Gate lists L1 as a prerequisite. The PRD §7 5,000-song device target is stated as **not yet verified on a device in B2**: it is measured in Milestone D, once C2 restore can load a 5,000-song backup (Sol M, Opus m) | §6.4, §14 |
+| AM8 | **A storage reconnect doesn't wipe work.** The session is torn down only when `userId` or `libraryId` changes. While the gate is `pending`, mounted content stays: writes return `failed` (Try Again, Export a copy), live queries re-subscribe to the reopened database, and the index is kept. Test: close → reopen during a form edit and during an import review; input survives and the index isn't rebuilt (Opus M) | §4.1, §6.1 |
+| AM9 | **`updateDirectives` and the directive writer move to `@/music/light`** (they need only the lexer, `lines` and `literalLines`). Rule: no non-Dexie `await` inside `runWrite`'s transaction, enforced by a test. The Library chunk stays engine-free (Opus M) | §2, §3.3, §4.2 |
+| AM10 | **"Load latest" rebases.** It keeps the fields the musician changed, refreshes the others and the token, and flags only fields changed on both sides (Opus m) | §4.4 |
+| AM11 | **`updateDirectives` precision.** The header run includes the `metadata`, `key` and `capoHint` kinds. Filling an empty directive handles `{key}`, `{key:}` and `{meta: key}` without doubling the separator. A line-0 insert keeps a leading BOM at offset 0. Each case has a golden (Neon m, Opus m) | §3.3 |
+| AM12 | **`importBatch` touches each target song.** Creating the first arrangement for a song with none asserts, inside the transaction, that it still has none (else `changed`) (Neon m) | §4.4 |
+| AM13 | **A leading BOM is ignored for format detection and non-ChordPro conversion only.** The text box marks a chart edited only on real input, so opening it doesn't turn CRLF into LF or drop the BOM (Neon m) | §7.2–§7.4 |
+| AM14 | **An OnSong body goes through the chords-over-lyrics converter.** Header values containing braces stay as written lines and are flagged (Opus m) | §7.3 |
+| AM15 | **Export details.** `#` comment lines are left out of plain text, as `ChartView` does; documented. `{chorus}` recall lines are emitted. Kinds without a `section.*` name get no heading. The title falls back to the song title. Reserved basenames with an embedded extension (`CON.live`) are handled before the extension is added (Sol m, Neon s, Opus s) | §8.1–§8.2 |
+| AM16 | **Switch dialog and gate keying.** *Export songs first* with no exportable charts shows a message instead of an empty ZIP. `LibraryGate`'s content slot is keyed by `libraryId` (Neon m) | §4.1, §6.1 |
+| AM17 | **`lyricsOf` joins mid-word pieces without a space**, so `A[G]mazing` is searchable as `amazing` (Neon s) | §3.4 |
+| AM18 | **Notices cover the service-worker build too.** The chunk map spans both builds, and `verify-build` fails if `sw.js` contains a package missing from the notices (Opus m) | §6.4, §9 |
+| AM19 | **Tests.** An offline cold-relaunch E2E covers import, a metadata edit, search and a first-use ZIP export. The jsdom DOM benchmark reports its time and asserts a CI margin (< 1,000 ms); the 300 ms target is the Node benchmark plus the Milestone D device check (Sol m, Opus s) | §5, §11 |
+| AM20 | Delete confirmation mentioning setlists is deferred to C1, when setlists exist (Opus s) | — |
