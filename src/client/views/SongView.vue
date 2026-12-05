@@ -166,13 +166,13 @@ function rename(name: string): void {
   })
 }
 
+// What the open dialog confirms. It outlives the dialog's own close, which runs before the click.
 const confirming = ref<'song' | 'arrangement' | 'archive' | null>(null)
-const confirmOpen = computed({
-  get: () => confirming.value !== null,
-  set: (open: boolean) => {
-    if (!open) confirming.value = null
-  },
-})
+const confirmOpen = ref(false)
+function ask(what: 'song' | 'arrangement' | 'archive'): void {
+  confirming.value = what
+  confirmOpen.value = true
+}
 const confirmCopy = computed(() => {
   const title = song.value?.title ?? ''
   switch (confirming.value) {
@@ -202,6 +202,7 @@ const confirmCopy = computed(() => {
 function onConfirm(): void {
   const what = confirming.value
   confirming.value = null
+  confirmOpen.value = false
   if (what === 'archive') toggle('isArchived', true)
   if (what === 'song') {
     void act(
@@ -348,12 +349,10 @@ async function prepare(kind: ExportKind) {
             >
               {{ t('action.restore') }}
             </Button>
-            <Button v-else variant="outline" @click="confirming = 'archive'">{{
+            <Button v-else variant="outline" @click="ask('archive')">{{
               t('action.archive')
             }}</Button>
-            <Button variant="outline" @click="confirming = 'song'">{{
-              t('action.deleteSong')
-            }}</Button>
+            <Button variant="outline" @click="ask('song')">{{ t('action.deleteSong') }}</Button>
           </div>
 
           <section aria-labelledby="song-chart-heading" class="flex flex-col gap-3">
@@ -380,7 +379,7 @@ async function prepare(kind: ExportKind) {
                 <Button
                   v-if="arrangements.length > 1"
                   variant="outline"
-                  @click="confirming = 'arrangement'"
+                  @click="ask('arrangement')"
                 >
                   {{ t('action.deleteArrangement') }}
                 </Button>
