@@ -41,6 +41,7 @@ describe('Library with 5,000 songs (AM19)', () => {
         await new Promise((resolve) => setTimeout(resolve, 5))
       }
       const elapsed = performance.now() - started
+      console.info(`AM19: 5,000 songs, typed search to rows in ${elapsed.toFixed(0)} ms`)
       const rows = app.wrapper.findAll('[data-testid="song-row"]')
       expect(rows.length).toBeGreaterThan(0)
       expect(rows.every((row) => row.text().includes('mercy'))).toBe(true)

@@ -108,7 +108,13 @@ export function describe(candidate: Candidate, untitled: string): Described {
     // Suggestions and flags point at lines of the file as read; once the text is edited they no
     // longer match it, so they are not shown.
     suggestions: candidate.edited === null ? conversion.suggestions : [],
-    flags: candidate.edited === null ? conversion.flags : [],
+    flags:
+      candidate.edited === null
+        ? conversion.flags
+        : // Edited text is checked again for what still applies to it: a missing title.
+          final.title === null && (candidate.title ?? '').trim() === ''
+          ? [{ line: 1, code: 'checkTitle' }]
+          : [],
     invalidEdit,
   }
 }

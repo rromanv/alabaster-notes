@@ -351,6 +351,13 @@ describe('Round 1 import fixes', () => {
     expect(edited.flags).toEqual([])
     expect(edited.suggestions).toEqual([])
     expect(edited.title).toBe('Luz')
+    // Edited text with no title, and no title typed, still asks for one.
+    candidate.edited = 'Hola'
+    expect(describeCandidate(candidate, 'Untitled').flags).toEqual([
+      { line: 1, code: 'checkTitle' },
+    ])
+    candidate.title = 'Luz'
+    expect(describeCandidate(candidate, 'Untitled').flags).toEqual([])
   })
 })
 

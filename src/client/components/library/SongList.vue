@@ -136,6 +136,10 @@ function doneSelecting(): void {
 }
 
 const leftOut = ref<readonly string[]>([])
+// The "left out" line describes one prepared file; a new selection starts over.
+watch(selectionKey, () => {
+  leftOut.value = []
+})
 async function prepareBatch(kind: 'chordpro' | 'text') {
   const ids = [...selected.value]
   const songs = ids

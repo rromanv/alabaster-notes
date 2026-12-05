@@ -417,6 +417,8 @@ function loadLatest(): void {
   initial.value = plain(latest)
   Object.assign(form, next)
   takeTokens()
+  // Export a Copy keeps using the chart this form now edits, even if it's deleted later.
+  loadedChart.value = arrangement.value?.source ?? loadedChart.value
   bothChanged.value = conflicts
   status.value = { kind: 'idle' }
 }
@@ -736,7 +738,7 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
           <p v-else-if="status.kind === 'saved'" role="status">
             {{ readiness.online ? t('save.saved') : t('save.savedOnDevice') }}
           </p>
-          <template v-else-if="status.kind === 'failed'">
+          <template v-else-if="status.kind === 'failed' && !deleted">
             <p role="alert">
               {{ t(failureKey(status.reason, 'form')) }}
             </p>

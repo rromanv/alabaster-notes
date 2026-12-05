@@ -317,6 +317,9 @@ export const proposed = {
   'import.done.one': '1 chart imported.',
   'import.done.other': '{count} charts imported.',
   'import.failed': 'Nothing was imported, so your songbook hasn’t changed. Try again.',
+  'import.editedNote':
+    'You’ve edited this chart’s text, so it’s imported as shown here. To read the file another way, start over.',
+  'action.resetChartText': 'Start Over From the File',
   'import.targetGone': 'That song was deleted. Choose another song, or import this as a new song.',
   'import.fixFirst': 'Fix the marked charts before importing.',
   'import.changed':

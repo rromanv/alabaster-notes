@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { format, t } from '@/copy/en'
 import { libraryTables } from '@/db/records'
 
-import { BOB } from '../support/fake-api'
+import { ALICE, BOB } from '../support/fake-api'
 import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
 
 /** B2 screens on a real enrolled library (PLAN.md §6, §7, §17 AM2, AM3, AM6, AM8, AM10). */
@@ -564,5 +564,110 @@ describe('Round 2', () => {
       .equals(saved?.id ?? '')
       .first()
     expect(arrangement?.source).toBe('[G]Luz del alba')
+  })
+})
+
+describe('the switch dialog after a B2 write (PLAN §11, AM16)', () => {
+  async function openSwitch(): Promise<Element> {
+    await app?.router.push('/settings')
+    await app?.settle()
+    if (app === null) throw new Error('no app')
+    app.account.mismatch = { email: BOB.email, userId: BOB.id }
+    await app.settle()
+    await app.wrapper.get('[data-testid="account-notice"]').get('button').trigger('click')
+    await app.settle()
+    const dialog = document.querySelector('[data-testid="switch-dialog"]')
+    if (dialog === null) throw new Error('no dialog')
+    return dialog
+  }
+
+  it('counts the edit, and Export Songs First prepares the charts', async () => {
+    app = await libraryApp(LIBRARY, '/library')
+    await app.wrapper.findAll('[data-testid="song-row"]')[0]?.get('[aria-pressed]').trigger('click')
+    await app.settle()
+    expect(app.account.outbox).toBe(1)
+    const dialog = await openSwitch()
+    expect(dialog.textContent).toContain(format('account.switch.unsynced', { owner: ALICE.email }))
+    const panel = dialog.querySelector<HTMLElement>('[data-testid="export-panel"]')
+    expect(panel?.dataset.label).toBe(t('export.songsFirst'))
+    panel?.querySelector('button')?.click()
+    await app.settle()
+    expect(panel?.dataset.state).toBe('ready')
+  })
+
+  it('says plainly when there is no chart to export', async () => {
+    app = await libraryApp([song(3, { title: 'Bob’s Song' })], '/library')
+    await app.wrapper.findAll('[data-testid="song-row"]')[0]?.get('[aria-pressed]').trigger('click')
+    await app.settle()
+    const dialog = await openSwitch()
+    const panel = dialog.querySelector<HTMLElement>('[data-testid="export-panel"]')
+    panel?.querySelector('button')?.click()
+    await app.settle()
+    expect(panel?.dataset.state).toBe('nothing')
+    expect(dialog.textContent).toContain(t('export.nothing'))
+  })
+})
+
+describe('Round 2 (Neon, Opus)', () => {
+  it('shows only the deletion notice when a failed save is followed by a deletion', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/edit`)
+    await type('input[name="alternateTitle"]', 'Mine')
+    const current = await tables().songs.get(songId(1))
+    if (current === undefined) throw new Error('missing')
+    await tables().songs.put({
+      ...current,
+      title: 'Elsewhere',
+      localRev: (current.localRev ?? 0) + 1,
+    })
+    await app.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await app.settle()
+    expect(text()).toContain(t('form.changed'))
+    const latest = await tables().songs.get(songId(1))
+    if (latest === undefined) throw new Error('missing')
+    await tables().songs.put({ ...latest, deletedAt: 9000 })
+    await app.settle()
+    expect(text()).toContain(t('form.deletedElsewhere'))
+    expect(text()).not.toContain(t('form.changed'))
+    expect(button(t('action.tryAgain'))).toBeUndefined()
+    const copies = app.wrapper
+      .findAll('button')
+      .filter((entry) => entry.text() === t('action.exportCopy'))
+    expect(copies).toHaveLength(1)
+  })
+
+  it('keeps an edited card’s text when its format is offered again only after Start Over', async () => {
+    app = await libraryApp(LIBRARY, '/import')
+    await paste('Verse 1:\nG     C\nLuz del alba')
+    await button(t('action.editChartText'))?.trigger('click')
+    await app.settle()
+    const card = app.wrapper.get('[data-testid="import-card"]')
+    await card.get('textarea').setValue('{title: Luz}\n[G]Luz del [C]alba')
+    await card.get('textarea').trigger('blur')
+    await app.settle()
+    expect(card.get('select').attributes('disabled')).toBeDefined()
+    expect(text()).toContain(t('import.editedNote'))
+    await button(t('action.resetChartText'))?.trigger('click')
+    await app.settle()
+    expect(card.get('select').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('batch export, Round 2', () => {
+  it('drops the “left out” line when the selection changes', async () => {
+    app = await libraryApp(LIBRARY, '/library')
+    await button(t('library.select'))?.trigger('click')
+    await app.settle()
+    const rows = app.wrapper.findAll('[data-testid="song-row"]')
+    const chartless = rows.find((row) => row.text().includes('Bob’s Song'))
+    await chartless?.get('input[type="checkbox"]').setValue(true)
+    const other = rows.find((row) => row.text().includes('Morning Light'))
+    await other?.get('input[type="checkbox"]').setValue(true)
+    await app.settle()
+    app.wrapper.get('[data-testid="export-panel"]').get('button').element.click()
+    await app.settle()
+    expect(text()).toContain(format('export.leftOut', { titles: 'Bob’s Song' }))
+    await chartless?.get('input[type="checkbox"]').setValue(false)
+    await app.settle()
+    expect(text()).not.toContain(format('export.leftOut', { titles: 'Bob’s Song' }))
   })
 })

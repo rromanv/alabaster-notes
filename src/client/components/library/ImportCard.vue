@@ -81,12 +81,19 @@ function accept(field: 'title' | 'artist'): void {
   set('accepted', next)
 }
 
-/** A different format is a fresh reading of the file: earlier edits and accepted lines go. */
+/**
+ * A different format is a fresh reading of the file. It's offered only while the text is as read,
+ * so an edit is never dropped by changing it; Start Over From the File drops edits on purpose.
+ */
 function chooseFormat(value: string): void {
+  if (c.value.edited !== null) return
   set('format', FORMATS.find((f) => f === value) ?? c.value.detected)
   set('accepted', new Set())
-  set('edited', null)
+}
+function startOver(): void {
+  clearTimeout(timer)
   draft.value = null
+  set('edited', null)
 }
 
 // The text box re-reads the chart when typing pauses, not on every keystroke.
@@ -137,6 +144,7 @@ const targets = computed(() => {
         <select
           class="min-h-11 rounded-md border bg-background px-2"
           :value="c.format"
+          :disabled="c.edited !== null"
           @change="chooseFormat(($event.target as HTMLSelectElement).value)"
         >
           <option v-for="option in FORMATS" :key="option" :value="option">
@@ -264,6 +272,10 @@ const targets = computed(() => {
       <Button variant="outline" :aria-expanded="editing" @click="editing = !editing">
         {{ t('action.editChartText') }}
       </Button>
+    </div>
+    <div v-if="c.edited !== null" class="flex flex-wrap items-center gap-2" role="status">
+      <p class="text-sm">{{ t('import.editedNote') }}</p>
+      <Button variant="outline" @click="startOver">{{ t('action.resetChartText') }}</Button>
     </div>
     <label v-if="editing" class="flex flex-col gap-1">
       <span class="text-sm font-medium">{{ t('import.chartText') }}</span>
