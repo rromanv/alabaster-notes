@@ -23,7 +23,7 @@ Read the current `PRD.md`, `AGENTS.md`, `COPY.md`, and applicable Council skill 
 - **Styling & UI:** Tailwind CSS, shadcn-vue, Lucide icons
 - **Offline PWA:** `vite-plugin-pwa` + Workbox (same-origin asset caching only; no CDN runtime dependencies)
 - **Local Storage:** IndexedDB via `Dexie.js` (canonical client store, outbox, migrations)
-- **Music & Editors:** in-house ChordPro lexer and parser (`src/client/music/`), `Tonal.js`, `Tiptap` (core + custom chord/section nodes), `CodeMirror 6`, `MiniSearch`, `JSZip` (used under its MIT option). Do not add new uses of `ChordSheetJS`: its GPL-2.0-only license can't be combined with the Apache-2.0 packages in the browser bundle (owner decision, December 5, 2026). Slice B1.1 replaces B1's one use of it before any build containing B2 is deployed.
+- **Music & Editors:** in-house ChordPro lexer and parser (`src/client/music/`), `Tonal.js`, `Tiptap` (core + custom chord/section nodes), `CodeMirror 6`, `MiniSearch`, `JSZip` (used under its MIT option). Do not import `chordsheetjs` anywhere except B1's `src/client/music/parse/parse-chart.ts`: its GPL-2.0-only license can't be combined with the Apache-2.0 packages in the browser bundle (owner decision, December 5, 2026). Slice B1.1 replaces that use (see Dependency Licenses).
 - **Backend & Cloud Data:** Cloudflare Workers, `Hono`, Cloudflare D1
 - **ORM & Migrations:** `Drizzle ORM` + `drizzle-kit` (server-side only; forward-only committed SQL migrations applied via Wrangler)
 - **Validation:** `Zod` (shared runtime schemas & inferred types across client forms, backup imports, and Hono API)
@@ -33,9 +33,11 @@ Do not add R2, KV, Durable Objects, paid editor extensions, or external hosted s
 
 ### Dependency Licenses
 
-- Everything shipped to browsers (the app bundle and the service worker) must be under a permissive license that can be combined with the rest: MIT, ISC, BSD-2-Clause, BSD-3-Clause, 0BSD or Apache-2.0, or a dual-licensed package used under one of these.
-- Do not add a GPL-, LGPL- or AGPL-licensed package, or any other copyleft license, to the browser bundle without owner approval at the Plan Gate.
-- Check a dependency's license before adding it, and keep the in-app license notices complete for everything shipped to browsers.
+- Everything shipped to browsers must use licenses that can be combined: MIT, ISC, BSD-2-Clause, BSD-3-Clause, 0BSD, Zlib or Apache-2.0. This covers the app bundle, the service worker, bundled assets such as fonts, and code a package carries inside its own files. For a package offered under more than one license, the license used must be one of these (JSZip is used under MIT).
+- Any other license, including GPL, LGPL, AGPL, MPL and other copyleft licenses, or a font or asset license such as OFL-1.1, needs owner approval at the Plan Gate, which must confirm it can be combined with the rest of the bundle.
+- Check the licenses of a package and of everything it pulls in before adding it. Server-only Worker packages and development or test tools aren't shipped to browsers; still avoid AGPL there without owner approval.
+- From Slice B2 on, keep the in-app license notices (Settings → About) complete for everything shipped to browsers.
+- **Temporary exception (owner decision, December 5, 2026):** builds from Slice B2 until Slice B1.1 contain ChordSheetJS (GPL-2.0-only) through B1's `parseChart`. They may be merged, run locally and tested in CI, but none may be deployed, to preview or production. A deployed revision must include Slice B1.1.
 
 ---
 
