@@ -136,11 +136,15 @@ function doneSelecting(): void {
 }
 
 const leftOut = ref<readonly string[]>([])
-// The "left out" line describes one prepared file; a new selection starts over.
+// The "left out" line describes one prepared file; a new selection starts over, and a
+// preparation still reading the old selection never writes its line afterwards.
+let selectionRound = 0
 watch(selectionKey, () => {
+  selectionRound += 1
   leftOut.value = []
 })
 async function prepareBatch(kind: 'chordpro' | 'text') {
+  const round = selectionRound
   const ids = [...selected.value]
   const songs = ids
     .map((id) => library.songsById.get(id))
@@ -151,6 +155,7 @@ async function prepareBatch(kind: 'chordpro' | 'text') {
     import('@/export/download'),
   ])
   const batch = await batchFiles(songs, await library.arrangementsOf(ids), kind, t('name.untitled'))
+  if (round !== selectionRound) return null
   leftOut.value = batch.leftOut
   if (batch.files.length === 0) return null
   return zipFile(batchName(new Date()), batch.files)

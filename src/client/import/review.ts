@@ -2,7 +2,7 @@ import { foldKey } from '@/bootstrap/project'
 import type { ImportItem } from '@/db/library/operations'
 import { isKeyValue, readHeader, updateDirectives } from '@/music/light'
 
-import { convert, type Conversion, type Flag, type Suggestion } from './convert'
+import { checkEditedChart, convert, type Conversion, type Flag, type Suggestion } from './convert'
 import { detectFormat, type ImportFormat } from './detect'
 import { stemOf, type ImportExtension } from './read-files'
 
@@ -111,10 +111,13 @@ export function describe(candidate: Candidate, untitled: string): Described {
     flags:
       candidate.edited === null
         ? conversion.flags
-        : // Edited text is checked again for what still applies to it: a missing title.
-          final.title === null && (candidate.title ?? '').trim() === ''
-          ? [{ line: 1, code: 'checkTitle' }]
-          : [],
+        : // Edited text is checked again for what still applies to it, with its own line numbers.
+          [
+            ...(final.title === null && (candidate.title ?? '').trim() === ''
+              ? [{ line: 1, code: 'checkTitle' as const }]
+              : []),
+            ...checkEditedChart(source),
+          ],
     invalidEdit,
   }
 }

@@ -395,3 +395,49 @@ describe('Round 2 import fixes', () => {
     })
   })
 })
+
+describe('Round 3 import fixes', () => {
+  it('ends the OnSong headers at the first blank line (Sol and Opus probes, AM1)', () => {
+    expect(
+      convert('Title: The Key\nArtist: Ana\n\nKey: of my heart\nOpen the door', 'onsong', {
+        extension: '.onsong',
+      }).source,
+    ).toBe('{title: The Key}\n{artist: Ana}\n\nKey: of my heart\nOpen the door')
+    const lyric = convert(
+      'Title: The Key\n\nKey: of my heart\nArtist: You made the heavens\nOpen the door',
+      'onsong',
+      { extension: '.onsong' },
+    )
+    expect(lyric.source).toBe(
+      '{title: The Key}\n\nKey: of my heart\nArtist: You made the heavens\nOpen the door',
+    )
+    expect(lyric.flags).not.toContainEqual({ line: 4, code: 'readAsDetails' })
+    expect(
+      convert('Title: Song\nKey: G\n\nTime: is passing by\n[G]Hello there\n', 'onsong').source,
+    ).toBe('{title: Song}\n{key: G}\n\nTime: is passing by\n[G]Hello there\n')
+  })
+
+  it('flags a header as song details only when it became song details', () => {
+    const flow = convert('Title: Psalm\nFlow: V1 C1\n\n[G]Sing', 'onsong', { extension: '.txt' })
+    expect(flow.flags).toEqual([{ line: 2, code: 'unknownHeader' }])
+    const braces = convert('Title: Psalm\nArtist: Ana {live}\n\n[G]Sing', 'onsong', {
+      extension: '.txt',
+    })
+    expect(braces.flags).toEqual([{ line: 2, code: 'headerBraces' }])
+  })
+
+  it('checks edited chart text for odd brackets, numbered as the text box shows them', () => {
+    const candidate = candidateFrom(
+      'c1',
+      'luz.chordpro',
+      '.chordpro',
+      '{title: Luz}\n[G]Luz del [softly] alba\n[G]Otra lina',
+    )
+    expect(describeCandidate(candidate, 'Untitled').flags).toEqual([])
+    // A typo fixed on another line: the bracket still needs a look.
+    candidate.edited = '{title: Luz}\n[G]Luz del [softly] alba\n[G]Otra linea [N.C.] [*rit.]'
+    expect(describeCandidate(candidate, 'Untitled').flags).toEqual([
+      { line: 2, code: 'bracketText' },
+    ])
+  })
+})

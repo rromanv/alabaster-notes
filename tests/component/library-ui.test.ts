@@ -671,3 +671,62 @@ describe('batch export, Round 2', () => {
     expect(text()).not.toContain(format('export.leftOut', { titles: 'Bob’s Song' }))
   })
 })
+
+describe('Round 3 (Sol)', () => {
+  it('saves a key typed while edited chart text is still waiting for its pause', async () => {
+    app = await libraryApp([], '/import')
+    await paste('{title: Luz}\n{key: G}\n[G]Original')
+    await button(t('action.editChartText'))?.trigger('click')
+    await app.settle()
+    const card = app.wrapper.get('[data-testid="import-card"]')
+    await card.get('textarea').setValue('{title: Luz}\n{key: G}\n[G]Corrected')
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await card.get('[data-testid="import-key"]').setValue('A')
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await app.settle()
+    expect((await tables().arrangements.toArray())[0]?.source).toBe(
+      '{title: Luz}\n{key: A}\n[G]Corrected',
+    )
+  })
+
+  it('never shows a “left out” line from a selection changed while preparing', async () => {
+    app = await libraryApp([
+      song(1, { title: 'Has chart' }),
+      chart(1, 1, '{title: Has chart}\n[G]One'),
+      song(2, { title: 'No chart' }),
+    ])
+    const library = app.library
+    const read = library.arrangementsOf.bind(library)
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let started: () => void = () => undefined
+    const reading = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    library.arrangementsOf = async (ids) => {
+      started()
+      await held
+      return read(ids)
+    }
+    await button(t('library.select'))?.trigger('click')
+    await app.settle()
+    const box = (title: string) =>
+      app?.wrapper
+        .findAll('[data-testid="song-row"]')
+        .find((row) => row.text().includes(title))
+        ?.get('input[type="checkbox"]')
+    await box('Has chart')?.setValue(true)
+    await box('No chart')?.setValue(true)
+    await app.settle()
+    app.wrapper.get('[data-testid="export-panel"]').get('button').element.click()
+    await reading
+    await box('No chart')?.setValue(false)
+    await app.settle()
+    release()
+    await app.settle()
+    expect(text()).not.toContain(format('export.leftOut', { titles: 'No chart' }))
+  })
+})

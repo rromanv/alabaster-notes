@@ -6,6 +6,7 @@ import {
   hasHeaderShape,
   headerName,
   isChordToken,
+  isMarker,
   isOnSongHeader,
   linesOf,
   type ImportFormat,
@@ -256,13 +257,20 @@ export function convert(
     if (!hasHeaders) index = leading[0] ?? 0
     const [titleLine, artistLine] = hasHeaders ? leading : []
     let titleHeader = false
+    let readAny = false
     for (; index < lines.length; index += 1) {
       const line = lines[index] ?? ''
-      if (line.trim() === '') continue
+      // OnSong headers sit together: the first blank line after them is where the body starts,
+      // so nothing past it is ever read as a header or moved above it (§17 AM1).
+      if (line.trim() === '') {
+        if (readAny) break
+        continue
+      }
       const name = headerName(line)
       if (name === null) break
       const value = line.slice(line.indexOf(':') + 1).trim()
       consumed.add(index)
+      readAny = true
       if (!hasHeaderShape(name, value)) {
         // A known header with an odd value (`Key: of my heart`): kept as written, flagged, and
         // the headers after it are still read.
@@ -270,11 +278,13 @@ export function convert(
         header.push(line)
         continue
       }
-      // Outside an .onsong file, a free-text header could be a lyric: read it, but say so (AM1).
-      if (options.extension !== '.onsong' && FREE_TEXT_HEADERS.has(name)) {
+      const directive = headerDirective(line, flags, index + 1)
+      // Outside an .onsong file, a free-text header could be a lyric: when it became song details,
+      // say so (AM1). Lines kept as written or as a note already carry their own flag.
+      const becameDetails = directive !== line && !directive.startsWith('{c: ')
+      if (options.extension !== '.onsong' && FREE_TEXT_HEADERS.has(name) && becameDetails) {
         flags.push({ line: index + 1, code: 'readAsDetails' })
       }
-      const directive = headerDirective(line, flags, index + 1)
       if (/^\{title:/.test(directive)) {
         titleHeader = true
         title = directive.slice(8, -1).trim()
@@ -374,13 +384,33 @@ export function convert(
 
 /** Text a ChordPro reader would take for markup: kept as written, flagged for review. */
 function flagText(line: string, lineNo: number, flags: Flag[]): void {
-  // Inline chords such as `[G]` are what OnSong writes; only brackets holding other text are odd.
-  const brackets = [...line.matchAll(/\[([^\]]*)\]?/g)].map((match) => match[1] ?? '')
-  if (brackets.some((inner) => !isChordToken(inner.trim()))) {
-    flags.push({ line: lineNo, code: 'bracketText' })
-  }
+  if (hasOddBrackets(line)) flags.push({ line: lineNo, code: 'bracketText' })
   if (/[{}]/.test(line)) flags.push({ line: lineNo, code: 'braceText' })
   if (/^\s*#/.test(line)) flags.push({ line: lineNo, code: 'hashText' })
+}
+
+/**
+ * Inline chords such as `[G]`, markers such as `[N.C.]` and ChordPro annotations (`[*softly]`)
+ * are what a chart holds in brackets; anything else would be read as a chord.
+ */
+function hasOddBrackets(line: string): boolean {
+  return [...line.matchAll(/\[([^\]]*)\]?/g)].some((match) => {
+    const inner = (match[1] ?? '').trim()
+    return !(isChordToken(inner) || isMarker(inner) || inner.startsWith('*'))
+  })
+}
+
+/**
+ * The checks that still apply once the musician has edited a chart's text (B2 PLAN.md §7.4):
+ * brackets holding something other than a chord, numbered as the text box shows them.
+ */
+export function checkEditedChart(source: string): Flag[] {
+  const flags: Flag[] = []
+  linesOf(source).forEach((line, index) => {
+    if (/^\s*#/.test(line)) return
+    if (hasOddBrackets(line)) flags.push({ line: index + 1, code: 'bracketText' })
+  })
+  return flags
 }
 
 function titleOf(source: string): string | null {

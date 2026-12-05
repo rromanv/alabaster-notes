@@ -115,6 +115,15 @@ function commitText(): void {
   set('edited', draft.value)
   draft.value = null
 }
+/**
+ * Title and Key apply to the chart text as it is now: text still waiting for its pause is taken
+ * first, so committing it later can never undo a newer field edit.
+ */
+function setField(field: 'title' | 'chartKey', value: string): void {
+  commitText()
+  set(field, value)
+}
+
 // Import Charts takes text still waiting for the pause, so nothing typed is left behind.
 defineExpose({ flush: commitText })
 onBeforeUnmount(() => {
@@ -159,7 +168,7 @@ const targets = computed(() => {
           class="min-h-11 rounded-md border bg-background px-3"
           data-testid="import-title"
           :value="c.title ?? described.title"
-          @input="set('title', ($event.target as HTMLInputElement).value)"
+          @input="setField('title', ($event.target as HTMLInputElement).value)"
         />
       </label>
       <label class="flex w-28 flex-col gap-1">
@@ -168,7 +177,7 @@ const targets = computed(() => {
           class="min-h-11 rounded-md border bg-background px-3"
           data-testid="import-key"
           :value="c.chartKey ?? described.key ?? ''"
-          @input="set('chartKey', ($event.target as HTMLInputElement).value)"
+          @input="setField('chartKey', ($event.target as HTMLInputElement).value)"
         />
       </label>
     </div>
