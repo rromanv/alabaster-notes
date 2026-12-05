@@ -1,7 +1,7 @@
 /**
  * A small ChordPro line lexer (PLAN.md §3.2). It gives every bracket and brace span exact UTF-16
- * offsets, which ChordSheetJS doesn't expose for chords, so the source can be rewritten byte for
- * byte (§6). Its chord list is cross-checked against ChordSheetJS for every lyric line.
+ * offsets, so the source can be rewritten byte for byte (§6). Its chord list is cross-checked
+ * against the line reader (`parse/line-view.ts`) for every lyric line.
  */
 
 export type LexToken =
@@ -88,7 +88,7 @@ export function lexLine(line: string): LexToken[] | null {
       continue
     }
     if (char === '#') {
-      // ChordSheetJS reads an unescaped `#` as the start of a comment (PR Round 3): its brackets
+      // An unescaped `#` starts a comment, as the line reader reads it (PR Round 3): its brackets
       // are never chords, and the text stays exactly as typed.
       flushText(i)
       tokens.push({ kind: 'comment', text: line.slice(i), start: i, end: line.length })

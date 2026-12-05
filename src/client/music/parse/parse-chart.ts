@@ -17,7 +17,7 @@ import type {
 import { classify, normaliseName, sectionKindOf } from './directives'
 import { readLine, type LineView } from './line-view'
 import { emptyMetadata, readMetadata } from './metadata'
-import { expandShortForm, readHead, tagEnd, type TagView } from './tag'
+import { expandShortForm, readHead, readTag, tagEnd, type TagView } from './tag'
 
 /**
  * `parseChart` (B1 PLAN.md §3; B1.1 PLAN.md §3): the line reader (`line-view.ts`) reads each
@@ -111,18 +111,24 @@ function workingLine(
 
 const SECTION_KINDS = new Set(['tab', 'grid', 'abc', 'ly', 'svg', 'textblock'])
 
-/** The kind of literal section a line opens: a lone start directive with an optional `: value`. */
+/**
+ * The kind of literal section a line opens: a lone, valid start directive with an optional
+ * `: value`. An invalid one is a syntax error on its own line, as before B1.1.
+ */
 function sectionStart(text: string): string | null {
   if (!text.startsWith('{') || tagEnd(text, 0) !== text.length) return null
-  const head = readHead(text.slice(1, -1))
-  if (head === null || !/^(?:[ \t]*:|[ \t]*$)/.test(head.rest)) return null
+  const inner = text.slice(1, -1)
+  const head = readHead(inner)
+  if (head === null || !/^(?:[ \t]*:|[ \t]*$)/.test(head.rest) || readTag(inner) === null) {
+    return null
+  }
   const match = /^start_of_(\w+)$/.exec(expandShortForm(head.name))
   return match?.[1] !== undefined && SECTION_KINDS.has(match[1]) ? match[1] : null
 }
 
-/** The length of the bare end directive of `kind` that `text` starts with, or -1. */
+/** The length of the bare end directive of `kind` that `text` starts with (indent included), or -1. */
 function sectionEnd(text: string, kind: string): number {
-  const match = /^\{[ \t]*([A-Za-z_]+)[ \t]*\}/.exec(text)
+  const match = /^[ \t]*\{[ \t]*([A-Za-z_]+)[ \t]*\}/.exec(text)
   return match?.[1] !== undefined && expandShortForm(match[1]) === `end_of_${kind}`
     ? match[0].length
     : -1
@@ -154,6 +160,20 @@ function readDocument(working: readonly string[], cache: Map<string, LineView>):
     }
     return view
   }
+  // The next line that closes each kind of section, found in one backward pass, so finding a
+  // section's end stays linear however many starts there are.
+  const nextEnd = new Map<string, Int32Array>()
+  const closerAfter = (kind: string, index: number): number => {
+    let ends = nextEnd.get(kind)
+    if (ends === undefined) {
+      ends = new Int32Array(working.length + 1).fill(working.length)
+      for (let line = working.length - 1; line >= 0; line -= 1) {
+        ends[line] = sectionEnd(working[line] ?? '', kind) === -1 ? (ends[line + 1] ?? -1) : line
+      }
+      nextEnd.set(kind, ends)
+    }
+    return ends[index] ?? working.length
+  }
   let reachesEnd = false
   const fail = (line: number): DocumentView => {
     const last = working.length - 1
@@ -166,8 +186,7 @@ function readDocument(working: readonly string[], cache: Map<string, LineView>):
     const text = working[index] ?? ''
     const kind = sectionStart(text)
     if (kind !== null) {
-      let end = index + 1
-      while (end < working.length && sectionEnd(working[end] ?? '', kind) === -1) end += 1
+      const end = closerAfter(kind, index + 1)
       if (end < working.length) {
         const endText = working[end] ?? ''
         if (!/^[ \t]*$/.test(endText.slice(sectionEnd(endText, kind)))) return fail(end)
@@ -355,8 +374,10 @@ export function parseChart(source: string): ParsedChart {
     blanked.has(index) || literal.has(index) ? null : lexLine(line.text),
   )
   // Chord tokens of lyric lines only, to recognise solfège charts first (B1 PLAN.md §4.1).
-  const bracketTokens = lexed.flatMap((tokens) =>
-    (tokens ?? []).flatMap((token) => (token.kind === 'chord' ? [token.raw] : [])),
+  const bracketTokens = lexed.flatMap((tokens, index) =>
+    views[index]?.onlyComment === true
+      ? []
+      : (tokens ?? []).flatMap((token) => (token.kind === 'chord' ? [token.raw] : [])),
   )
   const solfege = usesSolfege(bracketTokens)
   if (solfege) builder.issues.push({ code: 'solfegeChords', line: null })
@@ -376,7 +397,8 @@ export function parseChart(source: string): ParsedChart {
       extendOpenSection(builder, index)
       return { kind: 'literal', index, section: sectionAtStart, text }
     }
-    // `# note` and `  # note` are comment lines (PR Round 3).
+    // `# note`, `  # note` and `[]# note` are comment lines (PR Round 3).
+    if (view?.onlyComment === true) return { kind: 'comment', index, section: sectionAtStart }
     if (
       tokens !== null &&
       tokens.some((token) => token.kind === 'comment') &&

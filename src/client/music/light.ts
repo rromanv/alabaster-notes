@@ -1,6 +1,6 @@
 /**
  * The engine's light entry (B2 PLAN.md §2, §3.4): chart metadata, lyrics and directive edits,
- * built on the lexer alone. It never reaches ChordSheetJS or Tonal (a test walks its imports), so
+ * built on the lexer alone. It never reaches the full parser or Tonal (a test walks its imports), so
  * the Library screen and every save path can use it without loading the full engine.
  */
 export { lyricsOf, readHeader, type ChartHeader, type HeaderField } from './source/header'

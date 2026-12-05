@@ -16,6 +16,8 @@ export interface LineView {
   readonly annotations: readonly string[]
   /** Whether the line holds at least one directive and nothing else (a bare final `#` aside). */
   readonly onlyTags: boolean
+  /** Whether the line holds a `#` comment and nothing else (empty `[]` chords aside). */
+  readonly onlyComment: boolean
 }
 
 const ERROR: LineView = {
@@ -24,6 +26,7 @@ const ERROR: LineView = {
   chords: [],
   annotations: [],
   onlyTags: false,
+  onlyComment: false,
 }
 
 export function readLine(text: string): LineView {
@@ -32,12 +35,13 @@ export function readLine(text: string): LineView {
   const annotations: string[] = []
   const expressions = metaExpressions(text)
   let other = false
+  let comment = false
   let i = 0
   while (i < text.length) {
     const char = text[i]
     if (char === '#') {
       // A bare `#` at the end of the line is dropped (§12 AM3); anything after it is a comment.
-      if (i < text.length - 1) other = true
+      comment = i < text.length - 1
       break
     }
     if (char === '\\') {
@@ -87,6 +91,7 @@ export function readLine(text: string): LineView {
     tags,
     chords,
     annotations,
-    onlyTags: tags.length > 0 && !other,
+    onlyTags: tags.length > 0 && !other && !comment,
+    onlyComment: comment && !other && tags.length === 0,
   }
 }

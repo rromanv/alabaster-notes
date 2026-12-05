@@ -11,4 +11,4 @@ coverage
 .wrangler
 .dev.vars.*
 **/.check-deploy-*.json
-build
+/build/

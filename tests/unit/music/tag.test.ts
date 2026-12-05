@@ -140,6 +140,23 @@ describe('readTag (B1.1 PLAN.md §3.2)', () => {
     it('rejects a pair followed directly by more text (§12 AM6)', () => {
       expect(tag('{sov a="1"b="2"}')).toBeNull()
       expect(tag('{sov a="1":}')).toBeNull()
+      // An even run of backslashes doesn't escape the quote.
+      expect(tag('{sov a="1\\\\"b="2"}')).toBeNull()
+      expect(tag('{sov a="1\\\\\\"b="2"}')?.attributes).toEqual({})
+    })
+
+    it.each([
+      ['{sov label="%{título}"}', '%{título}'],
+      ['{sov label="%{a.b}"}', '%{a.b}'],
+      ['{sov label="x%{a}y" c="d"}', 'x%{a}y'],
+    ])('keeps a %%{…} span inside a quoted value whole (%s)', (directive, label) => {
+      expect(readLine(directive).tags[0]?.attributes.label).toBe(label)
+      expect(readLine(directive).onlyTags).toBe(true)
+    })
+
+    it('ends a quoted value at a } outside a %{…} span, as before B1.1', () => {
+      expect(readLine('{sov label="%{a}}"}').onlyTags).toBe(false)
+      expect(readLine('{sov label="}"}').onlyTags).toBe(false)
     })
 
     it('gives the attributes a null prototype', () => {

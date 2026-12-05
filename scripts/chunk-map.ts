@@ -14,6 +14,8 @@ export interface ChunkRecord {
   readonly imports: readonly string[]
   readonly dynamicImports: readonly string[]
   readonly modules: readonly string[]
+  /** CSS files built from this chunk's modules (B1.1 PLAN.md §12 AM1). */
+  readonly css: readonly string[]
 }
 
 export function chunkMapPath(root: string, outDir: string, label: 'main' | 'sw'): string {
@@ -28,6 +30,7 @@ export function chunkMap(root: string, outDir: string, label: 'main' | 'sw'): Pl
       const chunks: ChunkRecord[] = []
       for (const output of Object.values(bundle)) {
         if (output.type !== 'chunk') continue
+        const { viteMetadata } = output as { viteMetadata?: { importedCss?: Set<string> } }
         chunks.push({
           fileName: output.fileName,
           isEntry: output.isEntry,
@@ -39,6 +42,7 @@ export function chunkMap(root: string, outDir: string, label: 'main' | 'sw'): Pl
               .split(sep)
               .join('/'),
           ),
+          css: [...(viteMetadata?.importedCss ?? [])].sort(),
         })
       }
       const path = chunkMapPath(root, outDir, label)

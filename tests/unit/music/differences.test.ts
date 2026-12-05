@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
-import { layoutChart, parseChart, transposeSource, type ParsedChart } from '@/music'
+import {
+  MAX_CHART_CHARS,
+  layoutChart,
+  parseChart,
+  transposeSource,
+  type ParsedChart,
+} from '@/music'
 import { readHeader } from '@/music/light'
+import { readLine } from '@/music/parse/line-view'
 
 import { issueCodes, unreadableLines } from './support'
 
@@ -101,9 +108,38 @@ describe('B1.1 behavior differences', () => {
       'directive',
     ])
     for (const tail of [' # back', '}', '{start_of_grid}']) {
-      const parsed = parseChart(`{start_of_tab}\ne|\n{end_of_tab}${tail}\n[G]x`)
-      expect(unreadableLines(parsed)).toEqual([2])
+      for (const indent of ['', ' ', '  ', '\t']) {
+        const parsed = parseChart(`{start_of_tab}\ne|\n${indent}{end_of_tab}${tail}\n[G]x`)
+        expect(unreadableLines(parsed)).toEqual([2])
+        expect(parsed.issues.map((issue) => issue.code)).toContain('sectionMismatch')
+      }
     }
+  })
+
+  it('counts an indented closing line with extra text as a repair, as before B1.1', () => {
+    const block = '{sot}\ne|--3--|\n {eot} # back'
+    expect(parseChart(Array.from({ length: 20 }, () => block).join('\n')).mode).toBe('structured')
+    expect(parseChart(Array.from({ length: 21 }, () => block).join('\n')).mode).toBe('raw')
+  })
+
+  it('keeps the rest of a chart readable when a literal-block start is invalid', () => {
+    const parsed = parseChart('[G]Hi\n{title: José}\n{sot: label="riff"x}\n[C]Last')
+    expect(parsed.mode).toBe('structured')
+    expect(kinds(parsed)).toEqual(['lyrics', 'directive', 'unreadable', 'literal'])
+    expect(parsed.metadata.title).toEqual(['José'])
+  })
+
+  it('reads many literal-block starts in linear time', () => {
+    const line = '{sot}\n{EOT}\n'
+    const source = line.repeat(Math.floor(MAX_CHART_CHARS / line.length))
+    const started = performance.now()
+    expect(parseChart(source).mode).toBe('structured')
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
+
+  it('reads [] before a comment as a comment line, as before B1.1', () => {
+    expect(kinds(parseChart('[]#x'))).toEqual(['comment'])
+    expect(kinds(parseChart('x[]#y'))).toEqual(['lyrics'])
   })
 
   it.each([
@@ -121,11 +157,16 @@ describe('B1.1 behavior differences', () => {
     const parsed = parseChart('{title: W\\ith}\n[G]x')
     expect(kinds(parsed)).toEqual(['directive', 'lyrics'])
     expect(parsed.metadata.title).toEqual(['W\\ith'])
+    // In a directive, only `\\`, `\{` and `\}` were accepted before; `\#` reads as written too.
+    const key = parseChart('{key: F\\#}\n[G]x')
+    expect(kinds(key)).toEqual(['directive', 'lyrics'])
+    expect(key.issues).toEqual([{ code: 'invalidKey', line: 0, text: 'F\\#' }])
   })
 
   it.each([
     ['{sov label="A" B}', 'label="A" B'],
     ['{sov label="a\\"b"}', 'label="a\\"b"'],
+    ['{sov label="%{a}" x}', 'label="%{a}" x'],
   ])('D7: keeps an attribute-shaped tail as the value (%s)', (directive, value) => {
     const parsed = parseChart(`${directive}\n[G]a\n{eov}`)
     expect(kinds(parsed)).toEqual(['directive', 'lyrics', 'directive'])
@@ -156,6 +197,24 @@ describe('B1.1 behavior differences', () => {
     const parsed = parseChart('{title: room="Live"}')
     expect(parsed.directives[0]?.attributes).toEqual({ room: 'Live' })
     expect(parsed.metadata.title).toEqual([''])
+  })
+
+  it('D10: an unclosed { after a { inside a directive value changes only the issue order', () => {
+    const parsed = parseChart('{c: a {}\n{\nx}')
+    expect(kinds(parsed)).toEqual(['unreadable', 'unreadable', 'lyrics'])
+    expect(parsed.issues.map((issue) => issue.line).sort()).toEqual([0, 1])
+  })
+
+  it('D11: reads a chart that has an empty %{} in a directive after other directives', () => {
+    const parsed = parseChart('{a}\n{key: {so%{}B♭}\n[B♭]Flat')
+    expect(parsed.mode).toBe('structured')
+    expect(kinds(parsed)).toEqual(['directive', 'unreadable', 'lyrics'])
+  })
+
+  it('ends a directive at a %{…} span’s own } when nothing later closes it, as before B1.1', () => {
+    expect(readLine('{title: ol%{feo}').tags[0]?.originalName).toBe('title')
+    expect(readLine('{c: %{a}}').onlyTags).toBe(true)
+    expect(readLine('{c: %{a}}}').onlyTags).toBe(false)
   })
 
   describe('the repair budget keeps its two categories (§12 AM5)', () => {

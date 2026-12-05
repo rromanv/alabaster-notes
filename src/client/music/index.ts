@@ -1,6 +1,6 @@
 /**
  * The music engine's public surface (PLAN.md §2). Other code imports `@/music` only; the lint
- * rules in eslint.config.ts reject deep imports and keep ChordSheetJS and Tonal inside this folder.
+ * rules in eslint.config.ts reject deep imports and keep Tonal inside this folder.
  */
 export { parseChart } from './parse/parse-chart'
 export {

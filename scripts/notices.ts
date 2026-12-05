@@ -60,6 +60,10 @@ export interface BuildFacts {
   readonly chunkFiles: ReadonlySet<string>
   /** CSS modules in the maps. */
   readonly cssModules: ReadonlySet<string>
+  /** CSS files the chunks' modules were built into. */
+  readonly cssFiles: ReadonlySet<string>
+  /** Bare stylesheet imports that resolve to no installed package. */
+  readonly unresolvedCss: readonly string[]
 }
 
 function versionOf(dir: string): string {
@@ -110,12 +114,15 @@ export function readBuild(outDir: string, root = ROOT): BuildFacts {
   const injected = new Set<string>()
   const chunkFiles = new Set<string>()
   const cssModules = new Set<string>()
+  const cssFiles = new Set<string>()
+  const unresolvedCss: string[] = []
   for (const label of ['main', 'sw'] as const) {
     const path = chunkMapPath(root, outDir, label)
     if (!existsSync(path)) throw new Error(`Missing ${path}: run the build first.`)
     const { chunks } = JSON.parse(readFileSync(path, 'utf8')) as { chunks: ChunkRecord[] }
     for (const chunk of chunks) {
       chunkFiles.add(chunk.fileName)
+      for (const file of chunk.css) cssFiles.add(file)
       for (const module of chunk.modules) {
         if (module.endsWith('.css')) cssModules.add(module)
         const name = packageOf(module)
@@ -136,12 +143,15 @@ export function readBuild(outDir: string, root = ROOT): BuildFacts {
     if (!module.startsWith('src/')) continue
     for (const name of cssImports(readFileSync(join(root, module), 'utf8'))) {
       const dir = join(root, 'node_modules', name)
-      if (!existsSync(join(dir, 'package.json'))) continue
+      if (!existsSync(join(dir, 'package.json'))) {
+        unresolvedCss.push(`${module} imports ${name}`)
+        continue
+      }
       const real = realpathSync(dir)
       cssPackages.set(`${name}@${versionOf(real)}`, real)
     }
   }
-  return { packages, cssPackages, injected, chunkFiles, cssModules }
+  return { packages, cssPackages, injected, chunkFiles, cssModules, cssFiles, unresolvedCss }
 }
 
 /** One notice before rendering, with what the checks need. */
@@ -319,6 +329,9 @@ export function checkInventory(
       failures.push(`A stylesheet imports ${id}, which has no entry in scripts/provenance.ts.`)
     }
   }
+  for (const unresolved of facts.unresolvedCss) {
+    failures.push(`${unresolved}, which no installed package provides.`)
+  }
   for (const id of Object.keys(inventory.cssPackages)) {
     if (!facts.cssPackages.has(id))
       failures.push(`${id} is in scripts/provenance.ts but no stylesheet imports it.`)
@@ -337,6 +350,10 @@ export function checkInventory(
     if (!Object.keys(inventory.helperPackages).some((id) => nameOf(id) === name)) {
       failures.push(`The helper package ${name} has no entry in scripts/provenance.ts.`)
     }
+  }
+  for (const id of Object.keys(inventory.helperPackages)) {
+    if (!used.has(nameOf(id)))
+      failures.push(`${id} is in scripts/provenance.ts but no helper uses it.`)
   }
   return failures
 }
@@ -405,7 +422,7 @@ export function checkEntries(entries: readonly Entry[]): string[] {
  */
 export function checkEmitted(
   files: readonly string[],
-  facts: Pick<BuildFacts, 'chunkFiles' | 'cssModules' | 'packages'>,
+  facts: Pick<BuildFacts, 'chunkFiles' | 'cssModules' | 'cssFiles' | 'packages'>,
   publicFiles: ReadonlyMap<string, string>,
   emittedHashes: ReadonlyMap<string, string>,
   buildOutputs: Readonly<Record<string, string>>,
@@ -418,7 +435,7 @@ export function checkEmitted(
   )
   for (const file of files) {
     if (facts.chunkFiles.has(file)) continue
-    if (/^assets\/[^/]+\.css$/.test(file) && facts.cssModules.size > 0 && reviewedCss) continue
+    if (facts.cssFiles.has(file) && reviewedCss) continue
     const fromPublic = publicFiles.get(file)
     if (fromPublic !== undefined) {
       if (fromPublic !== emittedHashes.get(file))
@@ -470,7 +487,14 @@ export function renderNotices(notices: readonly Notice[]): string {
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(import.meta.filename)) {
-  const { entries } = collectEntries(readBuild(process.argv[2] ?? 'dist'))
-  writeFileSync(NOTICES_FILE, renderNotices(noticesOf(entries)))
-  console.info(`Wrote ${NOTICES_FILE}`)
+  const facts = readBuild(process.argv[2] ?? 'dist')
+  const { entries, failures } = collectEntries(facts)
+  const problems = [...failures, ...checkInventory(facts), ...checkEntries(entries)]
+  if (problems.length > 0) {
+    console.error(`Notices not written:\n- ${problems.join('\n- ')}`)
+    process.exitCode = 1
+  } else {
+    writeFileSync(NOTICES_FILE, renderNotices(noticesOf(entries)))
+    console.info(`Wrote ${NOTICES_FILE}`)
+  }
 }

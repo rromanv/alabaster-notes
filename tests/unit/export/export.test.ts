@@ -141,6 +141,7 @@ describe('build checks', () => {
     imports: [],
     dynamicImports: [],
     modules,
+    css: [],
     ...extra,
   })
 

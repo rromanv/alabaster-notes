@@ -74,16 +74,40 @@ export function readHead(inner: string): TagHead | null {
   return { name, selector: selector ?? null, rest }
 }
 
+/** A `%{…}` span inside a quoted attribute value: up to its first `}`, with no `{` inside. */
+const QUOTED_EXPRESSION = /%\{[^{}]*\}/y
+
+/**
+ * The end (just past its closing quote) of the quoted attribute value starting at `from`, or -1.
+ * A `}` outside a `%{…}` span ends the attempt.
+ */
+function quotedEnd(text: string, from: number): number {
+  let end = from
+  while (end < text.length && text[end] !== '"') {
+    QUOTED_EXPRESSION.lastIndex = end
+    if (text[end] === '%' && QUOTED_EXPRESSION.test(text)) end = QUOTED_EXPRESSION.lastIndex
+    else if (text[end] === '}') return -1
+    else end += 1
+  }
+  return end < text.length ? end + 1 : -1
+}
+
+/** Whether the run of backslashes ending just before `at` is odd, so the quote there is escaped. */
+function escapedQuote(text: string, at: number): boolean {
+  let count = 0
+  while (text[at - 1 - count] === '\\') count += 1
+  return count % 2 === 1
+}
+
 /**
  * The tail's attribute pairs; `'value'` when the tail isn't made of pairs, so it is the value as
  * written (D7); or `'invalid'` for a pair followed directly by more text (`a="1"b="2"`, §12 AM6).
- * A closing quote right after a backslash and followed by more text (`label="a\"b"`) doesn't fit
- * (D7). A pair's value can hold `%{…}` meta expressions; any other `}` doesn't fit.
+ * A closing quote after an odd run of backslashes and followed by more text (`label="a\"b"`)
+ * doesn't fit (D7).
  */
 function readAttributes(tail: string): Record<string, string> | 'value' | 'invalid' {
   if (!FIRST_ATTRIBUTE.test(tail)) return 'value'
   const attributes: Record<string, string> = Object.create(null) as Record<string, string>
-  const expressions = metaExpressions(tail)
   let cursor = 0
   for (;;) {
     TRAILING_SPACE.lastIndex = cursor
@@ -91,29 +115,17 @@ function readAttributes(tail: string): Record<string, string> | 'value' | 'inval
     ATTRIBUTE.lastIndex = cursor
     const pair = ATTRIBUTE.exec(tail)
     if (pair === null) return 'value'
-    let end = ATTRIBUTE.lastIndex
-    let value = ''
-    while (end < tail.length && tail[end] !== '"') {
-      const expression = tail[end] === '%' ? (expressions.get(end) ?? -1) : -1
-      if (expression !== -1) {
-        value += tail.slice(end, expression)
-        end = expression
-      } else if (tail[end] === '}') {
-        return 'value'
-      } else {
-        value += tail.charAt(end)
-        end += 1
-      }
-    }
-    if (end >= tail.length) return 'value'
-    const next = tail[end + 1]
+    const start = ATTRIBUTE.lastIndex
+    const end = quotedEnd(tail, start)
+    if (end === -1) return 'value'
+    const next = tail[end]
     if (next !== undefined && next !== ' ' && next !== '\t') {
-      return value.endsWith('\\') ? 'value' : 'invalid'
+      return escapedQuote(tail, end - 1) ? 'value' : 'invalid'
     }
     // A `__proto__` key is dropped, as it was before B1.1 (§12 AM15).
     const key = pair[1] ?? ''
-    if (key !== '__proto__') attributes[key] = value
-    cursor = end + 1
+    if (key !== '__proto__') attributes[key] = tail.slice(start, end - 1)
+    cursor = end
   }
 }
 
@@ -217,15 +229,48 @@ function scanMetaExpression(
   return text[cursor] === '}' ? cursor + 1 : -1
 }
 
+const ATTRIBUTE_HEAD = /\{[ \t]*[A-Za-z_]+(?:-[A-Za-z0-9_-]+)?!?(?:[ \t]*:)?/y
+const ATTRIBUTE_CLOSE = /[ \t]*\}/y
+
+/**
+ * The end of a directive made of a name and attribute pairs (`{sov label="%{x}"}`), whose quoted
+ * values may hold `}` inside `%{…}`, or -1 when it isn't one.
+ */
+function attributeTagEnd(text: string, start: number): number {
+  ATTRIBUTE_HEAD.lastIndex = start
+  if (!ATTRIBUTE_HEAD.test(text)) return -1
+  let cursor = ATTRIBUTE_HEAD.lastIndex
+  let pairs = 0
+  for (;;) {
+    ATTRIBUTE_CLOSE.lastIndex = cursor
+    if (pairs > 0 && ATTRIBUTE_CLOSE.test(text)) return ATTRIBUTE_CLOSE.lastIndex
+    ATTRIBUTE.lastIndex = cursor
+    if (ATTRIBUTE.exec(text) === null) return -1
+    const end = quotedEnd(text, ATTRIBUTE.lastIndex)
+    if (end === -1) return -1
+    pairs += 1
+    cursor = end
+  }
+}
+
 /**
  * The end of the directive whose `{` is at `start` (index just past its `}`), or -1 when it is
- * never closed. It ends at the first `}` that isn't escaped or inside a `%{…}` meta expression.
+ * never closed. A directive of attribute pairs ends after its last pair; any other ends at the
+ * first `}` that isn't escaped or inside a `%{…}` meta expression. A meta expression counts as one
+ * piece only when a later `}` can still close the directive; otherwise its own `}` does (as
+ * before B1.1: `{title: ol%{feo}` is the title `ol%{feo`).
  */
 export function tagEnd(
   text: string,
   start: number,
   expressions: ReadonlyMap<number, number> = metaExpressions(text),
 ): number {
+  const attributes = attributeTagEnd(text, start)
+  if (attributes !== -1) return attributes
+  let lastClose = -1
+  for (let cursor = start + 1; cursor < text.length; cursor += text[cursor] === '\\' ? 2 : 1) {
+    if (text[cursor] === '}') lastClose = cursor
+  }
   let cursor = start + 1
   while (cursor < text.length) {
     const char = text[cursor]
@@ -235,7 +280,7 @@ export function tagEnd(
       return cursor + 1
     } else {
       const expression = char === '%' ? (expressions.get(cursor) ?? -1) : -1
-      cursor = expression === -1 ? cursor + 1 : expression
+      cursor = expression !== -1 && lastClose >= expression ? expression : cursor + 1
     }
   }
   return -1

@@ -94,6 +94,14 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
         texts: [{ repo: 'src/client/legal/texts/tslib-2.8.1.LICENSE.txt' }],
         note: 'TypeScript helpers (__extends, __assign, __spreadArray) inlined in dist/dexie.js; version from its source map.',
       },
+      {
+        name: 'safari-14-idb-fix',
+        version: '3.0.0',
+        license: 'Apache-2.0',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/safari-14-idb-fix-3.0.0.LICENSE' }],
+        note: 'idbReady(), bundled into dist/dexie.js per its source map; text from the published 3.0.0 package.',
+      },
     ],
   },
   'jszip@3.10.2': {
@@ -135,10 +143,39 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
     ],
   },
   'minisearch@7.2.0': MIT,
-  'pinia@4.1.0': MIT,
+  'pinia@4.1.0': {
+    license: 'MIT',
+    embeds: [
+      {
+        name: 'FileSaver.js',
+        version: null,
+        license: 'MIT',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/FileSaver.js.LICENSE.md' }],
+        note: 'saveAs() in dist/pinia.js (src/devtools/file-saver.ts), "originally by Eli Grey"; text from file-saver 2.0.5.',
+      },
+    ],
+  },
   'reka-ui@2.12.0': {
     license: 'MIT',
-    embeds: [],
+    embeds: [
+      {
+        name: 'Radix Primitives',
+        version: null,
+        license: 'MIT',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/radix-ui-primitives.LICENSE' }],
+        note: 'reka-ui ports Radix UI’s primitives (its README credits Radix UI), such as the FocusScope stack.',
+      },
+      {
+        name: 'focus-layers',
+        version: null,
+        license: 'MIT',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/focus-layers.LICENSE' }],
+        note: 'getTabbableCandidates() in dist/FocusScope/utils.js credits discord/focus-layers.',
+      },
+    ],
     unreviewed: [
       {
         path: 'dist/agent',
