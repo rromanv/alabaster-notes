@@ -3,7 +3,7 @@
  * through `t(key)`; templates never contain raw text.
  *
  * - `approved` values are copied verbatim from COPY.md (tests enforce this).
- * - `proposed` values are new (Slices A1 and A3) and await owner approval in the PR.
+ * - `proposed` values are new (Slices A1, A3 and B1) and await owner approval in the PR.
  */
 export const approved = {
   'app.name': 'Alabaster Notes',
@@ -30,6 +30,8 @@ export const approved = {
   'empty.library.headline': 'Your songbook is empty.',
   'empty.setlists.headline': 'No setlists yet.',
   'empty.drafts.headline': 'No drafts in progress.',
+
+  'diagram.unavailable': 'This chord is preserved, but a diagram isn’t available yet.',
 } as const
 
 export const proposed = {
@@ -120,6 +122,29 @@ export const proposed = {
   'notFound.title': 'This page isn’t here.',
   'notFound.body': 'That link may be outdated or mistyped. Head back to Library to continue.',
   'notFound.action': 'Go to Library',
+
+  // Slice B1 (B1 PLAN.md §8, §17 AM6): chart notices, default section headings, diagram labels.
+  'chart.keptAsWritten':
+    'Some bracketed markings aren’t chords Alabaster Notes recognizes, so they stay as written.',
+  'chart.linesAsWritten': 'Part of this chart couldn’t be read, so it’s shown exactly as written.',
+  'chart.transposeInstruction':
+    'This chart includes a transpose instruction that isn’t applied automatically.',
+  'chart.capoHint':
+    'This chart suggests capo {fret}. Alabaster Notes doesn’t adjust its chords automatically.',
+  'chart.gridNotChanged': 'Chord grids in this chart stay as written.',
+  'chart.chorusRecall': 'Chorus',
+  'section.verse': 'Verse',
+  'section.chorus': 'Chorus',
+  'section.bridge': 'Bridge',
+  'section.tab': 'Tab',
+  'section.grid': 'Chord grid',
+  'diagram.guitar.label': '{chord} on guitar',
+  'diagram.guitar.strings': 'Strings from low to high: {frets}',
+  'diagram.guitar.muted': 'muted',
+  'diagram.capo': 'Capo {fret}',
+  'diagram.baseFret': 'Fret {fret}',
+  'diagram.piano.label': '{chord} on piano: {notes}',
+  'diagram.piano.bass': 'Bass {note}',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const
