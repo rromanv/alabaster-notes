@@ -6,8 +6,8 @@
 | --- | --- |
 | Product | Alabaster Notes |
 | Short name | Alabaster |
-| Version | 1.2 (draft) |
-| Date | December 2, 2026 |
+| Version | 1.3 (draft) |
+| Date | December 5, 2026 |
 | Status | Proposed for implementation |
 | Delivery | Private, installable, local-first progressive web app (PWA) |
 | Primary platforms | iPhone and iPad (iOS/iPadOS 27); Mac (Safari and compatible browsers) |
@@ -328,12 +328,12 @@ The client contains the full core application and local data. Cloudflare provide
 | Styling | Tailwind CSS, shadcn-vue, Lucide | Accessible, consistent interface |
 | Offline shell | vite-plugin-pwa, Workbox | Versioned cache, offline navigation, controlled updates |
 | Local data | IndexedDB, Dexie.js | Local entities, migrations, outbox, transactions |
-| Song parsing/rendering | ChordSheetJS + custom adapters | ChordPro, chord anchors, transposition |
+| Song parsing/rendering | In-house ChordPro lexer and parser + custom adapters | ChordPro, chord anchors, transposition |
 | Music theory | Tonal.js + custom instrument adapters | Keys, scales, chord tones and suggestions |
 | Visual editor | Tiptap core + custom chord/section nodes | Structured composition editor |
 | Source editor | CodeMirror 6 | ChordPro editing and syntax support |
 | Search | MiniSearch | In-memory/rebuildable local search index |
-| Archive | JSZip or equivalent | Portable ZIP backup and import |
+| Archive | JSZip (MIT option of its dual license) or equivalent | Portable ZIP backup and import |
 | Backend | Cloudflare Workers, Hono | Static deployment, authenticated sync APIs |
 | Cloud data | Cloudflare D1 | SQLite-compatible central replica and change log |
 | D1 ORM / migrations | Drizzle ORM + drizzle-kit | Typed D1 queries and versioned SQL migrations; generate and commit SQL, apply with Wrangler D1 migrations locally and in deployment |
@@ -342,7 +342,7 @@ The client contains the full core application and local data. Cloudflare provide
 | OCR (P1) | Tesseract.js, PDF.js | Temporary local OCR/PDF extraction; no cloud image uploads |
 | Tests | Vitest, Playwright, physical iOS/iPadOS testing | Unit, integration, browser and device verification |
 
-Use maintained open-source core packages, review dependency licenses before adoption, pin versions, and bundle assets locally. The package manager, D1 ORM/migration workflow, and schema validation choices above are fixed for MVP; do not reopen them at the Plan Gate without an evidenced blocker and owner approval. Keep Drizzle database schemas server-side and share Zod transport/domain schemas without importing server-only dependencies into the PWA. Use checked-in, forward-only migrations rather than automatic schema push against deployed databases. No paid editor extension is assumed. R2, KV, Durable Objects, external AI, and separate cloud servers are not required for the MVP.
+Use maintained open-source core packages, review dependency licenses before adoption, pin versions, and bundle assets locally. Everything shipped to browsers must use permissive licenses that can be combined (MIT, ISC, BSD, 0BSD or Apache-2.0, or a permissive option of a dual license); a copyleft package needs owner approval. ChordSheetJS was dropped for this reason: its GPL-2.0-only license can't be combined with Apache-2.0 packages such as Dexie.js (owner decision, December 5, 2026; Slice B1.1). The package manager, D1 ORM/migration workflow, and schema validation choices above are fixed for MVP; do not reopen them at the Plan Gate without an evidenced blocker and owner approval. Keep Drizzle database schemas server-side and share Zod transport/domain schemas without importing server-only dependencies into the PWA. Use checked-in, forward-only migrations rather than automatic schema push against deployed databases. No paid editor extension is assumed. R2, KV, Durable Objects, external AI, and separate cloud servers are not required for the MVP.
 
 ### 6.2 Song format
 
@@ -489,6 +489,7 @@ The following are proposed engineering targets, not measured performance claims.
 | Slice | PR scope | Automated exit criteria |
 | --- | --- | --- |
 | B1 — ChordPro + Tonal music engine | Canonical chart parsing/rendering, chord anchors, transposition, capo, key-aware suggestions, guitar diagram and basic piano chord-tone adapters. | Fixtures for all 12 transpositions, slash chords, capo, representative guitar/piano chord tones, invalid input and preservation of supported directives. |
+| B1.1 — Replace ChordSheetJS parsing | Replace the ChordSheetJS parse step in `parseChart` with an in-house ChordPro parser built on the B1 lexer, giving the same parsed chart to every caller. Remove the `chordsheetjs` dependency, its GPL notice and source offer, and the build checks and lint rules that exist only for it. Lands after B2 is merged and before any build containing B2 is deployed (preview or production). | All B1 fixtures, golden charts and `@/music/light` parity tests pass unchanged, as do B2's import and export tests; no `chordsheetjs` in the lockfile or the built bundles (build check); any behavior difference on malformed charts is documented. |
 | B2 — Library + search + text import/export | Song/arrangement persistence, drafts, tags, favorites, MiniSearch, text/ChordPro import and individual/batch text export. | CRUD/search/import/export tests; offline library workflows; malformed input and metadata/encoding preservation. |
 | B3 — Dual-mode song editor | Tiptap visual editor, CodeMirror 6 source editor, chord palette/diagrams, sections, live preview, local autosave and validation. | Visual/source round-trip tests, undo/redo and autosave recovery, mobile-browser editing smoke tests, unsupported-directive fallback. |
 
@@ -560,6 +561,7 @@ Unchecked [Human Gate] items require owner verification and must remain pending 
 | OCR misreads chords or lyrics | P1 human review, positional analysis, confidence flags, temporary scan review. |
 | Free-tier limits or pricing change | Usage monitoring, bounded retries, text-only storage, no automatic paid upgrade, portable backups. |
 | Bluetooth page-turner compatibility | Deferred; test actual keyboard-emulating hardware in P1 before support claims. |
+| A dependency's license can't be combined with the rest of the browser bundle | Permissive-license policy (Section 6.1); review licenses before adoption; in-app license notices generated from the build. ChordSheetJS (GPL-2.0-only) is replaced in Slice B1.1. |
 | Source material or brand rights | Use only authorized material, retain attribution, avoid distributing third-party content, check name clearance before public launch. |
 
 ## 12. Open decisions and assumptions
@@ -579,7 +581,6 @@ These are implementation proposals and should be confirmed during development. p
 Official documentation and upstream projects for implementation validation (reviewed December 2, 2026 where applicable):
 
 - [ChordPro specification](https://www.chordpro.org/chordpro/chordpro-cheat_sheet/)
-- [ChordSheetJS](https://github.com/martijnversluis/ChordSheetJS)
 - [Tonal.js documentation](https://tonaljs.github.io/tonal/docs/)
 - [Tiptap](https://tiptap.dev/)
 - [CodeMirror](https://codemirror.net/)

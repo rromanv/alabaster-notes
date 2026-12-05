@@ -23,13 +23,19 @@ Read the current `PRD.md`, `AGENTS.md`, `COPY.md`, and applicable Council skill 
 - **Styling & UI:** Tailwind CSS, shadcn-vue, Lucide icons
 - **Offline PWA:** `vite-plugin-pwa` + Workbox (same-origin asset caching only; no CDN runtime dependencies)
 - **Local Storage:** IndexedDB via `Dexie.js` (canonical client store, outbox, migrations)
-- **Music & Editors:** `ChordSheetJS`, `Tonal.js`, `Tiptap` (core + custom chord/section nodes), `CodeMirror 6`, `MiniSearch`, `JSZip`
+- **Music & Editors:** in-house ChordPro lexer and parser (`src/client/music/`), `Tonal.js`, `Tiptap` (core + custom chord/section nodes), `CodeMirror 6`, `MiniSearch`, `JSZip` (used under its MIT option). Do not add new uses of `ChordSheetJS`: its GPL-2.0-only license can't be combined with the Apache-2.0 packages in the browser bundle (owner decision, December 5, 2026). Slice B1.1 replaces B1's one use of it before any build containing B2 is deployed.
 - **Backend & Cloud Data:** Cloudflare Workers, `Hono`, Cloudflare D1
 - **ORM & Migrations:** `Drizzle ORM` + `drizzle-kit` (server-side only; forward-only committed SQL migrations applied via Wrangler)
 - **Validation:** `Zod` (shared runtime schemas & inferred types across client forms, backup imports, and Hono API)
 - **Testing:** `Vitest` (unit/integration), `Playwright` (E2E/offline browser tests)
 
 Do not add R2, KV, Durable Objects, paid editor extensions, or external hosted services during MVP. Preserve the `$0` recurring infrastructure cost target.
+
+### Dependency Licenses
+
+- Everything shipped to browsers (the app bundle and the service worker) must be under a permissive license that can be combined with the rest: MIT, ISC, BSD-2-Clause, BSD-3-Clause, 0BSD or Apache-2.0, or a dual-licensed package used under one of these.
+- Do not add a GPL-, LGPL- or AGPL-licensed package, or any other copyleft license, to the browser bundle without owner approval at the Plan Gate.
+- Check a dependency's license before adding it, and keep the in-app license notices complete for everything shipped to browsers.
 
 ---
 
