@@ -46,7 +46,23 @@ Slice B1 builds the ChordPro and music-theory engine that later slices will use 
 - **Guitar diagrams:** Uses a small, original, built-in collection of standard-tuning shapes (open shapes, movable E- and A-shape templates, a `dim7` shape, and common explicit slash chords), each checked automatically against chord-tone rules and lowest-note bass rules. When a chord isn’t covered, the chord stays preserved and the view says a diagram isn’t available yet instead of inventing a fingering.
 - **Piano view and key suggestions:** Highlights sounding chord tones and slash bass on a 2–4 octave keyboard (within `C2–B5`) with a distinct marker for the bass note and accessible note-name labels, ignoring capo. Also supplies major and minor scale notes and diatonic chord suggestions (including harmonic-minor `V` and `V7`) for the future editor palette.
 
-`ChordSheetJS` is licensed under **GPL-2.0-only**. B1 does not ship the engine to browsers yet. When Slice B2 ships it, Settings → About will carry the GPL-2.0 licence notice, and invited users can ask for the corresponding source (the owner approved this plan for B2).
+`ChordSheetJS` is licensed under **GPL-2.0-only**. Slice B2 is the first slice that ships it to browsers; see [Licenses](#licenses) below.
+
+## What Slice B2 adds
+
+Your songbook is now something you can use. Everything below works on this device, offline, and every change waits safely for sync (which arrives in Slice C3).
+
+- **Library and Drafts:** browse your songs, search by title, author, lyrics, tag, key, or language (with or without accents), sort by title or recent edits, and filter by favorites, language, tags, drafts, or archived songs. Long libraries load 100 songs at a time.
+- **Song pages:** see a song’s details and its chart as written, switch between its arrangements, mark it as a draft or finished, favorite, duplicate, archive, restore, or delete it. Deleting and archiving always ask first.
+- **New songs and Edit Details:** only the title is required. Song details (title, alternate title, language, tags, notes, source reference) belong to the song; chart details (artist, composer, key, tempo, time, copyright) are written into the chosen arrangement’s ChordPro, changing only the lines you edit. If the song changed in another window, your edits stay on screen and **Load Latest** brings in the rest. If a save fails, **Try Again** and **Export a Copy** are there.
+- **Import Charts:** choose `.chordpro`, `.cho`, `.chopro`, `.crd`, `.txt`, or text `.onsong` files (up to 100 at once), or paste a chart. Each one is reviewed before anything is saved: its format, title, key, lines worth checking, and whether it’s already in your songbook. Choose to import it as a new song, add it as an arrangement, or skip it. ChordPro is kept byte for byte; chords-over-lyrics and OnSong text are converted without dropping a character. Then everything you chose is saved together, or nothing is.
+- **Export:** save any arrangement as ChordPro or plain text (chords above lyrics), or select songs and export them as a ZIP of chart files. This is not a full backup; that arrives in Slice C2.
+
+### Licenses
+
+Settings → About lists every open-source package bundled into the app with its license, and shows each license in full, offline. Alabaster Notes includes `ChordSheetJS` under the GNU General Public License, version 2, and About carries an offer of the complete corresponding source for each version. `src/client/legal/notices.generated.ts` is generated from the build by `pnpm notices`; `pnpm build` fails if it no longer matches what the build bundles.
+
+**Owner gate L1 (before deploying B2):** the bundle also contains Apache-2.0 code (Dexie), which the Free Software Foundation considers incompatible with GPL-2.0-only. Nothing is distributed until the owner deploys. Before deploying B2, the owner chooses whether to accept that risk for this private deployment, ask the ChordSheetJS author for permission or an exception, or replace ChordSheetJS (PLAN.md §14). This is not legal advice.
 
 ### Chart metadata for developers
 
@@ -131,7 +147,8 @@ The test sign-in works only when `ENVIRONMENT=local` and `ALLOW_MOCK_AUTH=true` 
 | `pnpm format` | Format code with Prettier (Markdown stays as written) |
 | `pnpm format:check` | Verify Prettier formatting |
 | `pnpm test` | Unit, component, and Worker integration tests (Vitest); Worker tests run the Wrangler-built API in the local Workers runtime against Wrangler-migrated databases |
-| `pnpm build` | Production build, `scripts/verify-build.ts`, and a Wrangler dry-run bundle of the API |
+| `pnpm build` | Production build, `scripts/verify-build.ts` (including where the music engine, search and ZIP code land, and whether the license notices match the build), and a Wrangler dry-run bundle of the API |
+| `pnpm notices` | Rebuilds and regenerates `src/client/legal/notices.generated.ts` from what the build bundles |
 | `pnpm test:e2e` | Builds three distinct production releases (A, B, and C) and runs the Playwright offline suite, the `wrangler dev` API suite, and the enrollment suite (sign-in, download, account switching, and signed-out behavior behind a local Access stand-in) in Chromium |
 | `pnpm check:deploy-config` | Fails on any unsafe or unreviewed setting in `wrangler.json` or `bootstrap/wrangler.json`, and on any migration that could remove or change existing data without a reviewed marker (also part of `pnpm test`) |
 | `pnpm check:migrations` | Fails if the database schema and the committed migrations disagree (also part of `pnpm test`) |
@@ -152,6 +169,6 @@ pnpm exec playwright install chromium
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the current slice (B1)
+- `PLAN.md` — approved technical implementation plan for the current slice (B2)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
 - `docs/device-verification.md` — owner's checklist for installing and testing on real devices (`[Human Gate] A3`)
