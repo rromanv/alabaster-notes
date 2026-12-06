@@ -9,6 +9,7 @@ import {
   checkEmitted,
   checkEntries,
   checkInventory,
+  checkSingleVersions,
   cssImports,
   readCssImports,
   findChordSheetJS,
@@ -411,5 +412,19 @@ describe('the inventory itself', () => {
         if ('repo' in text) expect(existsSync(`${ROOT}${text.repo}`)).toBe(true)
       }
     }
+  })
+})
+
+describe('one version per package (MR F23)', () => {
+  it('passes one installed version of each package', () => {
+    expect(checkSingleVersions(['@vueuse/core@14.4.0', '@vueuse/shared@14.4.0', 'clsx@2.1.1'])).toEqual(
+      [],
+    )
+  })
+
+  it('fails a package installed and bundled at two versions', () => {
+    expect(checkSingleVersions(['@vueuse/core@15.1.0', '@vueuse/core@14.4.0'])).toEqual([
+      '@vueuse/core ships at more than one version: 14.4.0, 15.1.0.',
+    ])
   })
 })

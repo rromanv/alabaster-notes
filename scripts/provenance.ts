@@ -308,7 +308,7 @@ export const COPIED: readonly (Embedded & { readonly paths: readonly string[] })
     path: null,
     texts: [{ repo: 'src/client/legal/texts/shadcn-vue-2.9.0.LICENSE' }],
     paths: ['src/client/components/ui/**', 'src/client/lib/utils.ts', 'src/client/styles/main.css'],
-    note: 'Components, the cn() helper and the stone color tokens, added on 2026-12-03 with the shadcn-vue CLI; v2.9.0 was the current release.',
+    note: 'Components, the cn() helper and the stone color tokens, added with the shadcn-vue 2.9.0 CLI from the new-york registry: Button on 2026-12-03, the rest on 2026-12-05 (MR). NativeSelect is written in the shape of the new-york-v4 item, which new-york lacks.',
   },
 ]
 

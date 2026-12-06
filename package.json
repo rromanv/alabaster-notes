@@ -34,6 +34,7 @@
     "@tonaljs/key": "4.14.1",
     "@tonaljs/note": "4.14.1",
     "@vue/devtools-api": "8.2.1",
+    "@vueuse/core": "14.4.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "dexie": "4.4.7",
