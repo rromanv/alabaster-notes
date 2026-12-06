@@ -223,7 +223,13 @@ describe('Import keeps the changed line when its re-read fails (F4)', () => {
     buttonNamed(t('action.reviewPaste')).click()
     await app.settle()
     faults.importChanged = true
-    vi.spyOn(app.library, 'arrangementsOf').mockRejectedValueOnce(new TypeError('read failed'))
+    // Import's own check before it writes reads fine; the read after "changed" fails.
+    const library = app.library
+    const read = library.arrangementsOf.bind(library)
+    let calls = 0
+    vi.spyOn(library, 'arrangementsOf').mockImplementation((ids) =>
+      ++calls === 2 ? Promise.reject(new TypeError('read failed')) : read(ids),
+    )
     await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
     await app.settle()
     expect(app.wrapper.text()).toContain(t('import.changed'))
@@ -648,6 +654,107 @@ describe('round 4 review fixes (PR #10)', () => {
     })
     await current.settle()
     expect(document.activeElement).toBe(summary)
+  })
+})
+
+describe('round 5 review fixes (PR #10)', () => {
+  async function reviewPaste(text: string): Promise<void> {
+    const current = must(app)
+    await current.wrapper.get('[data-testid="import-paste"]').setValue(text)
+    buttonNamed(t('action.reviewPaste')).click()
+    await current.settle()
+  }
+
+  it('a chart saved in another window before Import is caught by the check Import makes first (IMP-03)', async () => {
+    app = await libraryApp([song(1), chart(1, 1, '[G]Luz')], '/import')
+    const current = app
+    const text = '{title: Mañana}\n[D]Mañana'
+    await reviewPaste(text)
+    expect(current.wrapper.get('[data-testid="import-card"]').attributes('data-choice')).toBe('new')
+    // Another window saves the same chart straight to storage; Import is pressed at once.
+    const existing = must((await tables().arrangements.toArray())[0])
+    await tables().arrangements.put({
+      ...existing,
+      id: `${existing.id.slice(0, -1)}9`,
+      source: text,
+    })
+    await current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await current.settle()
+    expect(await tables().songs.count()).toBe(1)
+    const card = current.wrapper.get('[data-testid="import-card"]')
+    expect(card.text()).toContain(t('import.sameChart'))
+    expect(card.attributes('data-choice')).toBe('skip')
+  })
+
+  it('a card arriving while Import checks the songbook waits for review, and is not imported', async () => {
+    app = await libraryApp([song(1)], '/import')
+    const current = app
+    await reviewPaste('{title: Luz}\n[G]Luz')
+    // Reads of the songbook are held from here.
+    const library = current.library
+    const read = library.songsNow.bind(library)
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let calls = 0
+    vi.spyOn(library, 'songsNow').mockImplementation(async () => {
+      if (++calls === 1) await held
+      return read()
+    })
+    // Another window touches the songbook, so the cards are checked again (that read is held).
+    const existing = must(await tables().songs.get(songId(1)))
+    await tables().songs.put({ ...existing, updatedAt: existing.updatedAt + 1 })
+    await vi.waitFor(() => {
+      expect(calls).toBe(1)
+    })
+    // A file finishes reading and waits for that check; then Import is pressed and waits too.
+    const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    const late = new File(['{title: Tarde}\n[G]Tarde'], 'tarde.chordpro', { type: 'text/plain' })
+    // Its bytes are ready at once, so its card is waiting on the held check before Import.
+    const bytes = await late.arrayBuffer()
+    Object.defineProperty(late, 'arrayBuffer', { value: () => Promise.resolve(bytes) })
+    Object.defineProperty(input.element, 'files', { value: [late], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+    void current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await flushPromises()
+    // The check finishes and both carry on. Import writes only the cards it was pressed for; this
+    // checks the outcome, not which of the two resumes first.
+    release()
+    await current.settle()
+    expect((await tables().songs.toArray()).map((row) => row.title).sort()).toEqual([
+      'Luz',
+      'Song 1',
+    ])
+    // The late card is still there, for review.
+    expect(current.wrapper.text()).toContain('tarde.chordpro')
+  })
+
+  it('a Skip the musician chose stays Skip when a later check finds no match', async () => {
+    app = await libraryApp([song(1), chart(1, 1, '[G]Luz de siempre')], '/import')
+    const current = app
+    await reviewPaste('[G]Luz de siempre')
+    const card = () => current.wrapper.get('[data-testid="import-card"]')
+    expect(card().attributes('data-choice')).toBe('skip')
+    const radio = (key: 'import.choice.new' | 'import.choice.skip') =>
+      must(
+        card()
+          .findAll('label')
+          .find((label) => label.text().includes(t(key))),
+      ).get('input')
+    // The musician picks New, then Skip again: an explicit choice.
+    await radio('import.choice.new').setValue(true)
+    await radio('import.choice.skip').setValue(true)
+    expect(card().attributes('data-choice')).toBe('skip')
+    // The matching song is deleted in another window; the songbook change checks the card again.
+    const matching = must(await tables().songs.get(songId(1)))
+    await tables().songs.put({ ...matching, deletedAt: Date.now() })
+    await current.settle()
+    await vi.waitFor(() => {
+      expect(card().text()).not.toContain(t('import.sameChart'))
+    })
+    expect(card().attributes('data-choice')).toBe('skip')
   })
 })
 
