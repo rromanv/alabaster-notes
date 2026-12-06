@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LibraryBig, NotebookPen, Search } from '@lucide/vue'
+import { Check, LibraryBig, NotebookPen, Search } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
@@ -289,7 +289,18 @@ function clearSearch(): void {
               (value) => update({ tags: Array.isArray(value) ? value.map(String) : [] })
             "
           >
-            <ToggleGroupItem v-for="tag in tags" :key="tag.id" :value="tag.id">
+            <!-- A chosen tag shows a check as well as its fill, so state never rests on color (A9). -->
+            <ToggleGroupItem
+              v-for="tag in tags"
+              :key="tag.id"
+              :value="tag.id"
+              class="max-w-full shrink py-2 text-left break-words whitespace-normal"
+            >
+              <Check
+                v-if="query.tags.includes(tag.id)"
+                aria-hidden="true"
+                data-testid="tag-check"
+              />
               {{ tag.label }}
             </ToggleGroupItem>
           </ToggleGroup>

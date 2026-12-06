@@ -3,7 +3,14 @@ import { expect, test, type Page } from '@playwright/test'
 import { format, t } from '../../src/client/copy/en.ts'
 
 import { AccessProxy, signedIn } from './support/access-proxy.ts'
-import { launch, newProfile, removeProfile, waitForShell, type AppSession } from './support/app.ts'
+import {
+  holdDatabase,
+  launch,
+  newProfile,
+  removeProfile,
+  waitForShell,
+  type AppSession,
+} from './support/app.ts'
 import { seriousAxeViolations } from './support/axe.ts'
 import { BUILD_A } from './support/builds.ts'
 import { startWranglerDev, type WranglerDev } from './support/wrangler-dev.ts'
@@ -14,6 +21,7 @@ import { startWranglerDev, type WranglerDev } from './support/wrangler-dev.ts'
  * targets, reduced motion, and axe on the song screens in both themes.
  */
 const ALICE_SONGS = 150
+const ALICE_DB = 'alabaster-library-20000000-0000-4000-8000-000000000001'
 
 let dev: WranglerDev
 let proxy: AccessProxy
@@ -132,18 +140,41 @@ test('MR-5. the selection checkbox is a 44×44 target, and its edge toggles it (
   await expect(row.getByRole('checkbox')).toHaveAttribute('aria-checked', 'true')
 })
 
-test('MR-6. with Reduce Motion, dialogs fade without zooming (F15)', async () => {
-  const scaleOf = async (page: Page) =>
+test('MR-6. with Reduce Motion, dialogs fade without zooming or sliding, and the spinner stops (F15, A10)', async () => {
+  const motionOf = (page: Page) =>
+    page.getByTestId('confirm-dialog').evaluate((element) => {
+      const style = getComputedStyle(element)
+      return ['--tw-enter-scale', '--tw-enter-translate-x', '--tw-enter-translate-y'].map((name) =>
+        style.getPropertyValue(name).trim(),
+      )
+    })
+  const spinnerAnimations = (page: Page) =>
     page
-      .getByTestId('confirm-dialog')
-      .evaluate((element) => getComputedStyle(element).getPropertyValue('--tw-enter-scale').trim())
+      .locator('[data-slot="spinner"]')
+      .first()
+      .evaluate((element) => element.getAnimations().length)
   for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     const page = await enrolled()
     await page.emulateMedia({ reducedMotion })
+
+    // The spinner is held on screen by a songbook read that can't finish yet.
+    await page.getByRole('button', { name: t('library.select') }).click()
+    await page.getByTestId('song-row').first().locator('label').first().click()
+    const release = await holdDatabase(page, ALICE_DB)
+    await page.getByRole('button', { name: t('export.chordpro') }).click()
+    await expect(page.locator('[data-slot="spinner"]').first()).toBeVisible()
+    // Control: without Reduce Motion it does spin, so the zero below means something.
+    expect(await spinnerAnimations(page)).toBe(reducedMotion === 'reduce' ? 0 : 1)
+    await release()
+
     await page.getByTestId('song-row').first().getByRole('link').first().click()
     await page.getByRole('button', { name: t('action.deleteSong') }).click()
     await expect(page.getByTestId('confirm-dialog')).toBeVisible()
-    expect(await scaleOf(page)).toBe(reducedMotion === 'reduce' ? '1' : '.95')
+    const [scale, x, y] = await motionOf(page)
+    expect(scale).toBe(reducedMotion === 'reduce' ? '1' : '.95')
+    if (reducedMotion === 'reduce') {
+      expect([x, y]).toEqual(['0', '0'])
+    }
     await session?.close()
     session = undefined
     await removeProfile(profile)
@@ -161,4 +192,121 @@ test('MR-7. a finished import hands focus to what was added (A5)', async () => {
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('import-done')).toBeFocused()
   expect(await focusedText(page)).toContain(t('import.done.one'))
+})
+
+test('MR-8. focus waits for a heading held back by storage, and yields to the musician (F9, A20)', async () => {
+  const page = await enrolled()
+  const rows = page.getByTestId('song-row')
+  const songHeading = page.locator('#song-heading')
+
+  // Held: no heading until the read finishes, then focus lands on it.
+  let release = await holdDatabase(page, ALICE_DB)
+  const title = (await rows.first().getByRole('link').first().textContent())?.trim() ?? ''
+  await rows.first().getByRole('link').first().click()
+  await expect(page).toHaveURL(/\/songs\//)
+  await page.waitForTimeout(300) // the read stays held; nothing may render meanwhile
+  await expect(songHeading).toHaveCount(0)
+  await release()
+  await expect(songHeading).toHaveText(title)
+  await expect(songHeading).toBeFocused()
+
+  // Focus moved before the heading arrived: the heading never takes it back. Navigation stays
+  // in the app, so the hold (which lives in the page) survives it.
+  const library = page.getByRole('link', { name: t('nav.library') })
+  await library.click()
+  await expect(rows.first()).toBeVisible()
+  release = await holdDatabase(page, ALICE_DB)
+  await rows.first().getByRole('link').first().click()
+  await expect(page).toHaveURL(/\/songs\//)
+  await library.focus()
+  await release()
+  await expect(songHeading).toBeVisible()
+  await expect(library).toBeFocused()
+
+  // Navigated away before the heading arrived: the old request never lands on the next screen.
+  await library.click()
+  await expect(rows.first()).toBeVisible()
+  release = await holdDatabase(page, ALICE_DB)
+  await rows.first().getByRole('link').first().click()
+  await expect(page).toHaveURL(/\/songs\//)
+  await page.getByRole('link', { name: t('nav.settings') }).click()
+  await expect(page).toHaveURL(/\/settings/)
+  await release()
+  await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
+  expect(await focusedText(page)).not.toBe(title)
+})
+
+test('MR-9. a held save or import freezes what it took, so nothing typed meanwhile is lost (F11)', async () => {
+  const page = await enrolled()
+  await page.getByTestId('song-row').first().getByRole('link').first().click()
+  await page.getByRole('link', { name: t('action.editDetails') }).click()
+  const title = page.locator('input[name="title"]')
+  await title.fill('Held title')
+  let release = await holdDatabase(page, ALICE_DB)
+  await title.press('Enter')
+  const save = page.getByRole('button', { name: t('action.save') })
+  await expect(save).toHaveAttribute('aria-busy', 'true')
+  // The field is frozen and focus waits on the busy Save button.
+  await expect(title).toBeDisabled()
+  await expect(save).toBeFocused()
+  await release()
+  await expect(page.locator('#song-heading')).toHaveText('Held title')
+
+  await page.goto(`${proxy.origin}/import`)
+  const paste = page.getByTestId('import-paste')
+  await paste.fill('{title: Luz retenida}\n[G]Luz')
+  await page.getByRole('button', { name: t('action.reviewPaste') }).click()
+  const commit = page.getByTestId('import-commit')
+  await expect(commit).toBeEnabled()
+  release = await holdDatabase(page, ALICE_DB)
+  await commit.click()
+  await expect(commit).toHaveAttribute('aria-busy', 'true')
+  await expect(paste).toBeDisabled()
+  await expect(page.getByTestId('import-view').locator('fieldset input').first()).toBeDisabled()
+  await release()
+  await expect(page.getByTestId('import-done')).toContainText(t('import.done.one'))
+})
+
+test('MR-10. a 60-character tag wraps on a phone instead of pushing the page sideways (WCAG 1.4.10)', async () => {
+  const page = await enrolled({ viewport: { width: 390, height: 844 }, touch: true })
+  const longTag = 'Adoración'.repeat(6).slice(0, 60)
+  await page.getByTestId('song-row').first().getByRole('link').first().click()
+  await page.getByRole('link', { name: t('action.editDetails') }).click()
+  await page.locator('input[name="newTags"]').fill(longTag)
+  await page.getByRole('button', { name: t('action.save') }).click()
+  await expect(page.getByTestId('song-view')).toBeVisible()
+  // On a phone the layout viewport grows with its content, so compare with the screen's width.
+  const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= 390)
+  await expect(page.getByText(longTag)).toBeVisible()
+  expect(await fits()).toBe(true)
+  await page.getByRole('link', { name: t('nav.library') }).click()
+  const row = page.getByTestId('song-row').filter({ hasText: longTag })
+  await expect(row).toBeVisible()
+  expect(await fits()).toBe(true)
+  // The tag stays clear of the row's Favorite button.
+  const badge = await row.getByText(longTag).boundingBox()
+  const star = await row.getByRole('button').last().boundingBox()
+  expect(
+    (badge?.x ?? 0) + (badge?.width ?? 0) <= (star?.x ?? 0) ||
+      (badge?.y ?? 0) >= (star?.y ?? 0) + (star?.height ?? 0),
+  ).toBe(true)
+  // The tag filter takes the same tag without overflowing.
+  await expect(
+    page.getByRole('radio', { name: longTag }).or(page.getByRole('button', { name: longTag })),
+  ).toBeVisible()
+  expect(await fits()).toBe(true)
+})
+
+test('MR-11. an invalid Rename keeps the dialog open and moves focus to the name (F10)', async () => {
+  const page = await enrolled()
+  await page.getByTestId('song-row').first().getByRole('link').first().click()
+  await page.getByRole('button', { name: t('action.renameArrangement') }).click()
+  const dialog = page.getByTestId('rename-dialog')
+  const name = dialog.locator('#rename-name')
+  await name.fill('   ')
+  await dialog.getByRole('button', { name: t('action.rename'), exact: true }).click()
+  await expect(dialog).toBeVisible()
+  await expect(name).toBeFocused()
+  await expect(name).toHaveAttribute('aria-invalid', 'true')
+  await expect(name).toHaveAttribute('aria-describedby', 'rename-error')
 })

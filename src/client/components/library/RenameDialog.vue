@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
@@ -36,9 +36,14 @@ const errorOf = (text: string): CopyKey | null =>
       ? 'form.error.tooLong'
       : null
 
-function submit(): void {
+/** An invalid Rename moves focus to the name, so its error is announced (MR F10). */
+async function submit(): Promise<void> {
   attempted.value = true
-  if (errorOf(value.value) !== null) return
+  if (errorOf(value.value) !== null) {
+    await nextTick()
+    document.getElementById('rename-name')?.focus()
+    return
+  }
   emit('rename', value.value.trim())
   open.value = false
 }

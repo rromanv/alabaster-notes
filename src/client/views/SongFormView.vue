@@ -8,6 +8,7 @@ import LibraryGate from '@/components/LibraryGate.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   Field,
@@ -243,7 +244,9 @@ const errors = computed<Partial<Record<SongField, CopyKey>>>(() =>
 const attempted = ref(false)
 const left = ref(new Set<SongField>())
 function leave(field: SongField): void {
-  if (!changed.value.includes(field) || left.value.has(field)) return
+  // Typing a new tag changes `newTags`, which the tags field shows its error for.
+  const typed = field === 'tags' && form.newTags.trim() !== ''
+  if ((!changed.value.includes(field) && !typed) || left.value.has(field)) return
   left.value = new Set([...left.value, field])
 }
 function shownError(field: SongField): CopyKey | undefined {
@@ -314,22 +317,60 @@ function newTagLabels(): string[] {
 }
 
 const formElement = useTemplateRef<HTMLFormElement>('formElement')
+const saveButton = useTemplateRef<{ $el: HTMLElement }>('saveButton')
+/** The fields are frozen while a save runs, so nothing typed meanwhile is left out of it (F11). */
+const saving = computed(() => status.value.kind === 'saving')
+const isSaved = () => status.value.kind === 'saved'
+
+/**
+ * Freezing a field takes focus from it, so focus waits on the busy Save button instead; the
+ * returned function puts it back if the save doesn't leave the form.
+ */
+function holdFocus(): () => void {
+  const active = document.activeElement
+  const frozen =
+    active instanceof HTMLElement &&
+    active.closest('fieldset') !== null &&
+    formElement.value?.contains(active) === true
+  if (!frozen) return () => {}
+  saveButton.value?.$el.focus()
+  return () => {
+    if (active.isConnected && document.activeElement === saveButton.value?.$el) active.focus()
+  }
+}
 
 async function save(): Promise<void> {
   // Enter submits the form even while Save is busy or unavailable, so the guard lives here (A5).
-  if (deleted.value || status.value.kind === 'saving') return
+  // A saved form is on its way to the song; another Enter then must not save it again.
+  if (deleted.value || status.value.kind === 'saving' || status.value.kind === 'saved') return
   if (Object.keys(errors.value).length > 0) {
     attempted.value = true
     await nextTick()
     formElement.value?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
     return
   }
+  if (owner.deps() === null) {
+    status.value = { kind: 'failed', reason: 'stale' }
+    return
+  }
+  status.value = { kind: 'saving' }
+  const giveBackFocus = holdFocus()
+  try {
+    await write()
+  } finally {
+    if (!isSaved()) {
+      await nextTick()
+      giveBackFocus()
+    }
+  }
+}
+
+async function write(): Promise<void> {
   const deps = owner.deps()
   if (deps === null) {
     status.value = { kind: 'failed', reason: 'stale' }
     return
   }
-  status.value = { kind: 'saving' }
   const touched = new Set(changed.value)
   const fields = {
     title: form.title.trim(),
@@ -547,6 +588,8 @@ useRouteHeading(headingElement)
 useTitle(
   computed(() => {
     if (isNew.value) return documentTitle('form.newTitle')
+    // No such song: say so, as the song screen does; still reading: the plain Edit title.
+    if (notFound.value) return documentTitle('song.notFound')
     const title = detail.value?.song?.title
     return title === undefined
       ? documentTitle('form.editTitle')
@@ -605,7 +648,7 @@ const failureLine = computed(() => {
           {{ heading }}
         </h1>
 
-        <FieldSet>
+        <FieldSet :disabled="saving">
           <FieldLegend class="text-lg font-semibold">{{ t('form.songGroup') }}</FieldLegend>
           <FieldGroup class="gap-6">
             <Field :data-invalid="shownError('title') ? 'true' : undefined">
@@ -709,7 +752,7 @@ const failureLine = computed(() => {
           </FieldGroup>
         </FieldSet>
 
-        <FieldSet>
+        <FieldSet :disabled="saving">
           <FieldLegend class="text-lg font-semibold">{{ chartHeading }}</FieldLegend>
           <FieldGroup class="gap-6">
             <Field
@@ -816,12 +859,17 @@ const failureLine = computed(() => {
           <LiveRegion :text="saveLine" />
           <div class="flex flex-wrap gap-2">
             <Button
+              ref="saveButton"
               type="submit"
               :disabled="deleted"
-              :aria-disabled="status.kind === 'saving' ? 'true' : undefined"
+              :aria-disabled="
+                status.kind === 'saving' || status.kind === 'saved' ? 'true' : undefined
+              "
               :aria-busy="status.kind === 'saving' ? 'true' : undefined"
-              >{{ t('action.save') }}</Button
             >
+              <Spinner v-if="status.kind === 'saving'" />
+              {{ t('action.save') }}
+            </Button>
             <RouterLink
               :to="isNew ? { name: 'library' } : { name: 'song', params: { songId } }"
               :class="buttonVariants({ variant: 'outline' })"

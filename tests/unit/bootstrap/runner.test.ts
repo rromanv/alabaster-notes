@@ -986,6 +986,16 @@ describe('switching away from a songbook whose unsynced edits can’t be counted
     close(tab)
   })
 
+  it('consent names the songbook too: a different library under the same account switches nothing', async () => {
+    const { tab } = await aliceSeesBob()
+    expect(await tab.runtime.switchAccount(BOB.id, 0, ALICE.id, 'another-library')).toBe(
+      'not-switched',
+    )
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    expect((await readActiveProfile(must(tab.registry.db)))?.userId).toBe(ALICE.id)
+    close(tab)
+  })
+
   it('a readable count that matches what was shown still switches', async () => {
     const { tab } = await aliceSeesBob()
     expect(await tab.runtime.switchAccount(BOB.id, 0, ALICE.id)).toBe('switched')

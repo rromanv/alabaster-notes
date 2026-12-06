@@ -7,7 +7,8 @@ import LiveRegion from '@/components/LiveRegion.vue'
 import ImportCard from '@/components/library/ImportCard.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Field, FieldLabel } from '@/components/ui/field'
+import { Field, FieldLabel, FieldSet } from '@/components/ui/field'
+import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { format, t, type CopyKey } from '@/copy/en'
 import { importBatch } from '@/db/library/operations'
@@ -59,6 +60,7 @@ type Outcome =
   | { kind: 'done'; ids: string[] }
   | { kind: 'failed'; reason: 'changed' | 'storage-full' | 'other' }
 const outcome = ref<Outcome>({ kind: 'idle' })
+const importing = computed(() => outcome.value.kind === 'importing')
 /** The songbook couldn't be read to review new charts; a storage error says so when it was one. */
 const readFailed = ref(false)
 
@@ -233,13 +235,18 @@ async function runImport(): Promise<void> {
     return
   }
   outcome.value = { kind: 'importing' }
+  // A failed check from before this import no longer describes anything on screen.
+  readFailed.value = false
+  const submitted = new Set(candidates.map((candidate) => candidate.key))
   const result = await importBatch(deps, items.value, drafts.value)
   if (result.kind === 'ok') {
     // The Import button goes with the cards; if it had focus, the summary of what was added
     // takes it, so focus never drops to the page (A5).
     const hadFocus = document.activeElement === importButton.value?.$el
     outcome.value = { kind: 'done', ids: result.value }
-    candidates.splice(0, candidates.length)
+    // Only the cards this import took; anything else stays for review.
+    const kept = candidates.filter((candidate) => !submitted.has(candidate.key))
+    candidates.splice(0, candidates.length, ...kept)
     index.value = null
     if (hadFocus) {
       await nextTick()
@@ -308,38 +315,44 @@ const importLabel = computed(() =>
     <LibraryGate class="mt-6">
       <div class="flex flex-col gap-8" data-testid="import-view">
         <p>{{ t('import.intro') }}</p>
-        <Field>
-          <FieldLabel for="import-files">{{ t('import.filesLabel') }}</FieldLabel>
-          <!-- Native on purpose: a file input can't take a v-model value (MR F18). -->
-          <input
-            id="import-files"
-            type="file"
-            multiple
-            data-testid="import-files"
-            accept=".chordpro,.cho,.chopro,.crd,.txt,.onsong,text/plain"
-            class="min-h-11 w-full rounded-md border border-input bg-background text-base file:mr-3 file:min-h-11 file:border-0 file:border-r file:border-input file:bg-secondary file:px-4 file:font-medium file:text-secondary-foreground"
-            @change="onFiles"
-          />
-        </Field>
-        <Field>
-          <FieldLabel for="import-paste">{{ t('import.pasteLabel') }}</FieldLabel>
-          <Textarea
-            id="import-paste"
-            v-model="pasted"
-            rows="6"
-            data-testid="import-paste"
-            class="font-mono text-sm"
-          />
-          <div>
-            <Button variant="outline" :disabled="pasted.trim() === ''" @click="onPaste">
-              {{ t('action.reviewPaste') }}
-            </Button>
-          </div>
-        </Field>
+        <!-- Frozen while an import runs, so nothing added or edited meanwhile is lost (F11). -->
+        <FieldSet :disabled="importing" class="min-w-0 gap-8">
+          <Field>
+            <FieldLabel for="import-files">{{ t('import.filesLabel') }}</FieldLabel>
+            <!-- Native on purpose: a file input can't take a v-model value (MR F18). -->
+            <input
+              id="import-files"
+              type="file"
+              multiple
+              data-testid="import-files"
+              accept=".chordpro,.cho,.chopro,.crd,.txt,.onsong,text/plain"
+              class="min-h-11 w-full rounded-md border border-input bg-background text-base file:mr-3 file:min-h-11 file:border-0 file:border-r file:border-input file:bg-secondary file:px-4 file:font-medium file:text-secondary-foreground"
+              @change="onFiles"
+            />
+          </Field>
+          <Field>
+            <FieldLabel for="import-paste">{{ t('import.pasteLabel') }}</FieldLabel>
+            <Textarea
+              id="import-paste"
+              v-model="pasted"
+              rows="6"
+              data-testid="import-paste"
+              class="font-mono text-sm"
+            />
+            <div>
+              <Button variant="outline" :disabled="pasted.trim() === ''" @click="onPaste">
+                {{ t('action.reviewPaste') }}
+              </Button>
+            </div>
+          </Field>
+        </FieldSet>
 
         <LiveRegion role="alert" :text="failureLine" data-testid="import-failure" />
 
-        <section aria-labelledby="rejected-heading" :class="rejected.length === 0 ? 'sr-only' : ''">
+        <section
+          :aria-labelledby="rejected.length > 0 ? 'rejected-heading' : undefined"
+          :class="rejected.length === 0 ? 'sr-only' : ''"
+        >
           <div role="status" aria-atomic="true" data-testid="import-rejected-region">
             <template v-if="rejected.length > 0">
               <h2 id="rejected-heading" class="font-semibold">{{ t('import.rejected') }}</h2>
@@ -376,7 +389,7 @@ const importLabel = computed(() =>
           </div>
         </div>
 
-        <template v-if="candidates.length > 0">
+        <FieldSet v-if="candidates.length > 0" :disabled="importing" class="min-w-0 gap-8">
           <ImportCard
             v-for="(candidate, position) in candidates"
             :key="candidate.key"
@@ -395,7 +408,7 @@ const importLabel = computed(() =>
             <Checkbox v-model="drafts" />
             <span>{{ t('import.drafts') }}</span>
           </label>
-        </template>
+        </FieldSet>
         <LiveRegion :text="reviewLine" :data-testid="blocked ? 'import-blocked' : undefined" />
         <Button
           v-if="candidates.length > 0"
@@ -407,6 +420,7 @@ const importLabel = computed(() =>
           :aria-busy="outcome.kind === 'importing' ? 'true' : undefined"
           @click="commit"
         >
+          <Spinner v-if="outcome.kind === 'importing'" />
           {{ importLabel }}
         </Button>
       </div>

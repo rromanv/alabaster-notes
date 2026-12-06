@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { format, t } from '@/copy/en'
 import { libraryTables } from '@/db/records'
 import { failureKey } from '@/library/messages'
+import { LIMITS } from '../../src/shared/limits'
 
 import { ALICE, BOB } from '../support/fake-api'
 import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
@@ -14,12 +15,14 @@ import { chart, libraryApp, song, songId, type LibraryApp } from './library-harn
  * doesn't arrive.
  */
 const faults = vi.hoisted(() => ({
-  /** Rejects the next arrangement page read, after `delay` ms when set. */
-  pageRead: null as null | { delay: number },
+  /** Rejects the next arrangement page read, once `until` settles. */
+  pageRead: null as null | { until: Promise<unknown> },
   /** Makes the search index chunk fail as a missing file would. */
   indexChunk: false,
   /** Makes the next import find its target changed in another window. */
   importChanged: false,
+  /** Hands each arrangement page over in reverse id order, as no index promises otherwise. */
+  reversePages: false,
 }))
 
 vi.mock('@/db/library/operations', async (importOriginal) => {
@@ -40,9 +43,13 @@ vi.mock('@/db/library/live', async (importOriginal) => {
     ...actual,
     forEachArrangementPage: async (...args: Parameters<typeof actual.forEachArrangementPage>) => {
       const fault = faults.pageRead
+      if (fault === null && faults.reversePages) {
+        const [db, size, visit] = args
+        return actual.forEachArrangementPage(db, size, (page) => visit([...page].reverse()))
+      }
       if (fault === null) return actual.forEachArrangementPage(...args)
       faults.pageRead = null
-      await new Promise((resolve) => setTimeout(resolve, fault.delay))
+      await fault.until
       throw new DOMException('read failed', 'UnknownError')
     },
   }
@@ -67,6 +74,7 @@ afterEach(() => {
   faults.pageRead = null
   faults.indexChunk = false
   faults.importChanged = false
+  faults.reversePages = false
   document.body.innerHTML = ''
 })
 
@@ -89,7 +97,7 @@ function buttonNamed(name: string): HTMLButtonElement {
 
 describe('the search index fails where it happens (F3)', () => {
   it('a failed read on the open songbook marks it unavailable; search stays on titles', async () => {
-    faults.pageRead = { delay: 0 }
+    faults.pageRead = { until: Promise.resolve() }
     app = await libraryApp([song(1), chart(1, 1, '[G]Luz')])
     const handle = must(app.library.access()?.library())
     expect(handle.state).toBe('unavailable')
@@ -98,11 +106,13 @@ describe('the search index fails where it happens (F3)', () => {
   })
 
   it('a read that fails after the account switched changes nothing in either songbook', async () => {
-    faults.pageRead = { delay: 60 }
+    // The read fails only once the switch is done, however long the switch takes.
+    let release = () => {}
+    faults.pageRead = { until: new Promise<void>((resolve) => (release = resolve)) }
     app = await libraryApp([song(1), chart(1, 1, '[G]Luz')], '/library', { settle: false })
     const alice = must(app.library.access()?.library())
     const bob = await app.switchTo(BOB, [song(2)])
-    await new Promise((resolve) => setTimeout(resolve, 120))
+    release()
     await app.settle()
     expect(alice.state).toBe('open')
     expect(must(app.library.access()?.library()).state).toBe('open')
@@ -122,6 +132,7 @@ describe('the search index fails where it happens (F3)', () => {
 describe('the index orders arrangements as the song does (F6)', () => {
   it('summarizes a song from its first arrangement by creation, then by id', async () => {
     // Neither has `createdAt`, so the lower id comes first, whatever order they are read in.
+    faults.reversePages = true
     app = await libraryApp([
       song(1),
       chart(9, 1, '{artist: Second}\n{key: D}\n[D]Luz', 'Second'),
@@ -214,12 +225,13 @@ describe('a full device is described by what each screen offers (F41)', () => {
 })
 
 describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
-  async function openSwitch(): Promise<Element> {
+  async function openSwitch(before?: () => void): Promise<Element> {
     const current = must(app)
     await current.router.push('/settings')
     await current.settle()
     current.account.mismatch = { email: BOB.email, userId: BOB.id }
     await current.settle()
+    before?.()
     await current.wrapper.get('[data-testid="account-notice"]').get('button').trigger('click')
     await current.settle()
     return must(document.querySelector('[data-testid="switch-dialog"]'))
@@ -250,6 +262,63 @@ describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
     )
     expect(dialog.querySelector('[data-testid="export-panel"]')).toBeNull()
   })
+
+  function labelsOf(dialog: Element): string[] {
+    return [...dialog.querySelectorAll('button')].map((b) => b.textContent.trim())
+  }
+
+  it('a songbook still reconnecting has no count yet: only the recovery line and Try Again', async () => {
+    app = await libraryApp([song(1)])
+    const current = app
+    const dialog = await openSwitch(() => {
+      current.readiness.library = 'unknown'
+    })
+    expect(dialog.textContent).toContain(
+      format('account.switch.unsyncedUnknown', { owner: ALICE.email }),
+    )
+    expect(dialog.textContent).not.toContain(
+      format('account.switch.bodyIncomplete', { owner: ALICE.email }),
+    )
+    expect(labelsOf(dialog)).not.toContain(t('account.switch.confirm'))
+  })
+
+  it('a switch that finds the count unreadable reopens on Try Again; recovering offers Switch again', async () => {
+    app = await libraryApp([song(1)])
+    const switching = vi.spyOn(app.account, 'switchAccount').mockResolvedValueOnce('unreadable')
+    const dialog = await openSwitch()
+    buttonNamed(t('account.switch.confirm')).click()
+    await app.settle()
+    expect(switching).toHaveBeenCalledWith(BOB.id, 0, ALICE.id, must(app.account.profile).libraryId)
+    const reopened = must(document.querySelector('[data-testid="switch-dialog"]'))
+    expect(reopened.textContent).toContain(
+      format('account.switch.unsyncedUnknown', { owner: ALICE.email }),
+    )
+    expect(labelsOf(reopened)).toContain(t('action.tryAgain'))
+    expect(labelsOf(reopened)).not.toContain(t('account.switch.confirm'))
+    buttonNamed(t('action.tryAgain')).click()
+    await app.settle()
+    expect(labelsOf(dialog.isConnected ? dialog : reopened)).toContain(t('account.switch.confirm'))
+    // Try Again is gone; focus moves to the Switch it revealed, not to the dialog itself.
+    expect(document.activeElement?.textContent.trim()).toBe(t('account.switch.confirm'))
+  })
+
+  it('a count that changed before the switch reopens with the new warning and the export offer', async () => {
+    app = await libraryApp([song(1)])
+    const current = app
+    vi.spyOn(current.account, 'switchAccount').mockImplementationOnce(() => {
+      current.account.outbox = 2
+      return Promise.resolve('ask-again')
+    })
+    await openSwitch()
+    buttonNamed(t('account.switch.confirm')).click()
+    await current.settle()
+    const reopened = must(document.querySelector('[data-testid="switch-dialog"]'))
+    expect(reopened.textContent).toContain(
+      format('account.switch.unsynced', { owner: ALICE.email }),
+    )
+    expect(reopened.querySelector('[data-testid="export-panel"]')).not.toBeNull()
+    expect(labelsOf(reopened)).toContain(t('account.switch.confirm'))
+  })
 })
 
 describe('a selection follows the search and filters (F8)', () => {
@@ -268,6 +337,57 @@ describe('a selection follows the search and filters (F8)', () => {
     await app.settle()
     // Song 121 is the only favorite, and sits beyond the first 100 rows.
     expect(app.wrapper.text()).toContain(format('library.selectedCount', { count: 1 }))
+  })
+})
+
+describe('a typed tag shows its error once the field is left (F10)', () => {
+  it('marks an over-long new tag on blur, before any save', async () => {
+    app = await libraryApp([song(1)], `/songs/${songId(1)}/edit`)
+    const tags = app.wrapper.get('input[name="newTags"]')
+    await tags.setValue('x'.repeat(LIMITS.tag + 1))
+    await tags.trigger('blur')
+    await app.settle()
+    expect(tags.attributes('aria-invalid')).toBe('true')
+  })
+})
+
+describe('round 1 review fixes (PR #10)', () => {
+  it('a chosen tag filter shows a check as well as its fill (A9)', async () => {
+    app = await libraryApp([song(1, { title: 'Luz' })], `/songs/${songId(1)}/edit`)
+    await app.wrapper.get('input[name="newTags"]').setValue('Worship')
+    await app.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await app.settle()
+    await app.router.push('/library')
+    await app.settle()
+    expect(app.wrapper.find('[data-testid="tag-check"]').exists()).toBe(false)
+    buttonNamed('Worship').click()
+    await app.settle()
+    expect(app.wrapper.get('[data-testid="tag-check"]').attributes('aria-hidden')).toBe('true')
+  })
+
+  it('the rejected-files section is labelled only while its heading is there (F9)', async () => {
+    app = await libraryApp([song(1)], '/import')
+    const region = must(
+      app.wrapper.get('[data-testid="import-rejected-region"]').element.parentElement,
+    )
+    expect(region.hasAttribute('aria-labelledby')).toBe(false)
+    const input = app.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    const bad = new File(['x'], 'notes.pdf', { type: 'application/pdf' })
+    Object.defineProperty(input.element, 'files', { value: [bad], configurable: true })
+    await input.trigger('change')
+    await app.settle()
+    expect(region.getAttribute('aria-labelledby')).toBe('rejected-heading')
+    expect(document.getElementById('rejected-heading')).not.toBeNull()
+  })
+
+  it('Enter again after a successful save, while the song screen opens, saves nothing more (A5)', async () => {
+    app = await libraryApp([], '/songs/new')
+    await app.wrapper.get('input[name="title"]').setValue('Luz nueva')
+    const form = app.wrapper.get('[data-testid="song-form"]')
+    await form.trigger('submit')
+    void form.trigger('submit')
+    await app.settle()
+    expect(await tables().songs.count()).toBe(1)
   })
 })
 
@@ -358,11 +478,20 @@ describe('document titles name the screen (F27)', () => {
 
   it('is never empty while a song is read, and names an edit by its song', async () => {
     app = await libraryApp([song(1, { title: 'Luz' })], '/library', { shell: true })
-    void app.router.push(`/songs/${songId(1)}/edit`)
-    await flushPromises()
-    expect(document.title).not.toBe('')
+    // Cleared first, so the check below sees the edit screen's own title and not the library's.
+    document.title = ''
+    await app.router.push(`/songs/${songId(1)}/edit`)
+    // The edit screen is up but its song isn't read yet: the title already says Edit.
+    expect(document.title).toBe(`${t('form.editTitle')} · Alabaster Notes`)
     await app.settle()
     expect(document.title).toBe(`${format('form.editTitleOf', { title: 'Luz' })} · Alabaster Notes`)
+  })
+
+  it('names an edit of a song that doesn’t exist as not found, as the song screen does', async () => {
+    app = await libraryApp([song(1)], '/library', { shell: true })
+    await app.router.push('/songs/no-such-song/edit')
+    await app.settle()
+    expect(document.title).toBe(`${t('song.notFound')} · Alabaster Notes`)
   })
 })
 

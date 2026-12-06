@@ -28,12 +28,19 @@ afterEach(() => {
 })
 
 describe('pnpm types:worker --check', () => {
-  it('passes with ignored .dev.vars, .env and .env.local files and a stray CLOUDFLARE_ENV', () => {
+  it('passes with ignored env files and a caller environment that asks Wrangler to read them', () => {
     const dir = copy()
     writeFileSync(join(dir, '.dev.vars'), 'LOCAL_SECRET=1\n')
     writeFileSync(join(dir, '.env'), 'LOCAL_SECRET=1\n')
     writeFileSync(join(dir, '.env.local'), 'LOCAL_SECRET=1\n')
-    expect(runWorkerTypes(true, dir, { ...process.env, CLOUDFLARE_ENV: 'preview' })).toBe(0)
+    const caller = {
+      ...process.env,
+      CLOUDFLARE_ENV: 'preview',
+      CLOUDFLARE_INCLUDE_PROCESS_ENV: 'true',
+      CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'true',
+      MR_TYPES_STRAY: '1',
+    }
+    expect(runWorkerTypes(true, dir, caller)).toBe(0)
   }, 60_000)
 
   it('fails once a binding in wrangler.json changes', () => {

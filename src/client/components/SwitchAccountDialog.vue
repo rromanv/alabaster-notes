@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 
 import type { Mismatch } from '@/bootstrap/runner'
 
@@ -25,7 +25,8 @@ import { useReadinessStore } from '@/stores/readiness'
  * trapped, Escape cancels, and Cancel takes initial focus. What the person sees is captured when
  * the dialog opens: the account, the songbook being left and its unsynced count, and confirming
  * switches on exactly that (PR #5 review, B2 §17 AM5, MR A1). A count that can't be read offers
- * Try Again instead of the switch.
+ * Try Again instead of the switch, and nothing else: a songbook that is reconnecting or reported
+ * a storage error has no count yet, and only a fresh count or a confirmed absence clears that.
  */
 const open = defineModel<boolean>('open', { required: true })
 
@@ -36,21 +37,32 @@ const library = useLibraryStore()
 interface Shown {
   readonly target: Mismatch | null
   readonly from: string | null
+  readonly library: string | null
   /** Null: the songbook being left can't be read, so its unsynced edits can't be counted. */
   readonly outbox: number | null
 }
-const shown = ref<Shown>({ target: null, from: null, outbox: 0 })
-function capture(readable = readiness.libraryStorage === null): void {
+const shown = ref<Shown>({ target: null, from: null, library: null, outbox: 0 })
+
+/** The runner's count is current only once it has read the songbook or found it absent. */
+function countIsCurrent(): boolean {
+  if (account.profile === null) return true
+  return readiness.libraryStorage === null && readiness.library !== 'unknown'
+}
+function capture(readable = countIsCurrent()): void {
   shown.value = {
     target: account.mismatch,
     from: account.profile?.userId ?? null,
+    library: account.profile?.libraryId ?? null,
     outbox: readable ? account.outbox : null,
   }
 }
+/** Set when the dialog reopens with an outcome it already captured, so opening keeps it. */
+let keepShown = false
 watch(
   open,
   (isOpen) => {
-    if (isOpen) capture()
+    if (isOpen && !keepShown) capture()
+    keepShown = false
   },
   { immediate: true },
 )
@@ -72,21 +84,36 @@ async function exportSongs() {
 }
 
 async function confirm(): Promise<void> {
-  const { target, from, outbox } = shown.value
+  const { target, from, library: outgoing, outbox } = shown.value
   const userId = target?.userId
   if (userId === undefined || outbox === null) return
   open.value = false
   // The person confirmed with the warning they saw; if it changed meanwhile, ask again (AM5).
-  const outcome = await account.switchAccount(userId, outbox, from)
+  const outcome = await account.switchAccount(userId, outbox, from, outgoing)
   if (outcome === 'ask-again' || outcome === 'unreadable') {
-    capture(outcome !== 'unreadable')
+    // The runner just counted (or failed to): show that, not a count from before.
+    capture(outcome === 'ask-again')
+    keepShown = true
     open.value = true
   }
 }
 
+const retrying = ref(false)
+const switchAction = useTemplateRef<{ $el: HTMLElement }>('switchAction')
+
+/** Storage Try Again, once at a time; when it recovers, focus moves to the Switch it revealed. */
 async function tryAgain(): Promise<void> {
-  await readiness.retryStorage()
-  capture()
+  if (retrying.value) return
+  retrying.value = true
+  try {
+    await readiness.retryStorage()
+    capture()
+  } finally {
+    retrying.value = false
+  }
+  if (shown.value.outbox === null) return
+  await nextTick()
+  switchAction.value?.$el.focus()
 }
 </script>
 
@@ -96,12 +123,14 @@ async function tryAgain(): Promise<void> {
       <AlertDialogHeader>
         <AlertDialogTitle>{{ format('account.switch.title', { current }) }}</AlertDialogTitle>
         <AlertDialogDescription class="flex flex-col gap-2">
-          <span v-if="complete">{{ format('account.switch.body', { owner }) }}</span>
-          <span v-else>{{ format('account.switch.bodyIncomplete', { owner }) }}</span>
           <span v-if="shown.outbox === null">{{
             format('account.switch.unsyncedUnknown', { owner })
           }}</span>
-          <span v-else-if="shown.outbox > 0">{{
+          <template v-else>
+            <span v-if="complete">{{ format('account.switch.body', { owner }) }}</span>
+            <span v-else>{{ format('account.switch.bodyIncomplete', { owner }) }}</span>
+          </template>
+          <span v-if="shown.outbox !== null && shown.outbox > 0">{{
             format('account.switch.unsynced', { owner })
           }}</span>
         </AlertDialogDescription>
@@ -114,8 +143,14 @@ async function tryAgain(): Promise<void> {
       />
       <AlertDialogFooter>
         <AlertDialogCancel>{{ t('action.cancel') }}</AlertDialogCancel>
-        <Button v-if="shown.outbox === null" @click="tryAgain">{{ t('action.tryAgain') }}</Button>
-        <AlertDialogAction v-else @click="confirm">
+        <Button
+          v-if="shown.outbox === null"
+          :aria-disabled="retrying ? 'true' : undefined"
+          :aria-busy="retrying ? 'true' : undefined"
+          @click="tryAgain"
+          >{{ t('action.tryAgain') }}</Button
+        >
+        <AlertDialogAction v-else ref="switchAction" @click="confirm">
           {{ t('account.switch.confirm') }}
         </AlertDialogAction>
       </AlertDialogFooter>

@@ -701,11 +701,12 @@ export class AccountRuntime {
     targetUserId: string,
     shownOutbox = 0,
     shownFrom: string | null = this.#state.profile?.userId ?? null,
+    shownLibrary: string | null = this.#state.profile?.libraryId ?? null,
   ): Promise<SwitchOutcome> {
     if (this.#disposed || !this.#deps.online()) return 'not-switched'
     const from = this.#state.profile?.userId ?? null
-    // Consent names the songbook that was open when the person confirmed (MR A1).
-    if (from !== shownFrom) return 'not-switched'
+    // Consent names the account and songbook that were open when the person confirmed (MR A1).
+    if (!this.#isOutgoing(from, shownFrom, shownLibrary)) return 'not-switched'
     this.#channel.post({ type: 'abort-requested' })
     // A pending resume belonged to the run being stopped; the switch runs afterwards anyway.
     this.#resume = null
@@ -717,10 +718,10 @@ export class AccountRuntime {
     this.#abort = abort
     const switching =
       previous === null
-        ? this.#switch(from, targetUserId, shownOutbox, abort.signal)
+        ? this.#switch(from, shownLibrary, targetUserId, shownOutbox, abort.signal)
         : previous
             .catch(() => undefined)
-            .then(() => this.#switch(from, targetUserId, shownOutbox, abort.signal))
+            .then(() => this.#switch(from, shownLibrary, targetUserId, shownOutbox, abort.signal))
     const settled = switching.then(
       () => undefined,
       () => undefined,
@@ -740,8 +741,14 @@ export class AccountRuntime {
     return outcome
   }
 
+  /** True when the open account and songbook are still the ones the person saw (MR A1). */
+  #isOutgoing(from: string | null, shownFrom: string | null, shownLibrary: string | null): boolean {
+    return from === shownFrom && (this.#state.profile?.libraryId ?? null) === shownLibrary
+  }
+
   #switch(
     from: string | null,
+    shownLibrary: string | null,
     targetUserId: string,
     shownOutbox: number,
     signal: AbortSignal,
@@ -770,7 +777,9 @@ export class AccountRuntime {
         this.#state.session = 'signed-in'
         return 'not-switched'
       }
-      return this.#withAccountLock(() => this.#activateFor(registry, me.data, from, shownOutbox))
+      return this.#withAccountLock(() =>
+        this.#activateFor(registry, me.data, from, shownLibrary, shownOutbox),
+      )
     }).catch((error: unknown): SwitchOutcome => {
       this.#onRegistryFailure(error)
       return 'not-switched'
@@ -812,8 +821,13 @@ export class AccountRuntime {
     registry: NonNullable<ManagedDatabase['db']>,
     me: MeResponse,
     from: string | null,
+    shownLibrary: string | null,
     shownOutbox: number,
   ): Promise<SwitchOutcome> {
+    // Rechecked under the exclusive lock: the songbook counted is the one the person saw.
+    if (!this.#isOutgoing(this.#state.profile?.userId ?? null, from, shownLibrary)) {
+      return 'not-switched'
+    }
     const chosen = profileFor(me, await readProfile(registry, me.user.id), this.#now(), this.#newId)
     if (chosen === null) {
       this.#state.bootstrap = 'no-library'

@@ -245,3 +245,57 @@ export function entryScript(indexHtml: string): string {
   if (match?.[1] === undefined) throw new Error('No entry script in index.html')
   return match[1]
 }
+
+/**
+ * Holds a database back the way a slow device would: a second connection keeps a readwrite
+ * transaction over every store busy, so the app's reads and writes queue behind it until
+ * `release` runs. Nothing in the app is changed or stubbed (MR A20).
+ */
+export async function holdDatabase(page: Page, name: string): Promise<() => Promise<void>> {
+  await page.evaluate(
+    (dbName) =>
+      new Promise<void>((resolve, reject) => {
+        const opened = indexedDB.open(dbName)
+        opened.onerror = () => {
+          reject(opened.error ?? new Error('open failed'))
+        }
+        opened.onsuccess = () => {
+          const db = opened.result
+          const stores = [...db.objectStoreNames]
+          const tx = db.transaction(stores, 'readwrite')
+          const first = stores[0]
+          if (first === undefined) {
+            reject(new Error('no stores to hold'))
+            return
+          }
+          const store = tx.objectStore(first)
+          const held = window as unknown as {
+            __holdRelease?: () => void
+            __holdDone?: Promise<void>
+          }
+          let released = false
+          held.__holdRelease = () => {
+            released = true
+          }
+          held.__holdDone = new Promise<void>((done) => {
+            tx.oncomplete = () => {
+              db.close()
+              done()
+            }
+          })
+          const spin = () => {
+            if (!released) store.count().onsuccess = spin
+          }
+          spin()
+          resolve()
+        }
+      }),
+    name,
+  )
+  return () =>
+    page.evaluate(async () => {
+      const held = window as unknown as { __holdRelease?: () => void; __holdDone?: Promise<void> }
+      held.__holdRelease?.()
+      await held.__holdDone
+    })
+}
