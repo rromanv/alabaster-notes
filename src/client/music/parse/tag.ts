@@ -251,14 +251,14 @@ function scanMetaExpression(
         const end = ends.get(at) ?? -1
         if (end === -1) return -1
         at = end
-      } else if (char === ' ' || !BRANCH_EXCLUDED.includes(char)) {
+      } else if (char === ' ' || char === '\t' || !BRANCH_EXCLUDED.includes(char)) {
         at += 1
       } else {
         break
       }
     }
-    // A run of spaces alone isn't a branch, as before B1.1 (`%{a| }`).
-    return at > from && !/^ *$/.test(text.slice(from, at)) ? at : -1
+    // A run of spaces or tabs alone isn't a branch, as before B1.1 (`%{a| }`).
+    return at > from && !/^[ \t]*$/.test(text.slice(from, at)) ? at : -1
   }
   if (text[cursor] === '=') {
     cursor = run(cursor + 1, false)

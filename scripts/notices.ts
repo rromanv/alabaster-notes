@@ -106,12 +106,19 @@ function walk(dir: string, name: string, path: readonly string[]): string | null
   return current
 }
 
-/** Every `@import` source of a stylesheet: quoted, or in `url()` with or without quotes. */
+/**
+ * Every `@import` source of a stylesheet: quoted, or in `url()` with or without quotes, with or
+ * without a space after `@import` (any case). Comments are removed first.
+ */
 function importSources(css: string): string[] {
+  const code = css.replace(/\/\*[\s\S]*?\*\//g, '')
   const pattern =
-    /@import\s+(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)|"([^"]*)"|'([^']*)')/g
-  return [...css.matchAll(pattern)].map(([, a, b, c, d, e]) => a ?? b ?? c ?? d ?? e ?? '')
+    /@import\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)|"([^"]*)"|'([^']*)')/gi
+  return [...code.matchAll(pattern)].map(([, a, b, c, d, e]) => a ?? b ?? c ?? d ?? e ?? '')
 }
+
+/** A URL scheme (`https:`, `data:`, `chrome-extension:`), which no stylesheet check can follow. */
+const SCHEME = /^[a-z][a-z0-9+.-]*:/i
 
 /** The package a file inside `node_modules` belongs to, as its directory and `name@version`. */
 function packageAt(file: string): { name: string; dir: string; id: string } | null {
@@ -133,7 +140,7 @@ function importBase(dir: string, name: string): string {
 export function cssBareImports(css: string): { name: string; subpath: string }[] {
   const imports: { name: string; subpath: string }[] = []
   for (const source of importSources(css)) {
-    if (/^(?:\.{1,2}\/|\/|[a-z]+:)/i.test(source)) continue
+    if (/^(?:\.{1,2}\/|\/)/.test(source) || SCHEME.test(source)) continue
     const parts = source.split('/')
     const size = source.startsWith('@') ? 2 : 1
     imports.push({ name: parts.slice(0, size).join('/'), subpath: parts.slice(size).join('/') })
@@ -153,7 +160,7 @@ export function cssRelativeImports(css: string): string[] {
 
 /** Imports the check can't follow (an absolute path or a URL); the build fails on them. */
 export function cssUnsupportedImports(css: string): string[] {
-  return importSources(css).filter((source) => /^(?:\/|[a-z][a-z0-9+.-]*:)/i.test(source))
+  return importSources(css).filter((source) => source.startsWith('/') || SCHEME.test(source))
 }
 
 /** The path an `exports` entry gives a stylesheet: a string, or its `style` or `default`. */
@@ -172,23 +179,31 @@ function exportPath(entry: unknown): string | undefined {
 function styleFile(dir: string, subpath: string): string | null {
   const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
     style?: string
-    exports?: Record<string, unknown>
+    exports?: unknown
   }
+  // `exports` as Node reads it: a string or a conditions object stands for `"."` alone.
+  const raw = manifest.exports
+  const entries: Record<string, unknown> =
+    typeof raw === 'object' && raw !== null && Object.keys(raw).some((key) => key.startsWith('.'))
+      ? (raw as Record<string, unknown>)
+      : raw === undefined
+        ? {}
+        : { '.': raw }
   const exported = (key: string): string | undefined => {
-    const exact = exportPath(manifest.exports?.[key])
+    const exact = exportPath(entries[key])
     if (exact !== undefined) return exact
-    // A pattern such as `"./*": "./dist/*"` maps the part the `*` matches.
-    for (const [pattern, target] of Object.entries(manifest.exports ?? {})) {
-      const [prefix = '', suffix, ...more] = pattern.split('*')
-      if (suffix === undefined || more.length > 0) continue
-      if (
-        !key.startsWith(prefix) ||
-        !key.endsWith(suffix) ||
-        key.length < prefix.length + suffix.length
-      )
-        continue
+    // A pattern such as `"./*": "./dist/*"`; the longest prefix wins, as in Node.
+    const patterns = Object.entries(entries)
+      .map(([pattern, target]) => ({ parts: pattern.split('*'), target }))
+      .filter(({ parts }) => parts.length === 2)
+      .sort((a, b) => (b.parts[0] ?? '').length - (a.parts[0] ?? '').length)
+    for (const { parts, target } of patterns) {
+      const [prefix = '', suffix = ''] = parts
+      if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue
+      if (key.length < prefix.length + suffix.length) continue
       const middle = key.slice(prefix.length, key.length - suffix.length)
-      return exportPath(target)?.replaceAll('*', middle)
+      const mapped = exportPath(target)?.replaceAll('*', middle)
+      if (mapped !== undefined) return mapped
     }
     return undefined
   }
@@ -226,7 +241,7 @@ export function readCssImports(
     if (seen.has(file)) return
     seen.add(file)
     if (!existsSync(file)) {
-      unresolvedCss.push(`${label} imports ${relative(root, file)}`)
+      unresolvedCss.push(`${label} imports ${relative(root, file)}, which doesn't exist`)
       return
     }
     const css = readFileSync(file, 'utf8')
@@ -256,7 +271,9 @@ export function readCssImports(
     for (const { name, subpath } of cssBareImports(css)) {
       const dir = join(from, 'node_modules', name)
       if (!existsSync(join(dir, 'package.json'))) {
-        unresolvedCss.push(`${relative(root, file)} imports ${name}`)
+        unresolvedCss.push(
+          `${relative(root, file)} imports ${name}, which no installed package provides`,
+        )
         continue
       }
       const real = realpathSync(dir)
@@ -264,7 +281,10 @@ export function readCssImports(
       cssPackages.set(id, real)
       const target = styleFile(real, subpath)
       if (target === null) {
-        if (subpath !== '') unresolvedCss.push(`${relative(root, file)} imports ${name}/${subpath}`)
+        const imported = subpath === '' ? name : `${name}/${subpath}`
+        unresolvedCss.push(
+          `${relative(root, file)} imports ${imported}, whose stylesheet can't be found`,
+        )
         continue
       }
       if (!owners.has(target)) owners.set(target, { id, dir: real })
@@ -495,7 +515,7 @@ export function checkInventory(
     }
   }
   for (const unresolved of facts.unresolvedCss) {
-    failures.push(`${unresolved}, which no installed package provides.`)
+    failures.push(`${unresolved}.`)
   }
   for (const id of Object.keys(inventory.cssPackages)) {
     if (!facts.cssPackages.has(id))

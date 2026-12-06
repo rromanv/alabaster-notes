@@ -204,6 +204,16 @@ describe('B1.1 behavior differences', () => {
       expect(kinds(parseChart(directive))).toEqual(['lyrics'])
     }
     expect(kinds(parseChart('{c: %{a| x}}'))).toEqual(['directive'])
+    // Tabs count like spaces inside a branch, and a branch of tabs alone isn't one either.
+    expect(kinds(parseChart('{c: %{a|x\ty}}'))).toEqual(['directive'])
+    expect(kinds(parseChart('{c: %{a=\tb}}'))).toEqual(['directive'])
+    expect(kinds(parseChart('{c: %{a|\t}}'))).toEqual(['lyrics'])
+  })
+
+  it('keeps a chorus recall whose meta-expression branch holds a tab, as before B1.1', () => {
+    const layout = layoutChart(parseChart('[G]Before\n{chorus: %{capo|\tChorus}}\n[C]After'))
+    const lines = layout.blocks.flatMap((block) => block.lines.map((line) => line.kind))
+    expect(lines).toContain('chorusRecall')
   })
 
   it('reads [] before a comment as a comment line, as before B1.1', () => {

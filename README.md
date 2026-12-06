@@ -98,7 +98,7 @@ What B2 does not do yet: full visual and source chart editing arrives in Slice B
 
 Slice B1.1 replaces `ChordSheetJS` with an in-house ChordPro parser built on B1's lexer, and makes the license notices complete. Nothing else in the app changes. The owner chose this on December 5, 2026, because the `ChordSheetJS` license (GPL-2.0-only) can't be combined with the Apache-2.0 packages in the same bundle.
 
-- **Charts read as before, with a few listed edge-case differences:** The new parser was checked against the old one on 84,548 charts (the fixtures and goldens, the test charts, the seed library, a bank of directive and formatting forms alone and in chart context, and one-character and one-line edits of every fixture) and on 120,000 random multi-edit charts. Every difference matches one of the cases listed in `PLAN.md` (§3.6, §12 and §13):
+- **Charts read as before, with a few listed edge-case differences:** The new parser was checked against the old one on 84,813 charts (the fixtures and goldens, the test charts, the seed library, a bank of directive and formatting forms alone and in chart context, and one-character and one-line edits of every fixture) and on 120,000 random multi-edit charts. Every difference matches one of the cases listed in `PLAN.md` (§3.6, §12 and §13):
   - **Lines that now read:** a stray backslash (such as `It\'s`, with the backslash kept), a closing literal-block line followed only by spaces or tabs, `%{…}` text, and directive text that only partly looks like attributes (such as `{t label="A" B}`, kept as its value).
   - **Charts that now read normally instead of all-as-written:** directives with names like `constructor` or `toString`, and empty literal blocks (such as `{start_of_tab}` followed immediately by `{end_of_tab}`).
   - **Empty or invalid `{meta}` lines:** an empty `{meta}` is now one unreadable line instead of affecting the whole chart, while a `{meta}` with an invalid inner name (such as `{meta:] x}`) is now marked unreadable instead of creating a blank key.
@@ -113,7 +113,7 @@ Slice B1.1 replaces `ChordSheetJS` with an in-house ChordPro parser built on B1'
 
 The hand-reviewed inventory is `scripts/provenance.ts`. `pnpm notices` writes `src/client/legal/notices.generated.ts` from the build, and `pnpm build` fails when:
 
-- a bundled package, a package any stylesheet reaches through `@import` (followed through nested, `url()`, subpath and wildcard imports, and paths into `node_modules`; an absolute or URL import fails the build), or an injected build helper isn't in the inventory, or an inventory entry no longer matches the build (including any version change);
+- a bundled package, a package any stylesheet reaches through `@import` (followed through nested, `url()`, subpath and wildcard imports, and paths into `node_modules`, as the build reads them; a test builds fixtures with the pinned toolchain to check this; an absolute or URL import, or a stylesheet that can't be found, fails the build), or an injected build helper isn't in the inventory, or an inventory entry no longer matches the build (including any version change);
 - a license isn't allowed, lacks a reviewed choice for an `OR` license, or is missing its text;
 - an emitted file isn't accounted for;
 - `pnpm-lock.yaml`, a chunk map, or any file in `dist/` mentions `ChordSheetJS`;

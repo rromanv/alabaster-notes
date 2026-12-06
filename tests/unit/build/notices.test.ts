@@ -131,7 +131,9 @@ describe('the provenance inventory (B1.1 PLAN.md §4.2, §4.3)', () => {
   })
 
   it('fails on a stylesheet import no installed package provides', () => {
-    const build = facts({ unresolvedCss: ['src/client/styles/main.css imports missing-css'] })
+    const build = facts({
+      unresolvedCss: ['src/client/styles/main.css imports missing-css, which no installed package provides'],
+    })
     expect(checkInventory(build, inventory)).toEqual([
       'src/client/styles/main.css imports missing-css, which no installed package provides.',
     ])
@@ -298,7 +300,7 @@ describe('stylesheet imports (§12 AM1, PR Round 2)', () => {
       ])
       expect(cssPackageFiles.get('sub-pkg@3.0.0')).toEqual(['extra/styles.css'])
       expect(cssPackageFiles.get('deep-pkg@4.0.0')).toEqual(['index.css'])
-      expect(unresolvedCss).toEqual(['src/nested/more.css imports src/nested/missing.css'])
+      expect(unresolvedCss).toEqual(["src/nested/more.css imports src/nested/missing.css, which doesn't exist"])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
