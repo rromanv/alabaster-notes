@@ -311,6 +311,31 @@ describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
     expect(document.activeElement?.textContent.trim()).toBe(t('account.switch.confirm'))
   })
 
+  it('Try Again leaves focus where the musician moved it while it ran', async () => {
+    app = await libraryApp([song(1)])
+    const current = app
+    vi.spyOn(current.account, 'switchAccount').mockResolvedValueOnce('unreadable')
+    await openSwitch()
+    buttonNamed(t('account.switch.confirm')).click()
+    await current.settle()
+    // Try Again is held, and the musician moves to Cancel before it finishes.
+    let finish = () => {}
+    vi.spyOn(current.readiness, 'retryStorage').mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve
+        }),
+    )
+    buttonNamed(t('action.tryAgain')).focus()
+    buttonNamed(t('action.tryAgain')).click()
+    await flushPromises()
+    const cancel = buttonNamed(t('action.cancel'))
+    cancel.focus()
+    finish()
+    await current.settle()
+    expect(document.activeElement).toBe(cancel)
+  })
+
   it('a count that changed before the switch reopens with the new warning and the export offer', async () => {
     app = await libraryApp([song(1)])
     const current = app
@@ -533,6 +558,7 @@ describe('round 3 review fixes (PR #10)', () => {
     await current.settle()
     // The card left is the same chart as the song just imported: it says so and defaults to Skip.
     const card = current.wrapper.get('[data-testid="import-card"]')
+    expect(card.text()).toContain(t('import.sameChart'))
     expect(card.attributes('data-choice')).toBe('skip')
     // So pressing Import again adds nothing.
     expect(
