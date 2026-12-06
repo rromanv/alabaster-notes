@@ -23,6 +23,8 @@ const faults = vi.hoisted(() => ({
   importChanged: false,
   /** Holds the next import's write until it settles. */
   importHeld: null as null | Promise<unknown>,
+  /** Runs once the next import's write is done, before the view hears back. */
+  afterImport: null as null | (() => void),
   /** Hands each arrangement page over in reverse id order, as no index promises otherwise. */
   reversePages: false,
 }))
@@ -36,6 +38,13 @@ vi.mock('@/db/library/operations', async (importOriginal) => {
       if (held !== null) {
         faults.importHeld = null
         await held
+      }
+      const after = faults.afterImport
+      if (after !== null) {
+        faults.afterImport = null
+        const result = await actual.importBatch(...args)
+        after()
+        return result
       }
       if (!faults.importChanged) return actual.importBatch(...args)
       faults.importChanged = false
@@ -82,6 +91,7 @@ afterEach(() => {
   faults.indexChunk = false
   faults.importChanged = false
   faults.importHeld = null
+  faults.afterImport = null
   faults.reversePages = false
   document.body.innerHTML = ''
 })
@@ -565,6 +575,79 @@ describe('round 3 review fixes (PR #10)', () => {
       current.wrapper.find('[data-testid="import-commit"]').attributes('disabled'),
     ).toBeDefined()
     expect(await tables().songs.count()).toBe(2)
+  })
+})
+
+describe('round 4 review fixes (PR #10)', () => {
+  /** A file whose read only finishes when the test says so. */
+  async function heldFile(name: string, text: string): Promise<{ file: File; finish: () => void }> {
+    const file = new File([text], name, { type: 'text/plain' })
+    const bytes = await file.arrayBuffer()
+    let finish = () => {}
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          finish = () => {
+            resolve(bytes)
+          }
+        }),
+    })
+    return {
+      file,
+      finish: () => {
+        finish()
+      },
+    }
+  }
+
+  it('a chart read just after an import finishes is checked against the songbook that holds it (IMP-03)', async () => {
+    app = await libraryApp([song(1)], '/import')
+    const current = app
+    const text = '{title: Luz}\n[G]Luz de la tarde'
+    const late = await heldFile('luz.chordpro', text)
+    await current.wrapper.get('[data-testid="import-paste"]').setValue(text)
+    buttonNamed(t('action.reviewPaste')).click()
+    await current.settle()
+    const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    Object.defineProperty(input.element, 'files', { value: [late.file], configurable: true })
+    void input.trigger('change')
+    // The file finishes reading the moment the import's write is done, before the screen hears
+    // back and before the song list has caught up; no other card is left after the import.
+    faults.afterImport = late.finish
+    await current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await current.settle()
+    expect(await tables().songs.count()).toBe(2)
+    await vi.waitFor(() => {
+      expect(current.wrapper.text()).toContain('luz.chordpro')
+    })
+    await current.settle()
+    const card = current.wrapper.get('[data-testid="import-card"]')
+    expect(card.text()).toContain(t('import.sameChart'))
+    expect(card.attributes('data-choice')).toBe('skip')
+  })
+
+  it('a card arriving after an import keeps focus on the summary of what was added (A5)', async () => {
+    app = await libraryApp([song(1)], '/import')
+    const current = app
+    const late = await heldFile('tarde.chordpro', '{title: Tarde}\n[G]Tarde')
+    await current.wrapper.get('[data-testid="import-paste"]').setValue('{title: Luz}\n[G]Luz')
+    buttonNamed(t('action.reviewPaste')).click()
+    await current.settle()
+    const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    Object.defineProperty(input.element, 'files', { value: [late.file], configurable: true })
+    void input.trigger('change')
+    const commit = current.wrapper.get<HTMLButtonElement>('[data-testid="import-commit"]')
+    commit.element.focus()
+    await commit.trigger('click')
+    await current.settle()
+    const summary = must(document.querySelector<HTMLElement>('[data-testid="import-done"]'))
+    expect(document.activeElement).toBe(summary)
+    late.finish()
+    await vi.waitFor(() => {
+      expect(current.wrapper.text()).toContain('tarde.chordpro')
+    })
+    await current.settle()
+    expect(document.activeElement).toBe(summary)
   })
 })
 

@@ -345,6 +345,22 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   /**
+   * The live songs as stored now, not as the lists last saw them: a duplicate check right after a
+   * write must see what the write added (IMP-03).
+   */
+  async function songsNow(): Promise<SongRecord[]> {
+    const read = currentRead()
+    if (read === null) throw new LibraryReadError('The songbook isn’t open.')
+    const mine = generation
+    try {
+      return [...(await readLists(read.db)).songs]
+    } catch {
+      reportReadFailure(read, mine)
+      throw new LibraryReadError('A songbook read failed.')
+    }
+  }
+
+  /**
    * Write dependencies for work that began in `owner`'s songbook. Null when that songbook is no
    * longer the open one, so nothing typed for one account is ever saved into another (AUTH-10).
    */
@@ -375,6 +391,7 @@ export const useLibraryStore = defineStore('library', () => {
     writeDeps,
     writeDepsFor,
     arrangementsOf,
+    songsNow,
     access: () => access,
     /** The search index in use, if built; the same instance survives a reopen (§17 AM8). */
     index: () => indexRef.value,

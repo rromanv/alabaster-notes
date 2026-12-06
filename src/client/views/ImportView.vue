@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, shallowRef, useTemplateRef } from 'vue'
-import { until } from '@vueuse/core'
 import { RouterLink } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -69,19 +68,67 @@ const importing = ref(false)
 /** The songbook couldn't be read to review new charts; a storage error says so when it was one. */
 const readFailed = ref(false)
 
+/**
+ * Bumped by every import write, so a duplicate check from before it is never reused, never
+ * published over a newer one, and never left standing on a card (IMP-03).
+ */
+let songbookRev = 0
+let indexRev = -1
+/** Each card's default choice when last checked, and the songbook it was checked against. */
+const checked = new Map<string, { readonly rev: number; readonly choice: Choice }>()
+
+/** The duplicate index for the songbook as stored now, read fresh after any import. */
 async function ensureIndex(): Promise<DuplicateIndex> {
-  if (index.value !== null) return index.value
-  const songs = library.lists?.songs ?? []
-  const arrangements = await library.arrangementsOf(songs.map((song) => song.id))
-  index.value = duplicateIndex(
-    songs.map((song) => ({
-      id: song.id,
-      title: song.title,
-      alternateTitle: song.alternateTitle ?? null,
-    })),
-    arrangements,
-  )
-  return index.value
+  for (;;) {
+    const rev = songbookRev
+    if (index.value !== null && indexRev === rev) return index.value
+    const songs = await library.songsNow()
+    const arrangements = await library.arrangementsOf(songs.map((song) => song.id))
+    // An import finished while this read ran, so it may predate that import: read again.
+    if (rev !== songbookRev) continue
+    index.value = duplicateIndex(
+      songs.map((song) => ({
+        id: song.id,
+        title: song.title,
+        alternateTitle: song.alternateTitle ?? null,
+      })),
+      arrangements,
+    )
+    indexRev = rev
+    return index.value
+  }
+}
+
+/**
+ * Gives every card not yet checked against the current index its default choice (B2 PLAN.md §13
+ * D2): an identical chart is skipped. A choice the musician made stays. True when a choice the
+ * musician had already seen moved, so Import stops and shows it first.
+ */
+function applyDefaults(): boolean {
+  let moved = false
+  candidates.forEach((candidate, position) => {
+    const dup = duplicates.value[position]
+    const last = checked.get(candidate.key)
+    if (dup === undefined || last?.rev === indexRev) return
+    const next = defaultChoice(dup)
+    if (last === undefined || last.choice === candidate.choice) {
+      if (last !== undefined && candidate.choice !== next) moved = true
+      candidate.choice = next
+    }
+    checked.set(candidate.key, { rev: indexRev, choice: next })
+  })
+  return moved
+}
+
+/** Brings the cards up to date with the songbook after a write; a failed read waits for Import. */
+async function refreshAfterWrite(): Promise<void> {
+  songbookRev++
+  try {
+    await ensureIndex()
+    applyDefaults()
+  } catch {
+    // Import reads again before it writes, and says so if it still can't.
+  }
 }
 
 // Cards edit the reactive candidates directly, so these recompute on every change.
@@ -128,13 +175,10 @@ async function addTexts(
     const candidate = candidateFrom(`c${++counter}`, entry.name, entry.extension, entry.text)
     candidates.push(candidate)
   }
-  // Defaults (B2 PLAN.md §13 D2), set once per new card.
-  candidates.forEach((candidate, position) => {
-    if (position < candidates.length - entries.length) return
-    const dup = duplicates.value[position]
-    if (dup !== undefined) candidate.choice = defaultChoice(dup)
-  })
-  outcome.value = { kind: 'idle' }
+  applyDefaults()
+  // A failure line no longer applies once new cards are added; a summary of what was added stays,
+  // so focus on it is never dropped to the page.
+  if (outcome.value.kind === 'failed') outcome.value = { kind: 'idle' }
   return true
 }
 
@@ -231,6 +275,10 @@ async function runImport(): Promise<void> {
   for (const card of cards.values()) card.flush()
   await nextTick()
   if (blocked.value || items.value.length === 0) return
+  // Every card is checked against the songbook as it is now before anything is written; if that
+  // moves a choice, the musician sees it first (IMP-03).
+  if (!(await indexed()) || applyDefaults()) return
+  if (items.value.length === 0) return
   const deps = owner.deps()
   if (deps === null) {
     outcome.value = { kind: 'failed', reason: 'other' }
@@ -246,54 +294,25 @@ async function runImport(): Promise<void> {
     // takes it, so focus never drops to the page (A5).
     const hadFocus = document.activeElement === importButton.value?.$el
     outcome.value = { kind: 'done', ids: result.value }
-    // A card that arrived during the import was checked before it was written; note the choices
-    // that are still the defaults, so they can follow the fresh check.
-    const defaults = new Map<string, Choice>()
-    candidates.forEach((candidate, position) => {
-      const dup = duplicates.value[position]
-      if (!submitted.has(candidate.key) && dup !== undefined) {
-        defaults.set(candidate.key, defaultChoice(dup))
-      }
-    })
     // Only the cards this import took; anything else stays for review.
     const kept = candidates.filter((candidate) => !submitted.has(candidate.key))
     candidates.splice(0, candidates.length, ...kept)
-    index.value = null
     if (hadFocus) {
       await nextTick()
       doneSummary.value?.focus()
     }
-    if (kept.length > 0) await recheck(result.value, defaults)
+    // A card read while this import ran was checked against the songbook before it: check again,
+    // still frozen, so a chart identical to one just imported is marked and skipped.
+    await refreshAfterWrite()
   } else {
     outcome.value = {
       kind: 'failed',
       reason: result.kind === 'changed' || result.kind === 'storage-full' ? result.kind : 'other',
     }
     // Something changed elsewhere: read the library again so the cards show what's there now.
-    // If that read fails, the cards and the changed line stay; the next review reads again.
-    if (result.kind === 'changed') {
-      index.value = null
-      await ensureIndex().catch(() => undefined)
-    }
+    // If that read fails, the cards and the changed line stay; Import reads again.
+    if (result.kind === 'changed') await refreshAfterWrite()
   }
-}
-
-/**
- * Checks the cards left after an import against the songbook that now holds it (IMP-03), before
- * Import is offered again: a chart identical to one just imported is then marked, and a choice
- * still at its default moves to Skip. A choice the musician made stays.
- */
-async function recheck(ids: readonly string[], defaults: ReadonlyMap<string, Choice>) {
-  await until(() => ids.every((id) => library.songsById.has(id))).toBe(true, { timeout: 2000 })
-  // Read again even if a card arriving meanwhile already rebuilt the index from older lists.
-  index.value = null
-  if (!(await indexed())) return
-  candidates.forEach((candidate, position) => {
-    const dup = duplicates.value[position]
-    if (dup !== undefined && defaults.get(candidate.key) === candidate.choice) {
-      candidate.choice = defaultChoice(dup)
-    }
-  })
 }
 
 const titleOf = (songId: string) => library.songsById.get(songId)?.title ?? ''
