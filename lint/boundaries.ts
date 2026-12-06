@@ -60,17 +60,17 @@ export const sharedBoundary: ImportBoundary = {
   ],
 }
 
-const MUSIC_ONLY = 'ChordSheetJS and Tonal are used only inside src/client/music (B1 PLAN.md §9).'
+const MUSIC_ONLY = 'Tonal is used only inside src/client/music (B1 PLAN.md §9).'
 
 /**
- * Bans for src/client outside src/client/music: the libraries, and deep `@/music/*` imports other
+ * Bans for src/client outside src/client/music: Tonal, and deep `@/music/*` imports other
  * than the light entry (B2 PLAN.md §2).
  * Relative deep imports are checked on the resolved path by `app-local/music-entry-only`.
  */
 export const musicConsumerRules: ImportBoundary = {
-  paths: [{ name: 'chordsheetjs', message: MUSIC_ONLY }],
+  paths: [],
   patterns: [
-    { group: ['chordsheetjs/*', '@tonaljs/*'], message: MUSIC_ONLY },
+    { group: ['@tonaljs/*'], message: MUSIC_ONLY },
     {
       regex: '^@/music/(?!light$).+',
       message: 'Import the music engine from @/music or @/music/light only.',
@@ -91,10 +91,9 @@ export const musicBoundary: ImportBoundary = {
   ],
   patterns: [
     {
-      regex: '^(?!chordsheetjs$)(?!@tonaljs/(?:chord|interval|key|note)$)(?!\\.{1,2}/)',
-      message: 'src/client/music may import only ChordSheetJS, Tonal and its own modules.',
+      regex: '^(?!@tonaljs/(?:chord|interval|key|note)$)(?!\\.{1,2}/)',
+      message: 'src/client/music may import only Tonal and its own modules.',
     },
-    { group: ['chordsheetjs/*'], message: 'Import ChordSheetJS from its root only.' },
   ],
 }
 
@@ -119,7 +118,7 @@ export const serverBoundary: ImportBoundary = {
       message: 'The Worker runs without nodejs_compat; do not import Node built-ins.',
     },
     { group: ['workbox-*', '@vue/*'], message: BROWSER_ONLY },
-    { group: ['chordsheetjs', 'chordsheetjs/*', '@tonaljs/*'], message: MUSIC_ONLY },
+    { group: ['@tonaljs/*'], message: MUSIC_ONLY },
   ],
 }
 

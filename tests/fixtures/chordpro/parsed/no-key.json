@@ -1,0 +1,181 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: No Key}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "[D]Plain [F#m]chart [Bb]with [Eb/G]no key",
+      "terminator": "\n",
+      "start": 16
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 58
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "lyrics",
+      "index": 1,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "D",
+            "root": "D",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Plain ",
+          "start": 3,
+          "end": 9
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "F#m",
+            "root": "F#",
+            "rootEnd": 2,
+            "suffix": "m",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3m", "5P"],
+              "family": "m"
+            }
+          },
+          "start": 9,
+          "end": 14,
+          "rawStart": 10
+        },
+        {
+          "kind": "text",
+          "text": "chart ",
+          "start": 14,
+          "end": 20
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Bb",
+            "root": "Bb",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 20,
+          "end": 24,
+          "rawStart": 21
+        },
+        {
+          "kind": "text",
+          "text": "with ",
+          "start": 24,
+          "end": 29
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Eb/G",
+            "root": "Eb",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": "G",
+            "bassStart": 3,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 29,
+          "end": 35,
+          "rawStart": 30
+        },
+        {
+          "kind": "text",
+          "text": "no key",
+          "start": 35,
+          "end": 41
+        }
+      ]
+    },
+    {
+      "kind": "blank",
+      "index": 2,
+      "section": null
+    }
+  ],
+  "sections": [],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 15,
+      "name": "title",
+      "originalName": "title",
+      "value": "No Key",
+      "valueStart": 8,
+      "valueEnd": 14,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    }
+  ],
+  "keyEvents": [],
+  "metadata": {
+    "title": ["No Key"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": null,
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": null,
+    "custom": {}
+  },
+  "issues": []
+}

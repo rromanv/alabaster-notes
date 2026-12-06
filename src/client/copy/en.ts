@@ -344,12 +344,7 @@ export const proposed = {
 
   'settings.openSource': 'Open-source software',
   'settings.openSourceBody':
-    'Alabaster Notes is built with these open-source packages. Select any package below to read its license.',
-  'settings.gplNotice':
-    'Alabaster Notes includes ChordSheetJS, which is licensed under the GNU General Public License, version 2.',
-  'settings.readLicense': 'Read the license',
-  'settings.sourceOffer':
-    'Anyone may ask for the complete source code of this version of Alabaster Notes, including ChordSheetJS, for at least three years after this version was made available. It’s provided at no charge beyond the cost of sending it. To ask, contact the owner via the person who invited you and mention version {version}.',
+    'Alabaster Notes includes code from these open-source projects. Select any entry below to read its license.',
   'settings.licenseTitle': 'License for {name}',
   'settings.licenseMissing': 'This license isn’t available.',
   'settings.backToSettings': 'Back to Settings',

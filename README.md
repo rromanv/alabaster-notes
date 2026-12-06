@@ -46,9 +46,7 @@ Slice B1 builds the ChordPro and music-theory engine that later slices will use 
 - **Guitar diagrams:** Uses a small, original, built-in collection of standard-tuning shapes (open shapes, movable E- and A-shape templates, a `dim7` shape, and common explicit slash chords), each checked automatically against chord-tone rules and lowest-note bass rules. When a chord isn’t covered, the chord stays preserved and the view says a diagram isn’t available yet instead of inventing a fingering.
 - **Piano view and key suggestions:** Highlights sounding chord tones and slash bass on a 2–4 octave keyboard (within `C2–B5`) with a distinct marker for the bass note and accessible note-name labels, ignoring capo. Also supplies major and minor scale notes and diatonic chord suggestions (including harmonic-minor `V` and `V7`) for the future editor palette.
 
-`ChordSheetJS` is licensed under **GPL-2.0-only**. Slice B2 is the first slice that ships it to browsers; see [Licenses](#licenses) below.
-
-**Update (December 5, 2026):** the owner decided to replace `ChordSheetJS` with an in-house parser (Slice B1.1 in `PRD.md`), because its license can't be combined with the Apache-2.0 packages in the same bundle. Builds that include Slice B2 can be merged and tested, but none are deployed until B1.1 lands.
+B1 read chart structure with `ChordSheetJS`; Slice B1.1 replaces it with an in-house parser (see [What Slice B1.1 changes](#what-slice-b11-changes)).
 
 ### Chart metadata for developers
 
@@ -94,13 +92,33 @@ Slice B2 turns your downloaded songbook into a working library you can browse, s
 - **Import Charts:** Pick `.chordpro`, `.cho`, `.chopro`, `.crd`, `.txt`, or text `.onsong` files (up to 100 at once), or paste a chart. You review every chart before anything is saved: detected format (with manual override), title and key, optional title or artist suggestions, lines worth checking, a chart preview, a plain text box for fixes, and duplicate detection. Choose to import each chart as a new song, add it as an arrangement of an existing song, or skip it. Untouched ChordPro files are stored byte for byte; chords-over-lyrics and OnSong text convert without dropping a character. Every chosen chart is saved together in one step, or nothing changes.
 - **Export:** Export any arrangement as ChordPro or plain text (chords above lyrics), or select songs (including **Select all** across your current filter) to export a ZIP of chart files. Files are handed to your browser to save or share; Alabaster Notes never claims a file was saved. Batch export produces chart files, not a full backup (full backup and restore arrive in Slice C2).
 
-What B2 does not do yet: full visual and source chart editing arrives in Slice B3; transposition, capo controls, setlists, and performance mode arrive in Slice C1; full backup/restore and device removal arrive in Slice C2; cloud sync arrives in Slice C3. The 5,000-song search speed target is benchmarked in automated tests and will be measured on real devices in Milestone D once C2 restore can load a 5,000-song library. Testing B2 on real iPhones, iPads, and Macs is `[Human Gate] B2` (pending, gated behind owner gate L1 below).
+What B2 does not do yet: full visual and source chart editing arrives in Slice B3; transposition, capo controls, setlists, and performance mode arrive in Slice C1; full backup/restore and device removal arrive in Slice C2; cloud sync arrives in Slice C3. The 5,000-song search speed target is benchmarked in automated tests and will be measured on real devices in Milestone D once C2 restore can load a 5,000-song library. Testing B2 on real iPhones, iPads, and Macs is `[Human Gate] B2` (pending; it runs on a build that includes Slice B1.1).
+
+## What Slice B1.1 changes
+
+Slice B1.1 replaces `ChordSheetJS` with an in-house ChordPro parser built on B1's lexer, and makes the license notices complete. Nothing else in the app changes. The owner chose this on December 5, 2026, because the `ChordSheetJS` license (GPL-2.0-only) can't be combined with the Apache-2.0 packages in the same bundle.
+
+- **Charts read as before, with a few listed edge-case differences:** The new parser was checked against the old one on 84,813 charts (the fixtures and goldens, the test charts, the seed library, a bank of directive and formatting forms alone and in chart context, and one-character and one-line edits of every fixture) and on 120,000 random multi-edit charts. Every difference matches one of the cases listed in `PLAN.md` (§3.6, §12 and §13):
+  - **Lines that now read:** a stray backslash (such as `It\'s`, with the backslash kept), a closing literal-block line followed only by spaces or tabs, `%{…}` text, and directive text that only partly looks like attributes (such as `{t label="A" B}`, kept as its value).
+  - **Charts that now read normally instead of all-as-written:** directives with names like `constructor` or `toString`, and empty literal blocks (such as `{start_of_tab}` followed immediately by `{end_of_tab}`).
+  - **Empty or invalid `{meta}` lines:** an empty `{meta}` is now one unreadable line instead of affecting the whole chart, while a `{meta}` with an invalid inner name (such as `{meta:] x}`) is now marked unreadable instead of creating a blank key.
+  - **Section warnings:** nested sections and mismatched section ends are reported once instead of twice, and differently capitalized pairs (such as `{START_OF_VERSE}` with `{eov}`) no longer warn.
+  - **Three rare cases:** an empty `%{}` inside a directive no longer makes the whole chart unreadable; an unclosed `{` after a `{` inside a directive changes the order of the reported issues and counts one fewer line as a repair; and a literal block that ends after other text on its line (or is empty), with a `{` left open onto the next line before or after it, no longer reads the lines nearby one out of step (the chart is shown as written instead, or reads normally).
+  - The saved chart text itself never changes.
+- **`ChordSheetJS` is gone** from the app, the lockfile and every bundle, along with its GPL notice and source offer.
 
 ### Licenses
 
-**Settings → About** lists every open-source package bundled into the app and its service worker with its version and license, and opens each full license text offline. Alabaster Notes includes `ChordSheetJS`, which is licensed under the GNU General Public License, version 2. **About** links directly to its license text and carries a GPL-2.0 §3(b)-style source offer open to any third party for at least three years, at no charge beyond the cost of sending it, naming the exact version and build. `src/client/legal/notices.generated.ts` is generated from the build’s module graph by `pnpm notices`, and `pnpm build` fails if it no longer matches what is bundled.
+**Settings → About** lists every piece of open-source code in the app and its service worker, with its license (and version, when it has one), and opens each full license text offline. That covers bundled packages, packages the stylesheet imports, helpers the build tools add, code a package carries inside its own files (such as `pako` and the browserify loader inside `JSZip`, the Radix and focus-layers code inside `reka-ui`, or modern-normalize inside Tailwind CSS), and code copied into the app (from `shadcn-vue`). Every license is one `AGENTS.md` allows; `JSZip` is used under its MIT option.
 
-**Owner gate L1 (pending — required before deploying B2, including preview):** The bundle also contains Apache-2.0 code (such as `Dexie`), which the Free Software Foundation considers incompatible with `GPL-2.0-only`. Nothing is distributed until the owner deploys. Before deploying any B2 build (preview or production), the owner must choose whether to accept that risk for this private deployment, obtain permission or a license exception from the `ChordSheetJS` author, or reopen the fixed stack to replace `ChordSheetJS`, and establish a request contact and commit/build retention for each distributed build (`PLAN.md` §14, §17 AM7). This is not legal advice.
+The hand-reviewed inventory is `scripts/provenance.ts`. `pnpm notices` writes `src/client/legal/notices.generated.ts` from the build, and `pnpm build` fails when:
+
+- a bundled package, a package any stylesheet reaches through `@import` (the build records every stylesheet it reads, and the check also follows nested, `url()`, subpath and wildcard imports and paths into `node_modules`; a test builds fixtures with the pinned toolchain to check this; an absolute or URL import, or a stylesheet that can't be found, fails the build), or an injected build helper isn't in the inventory, or an inventory entry no longer matches the build (including any version change);
+- a license isn't allowed, lacks a reviewed choice for an `OR` license, or is missing its text;
+- an emitted file isn't accounted for;
+- `pnpm-lock.yaml`, a chunk map, or any file in `dist/` mentions `ChordSheetJS`;
+- `src/client/legal/notices.generated.ts` is out of date with the build;
+- a shipped package has a comment line that credits other code or carries a copyright (in the JS files the build ships, their source maps' sources, or the stylesheets it reads) that `scripts/provenance.ts` hasn't reviewed, or a reviewed one is gone. The scan matches the usual wording ("copied from", "adapted from", "Credit:", "Copyright", a Stack Overflow link and similar); code copied without a comment still needs a person to find it.
 
 ## Requirements
 
@@ -173,6 +191,6 @@ pnpm exec playwright install chromium
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the current slice (B2)
+- `PLAN.md` — approved technical implementation plan for the current slice (B1.1)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
 - `docs/device-verification.md` — owner's checklist for installing and testing on real devices (`[Human Gate] A3`)

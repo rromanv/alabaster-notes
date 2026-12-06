@@ -1,8 +1,6 @@
-import { ChordLyricsPair, ChordProParser, Comment, Literal, Tag, type Song } from 'chordsheetjs'
-
 import { MAX_CHART_CHARS, MAX_REPAIRS } from '../limits'
 import { isBalanced, lexLine, literalLines, readDirective, type LexToken } from '../source/lexer'
-import { splitLines, workingText } from '../source/lines'
+import { splitLines } from '../source/lines'
 import { analyzeToken, isSolfegeToken, usesSolfege } from '../theory/chord-symbol'
 import { parseKey } from '../theory/keys'
 import type {
@@ -17,31 +15,16 @@ import type {
   SourceLine,
 } from '../types'
 import { classify, normaliseName, sectionKindOf } from './directives'
+import { readLine, type LineView } from './line-view'
 import { emptyMetadata, readMetadata } from './metadata'
+import { expandShortForm, readHead, readTag, tagEnd, type TagView } from './tag'
 
 /**
- * `parseChart` (PLAN.md §3): ChordSheetJS reads structure; the lexer gives exact offsets; the two
- * are cross-checked line by line. Never throws. The source is kept byte for byte.
+ * `parseChart` (B1 PLAN.md §3; B1.1 PLAN.md §3): the line reader (`line-view.ts`) reads each
+ * line's structure; the lexer gives exact offsets; the two are cross-checked line by line. Never
+ * throws. The source is kept byte for byte. Charts read as they did before B1.1, apart from the
+ * differences listed in B1.1 PLAN.md §3.6.
  */
-
-interface Located {
-  readonly location: { readonly start: { readonly line: number; readonly column: number } }
-}
-
-function isLocated(error: unknown): error is Located {
-  if (!(error instanceof Error) || !('location' in error)) return false
-  const { location } = error
-  if (typeof location !== 'object' || location === null || !('start' in location)) return false
-  const { start } = location
-  return (
-    typeof start === 'object' &&
-    start !== null &&
-    'line' in start &&
-    typeof start.line === 'number' &&
-    'column' in start &&
-    typeof start.column === 'number'
-  )
-}
 
 function rawChart(source: string, lines: readonly SourceLine[], code: ChartIssueCode): ParsedChart {
   return {
@@ -75,20 +58,20 @@ function isComment(text: string): boolean {
 }
 
 /**
- * The line to blank for a syntax error reported at `line` (1-based), `column` (PLAN.md §3.2,
- * §17 AM1). An unclosed `{` is reported on a later line: the nearest non-blank line above is
- * blamed when it is unbalanced; when the reported line is itself balanced, the nearest unbalanced
- * line above it is, since an open directive can swallow lines. Literal-block lines are never
- * blamed for a later error (PR Round 1): brackets there are just text.
+ * The line to blank for a syntax error reported on `line` (0-based) (B1 PLAN.md §3.2, §17 AM1).
+ * An unclosed `{` can be reported on a later line: the nearest non-blank line above is blamed
+ * when it is unbalanced and the error is at the start of the line; when the reported line is
+ * itself balanced, the nearest unbalanced line above it is. Literal-block lines are never blamed
+ * for a later error (PR Round 1): brackets there are just text.
  */
 function culprit(
   lines: readonly SourceLine[],
   blanked: ReadonlySet<number>,
   literal: ReadonlySet<number>,
   line: number,
-  column: number,
+  atLineStart: boolean,
 ): number {
-  const at = Math.min(Math.max(line - 1, 0), lines.length - 1)
+  const at = Math.min(Math.max(line, 0), lines.length - 1)
   const unbalanced = (index: number): boolean =>
     index >= 0 &&
     !literal.has(index) &&
@@ -97,54 +80,175 @@ function culprit(
     !isBalanced(lines[index]?.text ?? '')
   let above = at - 1
   while (above >= 0 && isBlank(lines, blanked, above)) above -= 1
-  if (unbalanced(at)) return column === 1 && unbalanced(above) ? above : at
+  if (unbalanced(at)) return atLineStart && unbalanced(above) ? above : at
   for (let index = at - 1; index >= 0; index -= 1) {
     if (unbalanced(index)) return index
   }
   return at
 }
 
+const BOM = '\uFEFF'
+
+/**
+ * The text the line reader sees (PR Rounds 2–3): no leading BOM, lone directive lines without
+ * their indent, literal-block bodies and blanked lines empty (their text is shown from the
+ * source), and a block end missing its `}` given as the proper closer. The source never changes.
+ */
+function workingLine(
+  lines: readonly SourceLine[],
+  index: number,
+  blanked: ReadonlySet<number>,
+  masked: ReadonlySet<number>,
+  replaced: ReadonlyMap<number, string>,
+): string {
+  const replacement = replaced.get(index)
+  if (replacement !== undefined) return replacement
+  const line = lines[index]
+  if (line === undefined || blanked.has(index) || masked.has(index)) return ''
+  const text = index === 0 && line.text.startsWith(BOM) ? line.text.slice(1) : line.text
+  return /^\s+\{[^{}]*\}\s*$/.test(text) ? text.trim() : text
+}
+
+const SECTION_KINDS = new Set(['tab', 'grid', 'abc', 'ly', 'svg', 'textblock'])
+
+/**
+ * The kind of literal section a line opens: a lone, valid start directive with an optional
+ * `: value`. An invalid one is a syntax error on its own line, as before B1.1.
+ */
+function sectionStart(text: string): string | null {
+  if (!text.startsWith('{') || tagEnd(text, 0) !== text.length) return null
+  const inner = text.slice(1, -1)
+  const head = readHead(inner)
+  if (head === null || !/^(?:[ \t]*:|[ \t]*$)/.test(head.rest) || readTag(inner) === null) {
+    return null
+  }
+  const match = /^start_of_(\w+)$/.exec(expandShortForm(head.name))
+  return match?.[1] !== undefined && SECTION_KINDS.has(match[1]) ? match[1] : null
+}
+
+/**
+ * The first bare end directive of `kind` on a line, as `[start, end]`, or `null`. Inside a literal
+ * section it ends the section wherever it stands; text before it on the line is literal text.
+ */
+function sectionEnd(text: string, kind: string): readonly [number, number] | null {
+  const pattern = /\{[ \t]*([A-Za-z_]+)[ \t]*\}/g
+  for (const match of text.matchAll(pattern)) {
+    if (match[1] !== undefined && expandShortForm(match[1]) === `end_of_${kind}`) {
+      return [match.index, match.index + match[0].length]
+    }
+  }
+  return null
+}
+
+interface DocumentView {
+  /** Where reading stopped at a syntax error: the 0-based line, and whether it is at its start. */
+  readonly error: { readonly line: number; readonly atLineStart: boolean } | null
+  /**
+   * Whether a section ends after other text on its line, which made the line reader see one line
+   * more than the chart has. Before B1.1 that showed the whole chart as written; it still does.
+   */
+  readonly split: boolean
+  readonly views: readonly (LineView | undefined)[]
+  /** Lines inside a literal section as the line reader sees it. */
+  readonly sectionLines: ReadonlySet<number>
+}
+
+/**
+ * Reads every working line in order, stopping at the first syntax error, as the pre-B1.1 reading
+ * did (B1.1 PLAN.md §3.3 rule 5). A lone start directive opens a literal section only when its
+ * bare end directive follows on a later line; that end must stand alone on its line, trailing
+ * spaces aside (D5). A start whose end never comes opens nothing, and a later error is then
+ * reported at the end of the chart, as before.
+ */
+function readDocument(working: readonly string[], cache: Map<string, LineView>): DocumentView {
+  const views: (LineView | undefined)[] = []
+  const sectionLines = new Set<number>()
+  const read = (text: string): LineView => {
+    let view = cache.get(text)
+    if (view === undefined) {
+      view = readLine(text)
+      cache.set(text, view)
+    }
+    return view
+  }
+  // The next line that closes each kind of section, found in one backward pass, so finding a
+  // section's end stays linear however many starts there are.
+  const nextEnd = new Map<string, Int32Array>()
+  const closerAfter = (kind: string, index: number): number => {
+    let ends = nextEnd.get(kind)
+    if (ends === undefined) {
+      ends = new Int32Array(working.length + 1).fill(working.length)
+      for (let line = working.length - 1; line >= 0; line -= 1) {
+        ends[line] = sectionEnd(working[line] ?? '', kind) === null ? (ends[line + 1] ?? -1) : line
+      }
+      nextEnd.set(kind, ends)
+    }
+    return ends[index] ?? working.length
+  }
+  let reachesEnd = false
+  // A section ended after other text on its line: reading goes on, and only a chart that then
+  // reads without an error is shown as written (§13 B13).
+  let split = false
+  const fail = (line: number): DocumentView => {
+    const last = working.length - 1
+    const error = reachesEnd
+      ? { line: last, atLineStart: (working[last] ?? '') === '' }
+      : { line, atLineStart: false }
+    return { error, split: false, views, sectionLines }
+  }
+  for (let index = 0; index < working.length; index += 1) {
+    const text = working[index] ?? ''
+    const kind = sectionStart(text)
+    if (kind !== null) {
+      const end = closerAfter(kind, index + 1)
+      if (end < working.length) {
+        const endText = working[end] ?? ''
+        const [at, after] = sectionEnd(endText, kind) ?? [0, 0]
+        const tail = endText.slice(after)
+        const before = endText.slice(0, at)
+        if (/^[ \t]*$/.test(before)) {
+          if (!/^[ \t]*$/.test(tail)) return fail(end)
+        } else if (tail !== '' || !isBalanced(before)) {
+          return fail(end)
+        } else {
+          split = true
+        }
+        views[index] = read(text)
+        for (let inside = index + 1; inside < end; inside += 1) sectionLines.add(inside)
+        views[end] = { ...read(endText), onlyTags: true }
+        index = end
+        continue
+      }
+      reachesEnd = true
+    }
+    const view = read(text)
+    if (view.error) return fail(index)
+    views[index] = view
+  }
+  return { error: null, split, views, sectionLines }
+}
+
 type ParseOutcome =
-  | { readonly ok: true; readonly song: Song; readonly warnings: ChordProParser['warnings'] }
+  | { readonly ok: true; readonly document: DocumentView }
   | { readonly ok: false; readonly code: ChartIssueCode }
 
-/** Parses with bounded repair (PLAN.md §3.2, §17 AM1). Blanked lines are recorded in `blanked`. */
-function parseWithRepair(
+/** Reads with bounded repair (B1 PLAN.md §3.2, §17 AM1). Blanked lines are recorded in `blanked`. */
+function readWithRepair(
   lines: readonly SourceLine[],
   blanked: Set<number>,
   literal: ReadonlySet<number>,
   replaced: ReadonlyMap<number, string>,
 ): ParseOutcome {
+  const cache = new Map<string, LineView>()
   for (let attempt = 0; attempt <= MAX_REPAIRS; attempt += 1) {
-    const parser = new ChordProParser()
-    let song: Song
-    try {
-      song = parser.parse(workingText(lines, blanked, literal, replaced))
-    } catch (error) {
-      if (!isLocated(error)) return { ok: false, code: 'unreadable' }
-      const target = culprit(
-        lines,
-        blanked,
-        literal,
-        error.location.start.line,
-        error.location.start.column,
-      )
-      if (blanked.has(target)) return { ok: false, code: 'unreadable' }
-      blanked.add(target)
-      continue
-    }
-    if (song.lines.length === lines.length) return { ok: true, song, warnings: parser.warnings }
-    // A directive left open swallowed later lines without an error: blank the first such line.
-    const open = lines.findIndex(
-      (line, index) =>
-        !blanked.has(index) &&
-        !literal.has(index) &&
-        !isComment(line.text) &&
-        line.text.includes('{') &&
-        !isBalanced(line.text),
-    )
-    if (open === -1) return { ok: false, code: 'structureMismatch' }
-    blanked.add(open)
+    const working = lines.map((_, index) => workingLine(lines, index, blanked, literal, replaced))
+    const document = readDocument(working, cache)
+    // One line more than the chart, and nothing else to repair: shown as written (§13 B10, B13).
+    if (document.error === null && document.split) return { ok: false, code: 'unreadable' }
+    if (document.error === null) return { ok: true, document }
+    const target = culprit(lines, blanked, literal, document.error.line, document.error.atLineStart)
+    if (blanked.has(target)) return { ok: false, code: 'unreadable' }
+    blanked.add(target)
   }
   return { ok: false, code: 'unreadable' }
 }
@@ -158,20 +262,19 @@ interface Builder {
   capo: number | null
 }
 
-/** Records one directive (a Tag and its lexer span) and applies its effects. */
+/** Records one directive (its reading and its lexer span) and applies its effects. */
 function addDirective(
   builder: Builder,
-  tag: Tag,
+  tag: TagView,
   token: Extract<LexToken, { kind: 'directive' }>,
   line: number,
 ): number {
   const span = readDirective(token.inner, token.start + 1)
   const viaMeta = span.name === 'meta'
   const name = viaMeta ? (span.metaName ?? '') : normaliseName(tag.name)
-  const selector = tag.selector === '' ? null : tag.selector
-  const classified = classify(name, viaMeta && name !== 'key', selector)
-  // `{start_of_verse label="…"}` has attributes and no value; ChordSheetJS knows which is which.
-  const value = Object.keys(tag.attributes).length > 0 && tag.value === '' ? '' : span.value
+  const classified = classify(name, viaMeta && name !== 'key', tag.selector)
+  // `{start_of_verse label="…"}` has attributes and no value.
+  const value = Object.keys(tag.attributes).length > 0 ? '' : span.value
   const index = builder.directives.length
   builder.directives.push({
     line,
@@ -183,7 +286,7 @@ function addDirective(
     valueStart: span.valueStart,
     valueEnd: span.valueEnd,
     attributes: { ...tag.attributes },
-    selector,
+    selector: tag.selector,
     kind: classified.kind,
     known: classified.known,
     ...(classified.commentStyle === undefined ? {} : { commentStyle: classified.commentStyle }),
@@ -216,7 +319,7 @@ function addDirective(
       builder.issues.push({ code: 'transposeInstruction', line, text: span.value })
       break
     case 'sectionStart': {
-      // A section opened inside another closes the first one (PLAN.md §3.3).
+      // A section opened inside another closes the first one (B1 PLAN.md §3.3).
       if (builder.openSection !== null) builder.issues.push({ code: 'sectionMismatch', line })
       const label = value !== '' ? value : (tag.attributes.label ?? '')
       builder.sections.push({
@@ -249,30 +352,17 @@ function extendOpenSection(builder: Builder, line: number): void {
   if (open !== undefined) builder.sections[builder.openSection] = { ...open, endLine: line }
 }
 
-/** Whether the lexer and ChordSheetJS agree on a line's chords, annotations and tags (§3.2). */
-function agrees(tokens: readonly LexToken[], items: readonly unknown[]): boolean {
-  const ours = {
-    chords: tokens.flatMap((token) =>
-      token.kind === 'chord' && token.raw !== '' ? [token.raw] : [],
-    ),
-    annotations: tokens.flatMap((token) => (token.kind === 'annotation' ? [token.text] : [])),
-    tags: tokens.filter((token) => token.kind === 'directive').length,
-  }
-  const theirs = { chords: [] as string[], annotations: [] as string[], tags: 0 }
-  for (const item of items) {
-    if (item instanceof ChordLyricsPair) {
-      const chord = item.chords.trim()
-      if (chord !== '') theirs.chords.push(chord)
-      if (item.annotation !== null && item.annotation !== '')
-        theirs.annotations.push(item.annotation)
-    } else if (item instanceof Tag) {
-      theirs.tags += 1
-    }
-  }
+/** Whether the lexer and the line reader agree on a line's chords, annotations and directives. */
+function agrees(tokens: readonly LexToken[], view: LineView): boolean {
+  const chords = tokens.flatMap((token) =>
+    token.kind === 'chord' && token.raw !== '' ? [token.raw] : [],
+  )
+  const annotations = tokens.flatMap((token) => (token.kind === 'annotation' ? [token.text] : []))
+  const directives = tokens.filter((token) => token.kind === 'directive').length
   return (
-    ours.tags === theirs.tags &&
-    ours.chords.join('\u0000') === theirs.chords.join('\u0000') &&
-    ours.annotations.join('\u0000') === theirs.annotations.join('\u0000')
+    directives === view.tags.length &&
+    chords.join('\u0000') === view.chords.join('\u0000') &&
+    annotations.join('\u0000') === view.annotations.join('\u0000')
   )
 }
 
@@ -282,11 +372,12 @@ export function parseChart(source: string): ParsedChart {
   const blanked = new Set<number>()
   const blocks = literalLines(lines.map((line) => line.text))
   const literal = blocks.lines
-  // A block end missing its `}` is the broken line; the parser sees the proper closer instead,
+  // A block end missing its `}` is the broken line; the reader sees the proper closer instead,
   // so the block still ends where the musician meant it to (PR Round 3).
   for (const index of blocks.brokenEnds.keys()) blanked.add(index)
-  const outcome = parseWithRepair(lines, blanked, literal, blocks.brokenEnds)
+  const outcome = readWithRepair(lines, blanked, literal, blocks.brokenEnds)
   if (!outcome.ok) return rawChart(source, lines, outcome.code)
+  const { views, sectionLines } = outcome.document
 
   const builder: Builder = {
     issues: [],
@@ -302,94 +393,65 @@ export function parseChart(source: string): ParsedChart {
   if (blocks.unclosed) builder.issues.push({ code: 'unclosedBlock', line: null })
 
   // A line is literal when it sits inside a literal block, even one whose end is missing (PR
-  // Rounds 1–3): its brackets are never chords. A line ChordSheetJS alone calls literal is a
-  // disagreement, so it is shown as written rather than silently skipped.
-  const isLiteral = (index: number): boolean => literal.has(index)
-  const parserOnlyLiteral = (index: number): boolean =>
-    !literal.has(index) &&
-    (outcome.song.lines[index]?.items.some((item) => item instanceof Literal) ?? false)
+  // Rounds 1–3): its brackets are never chords. A line only the reader's section calls literal
+  // is a disagreement, so it is shown as written rather than silently skipped.
   const lexed = lines.map((line, index) =>
-    blanked.has(index) || isLiteral(index) ? null : lexLine(line.text),
+    blanked.has(index) || literal.has(index) ? null : lexLine(line.text),
   )
-  // Chord tokens of lyric lines only, to recognise solfège charts first (PLAN.md §4.1).
+  // Chord tokens of lyric lines only, to recognise solfège charts first (B1 PLAN.md §4.1).
   const bracketTokens = lexed.flatMap((tokens, index) =>
-    outcome.song.lines[index]?.items.every((item) => item instanceof Comment) === true
+    views[index]?.onlyComment === true
       ? []
       : (tokens ?? []).flatMap((token) => (token.kind === 'chord' ? [token.raw] : [])),
   )
   const solfege = usesSolfege(bracketTokens)
   if (solfege) builder.issues.push({ code: 'solfegeChords', line: null })
 
-  const chartLines: ChartLine[] = []
-  outcome.song.lines.forEach((songLine, index) => {
-    const sourceLine = lines[index]
-    const text = sourceLine?.text ?? ''
+  const chartLines: ChartLine[] = lines.map((sourceLine, index): ChartLine => {
+    const text = sourceLine.text
     const tokens = lexed[index] ?? null
+    const view = views[index]
     const sectionAtStart = builder.openSection
-    const push = (line: ChartLine): void => {
-      chartLines.push(line)
-    }
-    if (blanked.has(index)) {
-      push({ kind: 'unreadable', index, section: sectionAtStart, text })
-      return
-    }
-    if (parserOnlyLiteral(index)) {
+    const unreadable = (): ChartLine => {
       builder.issues.push({ code: 'unreadableLine', line: index })
-      push({ kind: 'unreadable', index, section: sectionAtStart, text })
-      return
+      return { kind: 'unreadable', index, section: sectionAtStart, text }
     }
-    const items = songLine.items
-    if (isLiteral(index)) {
+    if (blanked.has(index)) return { kind: 'unreadable', index, section: sectionAtStart, text }
+    if (!literal.has(index) && sectionLines.has(index)) return unreadable()
+    if (literal.has(index)) {
       extendOpenSection(builder, index)
-      push({ kind: 'literal', index, section: sectionAtStart, text })
-      return
+      return { kind: 'literal', index, section: sectionAtStart, text }
     }
-    if (items.length > 0 && items.every((item) => item instanceof Comment)) {
-      push({ kind: 'comment', index, section: sectionAtStart })
-      return
-    }
-    if (text.trim() === '' && items.every((item) => !(item instanceof Tag))) {
-      extendOpenSection(builder, index)
-      push({ kind: 'blank', index, section: sectionAtStart })
-      return
-    }
-    const unreadable = (): void => {
-      builder.issues.push({ code: 'unreadableLine', line: index })
-      push({ kind: 'unreadable', index, section: sectionAtStart, text })
-    }
-    if (tokens === null || !agrees(tokens, items)) {
-      unreadable()
-      return
-    }
-    // `  # note` (an indented comment) is a comment line too (PR Round 3).
+    // `# note`, `  # note` and `[]# note` are comment lines (PR Round 3).
+    if (view?.onlyComment === true) return { kind: 'comment', index, section: sectionAtStart }
     if (
+      tokens !== null &&
       tokens.some((token) => token.kind === 'comment') &&
       tokens.every(
         (token) => token.kind === 'comment' || (token.kind === 'text' && token.text.trim() === ''),
       )
     ) {
-      push({ kind: 'comment', index, section: sectionAtStart })
-      return
+      return { kind: 'comment', index, section: sectionAtStart }
     }
-    const tags = items.filter((item): item is Tag => item instanceof Tag)
-    const allTags = items.length > 0 && items.length === tags.length
+    if (text.trim() === '') {
+      extendOpenSection(builder, index)
+      return { kind: 'blank', index, section: sectionAtStart }
+    }
+    if (tokens === null || view === undefined || !agrees(tokens, view)) return unreadable()
     const strayText = tokens.some(
       (token) =>
         token.kind !== 'directive' &&
         token.kind !== 'comment' &&
         !(token.kind === 'text' && token.text.trim() === ''),
     )
-    if (allTags && strayText) {
-      unreadable()
-      return
-    }
+    if (view.onlyTags && strayText) return unreadable()
     const sectionsBefore = builder.sections.length
     let tagIndex = 0
     const lyricTokens: LyricToken[] = []
     const directiveIndexes: number[] = []
     for (const token of tokens) {
       if (token.kind === 'directive') {
-        const tag = tags[tagIndex]
+        const tag = view.tags[tagIndex]
         tagIndex += 1
         if (tag === undefined) continue
         const directive = addDirective(builder, tag, token, index)
@@ -420,15 +482,12 @@ export function parseChart(source: string): ParsedChart {
     const openedHere = builder.sections.length > sectionsBefore ? builder.sections.length - 1 : null
     const section = openedHere ?? sectionAtStart
     extendOpenSection(builder, index)
-    if (allTags) push({ kind: 'directive', index, section, directives: directiveIndexes })
-    else push({ kind: 'lyrics', index, section, tokens: lyricTokens })
+    return view.onlyTags
+      ? { kind: 'directive', index, section, directives: directiveIndexes }
+      : { kind: 'lyrics', index, section, tokens: lyricTokens }
   })
   if (builder.openSection !== null) {
     builder.issues.push({ code: 'sectionMismatch', line: lines.length - 1 })
-  }
-  for (const warning of outcome.warnings) {
-    const line = warning.lineNumber === null ? null : Math.max(warning.lineNumber - 1, 0)
-    builder.issues.push({ code: 'sectionMismatch', line })
   }
   return {
     source,

@@ -135,7 +135,7 @@ describe('T2 parse and preservation', () => {
     },
   )
 
-  it('reads # comments the way ChordSheetJS does: indented lines, and the rest of a line (PR Round 3)', () => {
+  it('reads # comments as before B1.1: indented lines, and the rest of a line (PR Round 3)', () => {
     const parsed = parseChart('  # [G] rehearsal note\n[G]verse # Wait for [D]\n[C]50# off')
     expect(parsed.chartLines.map((line) => line.kind)).toEqual(['comment', 'lyrics', 'lyrics'])
     expect(chordTokens(parsed)).toEqual(['G', 'C'])
@@ -265,9 +265,21 @@ describe('T3 invalid input never throws', () => {
     expect(chordTokens(parsed)).toEqual(['G', 'D', 'Em'])
   })
 
+  it('reads Object.prototype names as ordinary metadata (B1.1 D1)', () => {
+    const constructor = parseChart('{meta: constructor Oops}\n[G]x')
+    expect(constructor.mode).toBe('structured')
+    expect(constructor.issues).toEqual([])
+    expect(Object.hasOwn(constructor.metadata.custom, 'constructor')).toBe(true)
+    expect(constructor.metadata.custom.constructor).toEqual(['Oops'])
+    const proto = parseChart('{title: __proto__}\n{meta: __proto__ x}')
+    expect(proto.mode).toBe('structured')
+    expect(proto.metadata.title).toEqual(['__proto__'])
+    expect(Object.hasOwn(proto.metadata.custom, '__proto__')).toBe(true)
+    expect(proto.metadata.custom['__proto__']).toEqual(['x'])
+    expect(Object.getPrototypeOf(proto.metadata.custom)).toBe(Object.prototype)
+  })
+
   it.each([
-    ['{meta: constructor Oops}\n[G]x', 'unreadable'],
-    ['{title: __proto__}\n{meta: __proto__ x}', 'unreadable'],
     [Array.from({ length: 22 }, (_, i) => `[G${String(i)} broken`).join('\n'), 'unreadable'],
     ['x'.repeat(MAX_CHART_CHARS + 1), 'tooLarge'],
   ])('falls back to "shown as written" for %#', (source, code) => {

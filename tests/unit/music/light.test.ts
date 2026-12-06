@@ -171,7 +171,7 @@ describe('updateDirectives', () => {
 })
 
 describe('the light entry', () => {
-  it('never reaches ChordSheetJS or Tonal through its imports', () => {
+  it('never reaches the full parser or Tonal through its imports (B1.1 §6.4)', () => {
     const seen = new Set<string>()
     const pending = [join(MUSIC, 'light.ts')]
     while (pending.length > 0) {
@@ -181,11 +181,15 @@ describe('the light entry', () => {
       const text = readFileSync(file, 'utf8')
       for (const match of text.matchAll(/(?:import|export)[^'"]*?from\s+'([^']+)'/g)) {
         const source = match[1] ?? ''
-        expect(source).not.toMatch(/^(?:chordsheetjs|@tonaljs\/)/)
+        expect(source).not.toMatch(/^@tonaljs\//)
         if (source.startsWith('.')) pending.push(`${resolve(dirname(file), source)}.ts`)
       }
     }
     expect(seen.size).toBeGreaterThan(3)
+    for (const engine of ['parse-chart.ts', 'tag.ts', 'line-view.ts']) {
+      expect(seen).not.toContain(join(MUSIC, 'parse', engine))
+    }
+    expect(seen).toContain(join(MUSIC, 'parse', 'directives.ts'))
   })
 })
 

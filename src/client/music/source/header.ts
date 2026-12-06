@@ -6,7 +6,7 @@ import { splitLines } from './lines'
 
 /**
  * A light reading of a chart's metadata and lyrics (B2 PLAN.md §3.4), built on the engine's own
- * lexer so it agrees with `parseChart` without loading ChordSheetJS or Tonal. The library uses it
+ * lexer so it agrees with `parseChart` without loading the full parser or Tonal. The library uses it
  * to list, filter and search songs.
  */
 export const HEADER_FIELDS = [

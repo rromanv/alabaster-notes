@@ -1,0 +1,474 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Two Keys}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "{key: A}",
+      "terminator": "\n",
+      "start": 18
+    },
+    {
+      "text": "[A]First [D]part [E/G#]here",
+      "terminator": "\n",
+      "start": 27
+    },
+    {
+      "text": "{key: E}",
+      "terminator": "\n",
+      "start": 55
+    },
+    {
+      "text": "[E]Second [A]part [B/D#]now",
+      "terminator": "\n",
+      "start": 64
+    },
+    {
+      "text": "[C#m]Move [B]on {key: F#} [F#]lift [C#/E#]high",
+      "terminator": "\n",
+      "start": 92
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 139
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": null,
+      "directives": [1]
+    },
+    {
+      "kind": "lyrics",
+      "index": 2,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "A",
+            "root": "A",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "First ",
+          "start": 3,
+          "end": 9
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "D",
+            "root": "D",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 9,
+          "end": 12,
+          "rawStart": 10
+        },
+        {
+          "kind": "text",
+          "text": "part ",
+          "start": 12,
+          "end": 17
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "E/G#",
+            "root": "E",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": "G#",
+            "bassStart": 2,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 17,
+          "end": 23,
+          "rawStart": 18
+        },
+        {
+          "kind": "text",
+          "text": "here",
+          "start": 23,
+          "end": 27
+        }
+      ]
+    },
+    {
+      "kind": "directive",
+      "index": 3,
+      "section": null,
+      "directives": [2]
+    },
+    {
+      "kind": "lyrics",
+      "index": 4,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "E",
+            "root": "E",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Second ",
+          "start": 3,
+          "end": 10
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "A",
+            "root": "A",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 10,
+          "end": 13,
+          "rawStart": 11
+        },
+        {
+          "kind": "text",
+          "text": "part ",
+          "start": 13,
+          "end": 18
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "B/D#",
+            "root": "B",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": "D#",
+            "bassStart": 2,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 18,
+          "end": 24,
+          "rawStart": 19
+        },
+        {
+          "kind": "text",
+          "text": "now",
+          "start": 24,
+          "end": 27
+        }
+      ]
+    },
+    {
+      "kind": "lyrics",
+      "index": 5,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "C#m",
+            "root": "C#",
+            "rootEnd": 2,
+            "suffix": "m",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3m", "5P"],
+              "family": "m"
+            }
+          },
+          "start": 0,
+          "end": 5,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Move ",
+          "start": 5,
+          "end": 10
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "B",
+            "root": "B",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 10,
+          "end": 13,
+          "rawStart": 11
+        },
+        {
+          "kind": "text",
+          "text": "on ",
+          "start": 13,
+          "end": 16
+        },
+        {
+          "kind": "directive",
+          "directive": 3,
+          "start": 16,
+          "end": 25
+        },
+        {
+          "kind": "text",
+          "text": " ",
+          "start": 25,
+          "end": 26
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "F#",
+            "root": "F#",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 26,
+          "end": 30,
+          "rawStart": 27
+        },
+        {
+          "kind": "text",
+          "text": "lift ",
+          "start": 30,
+          "end": 35
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "C#/E#",
+            "root": "C#",
+            "rootEnd": 2,
+            "suffix": "",
+            "bass": "E#",
+            "bassStart": 3,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 35,
+          "end": 42,
+          "rawStart": 36
+        },
+        {
+          "kind": "text",
+          "text": "high",
+          "start": 42,
+          "end": 46
+        }
+      ]
+    },
+    {
+      "kind": "blank",
+      "index": 6,
+      "section": null
+    }
+  ],
+  "sections": [],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 17,
+      "name": "title",
+      "originalName": "title",
+      "value": "Two Keys",
+      "valueStart": 8,
+      "valueEnd": 16,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 8,
+      "name": "key",
+      "originalName": "key",
+      "value": "A",
+      "valueStart": 6,
+      "valueEnd": 7,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    },
+    {
+      "line": 3,
+      "start": 0,
+      "end": 8,
+      "name": "key",
+      "originalName": "key",
+      "value": "E",
+      "valueStart": 6,
+      "valueEnd": 7,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    },
+    {
+      "line": 5,
+      "start": 16,
+      "end": 25,
+      "name": "key",
+      "originalName": "key",
+      "value": "F#",
+      "valueStart": 22,
+      "valueEnd": 24,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    }
+  ],
+  "keyEvents": [
+    {
+      "line": 1,
+      "offset": 0,
+      "directive": 1,
+      "key": {
+        "tonic": "A",
+        "mode": "major"
+      },
+      "tonicStart": 6,
+      "tonicEnd": 7
+    },
+    {
+      "line": 3,
+      "offset": 0,
+      "directive": 2,
+      "key": {
+        "tonic": "E",
+        "mode": "major"
+      },
+      "tonicStart": 6,
+      "tonicEnd": 7
+    },
+    {
+      "line": 5,
+      "offset": 16,
+      "directive": 3,
+      "key": {
+        "tonic": "F#",
+        "mode": "major"
+      },
+      "tonicStart": 22,
+      "tonicEnd": 24
+    }
+  ],
+  "metadata": {
+    "title": ["Two Keys"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": {
+      "tonic": "A",
+      "mode": "major"
+    },
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": null,
+    "custom": {}
+  },
+  "issues": []
+}

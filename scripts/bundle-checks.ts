@@ -1,19 +1,22 @@
 import type { ChunkRecord } from './chunk-map.ts'
 
 /**
- * Where code lands in the build (B2 PLAN.md §9, §17 AM9). The first screen never carries the
- * music engine, MiniSearch or JSZip; the Library screen never carries the engine; and the lazy
- * chunks that do exist are precached, so every screen works offline.
+ * Where code lands in the build (B2 PLAN.md §9, §17 AM9; B1.1 PLAN.md §5). The first screen never
+ * carries the full music engine (`parse/parse-chart.ts` and Tonal), MiniSearch or JSZip; the
+ * Library screen never carries the engine; and the lazy chunks that do exist are precached, so
+ * every screen works offline. `parse/directives.ts` belongs in the entry through `@/music/light`,
+ * so the rest of `parse/` doesn't mark the engine.
  */
+const PARSER = 'the chart parser'
 const HEAVY: readonly { readonly label: string; readonly pattern: RegExp }[] = [
-  { label: 'ChordSheetJS', pattern: /node_modules\/chordsheetjs\// },
+  { label: PARSER, pattern: /(?:^|\/)src\/client\/music\/parse\/parse-chart\.ts$/ },
   { label: 'Tonal', pattern: /node_modules\/@tonaljs\// },
   { label: 'JSZip', pattern: /node_modules\/jszip\// },
   { label: 'MiniSearch', pattern: /node_modules\/minisearch\// },
 ]
 const ENGINE = HEAVY.slice(0, 2)
 /** Lazy chunks that must exist and be precached. */
-const LAZY = HEAVY.filter((entry) => entry.label === 'ChordSheetJS' || entry.label === 'JSZip')
+const LAZY = HEAVY.filter((entry) => entry.label === PARSER || entry.label === 'JSZip')
 
 /** A chunk and every chunk it imports statically (what loads with it). */
 export function staticClosure(chunks: readonly ChunkRecord[], start: ChunkRecord): ChunkRecord[] {

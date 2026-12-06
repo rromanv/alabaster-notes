@@ -1,0 +1,207 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Windows}",
+      "terminator": "\r\n",
+      "start": 0
+    },
+    {
+      "text": "{key: G}",
+      "terminator": "\r\n",
+      "start": 18
+    },
+    {
+      "text": "[G]Line [C]one",
+      "terminator": "\r\n",
+      "start": 28
+    },
+    {
+      "text": "[D]Line two",
+      "terminator": "\r\n",
+      "start": 44
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 57
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": null,
+      "directives": [1]
+    },
+    {
+      "kind": "lyrics",
+      "index": 2,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "G",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Line ",
+          "start": 3,
+          "end": 8
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "C",
+            "root": "C",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 8,
+          "end": 11,
+          "rawStart": 9
+        },
+        {
+          "kind": "text",
+          "text": "one",
+          "start": 11,
+          "end": 14
+        }
+      ]
+    },
+    {
+      "kind": "lyrics",
+      "index": 3,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "D",
+            "root": "D",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Line two",
+          "start": 3,
+          "end": 11
+        }
+      ]
+    },
+    {
+      "kind": "blank",
+      "index": 4,
+      "section": null
+    }
+  ],
+  "sections": [],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 16,
+      "name": "title",
+      "originalName": "title",
+      "value": "Windows",
+      "valueStart": 8,
+      "valueEnd": 15,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 8,
+      "name": "key",
+      "originalName": "key",
+      "value": "G",
+      "valueStart": 6,
+      "valueEnd": 7,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    }
+  ],
+  "keyEvents": [
+    {
+      "line": 1,
+      "offset": 0,
+      "directive": 1,
+      "key": {
+        "tonic": "G",
+        "mode": "major"
+      },
+      "tonicStart": 6,
+      "tonicEnd": 7
+    }
+  ],
+  "metadata": {
+    "title": ["Windows"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": {
+      "tonic": "G",
+      "mode": "major"
+    },
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": null,
+    "custom": {}
+  },
+  "issues": []
+}

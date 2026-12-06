@@ -1,0 +1,460 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Blocks}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "{key: G}",
+      "terminator": "\n",
+      "start": 16
+    },
+    {
+      "text": "{start_of_tab}",
+      "terminator": "\n",
+      "start": 25
+    },
+    {
+      "text": "e|--[x]--3--|",
+      "terminator": "\n",
+      "start": 40
+    },
+    {
+      "text": "B|--{0}--3--|",
+      "terminator": "\n",
+      "start": 54
+    },
+    {
+      "text": "{end_of_tab}",
+      "terminator": "\n",
+      "start": 68
+    },
+    {
+      "text": "{start_of_grid}",
+      "terminator": "\n",
+      "start": 81
+    },
+    {
+      "text": "| G . . . | [C] . . . |",
+      "terminator": "\n",
+      "start": 97
+    },
+    {
+      "text": "{end_of_grid}",
+      "terminator": "\n",
+      "start": 121
+    },
+    {
+      "text": "{start_of_abc}",
+      "terminator": "\n",
+      "start": 135
+    },
+    {
+      "text": "X:1",
+      "terminator": "\n",
+      "start": 150
+    },
+    {
+      "text": "[K:G]",
+      "terminator": "\n",
+      "start": 154
+    },
+    {
+      "text": "{end_of_abc}",
+      "terminator": "\n",
+      "start": 160
+    },
+    {
+      "text": "{start_of_textblock}",
+      "terminator": "\n",
+      "start": 173
+    },
+    {
+      "text": "[G] stays literal",
+      "terminator": "\n",
+      "start": 194
+    },
+    {
+      "text": "{end_of_textblock}",
+      "terminator": "\n",
+      "start": 212
+    },
+    {
+      "text": "[G]After [C]blocks",
+      "terminator": "\n",
+      "start": 231
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 250
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": null,
+      "directives": [1]
+    },
+    {
+      "kind": "directive",
+      "index": 2,
+      "section": 0,
+      "directives": [2]
+    },
+    {
+      "kind": "literal",
+      "index": 3,
+      "section": 0,
+      "text": "e|--[x]--3--|"
+    },
+    {
+      "kind": "literal",
+      "index": 4,
+      "section": 0,
+      "text": "B|--{0}--3--|"
+    },
+    {
+      "kind": "directive",
+      "index": 5,
+      "section": 0,
+      "directives": [3]
+    },
+    {
+      "kind": "directive",
+      "index": 6,
+      "section": 1,
+      "directives": [4]
+    },
+    {
+      "kind": "literal",
+      "index": 7,
+      "section": 1,
+      "text": "| G . . . | [C] . . . |"
+    },
+    {
+      "kind": "directive",
+      "index": 8,
+      "section": 1,
+      "directives": [5]
+    },
+    {
+      "kind": "directive",
+      "index": 9,
+      "section": 2,
+      "directives": [6]
+    },
+    {
+      "kind": "literal",
+      "index": 10,
+      "section": 2,
+      "text": "X:1"
+    },
+    {
+      "kind": "literal",
+      "index": 11,
+      "section": 2,
+      "text": "[K:G]"
+    },
+    {
+      "kind": "directive",
+      "index": 12,
+      "section": 2,
+      "directives": [7]
+    },
+    {
+      "kind": "directive",
+      "index": 13,
+      "section": 3,
+      "directives": [8]
+    },
+    {
+      "kind": "literal",
+      "index": 14,
+      "section": 3,
+      "text": "[G] stays literal"
+    },
+    {
+      "kind": "directive",
+      "index": 15,
+      "section": 3,
+      "directives": [9]
+    },
+    {
+      "kind": "lyrics",
+      "index": 16,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "G",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "After ",
+          "start": 3,
+          "end": 9
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "C",
+            "root": "C",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 9,
+          "end": 12,
+          "rawStart": 10
+        },
+        {
+          "kind": "text",
+          "text": "blocks",
+          "start": 12,
+          "end": 18
+        }
+      ]
+    },
+    {
+      "kind": "blank",
+      "index": 17,
+      "section": null
+    }
+  ],
+  "sections": [
+    {
+      "kind": "tab",
+      "label": null,
+      "startLine": 2,
+      "endLine": 5
+    },
+    {
+      "kind": "grid",
+      "label": null,
+      "startLine": 6,
+      "endLine": 8
+    },
+    {
+      "kind": "abc",
+      "label": null,
+      "startLine": 9,
+      "endLine": 12
+    },
+    {
+      "kind": "textblock",
+      "label": null,
+      "startLine": 13,
+      "endLine": 15
+    }
+  ],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 15,
+      "name": "title",
+      "originalName": "title",
+      "value": "Blocks",
+      "valueStart": 8,
+      "valueEnd": 14,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 8,
+      "name": "key",
+      "originalName": "key",
+      "value": "G",
+      "valueStart": 6,
+      "valueEnd": 7,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    },
+    {
+      "line": 2,
+      "start": 0,
+      "end": 14,
+      "name": "start_of_tab",
+      "originalName": "start_of_tab",
+      "value": "",
+      "valueStart": 13,
+      "valueEnd": 13,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionStart",
+      "known": true
+    },
+    {
+      "line": 5,
+      "start": 0,
+      "end": 12,
+      "name": "end_of_tab",
+      "originalName": "end_of_tab",
+      "value": "",
+      "valueStart": 11,
+      "valueEnd": 11,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionEnd",
+      "known": true
+    },
+    {
+      "line": 6,
+      "start": 0,
+      "end": 15,
+      "name": "start_of_grid",
+      "originalName": "start_of_grid",
+      "value": "",
+      "valueStart": 14,
+      "valueEnd": 14,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionStart",
+      "known": true
+    },
+    {
+      "line": 8,
+      "start": 0,
+      "end": 13,
+      "name": "end_of_grid",
+      "originalName": "end_of_grid",
+      "value": "",
+      "valueStart": 12,
+      "valueEnd": 12,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionEnd",
+      "known": true
+    },
+    {
+      "line": 9,
+      "start": 0,
+      "end": 14,
+      "name": "start_of_abc",
+      "originalName": "start_of_abc",
+      "value": "",
+      "valueStart": 13,
+      "valueEnd": 13,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionStart",
+      "known": true
+    },
+    {
+      "line": 12,
+      "start": 0,
+      "end": 12,
+      "name": "end_of_abc",
+      "originalName": "end_of_abc",
+      "value": "",
+      "valueStart": 11,
+      "valueEnd": 11,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionEnd",
+      "known": true
+    },
+    {
+      "line": 13,
+      "start": 0,
+      "end": 20,
+      "name": "start_of_textblock",
+      "originalName": "start_of_textblock",
+      "value": "",
+      "valueStart": 19,
+      "valueEnd": 19,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionStart",
+      "known": true
+    },
+    {
+      "line": 15,
+      "start": 0,
+      "end": 18,
+      "name": "end_of_textblock",
+      "originalName": "end_of_textblock",
+      "value": "",
+      "valueStart": 17,
+      "valueEnd": 17,
+      "attributes": {},
+      "selector": null,
+      "kind": "sectionEnd",
+      "known": true
+    }
+  ],
+  "keyEvents": [
+    {
+      "line": 1,
+      "offset": 0,
+      "directive": 1,
+      "key": {
+        "tonic": "G",
+        "mode": "major"
+      },
+      "tonicStart": 6,
+      "tonicEnd": 7
+    }
+  ],
+  "metadata": {
+    "title": ["Blocks"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": {
+      "tonic": "G",
+      "mode": "major"
+    },
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": null,
+    "custom": {}
+  },
+  "issues": []
+}

@@ -125,7 +125,7 @@ export default defineConfigWithVueTs(
     rules: { 'app-local/light-engine-only': 'error' },
   },
   {
-    // The music engine (B1 PLAN.md §9): only ChordSheetJS, Tonal and its own modules.
+    // The music engine (B1 PLAN.md §9): only Tonal and its own modules.
     name: 'app/client-music',
     files: ['src/client/music/**/*.ts'],
     plugins: { 'app-local': appLocalPlugin },

@@ -80,7 +80,6 @@ export type ChartIssueCode =
   | 'tooLarge'
   | 'unreadable'
   | 'unreadableLine'
-  | 'structureMismatch'
   | 'sectionMismatch'
   | 'unclosedBlock'
   | 'unsupportedChord'

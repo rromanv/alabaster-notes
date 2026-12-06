@@ -1,0 +1,212 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Self Transposing}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "{key: G}",
+      "terminator": "\n",
+      "start": 26
+    },
+    {
+      "text": "[G]Before",
+      "terminator": "\n",
+      "start": 35
+    },
+    {
+      "text": "{transpose: 2}",
+      "terminator": "\n",
+      "start": 45
+    },
+    {
+      "text": "[G]After",
+      "terminator": "\n",
+      "start": 60
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 69
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": null,
+      "directives": [1]
+    },
+    {
+      "kind": "lyrics",
+      "index": 2,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "G",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Before",
+          "start": 3,
+          "end": 9
+        }
+      ]
+    },
+    {
+      "kind": "directive",
+      "index": 3,
+      "section": null,
+      "directives": [2]
+    },
+    {
+      "kind": "lyrics",
+      "index": 4,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "G",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "After",
+          "start": 3,
+          "end": 8
+        }
+      ]
+    },
+    {
+      "kind": "blank",
+      "index": 5,
+      "section": null
+    }
+  ],
+  "sections": [],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 25,
+      "name": "title",
+      "originalName": "title",
+      "value": "Self Transposing",
+      "valueStart": 8,
+      "valueEnd": 24,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 8,
+      "name": "key",
+      "originalName": "key",
+      "value": "G",
+      "valueStart": 6,
+      "valueEnd": 7,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    },
+    {
+      "line": 3,
+      "start": 0,
+      "end": 14,
+      "name": "transpose",
+      "originalName": "transpose",
+      "value": "2",
+      "valueStart": 12,
+      "valueEnd": 13,
+      "attributes": {},
+      "selector": null,
+      "kind": "transposeInstruction",
+      "known": true
+    }
+  ],
+  "keyEvents": [
+    {
+      "line": 1,
+      "offset": 0,
+      "directive": 1,
+      "key": {
+        "tonic": "G",
+        "mode": "major"
+      },
+      "tonicStart": 6,
+      "tonicEnd": 7
+    }
+  ],
+  "metadata": {
+    "title": ["Self Transposing"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": {
+      "tonic": "G",
+      "mode": "major"
+    },
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": null,
+    "custom": {}
+  },
+  "issues": [
+    {
+      "code": "transposeInstruction",
+      "line": 3,
+      "text": "2"
+    }
+  ]
+}

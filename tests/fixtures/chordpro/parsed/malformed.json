@@ -1,0 +1,250 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Broken}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "{key: G}",
+      "terminator": "\n",
+      "start": 16
+    },
+    {
+      "text": "[G]Good line",
+      "terminator": "\n",
+      "start": 25
+    },
+    {
+      "text": "[C unclosed chord",
+      "terminator": "\n",
+      "start": 38
+    },
+    {
+      "text": "[D]Good again",
+      "terminator": "\n",
+      "start": 56
+    },
+    {
+      "text": "{c: unclosed comment",
+      "terminator": "\n",
+      "start": 70
+    },
+    {
+      "text": "[Em]Still good",
+      "terminator": "\n",
+      "start": 91
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 106
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": null,
+      "directives": [1]
+    },
+    {
+      "kind": "lyrics",
+      "index": 2,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "G",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Good line",
+          "start": 3,
+          "end": 12
+        }
+      ]
+    },
+    {
+      "kind": "unreadable",
+      "index": 3,
+      "section": null,
+      "text": "[C unclosed chord"
+    },
+    {
+      "kind": "lyrics",
+      "index": 4,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "D",
+            "root": "D",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Good again",
+          "start": 3,
+          "end": 13
+        }
+      ]
+    },
+    {
+      "kind": "unreadable",
+      "index": 5,
+      "section": null,
+      "text": "{c: unclosed comment"
+    },
+    {
+      "kind": "lyrics",
+      "index": 6,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "Em",
+            "root": "E",
+            "rootEnd": 1,
+            "suffix": "m",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3m", "5P"],
+              "family": "m"
+            }
+          },
+          "start": 0,
+          "end": 4,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Still good",
+          "start": 4,
+          "end": 14
+        }
+      ]
+    },
+    {
+      "kind": "blank",
+      "index": 7,
+      "section": null
+    }
+  ],
+  "sections": [],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 15,
+      "name": "title",
+      "originalName": "title",
+      "value": "Broken",
+      "valueStart": 8,
+      "valueEnd": 14,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 8,
+      "name": "key",
+      "originalName": "key",
+      "value": "G",
+      "valueStart": 6,
+      "valueEnd": 7,
+      "attributes": {},
+      "selector": null,
+      "kind": "key",
+      "known": true
+    }
+  ],
+  "keyEvents": [
+    {
+      "line": 1,
+      "offset": 0,
+      "directive": 1,
+      "key": {
+        "tonic": "G",
+        "mode": "major"
+      },
+      "tonicStart": 6,
+      "tonicEnd": 7
+    }
+  ],
+  "metadata": {
+    "title": ["Broken"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": [],
+    "year": [],
+    "duration": [],
+    "copyright": [],
+    "key": {
+      "tonic": "G",
+      "mode": "major"
+    },
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": null,
+    "custom": {}
+  },
+  "issues": [
+    {
+      "code": "unreadableLine",
+      "line": 3
+    },
+    {
+      "code": "unreadableLine",
+      "line": 5
+    }
+  ]
+}

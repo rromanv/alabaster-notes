@@ -1,7 +1,7 @@
 import type { CommentStyle, DirectiveKind } from '../types'
 
 /**
- * Directive classification (PLAN.md §3.3). ChordSheetJS already expands most short names; this
+ * Directive classification (PLAN.md §3.3). `parse/tag.ts` already expands some short names; this
  * table finishes the job (`ci`, `cb`, …) and decides what each directive does.
  */
 const ALIASES: Readonly<Record<string, string>> = {

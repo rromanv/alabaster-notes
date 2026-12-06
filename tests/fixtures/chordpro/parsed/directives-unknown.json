@@ -1,0 +1,409 @@
+{
+  "mode": "structured",
+  "lines": [
+    {
+      "text": "{title: Kept Things}",
+      "terminator": "\n",
+      "start": 0
+    },
+    {
+      "text": "{title-es: Cosas Guardadas}",
+      "terminator": "\n",
+      "start": 21
+    },
+    {
+      "text": "{x_custom: keep me}",
+      "terminator": "\n",
+      "start": 49
+    },
+    {
+      "text": "{unknown_thing: hello}",
+      "terminator": "\n",
+      "start": 69
+    },
+    {
+      "text": "{textfont: Serif}",
+      "terminator": "\n",
+      "start": 92
+    },
+    {
+      "text": "{define: G base-fret 1 frets 3 2 0 0 0 3}",
+      "terminator": "\n",
+      "start": 110
+    },
+    {
+      "text": "{album: Demo}{year: 2026}",
+      "terminator": "\n",
+      "start": 152
+    },
+    {
+      "text": "{meta: arranger Someone}",
+      "terminator": "\n",
+      "start": 178
+    },
+    {
+      "text": "# a private note",
+      "terminator": "\n",
+      "start": 203
+    },
+    {
+      "text": "[G]Hello {c: softly} [C]there",
+      "terminator": "\n",
+      "start": 220
+    },
+    {
+      "text": "{ci: Gently}",
+      "terminator": "\n",
+      "start": 250
+    },
+    {
+      "text": "{chorus: Chorus 2}",
+      "terminator": "\n",
+      "start": 263
+    },
+    {
+      "text": "",
+      "terminator": "",
+      "start": 282
+    }
+  ],
+  "chartLines": [
+    {
+      "kind": "directive",
+      "index": 0,
+      "section": null,
+      "directives": [0]
+    },
+    {
+      "kind": "directive",
+      "index": 1,
+      "section": null,
+      "directives": [1]
+    },
+    {
+      "kind": "directive",
+      "index": 2,
+      "section": null,
+      "directives": [2]
+    },
+    {
+      "kind": "directive",
+      "index": 3,
+      "section": null,
+      "directives": [3]
+    },
+    {
+      "kind": "directive",
+      "index": 4,
+      "section": null,
+      "directives": [4]
+    },
+    {
+      "kind": "directive",
+      "index": 5,
+      "section": null,
+      "directives": [5]
+    },
+    {
+      "kind": "directive",
+      "index": 6,
+      "section": null,
+      "directives": [6, 7]
+    },
+    {
+      "kind": "directive",
+      "index": 7,
+      "section": null,
+      "directives": [8]
+    },
+    {
+      "kind": "comment",
+      "index": 8,
+      "section": null
+    },
+    {
+      "kind": "lyrics",
+      "index": 9,
+      "section": null,
+      "tokens": [
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "G",
+            "root": "G",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 0,
+          "end": 3,
+          "rawStart": 1
+        },
+        {
+          "kind": "text",
+          "text": "Hello ",
+          "start": 3,
+          "end": 9
+        },
+        {
+          "kind": "directive",
+          "directive": 9,
+          "start": 9,
+          "end": 20
+        },
+        {
+          "kind": "text",
+          "text": " ",
+          "start": 20,
+          "end": 21
+        },
+        {
+          "kind": "chord",
+          "chord": {
+            "kind": "chord",
+            "raw": "C",
+            "root": "C",
+            "rootEnd": 1,
+            "suffix": "",
+            "bass": null,
+            "bassStart": null,
+            "style": "ascii",
+            "quality": {
+              "intervals": ["1P", "3M", "5P"],
+              "family": "maj"
+            }
+          },
+          "start": 21,
+          "end": 24,
+          "rawStart": 22
+        },
+        {
+          "kind": "text",
+          "text": "there",
+          "start": 24,
+          "end": 29
+        }
+      ]
+    },
+    {
+      "kind": "directive",
+      "index": 10,
+      "section": null,
+      "directives": [10]
+    },
+    {
+      "kind": "directive",
+      "index": 11,
+      "section": null,
+      "directives": [11]
+    },
+    {
+      "kind": "blank",
+      "index": 12,
+      "section": null
+    }
+  ],
+  "sections": [],
+  "directives": [
+    {
+      "line": 0,
+      "start": 0,
+      "end": 20,
+      "name": "title",
+      "originalName": "title",
+      "value": "Kept Things",
+      "valueStart": 8,
+      "valueEnd": 19,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 1,
+      "start": 0,
+      "end": 27,
+      "name": "title",
+      "originalName": "title",
+      "value": "Cosas Guardadas",
+      "valueStart": 11,
+      "valueEnd": 26,
+      "attributes": {},
+      "selector": "es",
+      "kind": "kept",
+      "known": true
+    },
+    {
+      "line": 2,
+      "start": 0,
+      "end": 19,
+      "name": "x_custom",
+      "originalName": "x_custom",
+      "value": "keep me",
+      "valueStart": 11,
+      "valueEnd": 18,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 3,
+      "start": 0,
+      "end": 22,
+      "name": "unknown_thing",
+      "originalName": "unknown_thing",
+      "value": "hello",
+      "valueStart": 16,
+      "valueEnd": 21,
+      "attributes": {},
+      "selector": null,
+      "kind": "kept",
+      "known": false
+    },
+    {
+      "line": 4,
+      "start": 0,
+      "end": 17,
+      "name": "textfont",
+      "originalName": "textfont",
+      "value": "Serif",
+      "valueStart": 11,
+      "valueEnd": 16,
+      "attributes": {},
+      "selector": null,
+      "kind": "kept",
+      "known": true
+    },
+    {
+      "line": 5,
+      "start": 0,
+      "end": 41,
+      "name": "define",
+      "originalName": "define",
+      "value": "G base-fret 1 frets 3 2 0 0 0 3",
+      "valueStart": 9,
+      "valueEnd": 40,
+      "attributes": {},
+      "selector": null,
+      "kind": "kept",
+      "known": true
+    },
+    {
+      "line": 6,
+      "start": 0,
+      "end": 13,
+      "name": "album",
+      "originalName": "album",
+      "value": "Demo",
+      "valueStart": 8,
+      "valueEnd": 12,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 6,
+      "start": 13,
+      "end": 25,
+      "name": "year",
+      "originalName": "year",
+      "value": "2026",
+      "valueStart": 20,
+      "valueEnd": 24,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 7,
+      "start": 0,
+      "end": 24,
+      "name": "arranger",
+      "originalName": "arranger",
+      "value": "Someone",
+      "valueStart": 16,
+      "valueEnd": 23,
+      "attributes": {},
+      "selector": null,
+      "kind": "metadata",
+      "known": true
+    },
+    {
+      "line": 9,
+      "start": 9,
+      "end": 20,
+      "name": "comment",
+      "originalName": "c",
+      "value": "softly",
+      "valueStart": 13,
+      "valueEnd": 19,
+      "attributes": {},
+      "selector": null,
+      "kind": "comment",
+      "known": true,
+      "commentStyle": "plain"
+    },
+    {
+      "line": 10,
+      "start": 0,
+      "end": 12,
+      "name": "comment_italic",
+      "originalName": "ci",
+      "value": "Gently",
+      "valueStart": 5,
+      "valueEnd": 11,
+      "attributes": {},
+      "selector": null,
+      "kind": "comment",
+      "known": true,
+      "commentStyle": "italic"
+    },
+    {
+      "line": 11,
+      "start": 0,
+      "end": 18,
+      "name": "chorus",
+      "originalName": "chorus",
+      "value": "Chorus 2",
+      "valueStart": 9,
+      "valueEnd": 17,
+      "attributes": {},
+      "selector": null,
+      "kind": "chorusRecall",
+      "known": true
+    }
+  ],
+  "keyEvents": [],
+  "metadata": {
+    "title": ["Kept Things"],
+    "subtitle": [],
+    "artist": [],
+    "composer": [],
+    "lyricist": [],
+    "album": ["Demo"],
+    "year": ["2026"],
+    "duration": [],
+    "copyright": [],
+    "key": null,
+    "tempo": null,
+    "tempoBpm": null,
+    "time": null,
+    "capo": null,
+    "language": null,
+    "custom": {
+      "x_custom": ["keep me"],
+      "arranger": ["Someone"]
+    }
+  },
+  "issues": []
+}

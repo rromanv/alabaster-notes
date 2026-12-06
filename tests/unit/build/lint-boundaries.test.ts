@@ -96,7 +96,6 @@ describe('the music engine stays inside src/client/music (B1 PLAN.md §9)', () =
     "import { t } from '@/copy/en'",
     "import { open } from '@/db/open'",
     "import { jsPDF } from 'jspdf'",
-    "import { PdfFormatter } from 'chordsheetjs/pdf'",
     "import { get } from '@tonaljs/scale'",
     "import { z } from 'zod'",
   ])('src/client/music rejects `%s`', (code) => {
@@ -104,7 +103,6 @@ describe('the music engine stays inside src/client/music (B1 PLAN.md §9)', () =
   })
 
   it.each([
-    "import { ChordProParser } from 'chordsheetjs'",
     "import * as Note from '@tonaljs/note'",
     "import * as Chord from '@tonaljs/chord'",
     "import { parseKey } from '../theory/keys'",
@@ -114,7 +112,6 @@ describe('the music engine stays inside src/client/music (B1 PLAN.md §9)', () =
   })
 
   it.each([
-    "import { ChordProParser } from 'chordsheetjs'",
     "import * as Note from '@tonaljs/note'",
     "import { parseChart } from '@/music/parse/parse-chart'",
   ])('the rest of src/client rejects `%s`', (code) => {
@@ -128,10 +125,7 @@ describe('the music engine stays inside src/client/music (B1 PLAN.md §9)', () =
     expect(violations(code, musicConsumerRules)).toBe(0)
   })
 
-  it.each(["import { ChordProParser } from 'chordsheetjs'", "import * as Key from '@tonaljs/key'"])(
-    'src/server rejects `%s`',
-    (code) => {
-      expect(violations(code, serverBoundary)).toBe(1)
-    },
-  )
+  it.each(["import * as Key from '@tonaljs/key'"])('src/server rejects `%s`', (code) => {
+    expect(violations(code, serverBoundary)).toBe(1)
+  })
 })

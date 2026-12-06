@@ -119,9 +119,7 @@ describe('eslint.config.ts boundaries at real paths', () => {
       'src/client/components/music/ChartView.vue',
       "import { parseChart } from '@/music/parse/parse-chart'",
     ],
-    ['src/client/lib/utils.ts', "import { ChordProParser } from 'chordsheetjs'"],
     ['src/client/db/open.ts', "import * as Note from '@tonaljs/note'"],
-    ['src/client/sw/routing.ts', "import { ChordProParser } from 'chordsheetjs'"],
     ['src/server/app.ts', "import * as Chord from '@tonaljs/chord'"],
   ])('%s keeps the music libraries out: %s', async (filePath, line) => {
     const code = filePath.endsWith('.vue')
@@ -151,7 +149,7 @@ describe('eslint.config.ts boundaries at real paths', () => {
     expect(await ruleIds(code, filePath)).not.toContain('app-local/music-entry-only')
   })
 
-  it.each(["'@/music/theory/keys'", "'chordsheetjs'", "'@tonaljs/chord'", "'chordsheetjs/pdf'"])(
+  it.each(["'@/music/theory/keys'", "'@tonaljs/chord'"])(
     'src/client rejects a lazy import of %s (PR Round 2)',
     async (source) => {
       const code = `export const load = () => import(${source})\n`
@@ -159,7 +157,7 @@ describe('eslint.config.ts boundaries at real paths', () => {
     },
   )
 
-  it.each(['`chordsheetjs`', '`@/music/theory/keys`', '`@tonaljs/key`'])(
+  it.each(['`@/music/theory/keys`', '`@tonaljs/key`'])(
     'src/client rejects a template-literal lazy import of %s (PR Round 3)',
     async (source) => {
       const code = `export const load = () => import(${source})\n`

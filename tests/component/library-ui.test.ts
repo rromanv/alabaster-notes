@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { format, t } from '@/copy/en'
 import { libraryTables } from '@/db/records'
+import { noticeLabel } from '@/legal/label'
+import { NOTICES } from '@/legal/notices.generated'
 
 import { ALICE, BOB } from '../support/fake-api'
 import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
@@ -262,15 +264,42 @@ describe('Import', () => {
 })
 
 describe('Settings', () => {
-  it('shows the GPL notice, the source offer and the full license text', async () => {
+  it('lists every notice and opens its full license text (B1.1 §6.4)', async () => {
     app = await libraryApp(LIBRARY, '/settings')
-    expect(text()).toContain(t('settings.gplNotice'))
-    expect(app.wrapper.get('[data-testid="source-offer"]').text()).toContain('three years')
-    await app.wrapper.get('[data-testid="gpl-link"]').trigger('click')
+    const links = app.wrapper.get('[data-testid="notices"]').findAll('a')
+    expect(links.map((link) => link.text())).toEqual(NOTICES.map(noticeLabel))
+    expect(links.map((link) => link.text())).toContain('jszip 3.10.2 · MIT')
+    expect(links.map((link) => link.text())).toContain('esbuild · MIT')
+    expect(text()).not.toMatch(/ChordSheetJS|General Public License|source code/i)
+    await links.find((link) => link.text() === 'dexie 4.4.7 · Apache-2.0')?.trigger('click')
     await app.settle()
-    expect(app.wrapper.get('[data-testid="license-text"]').text()).toContain(
-      'GNU GENERAL PUBLIC LICENSE',
-    )
+    expect(app.wrapper.get('[data-testid="license-text"]').text()).toContain('Apache License')
+  })
+
+  it('opens each version of a package on its own page (§12 AM12)', async () => {
+    for (const version of ['1.2.1', '2.1.1']) {
+      app = await libraryApp(LIBRARY, '/settings')
+      const link = app.wrapper
+        .get('[data-testid="notices"]')
+        .findAll('a')
+        .find((candidate) => candidate.text() === `clsx ${version} · MIT`)
+      await link?.trigger('click')
+      await app.settle()
+      expect(app.router.currentRoute.value.params.package).toBe(`clsx@${version}`)
+      expect(text()).toContain(`${version} · MIT`)
+      expect(app.wrapper.get('[data-testid="license-text"]').text()).toContain('Luke Edwards')
+      app.close()
+      app = null
+    }
+  })
+
+  it('shows code with no version without a stray separator', async () => {
+    app = await libraryApp(LIBRARY, '/settings/licenses/esbuild')
+    await app.settle()
+    expect(text()).toContain(format('settings.licenseTitle', { name: 'esbuild' }))
+    expect(text()).not.toContain('· ·')
+    expect(text()).not.toMatch(/(^|\s)· MIT/)
+    expect(app.wrapper.get('[data-testid="license-text"]').text()).toContain('Evan Wallace')
   })
 })
 

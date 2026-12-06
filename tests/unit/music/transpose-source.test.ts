@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseChart, transposeSource, type ParsedChart } from '@/music'
+import { MAX_CHART_CHARS, parseChart, transposeSource, type ParsedChart } from '@/music'
 import { chromaOf } from '@/music/theory/keys'
 
 import { chordTokens, fixture } from './support'
@@ -133,11 +133,15 @@ describe('T11 transposeSource', () => {
     })
   })
 
+  it('transposes a chart that names an Object.prototype member (B1.1 D1)', () => {
+    expect(ok(parseChart('{meta: constructor x}\n[G]a'), 2)).toBe('{meta: constructor x}\n[A]a')
+  })
+
   it.each([
-    ['{meta: constructor x}\n[G]a', 'unreadable'],
+    ['x'.repeat(MAX_CHART_CHARS + 1), 'unreadable'],
     ['{key: G}\n{key-es: A}\n[G]a', 'conditionalKey'],
     ['{key: G}\n[G]a\n{key: H}\n[C]b', 'invalidKey'],
-  ])('refuses %j (%s)', (source, reason) => {
+  ])('refuses %# (%s)', (source, reason) => {
     expect(transposeSource(parseChart(source), { semitones: 2 })).toEqual({ ok: false, reason })
   })
 
