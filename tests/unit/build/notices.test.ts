@@ -43,6 +43,7 @@ function facts(overrides: Partial<BuildFacts> = {}): BuildFacts {
     cssModules: new Set(['src/client/styles/main.css']),
     cssFiles: new Set(['assets/index-b.css']),
     unresolvedCss: [],
+    cssPackageFiles: new Map([['tailwindcss@4.3.5', ['index.css']]]),
     ...overrides,
   }
 }
@@ -276,14 +277,27 @@ describe('stylesheet imports (§12 AM1, PR Round 2)', () => {
         mkdirSync(join(root, path, '..'), { recursive: true })
         writeFileSync(join(root, path), text)
       }
-      write('src/main.css', "@import './nested/more.css';\n")
+      write('src/main.css', "@import './nested/more.css';\n@import 'sub-pkg/extra/styles.css';\n")
+      write('node_modules/sub-pkg/package.json', '{"name":"sub-pkg","version":"3.0.0"}')
+      write('node_modules/sub-pkg/index.css', 'a{}\n')
+      write('node_modules/sub-pkg/extra/styles.css', "@import 'deep-pkg';\n")
+      write('node_modules/deep-pkg/package.json', '{"name":"deep-pkg","version":"4.0.0"}')
+      write('node_modules/deep-pkg/index.css', '/* Copyright (c) 2020 Deep */\n')
       write('src/nested/more.css', "@import 'theme-pkg';\n@import './missing.css';\n")
       write('node_modules/theme-pkg/package.json', '{"name":"theme-pkg","version":"1.0.0","style":"theme.css"}')
       write('node_modules/theme-pkg/theme.css', "@import 'base-pkg';\n")
       write('node_modules/base-pkg/package.json', '{"name":"base-pkg","version":"2.0.0"}')
       write('node_modules/base-pkg/index.css', 'a{}\n')
-      const { cssPackages, unresolvedCss } = readCssImports(['src/main.css'], root)
-      expect([...cssPackages.keys()].sort()).toEqual(['base-pkg@2.0.0', 'theme-pkg@1.0.0'])
+      const { cssPackages, cssPackageFiles, unresolvedCss } = readCssImports(['src/main.css'], root)
+      // A subpath import is followed to that file, not the package's own stylesheet.
+      expect([...cssPackages.keys()].sort()).toEqual([
+        'base-pkg@2.0.0',
+        'deep-pkg@4.0.0',
+        'sub-pkg@3.0.0',
+        'theme-pkg@1.0.0',
+      ])
+      expect(cssPackageFiles.get('sub-pkg@3.0.0')).toEqual(['extra/styles.css'])
+      expect(cssPackageFiles.get('deep-pkg@4.0.0')).toEqual(['index.css'])
       expect(unresolvedCss).toEqual(['src/nested/more.css imports src/nested/missing.css'])
     } finally {
       rmSync(root, { recursive: true, force: true })
@@ -292,8 +306,10 @@ describe('stylesheet imports (§12 AM1, PR Round 2)', () => {
 })
 
 describe('credits in shipped code (PR Round 2)', () => {
-  const build = (): Pick<BuildFacts, 'packages'> => ({
+  const build = (): Pick<BuildFacts, 'packages' | 'cssPackages' | 'cssPackageFiles'> => ({
     packages: new Map([['pkg@1.0.0', { dir: '/pkg', files: ['index.js'] }]]),
+    cssPackages: new Map(),
+    cssPackageFiles: new Map(),
   })
   it('fails on an unreviewed credit, and on a reviewed one that is gone', () => {
     const reviewed = { 'pkg@1.0.0': { 'Copyright (c) 2020 Pkg': 'its own notice' } }
@@ -333,6 +349,7 @@ describe('the inventory itself', () => {
   it('keeps every repository text it names', () => {
     const embeds = [
       ...Object.values(PACKAGES),
+      ...Object.values(CSS_PACKAGES),
       ...Object.values(HELPER_PACKAGES),
     ].flatMap((review) => review.embeds)
     for (const embedded of [...embeds, ...COPIED]) {

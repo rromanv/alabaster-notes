@@ -138,7 +138,7 @@ describe('B1.1 behavior differences', () => {
   })
 
   it('reads many directives on one line in linear time', () => {
-    for (const unit of ['{a}', '{c: x}', '{c: %{a}}']) {
+    for (const unit of ['{a}', '{c: x}', '{c: %{a}}', '{sov label="x"}', '{x a="1" b="2"}']) {
       const line = unit.repeat(Math.floor(MAX_CHART_CHARS / unit.length))
       const started = performance.now()
       expect(parseChart(line).mode).toBe('structured')
@@ -160,6 +160,23 @@ describe('B1.1 behavior differences', () => {
     // …and with nothing after it, the chart is shown as written (§13 B10).
     const split = parseChart('{start_of_tab}\nbody\n{End_Of_TAB}{end_of_tab}\n[G]after')
     expect(split.mode).toBe('raw')
+  })
+
+  it('reads an end directive after an unclosed bracket on its line as an error, as before B1.1', () => {
+    expect(unreadableLines(parseChart('{start_of_tab}\n{END_OF_TAB}\n{{eot}'))).toEqual([2])
+    const bracket = parseChart('{start_of_tab}\n{end_of_tab} # back\n[G]la [{eot}\n[G]more')
+    expect(bracket.mode).toBe('structured')
+  })
+
+  it('reads a quoted value whose %{ is closed by the directive’s own } as the value, as before B1.1', () => {
+    expect(parseChart('{sov label="%{a" }}').sections[0]?.label).toBe('label="%{a" }')
+  })
+
+  it('takes a meta directive’s name from the lexer when other whitespace comes first, as before B1.1', () => {
+    const parsed = parseChart('{meta: \u00a0title X}')
+    expect(parsed.directives[0]?.name).toBe('title')
+    expect(parsed.directives[0]?.originalName).toBe('')
+    expect(parsed.metadata.title).toEqual(['X'])
   })
 
   it('reads [] before a comment as a comment line, as before B1.1', () => {

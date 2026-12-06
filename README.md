@@ -98,27 +98,27 @@ What B2 does not do yet: full visual and source chart editing arrives in Slice B
 
 Slice B1.1 replaces `ChordSheetJS` with an in-house ChordPro parser built on B1's lexer, and makes the license notices complete. Nothing else in the app changes. The owner chose this on December 5, 2026, because the `ChordSheetJS` license (GPL-2.0-only) can't be combined with the Apache-2.0 packages in the same bundle.
 
-- **Charts read as before, with a few listed edge-case differences:** The new parser was checked against the old one on 84,163 charts (the fixtures and goldens, the test charts, the seed library, a bank of directive and formatting forms alone and in chart context, and one-character and one-line edits of every fixture) and on 120,000 random multi-edit charts. Every difference matches one of the cases listed in `PLAN.md` (§3.6, §12 and §13):
+- **Charts read as before, with a few listed edge-case differences:** The new parser was checked against the old one on 84,313 charts (the fixtures and goldens, the test charts, the seed library, a bank of directive and formatting forms alone and in chart context, and one-character and one-line edits of every fixture) and on 120,000 random multi-edit charts. Every difference matches one of the cases listed in `PLAN.md` (§3.6, §12 and §13):
   - **Lines that now read:** a stray backslash (such as `It\'s`, with the backslash kept), a closing literal-block line followed only by spaces or tabs, `%{…}` text, and directive text that only partly looks like attributes (such as `{t label="A" B}`, kept as its value).
   - **Charts that now read normally instead of all-as-written:** directives with names like `constructor` or `toString`, and empty literal blocks (such as `{start_of_tab}` followed immediately by `{end_of_tab}`).
   - **Empty or invalid `{meta}` lines:** an empty `{meta}` is now one unreadable line instead of affecting the whole chart, while a `{meta}` with an invalid inner name (such as `{meta:] x}`) is now marked unreadable instead of creating a blank key.
   - **Section warnings:** nested sections and mismatched section ends are reported once instead of twice, and differently capitalized pairs (such as `{START_OF_VERSE}` with `{eov}`) no longer warn.
-  - **Two rare cases:** an empty `%{}` inside a directive no longer makes the whole chart unreadable, and an unclosed `{` after a `{` inside a directive changes the order of the reported issues and counts one fewer line as a repair.
+  - **Three rare cases:** an empty `%{}` inside a directive no longer makes the whole chart unreadable; an unclosed `{` after a `{` inside a directive changes the order of the reported issues and counts one fewer line as a repair; and a literal block that ends after other text on its line (or is empty), followed by a directive left open onto the next line, no longer reads the lines below one out of step (the chart is shown as written instead, or reads normally for an empty block).
   - The saved chart text itself never changes.
 - **`ChordSheetJS` is gone** from the app, the lockfile and every bundle, along with its GPL notice and source offer.
 
 ### Licenses
 
-**Settings → About** lists every piece of open-source code in the app and its service worker, with its license (and version, when it has one), and opens each full license text offline. That covers bundled packages, packages the stylesheet imports, helpers the build tools add, code a package carries inside its own files (such as `pako` inside `JSZip`, the Radix and focus-layers code inside `reka-ui`, or modern-normalize inside Tailwind CSS), and code copied into the app (from `shadcn-vue`). Every license is one `AGENTS.md` allows; `JSZip` is used under its MIT option.
+**Settings → About** lists every piece of open-source code in the app and its service worker, with its license (and version, when it has one), and opens each full license text offline. That covers bundled packages, packages the stylesheet imports, helpers the build tools add, code a package carries inside its own files (such as `pako` and the browserify loader inside `JSZip`, the Radix and focus-layers code inside `reka-ui`, or modern-normalize inside Tailwind CSS), and code copied into the app (from `shadcn-vue`). Every license is one `AGENTS.md` allows; `JSZip` is used under its MIT option.
 
 The hand-reviewed inventory is `scripts/provenance.ts`. `pnpm notices` writes `src/client/legal/notices.generated.ts` from the build, and `pnpm build` fails when:
 
-- a bundled package, a package any stylesheet reaches through `@import` (followed through nested imports), or an injected build helper isn't in the inventory, or an inventory entry no longer matches the build (including any version change);
+- a bundled package, a package any stylesheet reaches through `@import` (followed through nested and subpath imports), or an injected build helper isn't in the inventory, or an inventory entry no longer matches the build (including any version change);
 - a license isn't allowed, lacks a reviewed choice for an `OR` license, or is missing its text;
 - an emitted file isn't accounted for;
 - `pnpm-lock.yaml`, a chunk map, or any file in `dist/` mentions `ChordSheetJS`;
 - `src/client/legal/notices.generated.ts` is out of date with the build;
-- a shipped package has a credit or copyright comment (in its files or source maps) that `scripts/provenance.ts` hasn't reviewed, or a reviewed one is gone.
+- a shipped package has a comment line that credits other code or carries a copyright (in the JS files the build ships, their source maps' sources, or the stylesheets it reads) that `scripts/provenance.ts` hasn't reviewed, or a reviewed one is gone. The scan matches the usual wording ("copied from", "adapted from", "Credit:", "Copyright" and similar); code copied without a comment still needs a person to find it.
 
 ## Requirements
 

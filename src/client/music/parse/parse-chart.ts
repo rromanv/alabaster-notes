@@ -186,6 +186,9 @@ function readDocument(working: readonly string[], cache: Map<string, LineView>):
     return ends[index] ?? working.length
   }
   let reachesEnd = false
+  // A section ended after other text on its line: reading goes on, and only a chart that then
+  // reads without an error is shown as written (§13 B13).
+  let split = false
   const fail = (line: number): DocumentView => {
     const last = working.length - 1
     const error = reachesEnd
@@ -202,12 +205,13 @@ function readDocument(working: readonly string[], cache: Map<string, LineView>):
         const endText = working[end] ?? ''
         const [at, after] = sectionEnd(endText, kind) ?? [0, 0]
         const tail = endText.slice(after)
-        if (/^[ \t]*$/.test(endText.slice(0, at))) {
+        const before = endText.slice(0, at)
+        if (/^[ \t]*$/.test(before)) {
           if (!/^[ \t]*$/.test(tail)) return fail(end)
-        } else if (tail !== '') {
+        } else if (tail !== '' || !isBalanced(before)) {
           return fail(end)
         } else {
-          return { error: null, split: true, views, sectionLines }
+          split = true
         }
         views[index] = read(text)
         for (let inside = index + 1; inside < end; inside += 1) sectionLines.add(inside)
@@ -221,7 +225,7 @@ function readDocument(working: readonly string[], cache: Map<string, LineView>):
     if (view.error) return fail(index)
     views[index] = view
   }
-  return { error: null, split: false, views, sectionLines }
+  return { error: null, split, views, sectionLines }
 }
 
 type ParseOutcome =
@@ -239,7 +243,8 @@ function readWithRepair(
   for (let attempt = 0; attempt <= MAX_REPAIRS; attempt += 1) {
     const working = lines.map((_, index) => workingLine(lines, index, blanked, literal, replaced))
     const document = readDocument(working, cache)
-    if (document.split) return { ok: false, code: 'unreadable' }
+    // One line more than the chart, and nothing else to repair: shown as written (§13 B10, B13).
+    if (document.error === null && document.split) return { ok: false, code: 'unreadable' }
     if (document.error === null) return { ok: true, document }
     const target = culprit(lines, blanked, literal, document.error.line, document.error.atLineStart)
     if (blanked.has(target)) return { ok: false, code: 'unreadable' }

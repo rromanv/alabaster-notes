@@ -65,6 +65,8 @@ export interface BuildFacts {
   readonly cssFiles: ReadonlySet<string>
   /** Bare stylesheet imports that resolve to no installed package. */
   readonly unresolvedCss: readonly string[]
+  /** The stylesheets read inside each CSS package, for the credit check. */
+  readonly cssPackageFiles: ReadonlyMap<string, readonly string[]>
 }
 
 function versionOf(dir: string): string {
@@ -104,15 +106,21 @@ function importSources(css: string): string[] {
   )
 }
 
-/** The packages a stylesheet imports by bare name. */
-export function cssImports(css: string): string[] {
-  const names: string[] = []
+/** A stylesheet's bare imports, as the package name and the path inside it (`''` for its entry). */
+export function cssBareImports(css: string): { name: string; subpath: string }[] {
+  const imports: { name: string; subpath: string }[] = []
   for (const source of importSources(css)) {
     if (/^(?:\.{1,2}\/|\/|[a-z]+:)/i.test(source)) continue
     const parts = source.split('/')
-    names.push(source.startsWith('@') ? parts.slice(0, 2).join('/') : (parts[0] ?? source))
+    const size = source.startsWith('@') ? 2 : 1
+    imports.push({ name: parts.slice(0, size).join('/'), subpath: parts.slice(size).join('/') })
   }
-  return names
+  return imports
+}
+
+/** The packages a stylesheet imports by bare name. */
+export function cssImports(css: string): string[] {
+  return cssBareImports(css).map(({ name }) => name)
 }
 
 /** The stylesheets a stylesheet imports by relative path. */
@@ -120,20 +128,29 @@ export function cssRelativeImports(css: string): string[] {
   return importSources(css).filter((source) => /^\.{1,2}\//.test(source))
 }
 
-/** A package's own stylesheet entry: `exports["."].style`, `style`, or `index.css`. */
-function styleEntry(dir: string): string | null {
+/** The path an `exports` entry gives a stylesheet: a string, or its `style` or `default`. */
+function exportPath(entry: unknown): string | undefined {
+  if (typeof entry === 'string') return entry
+  if (typeof entry !== 'object' || entry === null) return undefined
+  const { style, default: fallback } = entry as { style?: unknown; default?: unknown }
+  if (typeof style === 'string') return style
+  return typeof fallback === 'string' ? fallback : undefined
+}
+
+/**
+ * The stylesheet an import of `subpath` in a package resolves to: its `exports` entry, then the
+ * file itself; for the package's own entry, `exports["."]`, `style`, or `index.css`.
+ */
+function styleFile(dir: string, subpath: string): string | null {
   const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
     style?: string
     exports?: Record<string, unknown>
   }
-  const dot = manifest.exports?.['.']
-  const fromExports =
-    typeof dot === 'object' &&
-    dot !== null &&
-    typeof (dot as { style?: unknown }).style === 'string'
-      ? (dot as { style: string }).style
-      : undefined
-  for (const candidate of [fromExports, manifest.style, 'index.css']) {
+  const candidates =
+    subpath === ''
+      ? [exportPath(manifest.exports?.['.']), manifest.style, 'index.css']
+      : [exportPath(manifest.exports?.[`./${subpath}`]), subpath, `${subpath}.css`]
+  for (const candidate of candidates) {
     if (candidate !== undefined && existsSync(join(dir, candidate))) return join(dir, candidate)
   }
   return null
@@ -146,10 +163,17 @@ function styleEntry(dir: string): string | null {
 export function readCssImports(
   cssModules: Iterable<string>,
   root = ROOT,
-): { cssPackages: Map<string, string>; unresolvedCss: string[] } {
+): {
+  cssPackages: Map<string, string>
+  cssPackageFiles: Map<string, string[]>
+  unresolvedCss: string[]
+} {
   const cssPackages = new Map<string, string>()
+  const cssPackageFiles = new Map<string, string[]>()
   const unresolvedCss: string[] = []
   const seen = new Set<string>()
+  // The package each visited stylesheet belongs to, for the credit check.
+  const owners = new Map<string, { id: string; dir: string }>()
   const visit = (file: string, label: string, from: string): void => {
     if (seen.has(file)) return
     seen.add(file)
@@ -158,28 +182,41 @@ export function readCssImports(
       return
     }
     const css = readFileSync(file, 'utf8')
+    const owner = owners.get(file)
+    if (owner !== undefined) {
+      const files = cssPackageFiles.get(owner.id) ?? []
+      files.push(relative(owner.dir, file))
+      cssPackageFiles.set(owner.id, files)
+    }
     for (const source of cssRelativeImports(css)) {
       const next = resolve(dirname(file), source)
+      if (owner !== undefined && !owners.has(next)) owners.set(next, owner)
       visit(next, relative(root, file), from)
     }
-    for (const name of cssImports(css)) {
+    for (const { name, subpath } of cssBareImports(css)) {
       const dir = join(from, 'node_modules', name)
       if (!existsSync(join(dir, 'package.json'))) {
         unresolvedCss.push(`${relative(root, file)} imports ${name}`)
         continue
       }
       const real = realpathSync(dir)
-      cssPackages.set(`${name}@${versionOf(real)}`, real)
-      const entry = styleEntry(real)
+      const id = `${name}@${versionOf(real)}`
+      cssPackages.set(id, real)
+      const target = styleFile(real, subpath)
+      if (target === null) {
+        if (subpath !== '') unresolvedCss.push(`${relative(root, file)} imports ${name}/${subpath}`)
+        continue
+      }
+      if (!owners.has(target)) owners.set(target, { id, dir: real })
       // A package's stylesheet resolves bare imports beside it (`.pnpm/<pkg>@<v>/node_modules`).
       const base = resolve(real, ...name.split('/').map(() => '..'), '..')
-      if (entry !== null) visit(entry, name, base)
+      visit(target, subpath === '' ? name : `${name}/${subpath}`, base)
     }
   }
   for (const module of cssModules) {
     if (module.startsWith('src/')) visit(join(root, module), module, root)
   }
-  return { cssPackages, unresolvedCss }
+  return { cssPackages, cssPackageFiles, unresolvedCss }
 }
 
 export function readBuild(outDir: string, root = ROOT): BuildFacts {
@@ -211,8 +248,17 @@ export function readBuild(outDir: string, root = ROOT): BuildFacts {
       }
     }
   }
-  const { cssPackages, unresolvedCss } = readCssImports(cssModules, root)
-  return { packages, cssPackages, injected, chunkFiles, cssModules, cssFiles, unresolvedCss }
+  const { cssPackages, cssPackageFiles, unresolvedCss } = readCssImports(cssModules, root)
+  return {
+    packages,
+    cssPackages,
+    cssPackageFiles,
+    injected,
+    chunkFiles,
+    cssModules,
+    cssFiles,
+    unresolvedCss,
+  }
 }
 
 /** One notice before rendering, with what the checks need. */
@@ -509,7 +555,6 @@ export function checkEmitted(
   return failures
 }
 
-/** No trace of ChordSheetJS anywhere (B1.1 PLAN.md §4.3, case-insensitive per §12 AM15). */
 /** A comment that credits or copies someone else's code, or carries a copyright line. */
 const CREDIT =
   /\b(?:credit:|copied from|copying|ported from|port of|adapted from|borrowed from|taken from|forked from|derived from|originally (?:by|from|written)|inspired by|based on https?:|copyright\b|\(c\) \d{4})/i
@@ -550,12 +595,17 @@ export function creditLines(dir: string, files: readonly string[]): string[] {
  * reviewed one must still be there (PR Round 2).
  */
 export function checkCredits(
-  facts: Pick<BuildFacts, 'packages'>,
+  facts: Pick<BuildFacts, 'packages' | 'cssPackages' | 'cssPackageFiles'>,
   reviewed: Readonly<Record<string, Readonly<Record<string, string>>>> = REVIEWED_CREDITS,
   read: (dir: string, files: readonly string[]) => string[] = creditLines,
 ): string[] {
   const failures: string[] = []
-  for (const [id, { dir, files }] of facts.packages) {
+  // JS packages by the files the chunk maps list; CSS packages by the stylesheets the build reads.
+  const shipped = new Map<string, { dir: string; files: readonly string[] }>(facts.packages)
+  for (const [id, dir] of facts.cssPackages) {
+    shipped.set(id, { dir, files: facts.cssPackageFiles.get(id) ?? [] })
+  }
+  for (const [id, { dir, files }] of shipped) {
     const known = Object.keys(reviewed[id] ?? {})
     const lines = read(dir, files)
     for (const line of lines) {
@@ -572,12 +622,13 @@ export function checkCredits(
     }
   }
   for (const id of Object.keys(reviewed)) {
-    if (!facts.packages.has(id))
+    if (!shipped.has(id))
       failures.push(`REVIEWED_CREDITS lists ${id}, which the build doesn't ship.`)
   }
   return failures
 }
 
+/** No trace of ChordSheetJS anywhere (B1.1 PLAN.md §4.3, case-insensitive per §12 AM15). */
 export function findChordSheetJS(
   texts: readonly { readonly name: string; readonly text: string }[],
 ): string[] {
@@ -618,7 +669,12 @@ export function renderNotices(notices: readonly Notice[]): string {
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(import.meta.filename)) {
   const facts = readBuild(process.argv[2] ?? 'dist')
   const { entries, failures } = collectEntries(facts)
-  const problems = [...failures, ...checkInventory(facts), ...checkEntries(entries)]
+  const problems = [
+    ...failures,
+    ...checkInventory(facts),
+    ...checkEntries(entries),
+    ...checkCredits(facts),
+  ]
   if (problems.length > 0) {
     console.error(`Notices not written:\n- ${problems.join('\n- ')}`)
     process.exitCode = 1

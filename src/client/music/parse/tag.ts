@@ -5,8 +5,8 @@ import { readDirective } from '../source/lexer'
  * B1.1, apart from the listed differences (§3.6): every `Object.prototype` name reads normally
  * (D1); `{meta}` and an attribute-only `meta` are invalid (D2); a backslash before any character
  * is kept as written (D6); an attribute-shaped tail that doesn't fit is the value (D7); a `meta`
- * directive without a readable inner name is invalid (D8). Imported only by `parse-chart.ts`, so
- * it never reaches the entry chunk through `@/music/light`.
+ * directive without a readable inner name is invalid (D8). Imported by `line-view.ts` and
+ * `parse-chart.ts` only, so it never reaches the entry chunk through `@/music/light`.
  */
 
 export interface TagView {
@@ -82,10 +82,17 @@ interface LineFacts {
   /** The last `}` that isn't escaped. */
   readonly lastClose: number
 }
+// Two slots: a line and the directive tail being read from it, which alternate.
 let facts: LineFacts = { text: '', spans: new Map(), lastClose: -1 }
+let previous: LineFacts = facts
 
 function factsOf(text: string): LineFacts {
   if (facts.text === text) return facts
+  if (previous.text === text) {
+    ;[facts, previous] = [previous, facts]
+    return facts
+  }
+  previous = facts
   // `%{…}` spans nest (`%{verse|%{title}}`); a bare `{` breaks every span still open.
   const spans = new Map<number, number>()
   const open: number[] = []
@@ -140,6 +147,8 @@ function escapedQuote(text: string, at: number): boolean {
 function readAttributes(tail: string): Record<string, string> | 'value' | 'invalid' {
   if (!FIRST_ATTRIBUTE.test(tail)) return 'value'
   const attributes: Record<string, string> = Object.create(null) as Record<string, string>
+  // Spans are read with the directive's own `}`, as on the line: one it closes runs past the tail.
+  const closed = `${tail}}`
   let cursor = 0
   for (;;) {
     TRAILING_SPACE.lastIndex = cursor
@@ -148,8 +157,8 @@ function readAttributes(tail: string): Record<string, string> | 'value' | 'inval
     const pair = ATTRIBUTE.exec(tail)
     if (pair === null) return 'value'
     const start = ATTRIBUTE.lastIndex
-    const end = quotedEnd(tail, start)
-    if (end === -1) return 'value'
+    const end = quotedEnd(closed, start)
+    if (end === -1 || end > tail.length) return 'value'
     const next = tail[end]
     if (next !== undefined && next !== ' ' && next !== '\t') {
       return escapedQuote(tail, end - 1) ? 'value' : 'invalid'
@@ -192,7 +201,9 @@ export function readTag(inner: string): TagView | null {
   if (value === '') return null
   // Without a selector, the inner name must be one `readDirective` can read (D8).
   if (head.selector === null && readDirective(inner, 0).metaName === null) return null
-  const innerName = /^\S+/.exec(value)?.[0] ?? ''
+  // Only spaces and tabs come before the inner name; after any other whitespace it reads as
+  // blank, as before B1.1 (the builder still takes the name from the lexer).
+  const innerName = /^[ \t]*(\S+)/.exec(unescape(tail))?.[1] ?? ''
   return {
     name: expandShortForm(innerName),
     originalName: innerName,
