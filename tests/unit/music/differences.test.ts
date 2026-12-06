@@ -179,6 +179,33 @@ describe('B1.1 behavior differences', () => {
     expect(parsed.metadata.title).toEqual(['X'])
   })
 
+  describe('B14: a block that ends after other text or is empty, with a { left open nearby', () => {
+    it('reads the lines after an open directive in step when the block follows it', () => {
+      const parsed = parseChart('{title: \n{artist: Jane}\n{start_of_tab}\n{end_of_tab}\n[G]la')
+      expect(parsed.metadata.artist).toEqual(['Jane'])
+      expect(parsed.sections.map((section) => [section.kind, section.label])).toEqual([
+        ['tab', null],
+      ])
+    })
+
+    it('marks only a stray { in lyrics unreadable after an empty block', () => {
+      const parsed = parseChart('{sog}\n{eog}\noh {\noh }\n[G]Hi')
+      expect(unreadableLines(parsed)).toEqual([2])
+      expect(kinds(parsed)).toEqual(['directive', 'directive', 'unreadable', 'lyrics', 'lyrics'])
+    })
+  })
+
+  it('doesn’t take a meta-expression branch of spaces alone as one, as before B1.1', () => {
+    for (const directive of [
+      '{chorus: %{capo|Capo %{capo}| }}',
+      '{c: %{a| }}',
+      '{title: %{a= }}',
+    ]) {
+      expect(kinds(parseChart(directive))).toEqual(['lyrics'])
+    }
+    expect(kinds(parseChart('{c: %{a| x}}'))).toEqual(['directive'])
+  })
+
   it('reads [] before a comment as a comment line, as before B1.1', () => {
     expect(kinds(parseChart('[]#x'))).toEqual(['comment'])
     expect(kinds(parseChart('x[]#y'))).toEqual(['lyrics'])

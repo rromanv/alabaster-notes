@@ -1,4 +1,11 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 
 import { chunkMapPath, type ChunkRecord } from './chunk-map.ts'
@@ -99,11 +106,27 @@ function walk(dir: string, name: string, path: readonly string[]): string | null
   return current
 }
 
-/** Bare `@import` specifiers of a stylesheet, as package names (`@scope/pkg/sub` → `@scope/pkg`). */
+/** Every `@import` source of a stylesheet: quoted, or in `url()` with or without quotes. */
 function importSources(css: string): string[] {
-  return [...css.matchAll(/@import\s+(?:url\(\s*)?["']([^"']+)["']/g)].map(
-    (match) => match[1] ?? '',
-  )
+  const pattern =
+    /@import\s+(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)|"([^"]*)"|'([^']*)')/g
+  return [...css.matchAll(pattern)].map(([, a, b, c, d, e]) => a ?? b ?? c ?? d ?? e ?? '')
+}
+
+/** The package a file inside `node_modules` belongs to, as its directory and `name@version`. */
+function packageAt(file: string): { name: string; dir: string; id: string } | null {
+  const name = packageOf(file)
+  if (name === null) return null
+  const at = file.lastIndexOf(`node_modules/${name}/`)
+  const dir = file.slice(0, at + `node_modules/${name}`.length)
+  return existsSync(join(dir, 'package.json'))
+    ? { name, dir, id: `${name}@${versionOf(dir)}` }
+    : null
+}
+
+/** Where a package's stylesheets resolve bare imports: beside it, in `.pnpm/<pkg>@<v>/node_modules`. */
+function importBase(dir: string, name: string): string {
+  return resolve(dir, ...name.split('/').map(() => '..'), '..')
 }
 
 /** A stylesheet's bare imports, as the package name and the path inside it (`''` for its entry). */
@@ -128,6 +151,11 @@ export function cssRelativeImports(css: string): string[] {
   return importSources(css).filter((source) => /^\.{1,2}\//.test(source))
 }
 
+/** Imports the check can't follow (an absolute path or a URL); the build fails on them. */
+export function cssUnsupportedImports(css: string): string[] {
+  return importSources(css).filter((source) => /^(?:\/|[a-z][a-z0-9+.-]*:)/i.test(source))
+}
+
 /** The path an `exports` entry gives a stylesheet: a string, or its `style` or `default`. */
 function exportPath(entry: unknown): string | undefined {
   if (typeof entry === 'string') return entry
@@ -146,12 +174,32 @@ function styleFile(dir: string, subpath: string): string | null {
     style?: string
     exports?: Record<string, unknown>
   }
+  const exported = (key: string): string | undefined => {
+    const exact = exportPath(manifest.exports?.[key])
+    if (exact !== undefined) return exact
+    // A pattern such as `"./*": "./dist/*"` maps the part the `*` matches.
+    for (const [pattern, target] of Object.entries(manifest.exports ?? {})) {
+      const [prefix = '', suffix, ...more] = pattern.split('*')
+      if (suffix === undefined || more.length > 0) continue
+      if (
+        !key.startsWith(prefix) ||
+        !key.endsWith(suffix) ||
+        key.length < prefix.length + suffix.length
+      )
+        continue
+      const middle = key.slice(prefix.length, key.length - suffix.length)
+      return exportPath(target)?.replaceAll('*', middle)
+    }
+    return undefined
+  }
   const candidates =
     subpath === ''
-      ? [exportPath(manifest.exports?.['.']), manifest.style, 'index.css']
-      : [exportPath(manifest.exports?.[`./${subpath}`]), subpath, `${subpath}.css`]
+      ? [exported('.'), manifest.style, 'index.css']
+      : [exported(`./${subpath}`), subpath, `${subpath}.css`]
   for (const candidate of candidates) {
-    if (candidate !== undefined && existsSync(join(dir, candidate))) return join(dir, candidate)
+    if (candidate === undefined) continue
+    const path = join(dir, candidate)
+    if (existsSync(path) && statSync(path).isFile()) return path
   }
   return null
 }
@@ -188,8 +236,20 @@ export function readCssImports(
       files.push(relative(owner.dir, file))
       cssPackageFiles.set(owner.id, files)
     }
+    for (const source of cssUnsupportedImports(css)) {
+      unresolvedCss.push(`${relative(root, file)} imports ${source}, which the check can't follow`)
+    }
     for (const source of cssRelativeImports(css)) {
       const next = resolve(dirname(file), source)
+      // A relative path into `node_modules` belongs to that package, wherever it starts from.
+      const real = existsSync(next) ? realpathSync(next) : next
+      const inside = packageAt(real)
+      if (inside !== null) {
+        cssPackages.set(inside.id, inside.dir)
+        if (!owners.has(real)) owners.set(real, { id: inside.id, dir: inside.dir })
+        visit(real, relative(root, file), importBase(inside.dir, inside.name))
+        continue
+      }
       if (owner !== undefined && !owners.has(next)) owners.set(next, owner)
       visit(next, relative(root, file), from)
     }
@@ -208,9 +268,7 @@ export function readCssImports(
         continue
       }
       if (!owners.has(target)) owners.set(target, { id, dir: real })
-      // A package's stylesheet resolves bare imports beside it (`.pnpm/<pkg>@<v>/node_modules`).
-      const base = resolve(real, ...name.split('/').map(() => '..'), '..')
-      visit(target, subpath === '' ? name : `${name}/${subpath}`, base)
+      visit(target, subpath === '' ? name : `${name}/${subpath}`, importBase(real, name))
     }
   }
   for (const module of cssModules) {
@@ -557,7 +615,7 @@ export function checkEmitted(
 
 /** A comment that credits or copies someone else's code, or carries a copyright line. */
 const CREDIT =
-  /\b(?:credit:|copied from|copying|ported from|port of|adapted from|borrowed from|taken from|forked from|derived from|originally (?:by|from|written)|inspired by|based on https?:|copyright\b|\(c\) \d{4})/i
+  /\b(?:credit:|copied from|copying|ported from|port of|adapted from|borrowed from|taken from|forked from|derived from|originally (?:by|from|written)|inspired by|based on https?:|copyright\b|\(c\) \d{4}|stackoverflow\.com|stackexchange\.com)/i
 
 /** Comment lines with credits in a shipped package's files, and in its source maps' sources. */
 export function creditLines(dir: string, files: readonly string[]): string[] {
@@ -603,7 +661,8 @@ export function checkCredits(
   // JS packages by the files the chunk maps list; CSS packages by the stylesheets the build reads.
   const shipped = new Map<string, { dir: string; files: readonly string[] }>(facts.packages)
   for (const [id, dir] of facts.cssPackages) {
-    shipped.set(id, { dir, files: facts.cssPackageFiles.get(id) ?? [] })
+    const css = facts.cssPackageFiles.get(id) ?? []
+    shipped.set(id, { dir, files: [...(shipped.get(id)?.files ?? []), ...css] })
   }
   for (const [id, { dir, files }] of shipped) {
     const known = Object.keys(reviewed[id] ?? {})

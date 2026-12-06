@@ -303,6 +303,44 @@ describe('stylesheet imports (§12 AM1, PR Round 2)', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it('follows url() imports, relative paths into node_modules and wildcard exports (PR Round 4)', () => {
+    const root = mkdtempSync(join(process.env.TMPDIR ?? ROOT, 'css-'))
+    try {
+      const write = (path: string, text: string): void => {
+        mkdirSync(join(root, path, '..'), { recursive: true })
+        writeFileSync(join(root, path), text)
+      }
+      write(
+        'src/main.css',
+        [
+          '@import url(url-pkg);',
+          '@import "../node_modules/path-pkg/index.css";',
+          "@import 'star-pkg/themes/dark.css';",
+          "@import url('https://example.com/remote.css');",
+          '',
+        ].join('\n'),
+      )
+      write('node_modules/url-pkg/package.json', '{"name":"url-pkg","version":"1.0.0"}')
+      write('node_modules/url-pkg/index.css', 'a{}\n')
+      write('node_modules/path-pkg/package.json', '{"name":"path-pkg","version":"2.0.0"}')
+      write('node_modules/path-pkg/index.css', '/* Copyright (c) 2020 Path */\n')
+      write(
+        'node_modules/star-pkg/package.json',
+        '{"name":"star-pkg","version":"3.0.0","exports":{"./themes/*":{"style":"./dist/themes/*"}}}',
+      )
+      write('node_modules/star-pkg/dist/themes/dark.css', 'b{}\n')
+      const { cssPackages, cssPackageFiles, unresolvedCss } = readCssImports(['src/main.css'], root)
+      expect([...cssPackages.keys()].sort()).toEqual(['path-pkg@2.0.0', 'star-pkg@3.0.0', 'url-pkg@1.0.0'])
+      expect(cssPackageFiles.get('path-pkg@2.0.0')).toEqual(['index.css'])
+      expect(cssPackageFiles.get('star-pkg@3.0.0')).toEqual(['dist/themes/dark.css'])
+      expect(unresolvedCss).toEqual([
+        "src/main.css imports https://example.com/remote.css, which the check can't follow",
+      ])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('credits in shipped code (PR Round 2)', () => {
@@ -311,6 +349,20 @@ describe('credits in shipped code (PR Round 2)', () => {
     cssPackages: new Map(),
     cssPackageFiles: new Map(),
   })
+  it('reads a package’s JS files and its stylesheets together', () => {
+    const seen: string[][] = []
+    const both = {
+      packages: new Map([['pkg@1.0.0', { dir: '/pkg', files: ['index.js'] }]]),
+      cssPackages: new Map([['pkg@1.0.0', '/pkg']]),
+      cssPackageFiles: new Map([['pkg@1.0.0', ['styles.css']]]),
+    }
+    checkCredits(both, {}, (dir, files) => {
+      seen.push([...files])
+      return []
+    })
+    expect(seen).toEqual([['index.js', 'styles.css']])
+  })
+
   it('fails on an unreviewed credit, and on a reviewed one that is gone', () => {
     const reviewed = { 'pkg@1.0.0': { 'Copyright (c) 2020 Pkg': 'its own notice' } }
     const read = (lines: string[]) => () => lines

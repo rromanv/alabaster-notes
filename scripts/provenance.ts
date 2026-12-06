@@ -359,6 +359,8 @@ export const REVIEWED_CREDITS: Readonly<Record<string, Readonly<Record<string, s
       'listed: embed clsx@1.2.1',
   },
   'vue-router@5.6.0': {
+    '- https://stackoverflow.com/questions/1634271':
+      'a "Resources" link beside the URL spec for how spaces are encoded; the code is vue-router’s own',
     'you should avoid doing this because it changes the original url and breaks copying urls':
       'about copying URLs, not a credit',
   },
@@ -367,6 +369,8 @@ export const REVIEWED_CREDITS: Readonly<Record<string, Readonly<Record<string, s
       'datetime(): shares only the ISO 8601 date-T-time-(offset|Z) shape with the answer; the ranges and precision handling are zod’s own. Owner accepted as reviewed on 2026-12-05.',
     'Luhn checksum on a digit-only string. Adapted from valibot (MIT).':
       'isValidCreditCard() is tree-shaken out; it doesn’t ship',
+    'https://stackoverflow.com/questions/7860392':
+      'base64: the regex is Stack Overflow answer 7874175 (CC BY-SA 3.0) with non-capturing groups and an empty-string branch, and it ships. Pending the owner’s decision (PR Round 4).',
     'based on https://stackoverflow.com/questions/106179':
       'links a question; the hostname regex is zod’s own',
   },

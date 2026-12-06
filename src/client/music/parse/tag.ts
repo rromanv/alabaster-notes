@@ -257,7 +257,8 @@ function scanMetaExpression(
         break
       }
     }
-    return at > from ? at : -1
+    // A run of spaces alone isn't a branch, as before B1.1 (`%{a| }`).
+    return at > from && !/^ *$/.test(text.slice(from, at)) ? at : -1
   }
   if (text[cursor] === '=') {
     cursor = run(cursor + 1, false)
