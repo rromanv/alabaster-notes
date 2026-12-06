@@ -437,7 +437,7 @@ async function prepare(kind: ExportKind) {
                   {{ t('action.deleteArrangement') }}
                 </Button>
               </div>
-              <div class="flex flex-wrap gap-4">
+              <div class="flex flex-wrap gap-x-2 gap-y-3">
                 <ExportPanel
                   :key="`c-${selectedId}`"
                   :label="t('export.chordpro')"

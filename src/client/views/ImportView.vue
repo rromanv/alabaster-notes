@@ -324,14 +324,11 @@ const importLabel = computed(() =>
             data-testid="import-paste"
             class="font-mono text-sm"
           />
-          <Button
-            variant="outline"
-            class="self-start"
-            :disabled="pasted.trim() === ''"
-            @click="onPaste"
-          >
-            {{ t('action.reviewPaste') }}
-          </Button>
+          <div>
+            <Button variant="outline" :disabled="pasted.trim() === ''" @click="onPaste">
+              {{ t('action.reviewPaste') }}
+            </Button>
+          </div>
         </Field>
 
         <LiveRegion role="alert" :text="failureLine" data-testid="import-failure" />
@@ -347,7 +344,12 @@ const importLabel = computed(() =>
           </div>
         </section>
 
-        <div role="status" aria-atomic="true" data-testid="import-done-region">
+        <div
+          role="status"
+          aria-atomic="true"
+          data-testid="import-done-region"
+          :class="outcome.kind === 'done' ? '' : 'sr-only'"
+        >
           <div
             v-if="outcome.kind === 'done'"
             ref="doneSummary"

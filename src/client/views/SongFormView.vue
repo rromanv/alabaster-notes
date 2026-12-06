@@ -779,14 +779,11 @@ const failureLine = computed(() => {
               <FieldError v-if="shownError(field)" :id="`${field}-error`">{{
                 t(shownError(field) ?? 'form.error.tooLong')
               }}</FieldError>
-              <Button
-                type="button"
-                variant="outline"
-                class="self-start"
-                @click="form[field].push('')"
-              >
-                {{ field === 'artists' ? t('form.addArtist') : t('form.addComposer') }}
-              </Button>
+              <div>
+                <Button type="button" variant="outline" @click="form[field].push('')">
+                  {{ field === 'artists' ? t('form.addArtist') : t('form.addComposer') }}
+                </Button>
+              </div>
             </Field>
             <Field>
               <FieldLabel for="field-key">{{ t('form.key') }}</FieldLabel>
