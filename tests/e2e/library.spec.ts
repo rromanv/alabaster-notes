@@ -305,3 +305,35 @@ test('B2-5. the switch warning counts a real edit, and offers Export Songs First
     format('account.owner', { email: 'alice@example.test' }),
   )
 })
+
+test('B2-6. a chord in the middle of a word keeps the whole word on one baseline', async () => {
+  const page = await enrolledOffline()
+  await page.goto(`${proxy.origin}/import`)
+  await page
+    .getByTestId('import-paste')
+    .fill('{title: Vamos A Cantar}\nC[Bb]antamos   par[G#]a exaltar   tu no[D#]mbre')
+  await page.getByRole('button', { name: t('action.reviewPaste') }).click()
+  await page.getByTestId('import-commit').click()
+  await page.getByTestId('import-done').getByRole('link', { name: 'Vamos A Cantar' }).click()
+
+  // A piece of a word with no chord above it ("C", "par", "no") sat higher than the rest.
+  await expect(page.getByRole('heading', { level: 1, name: 'Vamos A Cantar' })).toBeVisible()
+  const line = page.getByTestId('chart-lyrics').first()
+  await expect(line.getByTestId('chart-text')).toHaveCount(8)
+  const tops = await line
+    .getByTestId('chart-text')
+    .evaluateAll((pieces) =>
+      pieces.map((piece) => [piece.textContent, piece.getBoundingClientRect().top] as const),
+    )
+  expect(tops.map(([text]) => text)).toEqual([
+    'C',
+    'antamos',
+    'par',
+    'a',
+    'exaltar',
+    'tu',
+    'no',
+    'mbre',
+  ])
+  expect(new Set(tops.map(([, top]) => top)).size).toBe(1)
+})
