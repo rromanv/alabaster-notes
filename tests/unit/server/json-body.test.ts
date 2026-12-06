@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
-import { isJsonContentType, readJsonBody } from '../../../src/server/http/json-body'
+import { readJsonBody } from '../../../src/server/http/json-body'
 
 /**
  * readJsonBody (A3 PLAN.md §3.2). Requests are hand-built so a lying `Content-Length` and a body
@@ -45,8 +45,11 @@ describe('readJsonBody', () => {
     ['text/plain', false],
     ['application/jsonx', false],
     [null, false],
-  ])('content type %s → %s', (value, expected) => {
-    expect(isJsonContentType(value)).toBe(expected)
+  ])('content type %s → accepted: %s', async (value, expected) => {
+    const request = requestOf(['{"name":"x"}'], value === null ? {} : { 'Content-Type': value })
+    const read = readJsonBody(request, Schema, 64)
+    if (expected) await expect(read).resolves.toEqual({ name: 'x' })
+    else await expect(read).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
   })
 
   it.each<[string, readonly (string | Uint8Array)[], Record<string, string>]>([

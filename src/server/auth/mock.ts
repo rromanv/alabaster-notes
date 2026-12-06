@@ -9,7 +9,7 @@ const MOCK_SUBJECT = /^[a-z0-9-]{1,32}$/
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 /** Narrows only: a request at Cloudflare's edge carries the routed hostname, never loopback. */
-export function isLoopbackHost(url: URL): boolean {
+function isLoopbackHost(url: URL): boolean {
   return LOOPBACK_HOSTS.has(url.hostname)
 }
 

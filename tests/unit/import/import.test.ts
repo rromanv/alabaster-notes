@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { parseChart } from '@/music'
-import { chordOnlyLine, convert, mergeChordLine, readLabel } from '@/import/convert'
+import { convert } from '@/import/convert'
 import { classifyLine, detectFormat } from '@/import/detect'
 import { decodeText, readFiles, stemOf } from '@/import/read-files'
 import {
@@ -122,35 +122,37 @@ describe('detecting the format', () => {
   })
 })
 
+/** Chords-over-lyrics conversion of one chord line and its lyric, through `convert`. */
+function merged(chords: string, lyric: string): { source: string; padded: boolean } {
+  const result = convert(`${chords}\n${lyric}\n`, 'chordsOverLyrics')
+  return { source: result.source, padded: result.flags.some((flag) => flag.code === 'padded') }
+}
+
 describe('converting', () => {
   it('merges chords into the lyric at their columns, accents counted once', () => {
-    expect(mergeChordLine('G       C', 'Amazing grace')).toEqual({
-      text: '[G]Amazing [C]grace',
+    expect(merged('G       C', 'Amazing grace')).toEqual({
+      source: '[G]Amazing [C]grace\n',
       padded: false,
     })
     // NFD "Corazón": the combining accent takes no column.
-    expect(mergeChordLine('     D', 'Corazo\u0301n abierto').text).toBe('Coraz[D]o\u0301n abierto')
-    expect(mergeChordLine('G          D', 'Luz')).toEqual({
-      text: '[G]Luz        [D]',
-      padded: true,
-    })
+    expect(merged('     D', 'Corazo\u0301n abierto').source).toBe('Coraz[D]o\u0301n abierto\n')
+    expect(merged('G          D', 'Luz')).toEqual({ source: '[G]Luz        [D]\n', padded: true })
   })
 
   it('keeps repeat markers as annotations and chord-only lines with their gaps', () => {
-    expect(chordOnlyLine('G   C   x2')).toBe('[G]   [C]   [*x2]')
-    expect(mergeChordLine('G    |', 'Luz de mi')).toEqual({
-      // The bar sits at column 5: the `e` of "de".
-      text: '[G]Luz d[*|]e mi',
-      padded: false,
-    })
+    expect(convert('G   C   x2\n', 'chordsOverLyrics').source).toBe('[G]   [C]   [*x2]\n')
+    // The bar sits at column 5: the `e` of "de".
+    expect(merged('G    |', 'Luz de mi')).toEqual({ source: '[G]Luz d[*|]e mi\n', padded: false })
   })
 
   it('reads English and Spanish section labels, never with a hyphenated kind', () => {
-    expect(readLabel('Verse 2:')).toEqual({ kind: 'verse', text: 'Verse 2' })
-    expect(readLabel('[Coro]')).toEqual({ kind: 'chorus', text: 'Coro' })
-    expect(readLabel('Pre-Chorus')).toEqual({ kind: 'prechorus', text: 'Pre-Chorus' })
-    expect(readLabel('Puente:')).toEqual({ kind: 'bridge', text: 'Puente' })
-    expect(readLabel('Verse of the day')).toBeNull()
+    const section = (label: string) => convert(`${label}\nG\nLuz\n`, 'chordsOverLyrics').source
+    expect(section('Verse 2:')).toContain('{start_of_verse: Verse 2}')
+    expect(section('[Coro]')).toContain('{start_of_chorus: Coro}')
+    expect(section('Pre-Chorus')).toMatch(/\{start_of_\w+: Pre-Chorus\}/)
+    expect(section('Pre-Chorus')).not.toContain('start_of_pre-')
+    expect(section('Puente:')).toContain('{start_of_bridge: Puente}')
+    expect(section('Verse of the day')).not.toContain('{start_of_')
   })
 
   it('converts chords over lyrics with sections, and suggests a title without taking it', () => {
@@ -312,8 +314,8 @@ describe('review', () => {
 describe('Round 1 import fixes', () => {
   it('keeps trailing chords in order past the end of the lyric', () => {
     // Chords at columns 5, 10 and 14 keep those columns in the padded lyric.
-    expect(mergeChordLine('     G    C   D', 'Hi')).toEqual({
-      text: 'Hi   [G]     [C]    [D]',
+    expect(merged('     G    C   D', 'Hi')).toEqual({
+      source: 'Hi   [G]     [C]    [D]\n',
       padded: true,
     })
   })

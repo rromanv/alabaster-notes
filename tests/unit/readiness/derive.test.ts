@@ -1,18 +1,11 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
 
 import { catalog } from '@/copy/en'
-import {
-  appLineCopy,
-  libraryGateCopy,
-  overallCopy,
-  settingsReadinessView,
-  songbookLineCopy,
-  storageErrorCopy,
-  type CopyVariants,
-} from '@/readiness/copy-map'
+import { libraryGateCopy, settingsReadinessView, type CopyEntry } from '@/readiness/copy-map'
 import {
   deriveLibraryGate,
   deriveReadiness,
+  type Readiness,
   type DeviceDatabaseState,
   type LibraryState,
   type ShellState,
@@ -124,45 +117,74 @@ describe('deriveReadiness precedence (first matching rule wins)', () => {
 })
 
 describe('copy maps', () => {
-  const maps: Record<string, Record<string, CopyVariants>> = {
-    overallCopy,
-    storageErrorCopy,
-    songbookLineCopy,
-    appLineCopy,
+  // Through settingsReadinessView, the interface Settings reads, for every readiness it can get.
+  const SONGBOOK_LINES = ['absent', 'incomplete', 'complete'] as const
+  const APP_LINES = [
+    'verified',
+    'installing',
+    'incomplete',
+    'outdated',
+    'superseded',
+    'detached',
+    'error',
+    'unsupported',
+  ] as const
+  const READINESS: readonly Readiness[] = [
+    { state: 'checking' },
+    { state: 'ready-offline' },
+    ...(['blocked', 'reload-required', 'unavailable'] as const).map((reason) => ({
+      state: 'storage-error' as const,
+      reason,
+    })),
+    ...SONGBOOK_LINES.flatMap((library) =>
+      APP_LINES.map((shell) => ({ state: 'setup-incomplete' as const, library, shell })),
+    ),
+  ]
+  const entriesOf = (readiness: Readiness, online: boolean): CopyEntry[] => {
+    const view = settingsReadinessView(readiness, online)
+    return view.kind === 'lines' ? [view.songbook, view.app] : [view.entry]
   }
+  const lines =
+    (library: (typeof SONGBOOK_LINES)[number], shell: (typeof APP_LINES)[number]) =>
+    (online: boolean) => {
+      const view = settingsReadinessView({ state: 'setup-incomplete', library, shell }, online)
+      if (view.kind !== 'lines') throw new Error('expected the two Settings lines')
+      return view
+    }
+  const storage = (reason: 'blocked' | 'reload-required' | 'unavailable') =>
+    settingsReadinessView({ state: 'storage-error', reason }, true)
 
   it('resolve every entry, online and offline, to catalog keys', () => {
-    for (const map of Object.values(maps)) {
-      for (const variants of Object.values(map)) {
-        for (const entry of [variants.online, variants.offline]) {
-          expect(catalog[entry.body]).toBeTypeOf('string')
-          if (entry.title !== undefined) expect(catalog[entry.title]).toBeTypeOf('string')
-        }
+    for (const readiness of READINESS) {
+      for (const entry of [...entriesOf(readiness, true), ...entriesOf(readiness, false)]) {
+        expect(catalog[entry.body]).toBeTypeOf('string')
+        if (entry.title !== undefined) expect(catalog[entry.title]).toBeTypeOf('string')
       }
     }
   })
 
   it('never tells someone who is online to connect', () => {
-    for (const map of Object.values(maps)) {
-      for (const variants of Object.values(map)) {
-        expect(variants.online.body).not.toBe('readiness.incompleteSetup')
+    for (const readiness of READINESS) {
+      for (const entry of entriesOf(readiness, true)) {
+        expect(entry.body).not.toBe('readiness.incompleteSetup')
+        expect(entry.body).not.toBe('readiness.appConnectOffline')
       }
     }
   })
 
   it('never maps an absent songbook to Incomplete Setup', () => {
-    expect(songbookLineCopy.absent.online.body).toBe('readiness.notOnDevice')
-    expect(songbookLineCopy.absent.offline.body).toBe('readiness.notOnDevice')
+    expect(lines('absent', 'verified')(true).songbook.body).toBe('readiness.notOnDevice')
+    expect(lines('absent', 'verified')(false).songbook.body).toBe('readiness.notOnDevice')
   })
 
   it('uses Incomplete Setup offline only where connecting is the next step', () => {
     // COPY.md's sentence names the songbook, so it stays on the songbook line.
-    expect(songbookLineCopy.incomplete.offline.body).toBe('readiness.incompleteSetup')
+    expect(lines('incomplete', 'verified')(false).songbook.body).toBe('readiness.incompleteSetup')
     for (const shell of ['installing', 'incomplete', 'error'] as const) {
-      expect(appLineCopy[shell].offline.body).toBe('readiness.appConnectOffline')
+      expect(lines('complete', shell)(false).app.body).toBe('readiness.appConnectOffline')
     }
-    expect(appLineCopy.outdated.offline.body).toBe('readiness.appOutdated')
-    expect(appLineCopy.unsupported.offline.body).toBe('readiness.offlineUnavailable')
+    expect(lines('complete', 'outdated')(false).app.body).toBe('readiness.appOutdated')
+    expect(lines('complete', 'unsupported')(false).app.body).toBe('readiness.offlineUnavailable')
   })
 
   it('never shows the same sentence on both Settings lines', () => {
@@ -175,11 +197,13 @@ describe('copy maps', () => {
   })
 
   it('pairs every storage error that needs one with a next step', () => {
-    expect(storageErrorCopy['reload-required'].online.action).toBe('reload')
-    expect(storageErrorCopy.unavailable.online.action).toBe('try-again')
-    expect(appLineCopy.error.online.action).toBe('try-again')
-    expect(appLineCopy.incomplete.online.action).toBe('try-again')
-    expect(appLineCopy.outdated.online.action).toBe('reload')
+    const action = (view: ReturnType<typeof settingsReadinessView>) =>
+      view.kind === 'storage-error' ? view.entry.action : undefined
+    expect(action(storage('reload-required'))).toBe('reload')
+    expect(action(storage('unavailable'))).toBe('try-again')
+    expect(lines('complete', 'error')(true).app.action).toBe('try-again')
+    expect(lines('complete', 'incomplete')(true).app.action).toBe('try-again')
+    expect(lines('complete', 'outdated')(true).app.action).toBe('reload')
   })
 
   it('only shows "Ready offline." for the ready-offline state', () => {

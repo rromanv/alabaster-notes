@@ -85,7 +85,7 @@ export interface Label {
   readonly text: string
 }
 
-export function readLabel(line: string): Label | null {
+function readLabel(line: string): Label | null {
   const match = LABEL.exec(line)
   if (match === null) return null
   const word = (match[1] ?? '').replace(/[\s-]/g, '')
@@ -157,10 +157,7 @@ function indexAtColumn(lyric: string, column: number): number {
   return lyric.length
 }
 
-export function mergeChordLine(
-  chordLine: string,
-  lyric: string,
-): { text: string; padded: boolean } {
+function mergeChordLine(chordLine: string, lyric: string): { text: string; padded: boolean } {
   const tokens = chordTokens(chordLine)
   const width = widthOf(lyric)
   const last = Math.max(width, ...tokens.map((token) => token.column))
@@ -175,7 +172,7 @@ export function mergeChordLine(
   return { text, padded }
 }
 
-export function chordOnlyLine(chordLine: string): string {
+function chordOnlyLine(chordLine: string): string {
   let text = chordLine
   for (const token of chordTokens(chordLine).reverse()) {
     text = `${text.slice(0, token.start)}${bracketFor(token.text)}${text.slice(token.start + token.text.length)}`

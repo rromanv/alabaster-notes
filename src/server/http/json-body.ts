@@ -7,7 +7,7 @@ function invalid(): ApiError {
 }
 
 /** True when the media type (ignoring parameters such as `charset`) is `application/json`. */
-export function isJsonContentType(value: string | null): boolean {
+function isJsonContentType(value: string | null): boolean {
   const mediaType = value?.split(';')[0]?.trim().toLowerCase()
   return mediaType === 'application/json'
 }

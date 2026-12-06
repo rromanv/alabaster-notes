@@ -346,7 +346,9 @@ describe('runWrite guards (B2 PR Council Round 1)', () => {
       async (context) => {
         const song = await context.live('song', FIRST)
         context.put('song', { ...song, title: 'Before the pause' })
-        await new Promise((resolve) => setTimeout(resolve, 0))
+        // Real non-Dexie work: a timer. fake-indexeddb commits through a chain of setImmediate
+        // tasks, which a 0 ms timer can overtake under load; 25 ms always lands after the commit.
+        await new Promise((resolve) => setTimeout(resolve, 25))
         const other = await context.live('song', SECOND)
         context.put('song', { ...other, title: 'After the pause' })
       },

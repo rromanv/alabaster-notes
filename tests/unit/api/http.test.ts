@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
-import { apiRequest, classifyFailure, classifyResponse, parseRetryAfter } from '@/api/http'
+import { apiRequest, parseRetryAfter } from '@/api/http'
 import { MAX_ATTEMPTS, retryDelay } from '@/api/retry'
 
 import { envelope, opaqueRedirect } from '../../support/fake-api'
@@ -17,7 +17,14 @@ const html = (status: number, headers: Record<string, string> = {}) =>
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
-const kind = async (response: Response) => (await classifyResponse(response, Schema, 0)).kind
+/** Each response goes through `apiRequest`, the HTTP client's only interface. */
+const request = (response: Response) =>
+  apiRequest(
+    { online: () => true, now: () => 0, fetch: () => Promise.resolve(response) },
+    '/api/me',
+    Schema,
+  )
+const kind = async (response: Response) => (await request(response)).kind
 
 describe('classify (A3 PLAN.md §4.1)', () => {
   it.each<[string, () => Response, string]>([
@@ -53,19 +60,10 @@ describe('classify (A3 PLAN.md §4.1)', () => {
   })
 
   it('carries Retry-After for retries', async () => {
-    expect(await classifyResponse(html(503, { 'Retry-After': '7' }), Schema, 0)).toEqual({
+    expect(await request(html(503, { 'Retry-After': '7' }))).toEqual({
       kind: 'retry',
       retryAfterMs: 7000,
     })
-  })
-
-  it.each([
-    [true, true, 'aborted'],
-    [true, false, 'aborted'],
-    [false, true, 'retry'],
-    [false, false, 'offline'],
-  ] as const)('1–3 no response: aborted=%s online=%s → %s', (aborted, online, expected) => {
-    expect(classifyFailure(aborted, online).kind).toBe(expected)
   })
 })
 

@@ -101,14 +101,14 @@ function accountState(readiness: ReadinessStore, account: AccountStore): Account
 export function startReadiness(
   store: ReadinessStore,
   env: ReadinessEnvironment,
-  accountStore?: AccountStore,
+  accountStore: AccountStore,
 ): ReadinessRuntime {
   const { window: win } = env
   const registry = createDeviceRegistry(env.deps)
   // Web Locks are missing in some older browsers; the commit precondition covers them (§4.5).
   const locks = (win.navigator as Partial<Pick<Navigator, 'locks'>>).locks
   const account = new AccountRuntime({
-    state: accountStore === undefined ? detachedState(store) : accountState(store, accountStore),
+    state: accountState(store, accountStore),
     registry,
     indexedDb: env.deps,
     http: browserHttp(win),
@@ -210,7 +210,7 @@ export function startReadiness(
     },
     reload: reloadApp,
   })
-  accountStore?.connect({
+  accountStore.connect({
     tryAgain: () => account.run('try-again'),
     signIn: () => {
       account.signIn()
@@ -256,31 +256,4 @@ export function startReadiness(
       registry.dispose()
     },
   }
-}
-
-/** Account signals with nowhere to go but the readiness store (tests that need no account UI). */
-function detachedState(readiness: ReadinessStore): AccountState {
-  const state: Omit<AccountState, 'library' | 'libraryStorage'> = {
-    profile: null,
-    session: 'unknown',
-    bootstrap: 'idle',
-    progress: null,
-    mismatch: null,
-    counts: null,
-    outbox: 0,
-  }
-  return Object.defineProperties(state, {
-    library: {
-      get: () => readiness.library,
-      set: (value: AccountState['library']) => {
-        readiness.library = value
-      },
-    },
-    libraryStorage: {
-      get: () => readiness.libraryStorage,
-      set: (value: AccountState['libraryStorage']) => {
-        readiness.libraryStorage = value
-      },
-    },
-  }) as AccountState
 }
