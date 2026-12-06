@@ -125,6 +125,8 @@ export const proposed = {
   'account.switch.bodyIncomplete':
     '{owner}’s songbook hasn’t been downloaded to this device yet. You can switch back later by signing in as {owner}.',
   'account.switch.unsynced': '{owner} has edits that haven’t synced yet. They stay on this device.',
+  'account.switch.unsyncedUnknown':
+    '{owner}’s songbook can’t be read right now, so its unsynced edits can’t be counted. Try again before switching. Everything stays on this device.',
   'account.switch.confirm': 'Switch Account',
 
   'saved.setlists.one': '1 setlist is saved on this device.',
@@ -322,6 +324,8 @@ export const proposed = {
   'action.resetChartText': 'Start Over From the Original',
   'import.targetGone': 'That song was deleted. Choose another song, or import this as a new song.',
   'import.fixFirst': 'Fix the marked charts before importing.',
+  'import.readFailed':
+    'Your songbook couldn’t be read to check these charts, so nothing was added for review. Try again in a moment.',
   'import.changed':
     'A song you chose was changed or deleted in another window, so nothing was imported. Check your choices and try again.',
   'import.nothingChosen': 'Every chart is set to Skip.',

@@ -1,0 +1,257 @@
+import { flushPromises } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { format, t } from '@/copy/en'
+import { libraryTables } from '@/db/records'
+
+import { ALICE, BOB } from '../support/fake-api'
+import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
+
+/**
+ * Mid-review correctness fixes (MR PLAN-MIDREVIEW.md W1) on a real enrolled library. Failures are
+ * injected only where a real browser would produce them: a read that rejects, a chunk that
+ * doesn't arrive.
+ */
+const faults = vi.hoisted(() => ({
+  /** Rejects the next arrangement page read, after `delay` ms when set. */
+  pageRead: null as null | { delay: number },
+  /** Makes the search index chunk fail as a missing file would. */
+  indexChunk: false,
+}))
+
+vi.mock('@/db/library/live', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/db/library/live')>()
+  return {
+    ...actual,
+    forEachArrangementPage: async (...args: Parameters<typeof actual.forEachArrangementPage>) => {
+      const fault = faults.pageRead
+      if (fault === null) return actual.forEachArrangementPage(...args)
+      faults.pageRead = null
+      await new Promise((resolve) => setTimeout(resolve, fault.delay))
+      throw new DOMException('read failed', 'UnknownError')
+    },
+  }
+})
+
+vi.mock('@/library/song-index', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/library/song-index')>()
+  return {
+    get SongIndex() {
+      if (faults.indexChunk) {
+        throw new TypeError('Failed to fetch dynamically imported module: /assets/song-index.js')
+      }
+      return actual.SongIndex
+    },
+  }
+})
+
+let app: LibraryApp | null = null
+afterEach(() => {
+  app?.close()
+  app = null
+  faults.pageRead = null
+  faults.indexChunk = false
+  document.body.innerHTML = ''
+})
+
+function must<T>(value: T | null | undefined): T {
+  if (value === null || value === undefined) throw new Error('missing')
+  return value
+}
+
+function tables() {
+  return libraryTables(must(app?.library.access()?.library()?.db))
+}
+
+function buttonNamed(name: string): HTMLButtonElement {
+  return must(
+    [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent.trim() === name,
+    ),
+  )
+}
+
+describe('the search index fails where it happens (F3)', () => {
+  it('a failed read on the open songbook marks it unavailable; search stays on titles', async () => {
+    faults.pageRead = { delay: 0 }
+    app = await libraryApp([song(1), chart(1, 1, '[G]Luz')])
+    const handle = must(app.library.access()?.library())
+    expect(handle.state).toBe('unavailable')
+    expect(app.library.indexReady).toBe(false)
+    expect(app.readiness.recovery).toBeNull()
+  })
+
+  it('a read that fails after the account switched changes nothing in either songbook', async () => {
+    faults.pageRead = { delay: 60 }
+    app = await libraryApp([song(1), chart(1, 1, '[G]Luz')], '/library', { settle: false })
+    const alice = must(app.library.access()?.library())
+    const bob = await app.switchTo(BOB, [song(2)])
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    await app.settle()
+    expect(alice.state).toBe('open')
+    expect(must(app.library.access()?.library()).state).toBe('open')
+    expect(bob.session.userId).toBe(BOB.id)
+    expect(app.readiness.recovery).toBeNull()
+  })
+
+  it('a missing index chunk shows Reload once and leaves storage open', async () => {
+    faults.indexChunk = true
+    app = await libraryApp([song(1), chart(1, 1, '[G]Luz')])
+    expect(app.readiness.recovery).toBe('chunk-failed')
+    expect(must(app.library.access()?.library()).state).toBe('open')
+    expect(app.library.indexReady).toBe(false)
+  })
+})
+
+describe('the index orders arrangements as the song does (F6)', () => {
+  it('summarizes a song from its first arrangement by creation, then by id', async () => {
+    // Neither has `createdAt`, so the lower id comes first, whatever order they are read in.
+    app = await libraryApp([
+      song(1),
+      chart(9, 1, '{artist: Second}\n{key: D}\n[D]Luz', 'Second'),
+      chart(3, 1, '{artist: First}\n{key: G}\n[G]Luz', 'First'),
+    ])
+    expect(app.library.indexReady).toBe(true)
+    expect(app.library.summaryOf(songId(1))?.artist).toBe('First')
+  })
+})
+
+describe('Edit details never drops a chart while saying Saved (F1)', () => {
+  it('a first chart that can’t be written saves nothing and stays on the form', async () => {
+    app = await libraryApp([song(1, { title: 'Luz' })], `/songs/${songId(1)}/edit`)
+    const before = await tables().songs.get(songId(1))
+    const outboxBefore = await tables().outbox.count()
+    await app.wrapper.get('input[name="title"]').setValue('Luz del alba')
+    // 201 valid artist lines of 300 characters each: together they pass the chart's limit.
+    const line = 'A'.repeat(300)
+    for (let i = 0; i < 201; i += 1) {
+      buttonNamed(t('form.addArtist')).click()
+      await flushPromises()
+      await app.wrapper.get(`input[name="artists.${i}"]`).setValue(line)
+    }
+    await app.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await app.settle()
+    expect(app.wrapper.get('[data-testid="save-status"]').attributes('data-state')).toBe('failed')
+    expect(app.wrapper.text()).toContain(t('save.failed'))
+    expect(app.router.currentRoute.value.name).toBe('song-edit')
+    expect(await tables().songs.get(songId(1))).toEqual(before)
+    expect(await tables().arrangements.where('songId').equals(songId(1)).count()).toBe(0)
+    expect(await tables().outbox.count()).toBe(outboxBefore)
+  }, 30_000)
+})
+
+describe('Import keeps what it has when the songbook can’t be read (F4)', () => {
+  it('one unreadable file is listed; the readable one still gets its card', async () => {
+    app = await libraryApp([song(1)], '/import')
+    const input = app.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    const good = new File(['{title: Luz}\n[G]Luz'], 'luz.chordpro', { type: 'text/plain' })
+    const bad = new File(['x'], 'broken.chordpro', { type: 'text/plain' })
+    Object.defineProperty(bad, 'arrayBuffer', {
+      value: () => Promise.reject(new DOMException('gone', 'NotReadableError')),
+    })
+    Object.defineProperty(input.element, 'files', { value: [bad, good], configurable: true })
+    await input.trigger('change')
+    await app.settle()
+    expect(app.wrapper.get('[data-testid="import-rejected"]').text()).toContain(
+      format('import.reject.unreadable', { name: 'broken.chordpro' }),
+    )
+    expect(app.wrapper.text()).toContain('luz.chordpro')
+  })
+
+  it('a paste the songbook can’t check keeps its text and adds no card', async () => {
+    app = await libraryApp([song(1)], '/import')
+    must(app.library.access()?.library()).markUnavailable()
+    await app.settle()
+    const box = app.wrapper.get<HTMLTextAreaElement>('[data-testid="import-paste"]')
+    await box.setValue('{title: Luz}\n[G]Luz')
+    buttonNamed(t('action.reviewPaste')).click()
+    await app.settle()
+    expect(box.element.value).toBe('{title: Luz}\n[G]Luz')
+    expect(app.wrapper.find('[data-testid="import-commit"]').exists()).toBe(false)
+  })
+})
+
+describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
+  async function openSwitch(): Promise<Element> {
+    const current = must(app)
+    await current.router.push('/settings')
+    await current.settle()
+    current.account.mismatch = { email: BOB.email, userId: BOB.id }
+    await current.settle()
+    await current.wrapper.get('[data-testid="account-notice"]').get('button').trigger('click')
+    await current.settle()
+    return must(document.querySelector('[data-testid="switch-dialog"]'))
+  }
+
+  it('an unreadable songbook says its edits can’t be counted and offers Try Again, not Switch', async () => {
+    app = await libraryApp([song(1)])
+    app.readiness.libraryStorage = 'unavailable'
+    const dialog = await openSwitch()
+    expect(dialog.textContent).toContain(
+      format('account.switch.unsyncedUnknown', { owner: ALICE.email }),
+    )
+    const labels = [...dialog.querySelectorAll('button')].map((b) => b.textContent.trim())
+    expect(labels).toContain(t('action.tryAgain'))
+    expect(labels).not.toContain(t('account.switch.confirm'))
+  })
+
+  it('an edit made while the dialog is open doesn’t change what it shows', async () => {
+    app = await libraryApp([song(1)])
+    const dialog = await openSwitch()
+    expect(dialog.textContent).not.toContain(
+      format('account.switch.unsynced', { owner: ALICE.email }),
+    )
+    app.account.outbox = 1
+    await app.settle()
+    expect(dialog.textContent).not.toContain(
+      format('account.switch.unsynced', { owner: ALICE.email }),
+    )
+    expect(dialog.querySelector('[data-testid="export-panel"]')).toBeNull()
+  })
+})
+
+describe('a selection follows the search and filters (F8)', () => {
+  const MANY = Array.from({ length: 130 }, (_, i) =>
+    song(i + 1, { title: `Song ${String(i + 1).padStart(3, '0')}`, isFavorite: i === 120 }),
+  )
+
+  it('keeps a matching song selected beyond the first page, and drops the ones a filter hides', async () => {
+    app = await libraryApp(MANY)
+    buttonNamed(t('library.select')).click()
+    await app.settle()
+    buttonNamed(format('library.selectAll', { count: 130 })).click()
+    await app.settle()
+    expect(app.wrapper.text()).toContain(format('library.selectedCount', { count: 130 }))
+    await app.router.replace({ query: { fav: '1' } })
+    await app.settle()
+    // Song 121 is the only favorite, and sits beyond the first 100 rows.
+    expect(app.wrapper.text()).toContain(format('library.selectedCount', { count: 1 }))
+  })
+})
+
+describe('credit limits apply to what the musician changed (F2)', () => {
+  it('refuses an edited artist over 300 characters', async () => {
+    app = await libraryApp(
+      [song(1, { title: 'Luz' }), chart(1, 1, '{artist: Ana}\n[G]Luz')],
+      `/songs/${songId(1)}/edit`,
+    )
+    await app.wrapper.get('input[name="artists.0"]').setValue('A'.repeat(301))
+    await app.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await app.settle()
+    expect(app.wrapper.text()).toContain(t('form.error.tooLong'))
+    expect(app.router.currentRoute.value.name).toBe('song-edit')
+  })
+
+  it('saves an unrelated edit on a chart whose imported copyright is over the limit', async () => {
+    const long = 'C'.repeat(600)
+    app = await libraryApp(
+      [song(1, { title: 'Luz' }), chart(1, 1, `{copyright: ${long}}\n[G]Luz`)],
+      `/songs/${songId(1)}/edit`,
+    )
+    await app.wrapper.get('input[name="title"]').setValue('Luz del alba')
+    await app.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await app.settle()
+    expect(app.router.currentRoute.value.name).toBe('song')
+    expect((await tables().songs.get(songId(1)))?.title).toBe('Luz del alba')
+  })
+})

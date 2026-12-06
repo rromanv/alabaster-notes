@@ -15,14 +15,6 @@ declare module 'vue-router' {
   }
 }
 
-/** Matches the dynamic-import failures Chromium, WebKit and Gecko report. */
-const CHUNK_LOAD_FAILURE =
-  /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS/i
-
-export function isChunkLoadError(error: unknown): boolean {
-  return error instanceof Error && CHUNK_LOAD_FAILURE.test(error.message)
-}
-
 export function createAppRouter(history: RouterHistory = createWebHistory()): Router {
   const router = createRouter({
     history,

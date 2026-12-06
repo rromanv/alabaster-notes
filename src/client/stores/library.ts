@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, triggerRef, watch } from 'vue'
 
 import type { LibraryAccess, LibrarySession } from '@/db/library/access'
 import {
+  byCreation,
   forEachArrangementPage,
   observe,
   readArrangements,
@@ -12,8 +13,10 @@ import {
   type Observer,
 } from '@/db/library/live'
 import type { WriteDeps } from '@/db/library/operations'
+import type { ManagedDatabase } from '@/db/open'
 import { touchedAtOf, touchRevOf } from '@/db/library/records'
 import type { ArrangementRecord, SongRecord } from '@/db/records'
+import { isChunkLoadError } from '@/lib/chunk-error'
 import type { ListSong } from '@/library/filters'
 import { titleMatches, type RowSummary } from '@/library/search'
 import type { SongIndex } from '@/library/song-index'
@@ -32,6 +35,17 @@ const PAGE = 200
 
 function yieldToBrowser(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+/** A read of the open songbook failed or found it closed: storage, never the caller's logic. */
+export class LibraryReadError extends Error {
+  override readonly name = 'LibraryReadError'
+}
+
+/** The handle and Dexie instance one read used, so a failure is pinned to them (MR W1). */
+interface Read {
+  readonly handle: ManagedDatabase
+  readonly db: NonNullable<ManagedDatabase['db']>
 }
 
 export const useLibraryStore = defineStore('library', () => {
@@ -82,7 +96,11 @@ export const useLibraryStore = defineStore('library', () => {
         (value) => {
           if (mine !== generation) return
           lists.value = value
-          void refreshIndex(value, mine)
+          // Failures are reported where they happen; the index stays title-only until the next
+          // list change builds it again.
+          refreshIndex(value, mine).catch((error: unknown) => {
+            reportIndexFailure(error, mine)
+          })
         },
         onError,
       ),
@@ -119,6 +137,30 @@ export const useLibraryStore = defineStore('library', () => {
     () => [account.profile?.userId, account.profile?.libraryId, readiness.library] as const,
     sync,
   )
+
+  // Failures ----------------------------------------------------------------------------------
+
+  function currentRead(): Read | null {
+    const handle = access?.library() ?? null
+    const db = handle?.db ?? null
+    return handle === null || db === null || handle.state !== 'open' ? null : { handle, db }
+  }
+
+  /**
+   * A read on this songbook failed: mark it unavailable (its storage error offers Try Again), but
+   * only if nothing moved on meanwhile. A late failure from a switched, suspended, reconnecting
+   * or reopened handle is ignored, as live reads do (MR PLAN-MIDREVIEW.md W1).
+   */
+  function reportReadFailure(read: Read, mine: number): void {
+    if (mine !== generation || access?.library() !== read.handle) return
+    if (read.handle.state !== 'open' || read.handle.db !== read.db) return
+    read.handle.markUnavailable()
+  }
+
+  /** A missing index chunk shows Reload; any other index failure leaves search on titles. */
+  function reportIndexFailure(error: unknown, mine: number): void {
+    if (mine === generation && isChunkLoadError(error)) readiness.reportChunkFailure()
+  }
 
   // Index -----------------------------------------------------------------------------------
 
@@ -159,17 +201,22 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   async function buildIndex(value: LibraryLists, mine: number): Promise<void> {
-    const db = access?.library()?.db ?? null
-    if (db === null) return
+    const read = currentRead()
+    if (read === null) return
     const bySong = new Map<string, ArrangementRecord[]>()
-    await forEachArrangementPage(db, PAGE, async (page) => {
-      for (const arrangement of page) {
-        const list = bySong.get(arrangement.songId) ?? []
-        list.push(arrangement)
-        bySong.set(arrangement.songId, list)
-      }
-      await yieldToBrowser()
-    })
+    try {
+      await forEachArrangementPage(read.db, PAGE, async (page) => {
+        for (const arrangement of page) {
+          const list = bySong.get(arrangement.songId) ?? []
+          list.push(arrangement)
+          bySong.set(arrangement.songId, list)
+        }
+        await yieldToBrowser()
+      })
+    } catch {
+      reportReadFailure(read, mine)
+      return
+    }
     // MiniSearch loads only now, so the first screen never carries it.
     const { SongIndex } = await import('@/library/song-index')
     if (mine !== generation) return
@@ -177,9 +224,7 @@ export const useLibraryStore = defineStore('library', () => {
     let sliceStart = performance.now()
     for (const song of value.songs) {
       if (mine !== generation) return
-      const arrangements = (bySong.get(song.id) ?? []).sort(
-        (a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity),
-      )
+      const arrangements = (bySong.get(song.id) ?? []).sort(byCreation)
       index.upsert(songInput(song), touchRevOf(song), arrangements, labelsOf(song.id))
       if (performance.now() - sliceStart > SLICE_MS) {
         await yieldToBrowser()
@@ -228,14 +273,20 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   async function reindex(songs: readonly SongRecord[], mine: number): Promise<void> {
-    const db = access?.library()?.db ?? null
-    if (db === null) return
+    const read = currentRead()
+    if (read === null) return
     const stamp = new Map(songs.map((song) => [song.id, (requests.get(song.id) ?? 0) + 1]))
     for (const [id, number] of stamp) requests.set(id, number)
-    const arrangements = await readArrangements(
-      db,
-      songs.map((song) => song.id),
-    )
+    let arrangements: ArrangementRecord[]
+    try {
+      arrangements = await readArrangements(
+        read.db,
+        songs.map((song) => song.id),
+      )
+    } catch {
+      reportReadFailure(read, mine)
+      return
+    }
     const index = indexRef.value
     if (mine !== generation || index === null) return
     // Only songs still in the library: one removed while its charts were read never comes back.
@@ -282,9 +333,15 @@ export const useLibraryStore = defineStore('library', () => {
 
   /** Live arrangements of these songs, in display order (for exports). */
   async function arrangementsOf(songIds: readonly string[]): Promise<ArrangementRecord[]> {
-    const db = access?.library()?.db ?? null
-    if (db === null) throw new Error('The songbook isn’t open.')
-    return readArrangements(db, songIds)
+    const read = currentRead()
+    if (read === null) throw new LibraryReadError('The songbook isn’t open.')
+    const mine = generation
+    try {
+      return await readArrangements(read.db, songIds)
+    } catch {
+      reportReadFailure(read, mine)
+      throw new LibraryReadError('A songbook read failed.')
+    }
   }
 
   /**

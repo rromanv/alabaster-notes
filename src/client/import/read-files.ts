@@ -91,7 +91,12 @@ export async function readFiles(files: readonly FileLike[]): Promise<ReadResult[
       results.push({ kind: 'rejected', name: file.name, reason: 'tooLarge' })
       continue
     }
-    const text = decodeText(new Uint8Array(await file.arrayBuffer()))
+    // One file the browser can't read is that file's problem, not the whole selection's (MR F4).
+    const bytes = await file.arrayBuffer().then(
+      (buffer) => new Uint8Array(buffer),
+      () => null,
+    )
+    const text = bytes === null ? null : decodeText(bytes)
     if (text === null) {
       results.push({ kind: 'rejected', name: file.name, reason: 'unreadable' })
     } else if (isEmptyChart(text)) {

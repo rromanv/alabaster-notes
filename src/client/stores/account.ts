@@ -15,10 +15,15 @@ export interface AccountServices {
   tryAgain(): Promise<void>
   signIn(): void
   /**
-   * Switches to this signed-in user only if that is still who is signed in, and only if the
-   * unsynced count the person saw (`shownOutbox`) is still right (B2 PLAN.md §17 AM5).
+   * Switches to this signed-in user only if that is still who is signed in, the songbook that was
+   * open (`shownFrom`) still is, and the unsynced count the person saw (`shownOutbox`) is still
+   * right (B2 PLAN.md §17 AM5, MR A1).
    */
-  switchAccount(targetUserId: string, shownOutbox: number): Promise<SwitchOutcome>
+  switchAccount(
+    targetUserId: string,
+    shownOutbox: number,
+    shownFrom: string | null,
+  ): Promise<SwitchOutcome>
 }
 
 /** Transient account and enrollment state (A3 PLAN.md §4.5). Nothing here is persisted. */
@@ -44,8 +49,12 @@ export const useAccountStore = defineStore('account', () => {
     services?.signIn()
   }
 
-  async function switchAccount(targetUserId: string, shownOutbox: number): Promise<SwitchOutcome> {
-    return (await services?.switchAccount(targetUserId, shownOutbox)) ?? 'not-switched'
+  async function switchAccount(
+    targetUserId: string,
+    shownOutbox: number,
+    shownFrom: string | null,
+  ): Promise<SwitchOutcome> {
+    return (await services?.switchAccount(targetUserId, shownOutbox, shownFrom)) ?? 'not-switched'
   }
 
   return {

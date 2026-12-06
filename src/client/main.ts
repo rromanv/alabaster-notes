@@ -7,7 +7,8 @@ import { createApp } from 'vue'
 
 import App from './App.vue'
 import { startReadiness } from './readiness/runtime'
-import { createAppRouter, isChunkLoadError } from './router'
+import { bindChunkRecovery } from './readiness/chunk-recovery'
+import { createAppRouter } from './router'
 import { useAccountStore } from './stores/account'
 import { useLibraryStore } from './stores/library'
 import { useReadinessStore } from './stores/readiness'
@@ -19,15 +20,9 @@ const readiness = useReadinessStore(pinia)
 const account = useAccountStore(pinia)
 
 // A failed lazy chunk shows a Reload action; it never claims an update exists (PLAN.md §8).
-// A missing file also means the app line must be re-checked rather than trusted.
-function onChunkFailure(): void {
-  readiness.recovery = 'chunk-failed'
-  void readiness.recheckShell()
-}
-router.onError((error: unknown) => {
-  if (isChunkLoadError(error)) onChunkFailure()
+bindChunkRecovery(window, router, () => {
+  readiness.reportChunkFailure()
 })
-window.addEventListener('vite:preloadError', onChunkFailure)
 
 const runtime = startReadiness(
   readiness,

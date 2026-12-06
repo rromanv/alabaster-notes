@@ -943,3 +943,61 @@ describe('AccountRuntime accounts and tabs', () => {
     close(one, two)
   })
 })
+
+describe('switching away from a songbook whose unsynced edits can’t be counted (MR A1)', () => {
+  async function aliceSeesBob(): Promise<{ tab: Tab; api: FakeApi }> {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    expect(tab.state.mismatch).toEqual({ email: BOB.email, userId: BOB.id })
+    expect(tab.runtime.library?.state).toBe('open')
+    return { tab, api }
+  }
+
+  it('a closed outgoing songbook defers the switch; nothing activates and the registry stays open', async () => {
+    const { tab } = await aliceSeesBob()
+    tab.runtime.library?.markUnavailable()
+    expect(await tab.runtime.switchAccount(BOB.id, 0)).toBe('unreadable')
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    expect((await readActiveProfile(must(tab.registry.db)))?.userId).toBe(ALICE.id)
+    expect(tab.registry.state).toBe('open')
+    close(tab)
+  })
+
+  it('a count that fails on an open songbook defers the switch and marks only that songbook', async () => {
+    const { tab } = await aliceSeesBob()
+    const library = must(tab.runtime.library)
+    // The count itself fails while the handle stays open.
+    const outbox = libraryTables(must(library.db)).outbox
+    Object.defineProperty(outbox, 'count', {
+      value: () => Promise.reject(new DOMException('read failed', 'UnknownError')),
+    })
+    expect(await tab.runtime.switchAccount(BOB.id, 0)).toBe('unreadable')
+    expect(library.state).toBe('unavailable')
+    expect(tab.registry.state).toBe('open')
+    expect((await readActiveProfile(must(tab.registry.db)))?.userId).toBe(ALICE.id)
+    close(tab)
+  })
+
+  it('consent names the songbook that was open: another one open by now switches nothing', async () => {
+    const { tab } = await aliceSeesBob()
+    expect(await tab.runtime.switchAccount(BOB.id, 0, CAROL.id)).toBe('not-switched')
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    close(tab)
+  })
+
+  it('a readable count that matches what was shown still switches', async () => {
+    const { tab } = await aliceSeesBob()
+    expect(await tab.runtime.switchAccount(BOB.id, 0, ALICE.id)).toBe('switched')
+    expect(tab.state.profile?.userId).toBe(BOB.id)
+    close(tab)
+  })
+})
+
+function must<T>(value: T | null | undefined): T {
+  if (value === null || value === undefined) throw new Error('missing')
+  return value
+}

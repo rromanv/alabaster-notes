@@ -25,7 +25,7 @@ import {
 } from '@/import/review'
 import { decodeText, fitsLimits, isEmptyChart } from '@/import/read-files'
 import { useOwnerSession } from '@/library/use-owner'
-import { useLibraryStore } from '@/stores/library'
+import { LibraryReadError, useLibraryStore } from '@/stores/library'
 
 /**
  * Import Charts (B2 PLAN.md §7, IMP-01–04). Files are read on this device; nothing is saved until
@@ -55,6 +55,8 @@ type Outcome =
   | { kind: 'done'; ids: string[] }
   | { kind: 'failed'; reason: 'changed' | 'storage-full' | 'other' }
 const outcome = ref<Outcome>({ kind: 'idle' })
+/** The songbook couldn't be read to review new charts; a storage error says so when it was one. */
+const readFailed = ref(false)
 
 async function ensureIndex(): Promise<DuplicateIndex> {
   if (index.value !== null) return index.value
@@ -90,10 +92,27 @@ const duplicates = computed(() => {
   })
 })
 
+/**
+ * Reads the library for duplicate checks. A storage failure has already marked the songbook
+ * unavailable, which LibraryGate shows with Try Again; anything else shows the import line.
+ */
+async function indexed(): Promise<boolean> {
+  try {
+    await ensureIndex()
+    readFailed.value = false
+    return true
+  } catch (error) {
+    readFailed.value = !(error instanceof LibraryReadError)
+    return false
+  }
+}
+
+/** Adds review cards; false when the library couldn't be read, so nothing was added. */
 async function addTexts(
   entries: { name: string | null; extension: Candidate['extension']; text: string }[],
-): Promise<void> {
-  await ensureIndex()
+): Promise<boolean> {
+  if (entries.length === 0) return true
+  if (!(await indexed())) return false
   for (const entry of entries) {
     const candidate = candidateFrom(`c${++counter}`, entry.name, entry.extension, entry.text)
     candidates.push(candidate)
@@ -105,6 +124,7 @@ async function addTexts(
     if (dup !== undefined) candidate.choice = defaultChoice(dup)
   })
   outcome.value = { kind: 'idle' }
+  return true
 }
 
 async function onFiles(event: Event): Promise<void> {
@@ -129,8 +149,8 @@ async function onPaste(): Promise<void> {
     rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'tooLarge' }]
     return
   }
-  await addTexts([{ name: null, extension: null, text }])
-  pasted.value = ''
+  // The pasted text stays in the box unless its card was added.
+  if (await addTexts([{ name: null, extension: null, text }])) pasted.value = ''
 }
 
 const items = computed(() =>
@@ -197,9 +217,10 @@ async function commit(): Promise<void> {
       reason: result.kind === 'changed' || result.kind === 'storage-full' ? result.kind : 'other',
     }
     // Something changed elsewhere: read the library again so the cards show what's there now.
+    // If that read fails, the cards and the changed line stay; the next review reads again.
     if (result.kind === 'changed') {
       index.value = null
-      await ensureIndex()
+      await indexed()
     }
   }
 }
@@ -250,6 +271,8 @@ const importLabel = computed(() =>
             {{ t('action.reviewPaste') }}
           </Button>
         </div>
+
+        <p v-if="readFailed" role="alert">{{ t('import.readFailed') }}</p>
 
         <section v-if="rejected.length > 0" aria-labelledby="rejected-heading">
           <h2 id="rejected-heading" class="font-semibold">{{ t('import.rejected') }}</h2>

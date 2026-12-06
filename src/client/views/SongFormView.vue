@@ -57,6 +57,8 @@ const KEYS = [
   'Bm',
 ]
 const MAX_NOTES = 5_000
+const MAX_CREDIT = 300
+const MAX_COPYRIGHT = 500
 
 interface FormState {
   title: string
@@ -225,13 +227,22 @@ const errors = computed<Partial<Record<SongField, CopyKey>>>(() => {
   if (form.sourceReference.trim().length > 500) out.sourceReference = 'form.error.tooLong'
   if (form.newTags.split(',').some((label) => label.trim().length > 60))
     out.tags = 'form.error.tooLong'
+  // Credit limits apply to what the musician changed, so an imported chart with a long credit
+  // still saves after an unrelated edit (MR F2, OD5).
   for (const field of ['artists', 'composers'] as const) {
-    if (touched.has(field) && form[field].some((value) => !isWritableValue(value))) {
+    if (touched.has(field) && form[field].some((value) => value.trim().length > MAX_CREDIT)) {
+      out[field] = 'form.error.tooLong'
+    } else if (touched.has(field) && form[field].some((value) => !isWritableValue(value))) {
       out[field] = 'form.error.braces'
     }
   }
+  if (touched.has('copyright') && form.copyright.trim().length > MAX_COPYRIGHT) {
+    out.copyright = 'form.error.tooLong'
+  }
   for (const field of ['time', 'copyright', 'tempo'] as const) {
-    if (touched.has(field) && !isWritableValue(form[field])) out[field] = 'form.error.braces'
+    if (touched.has(field) && out[field] === undefined && !isWritableValue(form[field])) {
+      out[field] = 'form.error.braces'
+    }
   }
   if (touched.has('tempo') && form.tempo.trim() !== '') {
     const bpm = Number(form.tempo.trim())
@@ -357,22 +368,27 @@ async function save(): Promise<void> {
     const chartFieldChanged = (
       ['artists', 'composers', 'key', 'tempo', 'time', 'copyright'] as const
     ).some((field) => touched.has(field))
-    const chart =
-      changes.length === 0 || (tokens.value.arrangementId === null && !chartFieldChanged)
-        ? undefined
-        : tokens.value.arrangementId === null
-          ? (() => {
-              const built = updateDirectives('', changes)
-              return built.ok
-                ? { kind: 'first' as const, name: t('name.original'), source: built.source }
-                : undefined
-            })()
-          : {
-              kind: 'arrangement' as const,
-              id: tokens.value.arrangementId,
-              rev: tokens.value.arrangement ?? 0,
-              changes,
-            }
+    let chart:
+      | { kind: 'first'; name: string; source: string }
+      | { kind: 'arrangement'; id: string; rev: number; changes: DirectiveChange[] }
+      | undefined
+    if (changes.length > 0 && tokens.value.arrangementId !== null) {
+      chart = {
+        kind: 'arrangement',
+        id: tokens.value.arrangementId,
+        rev: tokens.value.arrangement ?? 0,
+        changes,
+      }
+    } else if (changes.length > 0 && chartFieldChanged) {
+      // The song's first chart. If it can't be written, nothing is saved and nothing is called
+      // saved: the musician's chart details would otherwise be dropped (MR F1, SYN-01).
+      const built = updateDirectives('', changes)
+      if (!built.ok) {
+        status.value = { kind: 'failed', reason: 'invalid' }
+        return
+      }
+      chart = { kind: 'first', name: t('name.original'), source: built.source }
+    }
     const removed = initial.value.tags.filter((label) => !form.tags.includes(label))
     const removeTagIds = (detail.value?.tags ?? [])
       .filter((tag) => removed.includes(tag.label))

@@ -26,6 +26,8 @@ import { useSongDetail } from '@/library/use-song'
 import type { ChartLayout } from '@/music'
 import { readHeader } from '@/music/light'
 import { useOwnerSession } from '@/library/use-owner'
+import { isChunkLoadError } from '@/lib/chunk-error'
+import { useReadinessStore } from '@/stores/readiness'
 
 /**
  * One song (B2 PLAN.md §6.2): its details, its arrangements, the chart as written, and every
@@ -34,6 +36,7 @@ import { useOwnerSession } from '@/library/use-owner'
 const route = useRoute()
 const router = useRouter()
 const owner = useOwnerSession()
+const readiness = useReadinessStore()
 
 const songId = computed(() => String(route.params.songId ?? ''))
 const detail = useSongDetail(songId)
@@ -86,8 +89,12 @@ watch(
   async (source) => {
     layout.value = null
     if (source === undefined) return
-    const music = await import('@/music')
-    if (arrangement.value?.source === source) {
+    // A missing engine chunk shows Reload; it never touches storage (MR F5).
+    const music = await import('@/music').catch((error: unknown) => {
+      if (isChunkLoadError(error)) readiness.reportChunkFailure()
+      return null
+    })
+    if (music !== null && arrangement.value?.source === source) {
       layout.value = music.layoutChart(music.parseChart(source), {})
     }
   },

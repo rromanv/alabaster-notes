@@ -100,8 +100,12 @@ export interface AccountRuntimeDeps {
 
 export const LOCK_NAME = 'alabaster-enrollment'
 
-/** What a confirmed switch did; `ask-again` means the unsynced warning changed (B2 §17 AM5). */
-export type SwitchOutcome = 'switched' | 'ask-again' | 'not-switched'
+/**
+ * What a confirmed switch did. `ask-again`: the unsynced warning changed (B2 §17 AM5).
+ * `unreadable`: the outgoing songbook's unsynced edits couldn't be counted, so nothing switched
+ * until its storage is back (MR PLAN-MIDREVIEW.md A1; AGENTS.md: warn and offer backup first).
+ */
+export type SwitchOutcome = 'switched' | 'ask-again' | 'not-switched' | 'unreadable'
 /** Throttles for automatic triggers (§4.5). */
 const ENROLL_THROTTLE_MS = 30_000
 const SESSION_THROTTLE_MS = 5 * 60_000
@@ -693,9 +697,15 @@ export class AccountRuntime {
    * then under the lock moves the pointer only if it still names the account the person saw.
    * The previous library database is never written or deleted.
    */
-  async switchAccount(targetUserId: string, shownOutbox = 0): Promise<SwitchOutcome> {
+  async switchAccount(
+    targetUserId: string,
+    shownOutbox = 0,
+    shownFrom: string | null = this.#state.profile?.userId ?? null,
+  ): Promise<SwitchOutcome> {
     if (this.#disposed || !this.#deps.online()) return 'not-switched'
     const from = this.#state.profile?.userId ?? null
+    // Consent names the songbook that was open when the person confirmed (MR A1).
+    if (from !== shownFrom) return 'not-switched'
     this.#channel.post({ type: 'abort-requested' })
     // A pending resume belonged to the run being stopped; the switch runs afterwards anyway.
     this.#resume = null
@@ -768,6 +778,28 @@ export class AccountRuntime {
   }
 
   /**
+   * The outgoing songbook's unsynced edits: 0 for a songbook that was never downloaded, null when
+   * its storage can't be read now. A failed count on an open library marks that library
+   * unavailable (Try Again recovers it), never the device registry.
+   */
+  async #outgoingOutbox(): Promise<number | null> {
+    const library = this.#library
+    if (library === null) return null
+    const view = libraryDatabaseView(library.state)
+    if (view.kind === 'absent') return 0
+    const db = library.db
+    if (view.kind !== 'open' || db === null) return null
+    try {
+      return await readOutboxCount(db)
+    } catch {
+      if (this.#library === library && library.state === 'open' && library.db === db) {
+        library.markUnavailable()
+      }
+      return null
+    }
+  }
+
+  /**
    * B2 writes hold the account lock shared; the switch holds it exclusive while it re-counts the
    * outgoing library's pending edits and moves the pointer (B2 PLAN.md §4.1, §17 AM5).
    */
@@ -788,14 +820,13 @@ export class AccountRuntime {
       return 'not-switched'
     }
     // An edit may have landed after the person confirmed: if the warning they saw is out of date,
-    // keep this account and ask again with the new count (§17 AM5).
-    const outgoing = this.#library?.db ?? null
-    if (outgoing !== null) {
-      const pending = await readOutboxCount(outgoing)
-      if (pending !== shownOutbox) {
-        this.#state.outbox = pending
-        return 'ask-again'
-      }
+    // keep this account and ask again with the new count (§17 AM5). A count that can't be read
+    // never authorizes the switch (MR A1).
+    const pending = from === null ? 0 : await this.#outgoingOutbox()
+    if (pending === null) return 'unreadable'
+    if (pending !== shownOutbox) {
+      this.#state.outbox = pending
+      return 'ask-again'
     }
     if (!(await activateProfile(registry, chosen.profile, from))) {
       await this.refresh()

@@ -127,6 +127,13 @@ function toggle(songId: string, value: boolean): void {
   selected.value = next
 }
 const selectionKey = computed(() => [...selected.value].sort().join(','))
+// A selection holds only songs that match the current search and filters, on any page, so an
+// export never includes songs that are no longer listed (MR F8, OD3).
+watch(results, (matching) => {
+  const ids = new Set(matching.map((song) => song.id))
+  if ([...selected.value].every((id) => ids.has(id))) return
+  selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
+})
 function selectAll(): void {
   selected.value = new Set(results.value.map((song) => song.id))
 }
