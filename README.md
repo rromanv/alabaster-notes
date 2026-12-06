@@ -34,11 +34,11 @@ Slice A3 connects the app to your account and brings your songbook onto the devi
 - **One songbook per account:** Each account's songbook is kept separately on the device. Signing in as someone else shows who owns the saved songbook and changes nothing until you confirm **Switch Account**; switching back reopens the first songbook without downloading it again.
 - **Settings → Account** shows whose songbook is on the device and, under **For support**, the Account ID.
 
-What A3 does not do yet: songs and setlists can't be browsed, searched, created, or edited yet (Library, Drafts, and Setlists show saved counts only), nothing syncs after the first download, and there is no in-app sign-out or device removal (those move to Slice C2, with backup export). Testing on real iPhones, iPads, and Macs is the owner's checklist in [`docs/device-verification.md`](docs/device-verification.md) (`[Human Gate] A3`, pending).
+What A3 did not do: songs and setlists couldn't be browsed, searched, created, or edited (Library, Drafts, and Setlists showed saved counts only; Slice B2 added songs), nothing syncs after the first download, and there is no in-app sign-out or device removal (those move to Slice C2, with backup export). Testing on real iPhones, iPads, and Macs is the owner's checklist in [`docs/device-verification.md`](docs/device-verification.md) (`[Human Gate] A3`, pending).
 
 ## What Slice B1 adds
 
-Slice B1 builds the ChordPro and music-theory engine that later slices will use to render, transpose, and edit charts. Nothing new appears in the app yet—no screen or route mounts the engine or its views until Slices B2 (song view), B3 (editor), and C1 (performance mode), so the shipped app bundle does not include music-engine code yet.
+Slice B1 builds the ChordPro and music-theory engine that later slices will use to render, transpose, and edit charts. Nothing new appeared in the app with B1 itself: Slice B2's song view is the first screen that uses the engine, and Slices B3 (editor) and C1 (performance mode) use more of it.
 
 - **Chart reading without losing your text:** Parses ChordPro sections, lyrics, chord anchors, comments, chorus recalls, literal blocks (such as tabs and chord grids), and metadata while keeping the original chart text untouched. Unknown directives, Spanish accents, and formatting are never rewritten or discarded, and unreadable lines are shown as written instead of blocking the rest of the chart.
 - **Transposition and key spelling:** Transposes supported chords—including accidentals, extensions, and slash bass—across all 12 pitch classes without changing the saved arrangement. Mid-song key changes move together in source order, with each section spelled for its target key (using conventional spellings such as `F#` major and `Eb` minor, and a neutral sharp/flat table when a chart has no key or is in `C` major / `A` minor). Bracketed markings that aren’t recognized chords (such as `[Chorus]`, `[x2]`, or solfège names) stay as written and raise a quiet notice when transposing or using a capo; `[*annotations]` render as cues and never transpose. A separate source-rewrite path is ready for a future “save as new arrangement” action and refuses any chart that could be partly transposed.
@@ -92,7 +92,7 @@ Slice B2 turns your downloaded songbook into a working library you can browse, s
 - **Import Charts:** Pick `.chordpro`, `.cho`, `.chopro`, `.crd`, `.txt`, or text `.onsong` files (up to 100 at once), or paste a chart. You review every chart before anything is saved: detected format (with manual override), title and key, optional title or artist suggestions, lines worth checking, a chart preview, a plain text box for fixes, and duplicate detection. Choose to import each chart as a new song, add it as an arrangement of an existing song, or skip it. Untouched ChordPro files are stored byte for byte; chords-over-lyrics and OnSong text convert without dropping a character. Every chosen chart is saved together in one step, or nothing changes.
 - **Export:** Export any arrangement as ChordPro or plain text (chords above lyrics), or select songs (including **Select all** across your current filter) to export a ZIP of chart files. Files are handed to your browser to save or share; Alabaster Notes never claims a file was saved. Batch export produces chart files, not a full backup (full backup and restore arrive in Slice C2).
 
-What B2 does not do yet: full visual and source chart editing arrives in Slice B3; transposition, capo controls, setlists, and performance mode arrive in Slice C1; full backup/restore and device removal arrive in Slice C2; cloud sync arrives in Slice C3. The 5,000-song search speed target is benchmarked in automated tests and will be measured on real devices in Milestone D once C2 restore can load a 5,000-song library. Testing B2 on real iPhones, iPads, and Macs is `[Human Gate] B2` (pending; it runs on a build that includes Slice B1.1).
+What B2 does not do yet: full visual and source chart editing arrives in Slice B3; transposition, capo controls, setlists, and performance mode arrive in Slice C1; full backup/restore and device removal arrive in Slice C2; cloud sync arrives in Slice C3. The 5,000-song search speed target is benchmarked in automated tests and will be measured on real devices in Milestone D once C2 restore can load a 5,000-song library. Testing B2 on real iPhones, iPads, and Macs (`[Human Gate] B2`, on a build that includes Slice B1.1) passed on December 5, 2026.
 
 ## What Slice B1.1 changes
 
@@ -119,6 +119,19 @@ The hand-reviewed inventory is `scripts/provenance.ts`. `pnpm notices` writes `s
 - `pnpm-lock.yaml`, a chunk map, or any file in `dist/` mentions `ChordSheetJS`;
 - `src/client/legal/notices.generated.ts` is out of date with the build;
 - a shipped package has a comment line that credits other code or carries a copyright (in the JS files the build ships, their source maps' sources, or the stylesheets it reads) that `scripts/provenance.ts` hasn't reviewed, or a reviewed one is gone. The scan matches the usual wording ("copied from", "adapted from", "Credit:", "Copyright", a Stack Overflow link and similar); code copied without a comment still needs a person to find it.
+
+## What the mid-review cleanup changes
+
+A cleanup between Slices B2 and B3 (`PLAN-MIDREVIEW.md`). It adds no new features; it fixes what a review of the code found and makes the screens easier to use.
+
+- **Saves, imports and account switches tell the truth:** Edit Details never says a song was saved when its first chart couldn't be written, and artist, composer and copyright limits apply only to what you change, so an imported chart with a long credit still saves. Switching accounts confirms exactly what the dialog showed, and if the songbook you're leaving can't be read, it waits and offers **Try Again** instead of switching. Import reads each file on its own and keeps your pasted text and review cards when the songbook can't be read.
+- **Selections follow your search:** changing the search or filters keeps only matching songs selected, so an export never includes songs that are no longer listed. A missing app file offers **Reload** without touching your songbook, and search falls back to titles instead of failing.
+- **One set of controls:** forms, filters, import cards and dialogs use the same shadcn-vue components, with 44×44 targets, clearer spacing, **Delete Song** set apart, and a destructive confirm button that's readable in light and dark.
+- **Keyboard, screen reader and Reduce Motion:** focus moves to the song or form heading even when the song is read after the screen opens; form errors appear once you leave a changed field or try to save, and Save moves to the first one; busy **Prepare**, **Save** and **Import** buttons keep focus and ignore a second press; status lines are announced reliably; tag filters are one tab stop; Reduce Motion stops dialog zoom and the spinner.
+- **Clearer place:** the browser tab names the song you're on and stays steady when you change filters or arrangements, and **Library** stays highlighted on a song and on Import.
+- **Under the hood:** one source for field limits, shared account-notice wiring, unused code and tests removed, and the Worker gets generated binding types, an injected clock, error-level logs for server faults and clean handling of refused key responses.
+
+Testing on real iPhones and iPads (`[Human Gate] MR`) is pending.
 
 ## Requirements
 
@@ -164,7 +177,7 @@ The test sign-in works only when `ENVIRONMENT=local` and `ALLOW_MOCK_AUTH=true` 
 
 | Command | What it does |
 | --- | --- |
-| `pnpm typecheck` | Strict TypeScript across the app, server API, shared code, service worker, tests, and config |
+| `pnpm typecheck` | Checks that `src/server/worker-configuration.d.ts` still matches `wrangler.json` (regenerate it with `pnpm types:worker`), then strict TypeScript across the app, server API, shared code, service worker, tests, and config |
 | `pnpm lint` | ESLint with zero warnings allowed |
 | `pnpm format` | Format code with Prettier (Markdown stays as written) |
 | `pnpm format:check` | Verify Prettier formatting |
@@ -191,6 +204,7 @@ pnpm exec playwright install chromium
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the current slice (B1.1)
+- `PLAN.md` — approved technical implementation plan for Slice B1.1
+- `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
 - `docs/device-verification.md` — owner's checklist for installing and testing on real devices (`[Human Gate] A3`)

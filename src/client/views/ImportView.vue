@@ -254,7 +254,7 @@ async function runImport(): Promise<void> {
     // If that read fails, the cards and the changed line stay; the next review reads again.
     if (result.kind === 'changed') {
       index.value = null
-      await indexed()
+      await ensureIndex().catch(() => undefined)
     }
   }
 }
@@ -281,7 +281,7 @@ const failureLine = computed(() => {
   return outcome.value.reason === 'changed'
     ? t('import.changed')
     : outcome.value.reason === 'storage-full'
-      ? t('form.storageFull')
+      ? t('import.storageFull')
       : t('import.failed')
 })
 const reviewLine = computed(() =>

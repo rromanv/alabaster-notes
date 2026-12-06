@@ -1,10 +1,10 @@
 /**
- * The English copy catalog (PLAN.md §11). Components read every user-facing string
- * through `t(key)`; templates never contain raw text.
+ * The English copy catalog. Components read every user-facing string through `t(key)` or
+ * `format(key, params)`; templates never contain raw text.
  *
  * - `approved` values are copied verbatim from COPY.md (tests enforce this).
- * - `proposed` values are new (Slices A1–B2). A1–B1 strings were approved in their PRs; B2's await
- *   owner approval in the PR.
+ * - `proposed` values were added outside COPY.md. Strings from Slices A1–B2 were approved in
+ *   their PRs; new mid-review cleanup (MR) strings await owner approval in this PR.
  */
 export const approved = {
   'app.name': 'Alabaster Notes',
@@ -126,7 +126,7 @@ export const proposed = {
     '{owner}’s songbook hasn’t been downloaded to this device yet. You can switch back later by signing in as {owner}.',
   'account.switch.unsynced': '{owner} has edits that haven’t synced yet. They stay on this device.',
   'account.switch.unsyncedUnknown':
-    '{owner}’s songbook can’t be read right now, so its unsynced edits can’t be counted. Try again before switching. Everything stays on this device.',
+    'Nothing has changed. {owner}’s songbook can’t be read right now, so Alabaster Notes can’t check for unsynced edits. Try again before switching.',
   'account.switch.confirm': 'Switch Account',
 
   'saved.setlists.one': '1 setlist is saved on this device.',
@@ -263,7 +263,9 @@ export const proposed = {
     'The chart you were editing was deleted in another window. Your edits are still here — export a copy to keep them.',
   'form.bothChanged': 'Changed in both windows — your edits are kept here: {fields}',
   'form.storageFull':
-    'This device is running low on storage, so this change wasn’t saved. Free up some space or export your songs, then try again.',
+    'This device is running low on storage, so this change wasn’t saved. Free up some space or export a copy, then try again.',
+  'song.storageFull':
+    'This device is running low on storage, so that change wasn’t saved. Free up some space on your device, then try again.',
   'form.unsavedHeading': 'Chart',
 
   'action.import': 'Import {count} Charts',
@@ -332,6 +334,8 @@ export const proposed = {
   'import.fixFirst': 'Fix the marked charts before importing.',
   'import.readFailed':
     'Your songbook couldn’t be read to check these charts, so nothing was added for review. Try again in a moment.',
+  'import.storageFull':
+    'This device is running low on storage, so nothing was imported. Free up some space on your device, then try again.',
   'import.changed':
     'A song you chose was changed or deleted in another window, so nothing was imported. Check your choices and try again.',
   'import.nothingChosen': 'Every chart is set to Skip.',

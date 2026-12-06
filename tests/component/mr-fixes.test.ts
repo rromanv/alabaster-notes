@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { format, t } from '@/copy/en'
 import { libraryTables } from '@/db/records'
+import { failureKey } from '@/library/messages'
 
 import { ALICE, BOB } from '../support/fake-api'
 import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
@@ -17,7 +18,21 @@ const faults = vi.hoisted(() => ({
   pageRead: null as null | { delay: number },
   /** Makes the search index chunk fail as a missing file would. */
   indexChunk: false,
+  /** Makes the next import find its target changed in another window. */
+  importChanged: false,
 }))
+
+vi.mock('@/db/library/operations', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/db/library/operations')>()
+  return {
+    ...actual,
+    importBatch: async (...args: Parameters<typeof actual.importBatch>) => {
+      if (!faults.importChanged) return actual.importBatch(...args)
+      faults.importChanged = false
+      return { kind: 'changed' } as const
+    },
+  }
+})
 
 vi.mock('@/db/library/live', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/db/library/live')>()
@@ -51,6 +66,7 @@ afterEach(() => {
   app = null
   faults.pageRead = null
   faults.indexChunk = false
+  faults.importChanged = false
   document.body.innerHTML = ''
 })
 
@@ -171,6 +187,32 @@ describe('Import keeps what it has when the songbook can’t be read (F4)', () =
   })
 })
 
+describe('Import keeps the changed line when its re-read fails (F4)', () => {
+  it('shows what changed, not that the songbook couldn’t be read, and keeps the card', async () => {
+    app = await libraryApp([song(1)], '/import')
+    await app.wrapper.get('[data-testid="import-paste"]').setValue('{title: Luz}\n[G]Luz')
+    buttonNamed(t('action.reviewPaste')).click()
+    await app.settle()
+    faults.importChanged = true
+    vi.spyOn(app.library, 'arrangementsOf').mockRejectedValueOnce(new TypeError('read failed'))
+    await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await app.settle()
+    expect(app.wrapper.text()).toContain(t('import.changed'))
+    expect(app.wrapper.text()).not.toContain(t('import.readFailed'))
+    expect(app.wrapper.find('[data-testid="import-commit"]').exists()).toBe(true)
+  })
+})
+
+describe('a full device is described by what each screen offers (F41)', () => {
+  it('offers Export a Copy only on the form, which has one', () => {
+    expect(failureKey('storage-full', 'form')).toBe('form.storageFull')
+    expect(t('form.storageFull')).toContain('export a copy')
+    expect(failureKey('storage-full')).toBe('song.storageFull')
+    expect(t('song.storageFull')).not.toMatch(/export/i)
+    expect(t('import.storageFull')).toContain('nothing was imported')
+  })
+})
+
 describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
   async function openSwitch(): Promise<Element> {
     const current = must(app)
@@ -183,7 +225,7 @@ describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
     return must(document.querySelector('[data-testid="switch-dialog"]'))
   }
 
-  it('an unreadable songbook says its edits can’t be counted and offers Try Again, not Switch', async () => {
+  it('an unreadable songbook says its edits can’t be checked and offers Try Again, not Switch', async () => {
     app = await libraryApp([song(1)])
     app.readiness.libraryStorage = 'unavailable'
     const dialog = await openSwitch()
