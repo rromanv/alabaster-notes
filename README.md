@@ -113,7 +113,7 @@ Slice B1.1 replaces `ChordSheetJS` with an in-house ChordPro parser built on B1'
 
 The hand-reviewed inventory is `scripts/provenance.ts`. `pnpm notices` writes `src/client/legal/notices.generated.ts` from the build, and `pnpm build` fails when:
 
-- a bundled package, a package any stylesheet reaches through `@import` (followed through nested, `url()`, subpath and wildcard imports, and paths into `node_modules`, as the build reads them; a test builds fixtures with the pinned toolchain to check this; an absolute or URL import, or a stylesheet that can't be found, fails the build), or an injected build helper isn't in the inventory, or an inventory entry no longer matches the build (including any version change);
+- a bundled package, a package any stylesheet reaches through `@import` (the build records every stylesheet it reads, and the check also follows nested, `url()`, subpath and wildcard imports and paths into `node_modules`; a test builds fixtures with the pinned toolchain to check this; an absolute or URL import, or a stylesheet that can't be found, fails the build), or an injected build helper isn't in the inventory, or an inventory entry no longer matches the build (including any version change);
 - a license isn't allowed, lacks a reviewed choice for an `OR` license, or is missing its text;
 - an emitted file isn't accounted for;
 - `pnpm-lock.yaml`, a chunk map, or any file in `dist/` mentions `ChordSheetJS`;

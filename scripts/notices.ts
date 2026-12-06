@@ -8,7 +8,7 @@ import {
 } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 
-import { chunkMapPath, type ChunkRecord } from './chunk-map.ts'
+import { chunkMapPath, type ChunkMap } from './chunk-map.ts'
 import {
   ALLOWED_LICENSES,
   COPIED,
@@ -297,16 +297,44 @@ export function readCssImports(
   return { cssPackages, cssPackageFiles, unresolvedCss }
 }
 
+/**
+ * Adds the packages of the stylesheets the build read (the chunk map's `stylesheets`, recorded
+ * from `addWatchFile`), so a stylesheet counts whatever way the build resolved it.
+ */
+export function addStylesheets(
+  stylesheets: Iterable<string>,
+  cssPackages: Map<string, string>,
+  cssPackageFiles: Map<string, string[]>,
+  root = ROOT,
+): void {
+  for (const stylesheet of stylesheets) {
+    const path = join(root, stylesheet)
+    const inside = packageAt(existsSync(path) ? realpathSync(path) : path)
+    if (inside === null) continue
+    cssPackages.set(inside.id, inside.dir)
+    const files = cssPackageFiles.get(inside.id) ?? []
+    const file = relative(inside.dir, existsSync(path) ? realpathSync(path) : path)
+    if (!files.includes(file)) files.push(file)
+    cssPackageFiles.set(inside.id, files)
+  }
+}
+
 export function readBuild(outDir: string, root = ROOT): BuildFacts {
   const packages = new Map<string, { dir: string; files: string[] }>()
   const injected = new Set<string>()
   const chunkFiles = new Set<string>()
   const cssModules = new Set<string>()
   const cssFiles = new Set<string>()
+  const stylesheets = new Set<string>()
   for (const label of ['main', 'sw'] as const) {
     const path = chunkMapPath(root, outDir, label)
     if (!existsSync(path)) throw new Error(`Missing ${path}: run the build first.`)
-    const { chunks } = JSON.parse(readFileSync(path, 'utf8')) as { chunks: ChunkRecord[] }
+    const map = JSON.parse(readFileSync(path, 'utf8')) as Partial<ChunkMap>
+    if (map.chunks === undefined || map.stylesheets === undefined) {
+      throw new Error(`${path} is from an older build: run the build again.`)
+    }
+    const { chunks } = map
+    for (const stylesheet of map.stylesheets) stylesheets.add(stylesheet)
     for (const chunk of chunks) {
       chunkFiles.add(chunk.fileName)
       for (const file of chunk.css) cssFiles.add(file)
@@ -327,6 +355,7 @@ export function readBuild(outDir: string, root = ROOT): BuildFacts {
     }
   }
   const { cssPackages, cssPackageFiles, unresolvedCss } = readCssImports(cssModules, root)
+  addStylesheets(stylesheets, cssPackages, cssPackageFiles, root)
   return {
     packages,
     cssPackages,
