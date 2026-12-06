@@ -6,6 +6,8 @@ import { createHash } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 
+import { checkPlacement } from './bundle-checks.ts'
+import { chunkMapPath, type ChunkRecord } from './chunk-map.ts'
 import { CONTENT_SECURITY_POLICY, renderHeadersFile } from './csp.ts'
 import {
   checkIndexHtml,
@@ -166,6 +168,29 @@ async function verifyNoIdentityHeaders(dist: string, files: string[]): Promise<v
   }
 }
 
+/** Lazy chunks stay lazy and precached (B2 PLAN.md §9). */
+async function verifyPlacement(dist: string, sw: string): Promise<void> {
+  const root = join(import.meta.dirname, '..')
+  const path = chunkMapPath(root, dist, 'main')
+  const map = await readFile(path, 'utf8').catch(() => null)
+  if (map === null) {
+    fail(`${path} is missing; the chunk-map plugin didn't run.`)
+    return
+  }
+  const { chunks } = JSON.parse(map) as { chunks: ChunkRecord[] }
+  const precached = new Set((extractManifest(sw) ?? []).map((entry) => entry.url))
+  for (const failure of checkPlacement(chunks, precached)) fail(failure)
+}
+
+/** The committed notices list exactly what this build bundles (B2 PLAN.md §6.4, §17 AM18). */
+async function verifyNotices(dist: string): Promise<void> {
+  const { collectNotices, renderNotices, NOTICES_FILE } = await import('./notices.ts')
+  const committed = await readFile(NOTICES_FILE, 'utf8')
+  if (committed !== renderNotices(collectNotices(dist))) {
+    fail('src/client/legal/notices.generated.ts is out of date: run `pnpm notices` and commit it.')
+  }
+}
+
 async function main(): Promise<void> {
   const dist = process.argv[2] ?? 'dist'
   const files = await listFiles(dist)
@@ -181,6 +206,8 @@ async function main(): Promise<void> {
   await verifyCss(dist, files)
   await verifyHeadersFile(dist)
   await verifyNoIdentityHeaders(dist, files)
+  await verifyPlacement(dist, sw)
+  await verifyNotices(dist)
 
   if (failures.length > 0) {
     process.stderr.write(`verify-build: ${dist} failed:\n- ${failures.join('\n- ')}\n`)

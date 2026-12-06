@@ -10,3 +10,5 @@ public
 .wrangler
 drizzle/meta
 **/.check-deploy-*.json
+src/client/legal/notices.generated.ts
+build

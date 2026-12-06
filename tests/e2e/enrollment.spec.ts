@@ -143,8 +143,8 @@ async function firstSongTitle(page: Page, libraryId: string, id: string): Promis
 async function enrollAlice(page: Page): Promise<void> {
   await page.goto(`${proxy.origin}/library`)
   await waitForShell(page, 'verified')
-  await expect(page.getByTestId('saved-count')).toHaveText(
-    format('saved.songs.other', { count: ALICE.songs }),
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE.songs }),
     { timeout: 30_000 },
   )
 }
@@ -173,12 +173,12 @@ test('E1. enrollment: progress, saved counts, Ready offline, one device, the who
   await expect(gateLine(page)).toHaveText(t('readiness.downloading'))
   await expect(page.getByTestId('download-progress')).toHaveAttribute('max', String(ALICE.items))
   proxy.release()
-  await expect(page.getByTestId('saved-count')).toHaveText(
-    format('saved.songs.other', { count: ALICE.songs }),
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE.songs }),
   )
   await page.getByRole('link', { name: 'Drafts', exact: true }).click()
-  await expect(page.getByTestId('saved-count')).toHaveText(
-    format('saved.drafts.other', { count: ALICE.drafts }),
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('drafts.count.other', { count: ALICE.drafts }),
   )
   await page.getByRole('link', { name: 'Setlists', exact: true }).click()
   await expect(page.getByTestId('saved-count')).toHaveText(
@@ -223,8 +223,8 @@ test('E2. offline reload: songbook and Ready offline with no API request attempt
     if (new URL(request.url()).pathname.startsWith('/api')) apiAttempts.push(request.url())
   })
   await page.goto(`${proxy.origin}/library`)
-  await expect(page.getByTestId('saved-count')).toHaveText(
-    format('saved.songs.other', { count: ALICE.songs }),
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE.songs }),
   )
   await waitForShell(page, 'verified')
   await expectReadyOffline(page)
@@ -271,8 +271,8 @@ test('E3b. session expires before enrollment: the saved app asks to sign in; Sig
   proxy.mode = signedIn('alice')
   await page.goto(`${proxy.origin}/api/me`)
   await expect(page).toHaveURL(`${proxy.origin}/library`)
-  await expect(page.getByTestId('saved-count')).toHaveText(
-    format('saved.songs.other', { count: ALICE.songs }),
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE.songs }),
   )
   expect(proxy.requests((p) => p === '/api/me', 303)).toHaveLength(1)
 })
@@ -360,8 +360,8 @@ test('E4. session expired after enrollment: songbook and Ready offline stay; not
     proxy.mode = mode
     ;({ page } = await open())
     await page.goto(`${proxy.origin}/library`)
-    await expect(page.getByTestId('saved-count')).toHaveText(
-      format('saved.songs.other', { count: ALICE.songs }),
+    await expect(page.getByTestId('song-count')).toHaveText(
+      format('library.count.other', { count: ALICE.songs }),
     )
     await expectReadyOffline(page)
     const notice = page.getByTestId('account-notice')
@@ -432,8 +432,8 @@ test('E6. account switch: nothing changes until confirmed; each account keeps it
     format('account.owner', { email: 'bob@example.test' }),
   )
   await page.getByRole('link', { name: 'Library', exact: true }).click()
-  await expect(page.getByTestId('saved-count')).toHaveText(
-    format('saved.songs.other', { count: 12 }),
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: 12 }),
   )
   expect(await libraryStores(page, BOB_LIBRARY)).toMatchObject({ songs: 12, meta: 1 })
   expect(await libraryStores(page, ALICE_LIBRARY)).toEqual(aliceStores)
@@ -456,8 +456,8 @@ test('E6. account switch: nothing changes until confirmed; each account keeps it
     format('account.owner', { email: 'alice@example.test' }),
   )
   await page.getByRole('link', { name: 'Library', exact: true }).click()
-  await expect(page.getByTestId('saved-count')).toHaveText(
-    format('saved.songs.other', { count: ALICE.songs }),
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE.songs }),
   )
   expect(proxy.requests(isSnapshot).length).toBe(beforeBack)
 })
@@ -545,8 +545,8 @@ test('E10. two tabs: a switch and its download reach the other tab; bob download
   const two = await session?.context.newPage()
   if (two === undefined) throw new Error('no second tab')
   await two.goto(`${proxy.origin}/library`)
-  await expect(two.getByTestId('saved-count')).toHaveText(
-    format('saved.songs.other', { count: ALICE.songs }),
+  await expect(two.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE.songs }),
   )
 
   proxy.mode = signedIn('bob')
@@ -561,8 +561,8 @@ test('E10. two tabs: a switch and its download reach the other tab; bob download
   // Tab two follows the switch at once, before bob's songbook has finished downloading.
   await expect(gateLine(two)).toHaveText(t('readiness.notOnDevice'))
   proxy.release()
-  await expect(two.getByTestId('saved-count')).toHaveText(
-    format('saved.songs.other', { count: 12 }),
+  await expect(two.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: 12 }),
   )
   await expect(one.getByTestId('account-owner')).toHaveText(
     format('account.owner', { email: 'bob@example.test' }),

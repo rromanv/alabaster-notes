@@ -9,6 +9,7 @@ import App from './App.vue'
 import { startReadiness } from './readiness/runtime'
 import { createAppRouter, isChunkLoadError } from './router'
 import { useAccountStore } from './stores/account'
+import { useLibraryStore } from './stores/library'
 import { useReadinessStore } from './stores/readiness'
 
 const pinia = createPinia()
@@ -28,7 +29,7 @@ router.onError((error: unknown) => {
 })
 window.addEventListener('vite:preloadError', onChunkFailure)
 
-startReadiness(
+const runtime = startReadiness(
   readiness,
   {
     window,
@@ -38,5 +39,6 @@ startReadiness(
   },
   account,
 )
+useLibraryStore(pinia).connect(runtime.libraryAccess)
 
 app.mount('#app')

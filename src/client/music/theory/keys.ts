@@ -1,6 +1,7 @@
 import * as Key from '@tonaljs/key'
 import * as Note from '@tonaljs/note'
 
+import { KEY_VALUE } from '../source/key-grammar'
 import type { KeyMode, MusicKey } from '../types'
 import { toAscii } from './accidentals'
 
@@ -30,8 +31,6 @@ export function conventionalKey(chroma: number, mode: KeyMode): MusicKey {
 export function formatKey(key: MusicKey): string {
   return key.mode === 'minor' ? `${key.tonic}m` : key.tonic
 }
-
-const KEY_VALUE = /^([A-G][#b♯♭]?)(\s*(?:m|min|minor|-)|\s*(?:maj|major))?$/
 
 export interface ReadKey {
   readonly key: MusicKey

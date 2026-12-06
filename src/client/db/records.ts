@@ -22,6 +22,11 @@ interface SyncedRecord {
   updatedAt: number
   /** Tombstone timestamp; `null` while the record is live. */
   deletedAt: number | null
+  /**
+   * Local-only change counter (B2 PLAN.md §17 AM3): incremented inside every write transaction,
+   * never synced. Forms compare it to spot an edit made elsewhere. Absent reads as 0.
+   */
+  localRev?: number
 }
 
 export interface SongRecord extends SyncedRecord {
@@ -31,12 +36,20 @@ export interface SongRecord extends SyncedRecord {
   isFavorite: Flag
   isDraft: Flag
   isArchived: Flag
+  alternateTitle?: string | null
+  notes?: string | null
+  sourceReference?: string | null
+  /** Local-only: incremented by any write to the song or its arrangements or tag links (AM3). */
+  touchRev?: number
+  /** Local-only: when the song or anything in it last changed, for "Recently edited". */
+  touchedAt?: number
 }
 
 export interface ArrangementRecord extends SyncedRecord {
   songId: string
   name: string
   source: string
+  createdAt?: number
 }
 
 export interface SetlistRecord extends SyncedRecord {

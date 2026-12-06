@@ -35,6 +35,30 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
         meta: { titleKey: 'nav.library' },
       },
       {
+        path: '/songs/new',
+        name: 'song-new',
+        component: () => import('@/views/SongFormView.vue'),
+        meta: { titleKey: 'form.newTitle' },
+      },
+      {
+        path: '/songs/:songId',
+        name: 'song',
+        component: () => import('@/views/SongView.vue'),
+        meta: { titleKey: 'nav.library' },
+      },
+      {
+        path: '/songs/:songId/edit',
+        name: 'song-edit',
+        component: () => import('@/views/SongFormView.vue'),
+        meta: { titleKey: 'form.editTitle' },
+      },
+      {
+        path: '/import',
+        name: 'import',
+        component: () => import('@/views/ImportView.vue'),
+        meta: { titleKey: 'import.title' },
+      },
+      {
         path: '/drafts',
         name: 'drafts',
         component: () => import('@/views/DraftsView.vue'),
@@ -53,6 +77,12 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
         meta: { titleKey: 'nav.settings' },
       },
       {
+        path: '/settings/licenses/:package(.*)',
+        name: 'license',
+        component: () => import('@/views/LicenseView.vue'),
+        meta: { titleKey: 'settings.openSource' },
+      },
+      {
         path: '/:pathMatch(.*)*',
         name: 'not-found',
         component: () => import('@/views/NotFoundView.vue'),
@@ -66,6 +96,8 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
     document.title = documentTitle(to.meta.titleKey ?? 'app.name')
     // Never move focus on the initial load (PLAN.md §10).
     if (from === START_LOCATION) return
+    // A query change (search, filters) stays on the same screen; focus stays where it is.
+    if (to.path === from.path) return
     void nextTick(() => {
       document.querySelector<HTMLElement>('main h1')?.focus({ preventScroll: true })
     })

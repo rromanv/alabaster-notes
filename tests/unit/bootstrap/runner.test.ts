@@ -34,12 +34,16 @@ function freshState(): AccountState {
 /** One BroadcastChannel bus and one Web Lock shared by every tab in a test. */
 function browser() {
   const listeners = new Map<string, Set<(event: MessageEvent<unknown>) => void>>()
-  let tail: Promise<unknown> = Promise.resolve()
+  // One queue per lock name, like Web Locks: the switch nests the account lock in its own.
+  const tails = new Map<string, Promise<unknown>>()
   return {
     locks: {
-      request<T>(_name: string, callback: () => Promise<T>): Promise<T> {
-        const run = tail.then(callback, callback)
-        tail = run.catch(() => undefined)
+      request<T>(name: string, callback: () => Promise<T>): Promise<T> {
+        const run = (tails.get(name) ?? Promise.resolve()).then(callback, callback)
+        tails.set(
+          name,
+          run.catch(() => undefined),
+        )
         return run
       },
     },
@@ -819,6 +823,86 @@ describe('AccountRuntime accounts and tabs', () => {
     expect(tab.state.profile?.userId).toBe(ALICE.id)
     expect(tab.state.library).toBe('complete')
     expect(snapshotRequests(api)).toBe(before)
+    close(tab)
+  })
+
+  it('a save that lands after the person confirmed makes the switch ask again (B2 §17 AM5)', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    // The dialog showed no unsynced edits; then a save in another tab queued one.
+    const db = tab.runtime.library?.db
+    if (db === null || db === undefined) throw new Error('library closed')
+    await libraryTables(db).outbox.add({
+      opId: '99999999-0000-4000-8000-0000000000aa',
+      userId: ALICE.id,
+      libraryId: ALICE.library,
+      entityType: 'song',
+      entityId: '50000000-0000-4000-8000-000000000001',
+      baseRevision: 1,
+      mutation: { op: 'delete' },
+      status: 'pending',
+      attempts: 0,
+      createdAt: 1,
+    })
+    expect(await tab.runtime.switchAccount(BOB.id, 0)).toBe('ask-again')
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    expect(tab.state.outbox).toBe(1)
+    // Asked again with the right count, it switches.
+    expect(await tab.runtime.switchAccount(BOB.id, 1)).toBe('switched')
+    expect(tab.state.profile?.userId).toBe(BOB.id)
+    close(tab)
+  })
+
+  it('an edit queued while /api/me is still answering makes the switch ask again (AM5, Round 1)', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    // Hold the switch's /api/me open until an edit has been queued.
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let asked: () => void = () => undefined
+    const meAsked = new Promise<void>((resolve) => {
+      asked = resolve
+    })
+    const http = api.http as { fetch: typeof api.http.fetch }
+    const original = http.fetch
+    http.fetch = async (input, init) => {
+      if (input.includes('/api/me')) {
+        asked()
+        await held
+      }
+      return original(input, init)
+    }
+    const switching = tab.runtime.switchAccount(BOB.id, 0)
+    await meAsked
+    const db = tab.runtime.library?.db
+    if (db === null || db === undefined) throw new Error('library closed')
+    await libraryTables(db).outbox.add({
+      opId: '99999999-0000-4000-8000-0000000000ab',
+      userId: ALICE.id,
+      libraryId: ALICE.library,
+      entityType: 'song',
+      entityId: '50000000-0000-4000-8000-000000000001',
+      baseRevision: 1,
+      mutation: { op: 'delete' },
+      status: 'pending',
+      attempts: 0,
+      createdAt: 1,
+    })
+    release()
+    expect(await switching).toBe('ask-again')
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    expect(tab.state.outbox).toBe(1)
+    http.fetch = original
     close(tab)
   })
 

@@ -1,15 +1,24 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
-import type { BootstrapState, Mismatch, ProfileSummary, Session } from '@/bootstrap/runner'
+import type {
+  BootstrapState,
+  Mismatch,
+  ProfileSummary,
+  Session,
+  SwitchOutcome,
+} from '@/bootstrap/runner'
 import type { LibraryCounts } from '@/db/library-counts'
 
 /** Actions the runtime provides; components only call the store. */
 export interface AccountServices {
   tryAgain(): Promise<void>
   signIn(): void
-  /** Switches to this signed-in user only if that is still who is signed in. */
-  switchAccount(targetUserId: string): Promise<void>
+  /**
+   * Switches to this signed-in user only if that is still who is signed in, and only if the
+   * unsynced count the person saw (`shownOutbox`) is still right (B2 PLAN.md §17 AM5).
+   */
+  switchAccount(targetUserId: string, shownOutbox: number): Promise<SwitchOutcome>
 }
 
 /** Transient account and enrollment state (A3 PLAN.md §4.5). Nothing here is persisted. */
@@ -35,8 +44,8 @@ export const useAccountStore = defineStore('account', () => {
     services?.signIn()
   }
 
-  async function switchAccount(targetUserId: string): Promise<void> {
-    await services?.switchAccount(targetUserId)
+  async function switchAccount(targetUserId: string, shownOutbox: number): Promise<SwitchOutcome> {
+    return (await services?.switchAccount(targetUserId, shownOutbox)) ?? 'not-switched'
   }
 
   return {

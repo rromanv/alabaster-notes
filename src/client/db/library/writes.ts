@@ -1,0 +1,261 @@
+import type { Dexie, Table } from 'dexie'
+
+import { utf8Bytes } from '@/bootstrap/snapshot'
+
+import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityType } from '../../../shared/entities'
+import type { Mutation } from '../../../shared/mutations'
+import { isQuotaError } from '../bootstrap-commit'
+import { libraryDbName } from '../names'
+import { readActiveProfile } from '../profiles'
+import { libraryTables, type OutboxEntry, type SongRecord } from '../records'
+
+import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
+import { bodyOf, localRevOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
+
+/**
+ * Every library write (B2 PLAN.md §4.2, SYN-01). One call is one transaction: the operation reads
+ * the current records it depends on, checks its preconditions and queues changes; then each body
+ * is validated and written with its outbox entry. Anything that fails rolls everything back, and
+ * nothing is reported as saved unless the transaction completed.
+ *
+ * Operations await only Dexie calls inside the transaction (§17 AM9): any other await would let
+ * IndexedDB commit early. Everything they need from outside is computed before `runWrite`.
+ */
+export type WriteResult<T> =
+  | { readonly kind: 'ok'; readonly value: T }
+  | { readonly kind: 'changed' }
+  | { readonly kind: 'invalid' }
+  | { readonly kind: 'stale' }
+  | { readonly kind: 'storage-full' }
+  | { readonly kind: 'failed' }
+
+export type WriteFailure = Exclude<WriteResult<unknown>, { kind: 'ok' }>['kind']
+
+/** A precondition failed: something changed since the musician last saw it. */
+class Changed extends Error {
+  override readonly name = 'Changed'
+}
+
+/** The operation awaited something outside the transaction (§17 AM9). */
+class LeftTransaction extends Error {
+  override readonly name = 'LeftTransaction'
+}
+
+class Invalid extends Error {
+  override readonly name = 'Invalid'
+}
+
+class Stale extends Error {
+  override readonly name = 'Stale'
+}
+
+type Kind = 'put' | 'delete' | 'touch'
+
+interface Queued {
+  readonly type: EntityType
+  record: RecordOfType[EntityType]
+  kind: Kind
+  /** Song only: bump the local touch counter (any change to the song or its children). */
+  touched: boolean
+}
+
+export interface WriteContext {
+  readonly now: number
+  readonly libraryId: string
+  /** The current record, tombstones included, or undefined. */
+  get<T extends EntityType>(type: T, id: string): Promise<RecordOfType[T] | undefined>
+  /** Live records of a type matching an indexed field. */
+  liveBy<T extends EntityType>(type: T, index: string, value: unknown): Promise<RecordOfType[T][]>
+  /** The current record if it is live; otherwise the write stops as `changed`. */
+  live<T extends EntityType>(type: T, id: string): Promise<RecordOfType[T]>
+  put<T extends EntityType>(type: T, record: RecordOfType[T]): void
+  remove<T extends EntityType>(type: T, record: RecordOfType[T]): void
+  /** Marks a song as changed without changing its synced body. */
+  touch(song: SongRecord): void
+  /** Stops the write: nothing is saved and the result is `changed`. */
+  changed(): never
+  /** Stops the write: nothing is saved and the result is `invalid`. */
+  invalid(): never
+}
+
+export type Operation<T> = (context: WriteContext) => Promise<T>
+
+function keyOf(type: EntityType, id: string): string {
+  return `${type}:${id}`
+}
+
+async function checkIdentity(access: LibraryAccess, session: LibrarySession): Promise<Dexie> {
+  const handle = access.library()
+  const db = handle?.db ?? null
+  if (handle === null || handle.state !== 'open' || db === null) throw new Stale('not open')
+  if (db.name !== libraryDbName(session.libraryId)) throw new Stale('other library')
+  const registry = access.registry()
+  if (registry === null) throw new Stale('no registry')
+  const active = await readActiveProfile(registry)
+  if (active?.userId !== session.userId || active.libraryId !== session.libraryId) {
+    throw new Stale('switched')
+  }
+  return db
+}
+
+export async function runWrite<T>(
+  access: LibraryAccess,
+  session: LibrarySession,
+  operation: Operation<T>,
+  now: number,
+  newId: () => string = () => crypto.randomUUID(),
+): Promise<WriteResult<T>> {
+  const work = async (): Promise<WriteResult<T>> => {
+    const db = await checkIdentity(access, session)
+    const tables = libraryTables(db)
+    const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
+    let value: T | undefined
+    await db.transaction('rw', [...entityTables, tables.outbox], async (transaction) => {
+      // Every write is queued and only flushed at the end, so an operation that awaits anything
+      // but this transaction (AM9) can only fail the whole write, never save part of it. This
+      // check makes that failure immediate and explicit.
+      const inside = (): void => {
+        if (!transaction.active) throw new LeftTransaction()
+      }
+      const queue = new Map<string, Queued>()
+      const table = <K extends EntityType>(type: K): Table<RecordOfType[K], string> =>
+        db.table(TABLE_OF[type])
+      const pending = <K extends EntityType>(type: K, id: string): RecordOfType[K] | undefined =>
+        queue.get(keyOf(type, id))?.record as RecordOfType[K] | undefined
+      const enqueue = (type: EntityType, record: RecordOfType[EntityType], kind: Kind): void => {
+        const key = keyOf(type, record.id)
+        const existing = queue.get(key)
+        // A put or delete wins over a touch; a touch on a queued song just marks it touched.
+        const nextKind = kind === 'touch' && existing !== undefined ? existing.kind : kind
+        queue.set(key, {
+          type,
+          record,
+          kind: nextKind,
+          touched: (existing?.touched ?? false) || type === 'song',
+        })
+      }
+      const context: WriteContext = {
+        now,
+        libraryId: session.libraryId,
+        async get(type, id) {
+          inside()
+          return pending(type, id) ?? (await table(type).get(id))
+        },
+        async liveBy(type, index, value) {
+          inside()
+          const rows = await table(type)
+            .where(index)
+            .equals(value as string)
+            .toArray()
+          return rows
+            .map((row) => pending(type, row.id) ?? row)
+            .filter((row) => row.deletedAt === null && row.libraryId === session.libraryId)
+        },
+        async live(type, id) {
+          inside()
+          const record = await context.get(type, id)
+          if (record?.deletedAt !== null || record.libraryId !== session.libraryId) {
+            throw new Changed(`${type} ${id}`)
+          }
+          return record
+        },
+        put(type, record) {
+          inside()
+          enqueue(type, record, 'put')
+        },
+        remove(type, record) {
+          inside()
+          // Queued as deleted, so later reads in this write already see the deletion.
+          enqueue(type, { ...record, deletedAt: now }, 'delete')
+        },
+        touch(song) {
+          inside()
+          enqueue('song', pending('song', song.id) ?? song, 'touch')
+        },
+        changed() {
+          throw new Changed('precondition')
+        },
+        invalid() {
+          throw new Invalid('refused')
+        },
+      }
+      value = await operation(context)
+      inside()
+      for (const entry of queue.values()) await flush(entry)
+
+      async function flush(entry: Queued): Promise<void> {
+        const { type, kind } = entry
+        let record = {
+          ...entry.record,
+          localRev: localRevOf(entry.record) + 1,
+          ...(kind === 'touch' ? {} : { updatedAt: now }),
+          ...(kind === 'delete' ? { deletedAt: now } : {}),
+        } as RecordOfType[EntityType]
+        if (record.libraryId !== session.libraryId) throw new Invalid('library mismatch')
+        if (type === 'song' && entry.touched) {
+          record = { ...record, touchRev: touchRevOf(record as SongRecord) + 1, touchedAt: now }
+        }
+        if (kind !== 'touch') {
+          const body = bodyOf(type, record as never)
+          const parsed = ENTITY_BODY_SCHEMAS[type].safeParse(body)
+          if (!parsed.success || utf8Bytes(JSON.stringify(body)) > MAX_BODY_BYTES) {
+            throw new Invalid(`${type} body`)
+          }
+        }
+        await table(type).put(record)
+        if (kind === 'touch') return
+        const mutation: Mutation =
+          kind === 'delete' ? { op: 'delete' } : { op: 'put', body: bodyOf(type, record as never) }
+        await writeOutbox(tables.outbox, type, record, mutation)
+      }
+    })
+    return { kind: 'ok', value: value as T }
+  }
+
+  async function writeOutbox(
+    outbox: Table<OutboxEntry, number>,
+    type: EntityType,
+    record: RecordOfType[EntityType],
+    mutation: Mutation,
+  ): Promise<void> {
+    const waiting = await outbox
+      .where('[entityType+entityId]')
+      .equals([type, record.id])
+      .filter((entry) => entry.status === 'pending' && entry.attempts === 0)
+      .first()
+    // Coalesce (src/shared/mutations.ts): one unsent entry per entity, first base revision kept.
+    if (waiting?.seq !== undefined) {
+      await outbox.update(waiting.seq, { opId: newId(), mutation })
+      return
+    }
+    await outbox.add({
+      opId: newId(),
+      userId: session.userId,
+      libraryId: session.libraryId,
+      entityType: type,
+      entityId: record.id,
+      baseRevision: record.revision,
+      mutation,
+      status: 'pending',
+      attempts: 0,
+      createdAt: now,
+    })
+  }
+
+  try {
+    const locks = access.locks
+    return await (locks === undefined
+      ? work()
+      : locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work))
+  } catch (error: unknown) {
+    if (error instanceof Changed) return { kind: 'changed' }
+    if (error instanceof Invalid) return { kind: 'invalid' }
+    if (error instanceof Stale) return { kind: 'stale' }
+    if (isQuotaError(error)) return { kind: 'storage-full' }
+    // Dexie wraps errors thrown inside the transaction callback; unwrap one level.
+    const inner = (error as { inner?: unknown } | null)?.inner
+    if (inner instanceof Changed) return { kind: 'changed' }
+    if (inner instanceof Invalid) return { kind: 'invalid' }
+    return { kind: 'failed' }
+  }
+}

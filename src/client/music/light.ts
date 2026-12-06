@@ -1,0 +1,17 @@
+/**
+ * The engine's light entry (B2 PLAN.md §2, §3.4): chart metadata, lyrics and directive edits,
+ * built on the lexer alone. It never reaches ChordSheetJS or Tonal (a test walks its imports), so
+ * the Library screen and every save path can use it without loading the full engine.
+ */
+export { lyricsOf, readHeader, type ChartHeader, type HeaderField } from './source/header'
+export {
+  isWritableValue,
+  LIST_FIELDS,
+  updateDirectives,
+  type DirectiveChange,
+  type DirectiveOp,
+  type EditableField,
+  type UpdateResult,
+} from './source/directives-edit'
+export { isKeyValue, KEY_VALUE } from './source/key-grammar'
+export { MAX_CHART_CHARS } from './limits'

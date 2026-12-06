@@ -118,6 +118,13 @@ export default defineConfigWithVueTs(
     },
   },
   {
+    // Library logic and storage use the light engine entry only (B2 PLAN.md §2, §17 AM9).
+    name: 'app/client-light-engine',
+    files: ['src/client/library/**/*.ts', 'src/client/db/**/*.ts'],
+    plugins: { 'app-local': appLocalPlugin },
+    rules: { 'app-local/light-engine-only': 'error' },
+  },
+  {
     // The music engine (B1 PLAN.md §9): only ChordSheetJS, Tonal and its own modules.
     name: 'app/client-music',
     files: ['src/client/music/**/*.ts'],
