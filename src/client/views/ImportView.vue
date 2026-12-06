@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, shallowRef, useTemplateRef } from 'vue'
+import { until } from '@vueuse/core'
 import { RouterLink } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -26,6 +27,7 @@ import {
   findDuplicates,
   importItem,
   type Candidate,
+  type Choice,
   type DuplicateIndex,
 } from '@/import/review'
 import { decodeText, fitsLimits, isEmptyChart } from '@/import/read-files'
@@ -244,6 +246,15 @@ async function runImport(): Promise<void> {
     // takes it, so focus never drops to the page (A5).
     const hadFocus = document.activeElement === importButton.value?.$el
     outcome.value = { kind: 'done', ids: result.value }
+    // A card that arrived during the import was checked before it was written; note the choices
+    // that are still the defaults, so they can follow the fresh check.
+    const defaults = new Map<string, Choice>()
+    candidates.forEach((candidate, position) => {
+      const dup = duplicates.value[position]
+      if (!submitted.has(candidate.key) && dup !== undefined) {
+        defaults.set(candidate.key, defaultChoice(dup))
+      }
+    })
     // Only the cards this import took; anything else stays for review.
     const kept = candidates.filter((candidate) => !submitted.has(candidate.key))
     candidates.splice(0, candidates.length, ...kept)
@@ -252,6 +263,7 @@ async function runImport(): Promise<void> {
       await nextTick()
       doneSummary.value?.focus()
     }
+    if (kept.length > 0) await recheck(result.value, defaults)
   } else {
     outcome.value = {
       kind: 'failed',
@@ -264,6 +276,24 @@ async function runImport(): Promise<void> {
       await ensureIndex().catch(() => undefined)
     }
   }
+}
+
+/**
+ * Checks the cards left after an import against the songbook that now holds it (IMP-03), before
+ * Import is offered again: a chart identical to one just imported is then marked, and a choice
+ * still at its default moves to Skip. A choice the musician made stays.
+ */
+async function recheck(ids: readonly string[], defaults: ReadonlyMap<string, Choice>) {
+  await until(() => ids.every((id) => library.songsById.has(id))).toBe(true, { timeout: 2000 })
+  // Read again even if a card arriving meanwhile already rebuilt the index from older lists.
+  index.value = null
+  if (!(await indexed())) return
+  candidates.forEach((candidate, position) => {
+    const dup = duplicates.value[position]
+    if (dup !== undefined && defaults.get(candidate.key) === candidate.choice) {
+      candidate.choice = defaultChoice(dup)
+    }
+  })
 }
 
 const titleOf = (songId: string) => library.songsById.get(songId)?.title ?? ''

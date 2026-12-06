@@ -263,10 +263,10 @@ test('MR-9. a held save or import freezes what it took, so nothing typed meanwhi
   await commit.click()
   await expect(commit).toHaveAttribute('aria-busy', 'true')
   await expect(paste).toBeDisabled()
-  // The card being imported is frozen too: its title, its choice and the drafts checkbox.
+  // The card being imported is frozen too: its title, its import choice and the drafts checkbox.
   const card = page.getByTestId('import-card')
   await expect(card.getByTestId('import-title')).toBeDisabled()
-  await expect(card.locator('select').first()).toBeDisabled()
+  await expect(card.getByRole('radio', { name: t('import.choice.new') })).toBeDisabled()
   await expect(page.getByRole('checkbox', { name: t('import.drafts') })).toBeDisabled()
   // A second press while it runs imports nothing more (Playwright waits on aria-disabled; force).
   await commit.click({ force: true })

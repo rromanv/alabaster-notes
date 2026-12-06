@@ -497,6 +497,51 @@ describe('round 2 review fixes (PR #10)', () => {
   })
 })
 
+describe('round 3 review fixes (PR #10)', () => {
+  it('a chart identical to one being imported, read meanwhile, is marked and skipped afterwards (IMP-03)', async () => {
+    app = await libraryApp([song(1)], '/import')
+    const current = app
+    const text = '{title: Luz}\n[G]Luz de la mañana'
+    let finishRead = () => {}
+    const same = new File([text], 'luz.chordpro', { type: 'text/plain' })
+    const bytes = await same.arrayBuffer()
+    Object.defineProperty(same, 'arrayBuffer', {
+      value: () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          finishRead = () => {
+            resolve(bytes)
+          }
+        }),
+    })
+    await current.wrapper.get('[data-testid="import-paste"]').setValue(text)
+    buttonNamed(t('action.reviewPaste')).click()
+    await current.settle()
+    const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    Object.defineProperty(input.element, 'files', { value: [same], configurable: true })
+    void input.trigger('change')
+    let finishWrite = () => {}
+    faults.importHeld = new Promise<void>((resolve) => {
+      finishWrite = resolve
+    })
+    void current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await flushPromises()
+    finishRead()
+    await vi.waitFor(() => {
+      expect(current.wrapper.text()).toContain('luz.chordpro')
+    })
+    finishWrite()
+    await current.settle()
+    // The card left is the same chart as the song just imported: it says so and defaults to Skip.
+    const card = current.wrapper.get('[data-testid="import-card"]')
+    expect(card.attributes('data-choice')).toBe('skip')
+    // So pressing Import again adds nothing.
+    expect(
+      current.wrapper.find('[data-testid="import-commit"]').attributes('disabled'),
+    ).toBeDefined()
+    expect(await tables().songs.count()).toBe(2)
+  })
+})
+
 describe('credit limits apply to what the musician changed (F2)', () => {
   it('refuses an edited artist over 300 characters', async () => {
     app = await libraryApp(
