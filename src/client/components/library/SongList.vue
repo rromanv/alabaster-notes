@@ -294,7 +294,7 @@ function clearSearch(): void {
               v-for="tag in tags"
               :key="tag.id"
               :value="tag.id"
-              class="max-w-full shrink py-2 text-left break-words whitespace-normal"
+              class="max-w-full shrink py-2 text-left wrap-anywhere whitespace-normal"
             >
               <Check
                 v-if="query.tags.includes(tag.id)"

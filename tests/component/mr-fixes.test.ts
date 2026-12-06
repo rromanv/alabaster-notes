@@ -21,6 +21,8 @@ const faults = vi.hoisted(() => ({
   indexChunk: false,
   /** Makes the next import find its target changed in another window. */
   importChanged: false,
+  /** Holds the next import's write until it settles. */
+  importHeld: null as null | Promise<unknown>,
   /** Hands each arrangement page over in reverse id order, as no index promises otherwise. */
   reversePages: false,
 }))
@@ -30,6 +32,11 @@ vi.mock('@/db/library/operations', async (importOriginal) => {
   return {
     ...actual,
     importBatch: async (...args: Parameters<typeof actual.importBatch>) => {
+      const held = faults.importHeld
+      if (held !== null) {
+        faults.importHeld = null
+        await held
+      }
       if (!faults.importChanged) return actual.importBatch(...args)
       faults.importChanged = false
       return { kind: 'changed' } as const
@@ -74,6 +81,7 @@ afterEach(() => {
   faults.pageRead = null
   faults.indexChunk = false
   faults.importChanged = false
+  faults.importHeld = null
   faults.reversePages = false
   document.body.innerHTML = ''
 })
@@ -295,6 +303,7 @@ describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
     )
     expect(labelsOf(reopened)).toContain(t('action.tryAgain'))
     expect(labelsOf(reopened)).not.toContain(t('account.switch.confirm'))
+    buttonNamed(t('action.tryAgain')).focus()
     buttonNamed(t('action.tryAgain')).click()
     await app.settle()
     expect(labelsOf(dialog.isConnected ? dialog : reopened)).toContain(t('account.switch.confirm'))
@@ -380,14 +389,111 @@ describe('round 1 review fixes (PR #10)', () => {
     expect(document.getElementById('rejected-heading')).not.toBeNull()
   })
 
-  it('Enter again after a successful save, while the song screen opens, saves nothing more (A5)', async () => {
+  it('Enter again after a new song is saved, while the song screen opens, adds no second song (A5)', async () => {
     app = await libraryApp([], '/songs/new')
-    await app.wrapper.get('input[name="title"]').setValue('Luz nueva')
-    const form = app.wrapper.get('[data-testid="song-form"]')
+    const current = app
+    // The song screen is held from opening, so the form stays saved while Enter is pressed again.
+    let allow: (value: boolean) => void = () => {}
+    const remove = current.router.beforeEach(
+      () =>
+        new Promise<boolean>((resolve) => {
+          allow = resolve
+        }),
+    )
+    await current.wrapper.get('input[name="title"]').setValue('Luz nueva')
+    const form = current.wrapper.get('[data-testid="song-form"]')
     await form.trigger('submit')
-    void form.trigger('submit')
-    await app.settle()
+    await vi.waitFor(() => {
+      expect(current.wrapper.get('[data-testid="save-status"]').attributes('data-state')).toBe(
+        'saved',
+      )
+    })
+    await form.trigger('submit')
+    await current.settle()
+    remove()
+    allow(true)
+    await current.settle()
     expect(await tables().songs.count()).toBe(1)
+  })
+})
+
+describe('round 2 review fixes (PR #10)', () => {
+  it('a file read that finishes during an import adds its card but keeps the imported ones frozen', async () => {
+    app = await libraryApp([song(1)], '/import')
+    const current = app
+    // A file whose read only finishes when the test says so.
+    let finishRead = () => {}
+    const late = new File(['{title: Tarde}\n[G]Tarde'], 'tarde.chordpro', { type: 'text/plain' })
+    const bytes = await late.arrayBuffer()
+    Object.defineProperty(late, 'arrayBuffer', {
+      value: () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          finishRead = () => {
+            resolve(bytes)
+          }
+        }),
+    })
+    await current.wrapper.get('[data-testid="import-paste"]').setValue('{title: Luz}\n[G]Luz')
+    buttonNamed(t('action.reviewPaste')).click()
+    await current.settle()
+    const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    Object.defineProperty(input.element, 'files', { value: [late], configurable: true })
+    void input.trigger('change')
+    // The import's write is held, and the file read finishes while it is.
+    let finishWrite = () => {}
+    faults.importHeld = new Promise<void>((resolve) => {
+      finishWrite = resolve
+    })
+    void current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await flushPromises()
+    finishRead()
+    await vi.waitFor(() => {
+      expect(current.wrapper.text()).toContain('tarde.chordpro')
+    })
+    const fieldsets = document.querySelectorAll('[data-testid="import-view"] > fieldset')
+    expect(fieldsets).toHaveLength(2)
+    expect([...fieldsets].every((fieldset) => fieldset.hasAttribute('disabled'))).toBe(true)
+    finishWrite()
+    await current.settle()
+    expect((await tables().songs.toArray()).map((row) => row.title).sort()).toEqual([
+      'Luz',
+      'Song 1',
+    ])
+    // The late card is still there for review, and the cards are open again.
+    expect(current.wrapper.text()).toContain('tarde.chordpro')
+    expect(current.wrapper.find('[data-testid="import-commit"]').exists()).toBe(true)
+    const after = document.querySelectorAll('[data-testid="import-view"] > fieldset')
+    expect([...after].some((fieldset) => fieldset.hasAttribute('disabled'))).toBe(false)
+  })
+
+  it('a saved form stays frozen while the song screen loads, and if that never happens', async () => {
+    app = await libraryApp([song(1, { title: 'Luz' })], `/songs/${songId(1)}/edit`)
+    const current = app
+    let allow: (value: boolean) => void = () => {}
+    const remove = current.router.beforeEach(
+      () =>
+        new Promise<boolean>((resolve) => {
+          allow = resolve
+        }),
+    )
+    const title = current.wrapper.get<HTMLInputElement>('input[name="title"]')
+    await title.setValue('Luz del alba')
+    const outbox = await tables().outbox.count()
+    await current.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await vi.waitFor(() => {
+      expect(current.wrapper.get('[data-testid="save-status"]').attributes('data-state')).toBe(
+        'saved',
+      )
+    })
+    expect(title.element.closest('fieldset')?.disabled).toBe(true)
+    // The navigation is cancelled: still saved, still frozen, and another Save writes nothing.
+    allow(false)
+    remove()
+    await current.settle()
+    expect(title.element.closest('fieldset')?.disabled).toBe(true)
+    await current.wrapper.get('[data-testid="song-form"]').trigger('submit')
+    await current.settle()
+    expect(await tables().outbox.count()).toBe(outbox + 1)
   })
 })
 

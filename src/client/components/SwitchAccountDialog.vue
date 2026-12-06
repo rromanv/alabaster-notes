@@ -95,23 +95,33 @@ async function confirm(): Promise<void> {
     capture(outcome === 'ask-again')
     keepShown = true
     open.value = true
+    // The open watcher has run by the next tick; the flag never outlives this reopen.
+    await nextTick()
+    keepShown = false
   }
 }
 
 const retrying = ref(false)
 const switchAction = useTemplateRef<{ $el: HTMLElement }>('switchAction')
+const retryButton = useTemplateRef<{ $el: HTMLElement }>('retryButton')
 
-/** Storage Try Again, once at a time; when it recovers, focus moves to the Switch it revealed. */
+/**
+ * Storage Try Again, once at a time. When it recovers, the Switch it revealed takes focus, but only
+ * if Try Again still had it: someone who moved on to Cancel stays there.
+ */
 async function tryAgain(): Promise<void> {
   if (retrying.value) return
   retrying.value = true
+  const hadFocus = () => document.activeElement === retryButton.value?.$el
+  let keepFocus = false
   try {
     await readiness.retryStorage()
+    keepFocus = hadFocus()
     capture()
   } finally {
     retrying.value = false
   }
-  if (shown.value.outbox === null) return
+  if (shown.value.outbox === null || !keepFocus || !open.value) return
   await nextTick()
   switchAction.value?.$el.focus()
 }
@@ -145,6 +155,7 @@ async function tryAgain(): Promise<void> {
         <AlertDialogCancel>{{ t('action.cancel') }}</AlertDialogCancel>
         <Button
           v-if="shown.outbox === null"
+          ref="retryButton"
           :aria-disabled="retrying ? 'true' : undefined"
           :aria-busy="retrying ? 'true' : undefined"
           @click="tryAgain"

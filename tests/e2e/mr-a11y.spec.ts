@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
 import { format, t } from '../../src/client/copy/en.ts'
+import { LIMITS } from '../../src/shared/limits.ts'
 
 import { AccessProxy, signedIn } from './support/access-proxy.ts'
 import {
@@ -262,39 +263,73 @@ test('MR-9. a held save or import freezes what it took, so nothing typed meanwhi
   await commit.click()
   await expect(commit).toHaveAttribute('aria-busy', 'true')
   await expect(paste).toBeDisabled()
-  await expect(page.getByTestId('import-view').locator('fieldset input').first()).toBeDisabled()
+  // The card being imported is frozen too: its title, its choice and the drafts checkbox.
+  const card = page.getByTestId('import-card')
+  await expect(card.getByTestId('import-title')).toBeDisabled()
+  await expect(card.locator('select').first()).toBeDisabled()
+  await expect(page.getByRole('checkbox', { name: t('import.drafts') })).toBeDisabled()
+  // A second press while it runs imports nothing more (Playwright waits on aria-disabled; force).
+  await commit.click({ force: true })
   await release()
   await expect(page.getByTestId('import-done')).toContainText(t('import.done.one'))
+  await page.getByRole('link', { name: t('nav.library') }).click()
+  await expect(page.getByTestId('song-row').filter({ hasText: 'Luz retenida' })).toHaveCount(1)
 })
 
-test('MR-10. a 60-character tag wraps on a phone instead of pushing the page sideways (WCAG 1.4.10)', async () => {
+test('MR-10. a 60-character tag with no spaces wraps on a phone, clipped nowhere (WCAG 1.4.10)', async () => {
   const page = await enrolled({ viewport: { width: 390, height: 844 }, touch: true })
-  const longTag = 'Adoración'.repeat(6).slice(0, 60)
+  // The longest tag allowed, as one word: nothing to break at but the letters.
+  const longTag = 'Adoración'.repeat(7).slice(0, LIMITS.tag)
+  expect(longTag).toHaveLength(LIMITS.tag)
   await page.getByTestId('song-row').first().getByRole('link').first().click()
   await page.getByRole('link', { name: t('action.editDetails') }).click()
   await page.locator('input[name="newTags"]').fill(longTag)
   await page.getByRole('button', { name: t('action.save') }).click()
   await expect(page.getByTestId('song-view')).toBeVisible()
-  // On a phone the layout viewport grows with its content, so compare with the screen's width.
-  const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= 390)
-  await expect(page.getByText(longTag)).toBeVisible()
-  expect(await fits()).toBe(true)
+
+  /**
+   * Every element showing the tag keeps its text inside its own box, with nothing scrolled away,
+   * and the page is no wider than the phone (the layout viewport grows with content, so 390).
+   */
+  const allFit = () =>
+    page.evaluate((tag) => {
+      const holders = [...document.querySelectorAll<HTMLElement>('main *')].filter((element) =>
+        [...element.childNodes].some(
+          (node) => node.nodeType === Node.TEXT_NODE && node.textContent?.includes(tag),
+        ),
+      )
+      const clipped = holders.filter((element) => {
+        const box = element.getBoundingClientRect()
+        const range = document.createRange()
+        range.selectNodeContents(element)
+        const text = range.getBoundingClientRect()
+        return (
+          element.scrollWidth > element.clientWidth + 1 ||
+          text.left < box.left - 1 ||
+          text.right > box.right + 1
+        )
+      })
+      return {
+        holders: holders.length,
+        clipped: clipped.map((element) => element.outerHTML.slice(0, 80)),
+        page: document.documentElement.scrollWidth,
+      }
+    }, longTag)
+  const expectFits = async (screen: string) => {
+    const result = await allFit()
+    expect(result.holders, screen).toBeGreaterThan(0)
+    expect(result.clipped, screen).toEqual([])
+    expect(result.page, screen).toBeLessThanOrEqual(390)
+  }
+
+  await expectFits('song screen badge')
+  await page.getByRole('link', { name: t('action.editDetails') }).click()
+  await expect(page.getByTestId('song-form')).toBeVisible()
+  await expectFits('edit form tag chip')
   await page.getByRole('link', { name: t('nav.library') }).click()
-  const row = page.getByTestId('song-row').filter({ hasText: longTag })
-  await expect(row).toBeVisible()
-  expect(await fits()).toBe(true)
-  // The tag stays clear of the row's Favorite button.
-  const badge = await row.getByText(longTag).boundingBox()
-  const star = await row.getByRole('button').last().boundingBox()
-  expect(
-    (badge?.x ?? 0) + (badge?.width ?? 0) <= (star?.x ?? 0) ||
-      (badge?.y ?? 0) >= (star?.y ?? 0) + (star?.height ?? 0),
-  ).toBe(true)
-  // The tag filter takes the same tag without overflowing.
-  await expect(
-    page.getByRole('radio', { name: longTag }).or(page.getByRole('button', { name: longTag })),
-  ).toBeVisible()
-  expect(await fits()).toBe(true)
+  await expect(page.getByTestId('song-row').filter({ hasText: longTag })).toBeVisible()
+  // The library shows the tag twice: on the row and as a filter.
+  await expectFits('library row badge and tag filter')
 })
 
 test('MR-11. an invalid Rename keeps the dialog open and moves focus to the name (F10)', async () => {

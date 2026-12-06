@@ -56,11 +56,14 @@ let counter = 0
 
 type Outcome =
   | { kind: 'idle' }
-  | { kind: 'importing' }
   | { kind: 'done'; ids: string[] }
   | { kind: 'failed'; reason: 'changed' | 'storage-full' | 'other' }
 const outcome = ref<Outcome>({ kind: 'idle' })
-const importing = computed(() => outcome.value.kind === 'importing')
+/**
+ * True while a write runs, apart from what the screen says: a file read that finishes meanwhile
+ * adds its card and resets the outcome, but never unlocks the cards being imported (MR F11).
+ */
+const importing = ref(false)
 /** The songbook couldn't be read to review new charts; a storage error says so when it was one. */
 const readFailed = ref(false)
 
@@ -211,17 +214,14 @@ function applyUpdate(key: string, patch: Partial<Candidate>): void {
 const importButton = useTemplateRef<{ $el: HTMLElement }>('importButton')
 const doneSummary = useTemplateRef<HTMLElement>('doneSummary')
 
-/** Set before the first await, so a second press while Import runs does nothing (A5). */
-let committing = false
-
+/** Import stays focusable while it runs (MR F11), so a second activation does nothing (A5). */
 async function commit(): Promise<void> {
-  // Import stays focusable while it runs (MR F11), so a second activation must do nothing.
-  if (committing) return
-  committing = true
+  if (importing.value) return
+  importing.value = true
   try {
     await runImport()
   } finally {
-    committing = false
+    importing.value = false
   }
 }
 
@@ -234,8 +234,8 @@ async function runImport(): Promise<void> {
     outcome.value = { kind: 'failed', reason: 'other' }
     return
   }
-  outcome.value = { kind: 'importing' }
-  // A failed check from before this import no longer describes anything on screen.
+  // A failed check or import from before this one no longer describes anything on screen.
+  outcome.value = { kind: 'idle' }
   readFailed.value = false
   const submitted = new Set(candidates.map((candidate) => candidate.key))
   const result = await importBatch(deps, items.value, drafts.value)
@@ -416,11 +416,11 @@ const importLabel = computed(() =>
           class="self-start"
           data-testid="import-commit"
           :disabled="items.length === 0 || blocked"
-          :aria-disabled="outcome.kind === 'importing' ? 'true' : undefined"
-          :aria-busy="outcome.kind === 'importing' ? 'true' : undefined"
+          :aria-disabled="importing ? 'true' : undefined"
+          :aria-busy="importing ? 'true' : undefined"
           @click="commit"
         >
-          <Spinner v-if="outcome.kind === 'importing'" />
+          <Spinner v-if="importing" />
           {{ importLabel }}
         </Button>
       </div>

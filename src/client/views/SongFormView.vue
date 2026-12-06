@@ -318,8 +318,12 @@ function newTagLabels(): string[] {
 
 const formElement = useTemplateRef<HTMLFormElement>('formElement')
 const saveButton = useTemplateRef<{ $el: HTMLElement }>('saveButton')
-/** The fields are frozen while a save runs, so nothing typed meanwhile is left out of it (F11). */
-const saving = computed(() => status.value.kind === 'saving')
+/**
+ * The fields are frozen while a save runs and after it, until the song screen opens, so nothing
+ * typed meanwhile is left out of it or dropped by a navigation that's still loading (F11). If that
+ * navigation never completes, the form stays saved and frozen; Cancel still leaves it.
+ */
+const frozen = computed(() => status.value.kind === 'saving' || status.value.kind === 'saved')
 const isSaved = () => status.value.kind === 'saved'
 
 /**
@@ -648,7 +652,7 @@ const failureLine = computed(() => {
           {{ heading }}
         </h1>
 
-        <FieldSet :disabled="saving">
+        <FieldSet :disabled="frozen">
           <FieldLegend class="text-lg font-semibold">{{ t('form.songGroup') }}</FieldLegend>
           <FieldGroup class="gap-6">
             <Field :data-invalid="shownError('title') ? 'true' : undefined">
@@ -690,11 +694,13 @@ const failureLine = computed(() => {
             <Field :data-invalid="shownError('tags') ? 'true' : undefined">
               <FieldLabel for="field-tags">{{ t('form.tags') }}</FieldLabel>
               <div v-if="form.tags.length > 0" class="flex flex-wrap gap-2">
+                <!-- A tag can be one 60-character word, so its chip wraps anywhere (WCAG 1.4.10). -->
                 <Button
                   v-for="tag in form.tags"
                   :key="tag"
                   type="button"
                   variant="outline"
+                  class="h-auto max-w-full shrink py-2 text-left wrap-anywhere whitespace-normal"
                   :aria-label="format('form.removeTag', { tag })"
                   @click="removeTag(tag)"
                 >
@@ -752,7 +758,7 @@ const failureLine = computed(() => {
           </FieldGroup>
         </FieldSet>
 
-        <FieldSet :disabled="saving">
+        <FieldSet :disabled="frozen">
           <FieldLegend class="text-lg font-semibold">{{ chartHeading }}</FieldLegend>
           <FieldGroup class="gap-6">
             <Field
