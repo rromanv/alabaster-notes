@@ -856,6 +856,42 @@ describe('round 6 review fixes (PR #10)', () => {
     expect(current.wrapper.text()).toContain(t('import.rechecked'))
   })
 
+  it('editing a card never reads as a songbook change: the Skip stays and the edited card imports', async () => {
+    app = await libraryApp([song(1), chart(1, 1, '{title: Luz}\n[G]Luz')], '/import')
+    const current = app
+    await reviewPaste('{title: Luz}\n[G]Luz')
+    await reviewPaste('{title: Nueva}\n[D]Nueva')
+    const cards = () => current.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards().map((card) => card.attributes('data-choice'))).toEqual(['skip', 'new'])
+    // The musician sets a key on the new chart, then presses Import.
+    await must(cards()[1]).get('[data-testid="import-key"]').setValue('E')
+    await current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await current.settle()
+    expect(current.wrapper.text()).not.toContain(t('import.rechecked'))
+    expect((await tables().songs.toArray()).map((row) => row.title).sort()).toEqual([
+      'Nueva',
+      'Song 1',
+    ])
+  })
+
+  it('a card edited to match a stored chart turns to Skip as it is edited, before Import', async () => {
+    app = await libraryApp([song(1), chart(1, 1, '{title: Luz}\n[G]Luz')], '/import')
+    const current = app
+    await reviewPaste('{title: Luz}\n[G]Luz\n')
+    const card = () => current.wrapper.get('[data-testid="import-card"]')
+    expect(card().attributes('data-choice')).toBe('new')
+    buttonNamed(t('action.editChartText')).click()
+    await current.settle()
+    await card().get('textarea').setValue('{title: Luz}\n[G]Luz')
+    // Typed text reaches the card after a pause; Import takes it first.
+    await current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await current.settle()
+    expect(card().attributes('data-choice')).toBe('skip')
+    expect(card().text()).toContain(t('import.sameChart'))
+    expect(current.wrapper.text()).not.toContain(t('import.rechecked'))
+    expect(await tables().songs.count()).toBe(1)
+  })
+
   it('when a check turns every card to Skip, Import keeps focus and says why', async () => {
     app = await libraryApp([song(1), chart(1, 1, '[G]Luz')], '/import')
     const current = app

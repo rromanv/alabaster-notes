@@ -77,8 +77,8 @@ let invalidations = 0
 let readAt = -1
 let reading: Promise<void> | null = null
 let indexRev = 0
-/** The index each card was last checked against. */
-const checkedAt = new Map<string, number>()
+/** The index and the chart text each card was last checked against. */
+const checkedAt = new Map<string, { readonly rev: number; readonly source: string }>()
 /** Cards whose choice the musician set; a fresh check never changes those. */
 const chosen = new Set<string>()
 
@@ -119,8 +119,11 @@ async function ensureIndex(fresh = false): Promise<DuplicateIndex> {
 function applyDefaults(): void {
   candidates.forEach((candidate, position) => {
     const dup = duplicates.value[position]
-    if (dup === undefined || checkedAt.get(candidate.key) === indexRev) return
-    checkedAt.set(candidate.key, indexRev)
+    const source = described.value[position]?.source
+    const last = checkedAt.get(candidate.key)
+    if (dup === undefined || source === undefined) return
+    if (last?.rev === indexRev && last.source === source) return
+    checkedAt.set(candidate.key, { rev: indexRev, source })
     if (!chosen.has(candidate.key)) candidate.choice = defaultChoice(dup)
   })
 }
@@ -196,6 +199,17 @@ const duplicates = computed(() => {
   })
 })
 
+// An edit to a card (its key, title, text or format) changes the chart it would import: its default
+// follows at once, so the musician sees it before Import, and Import never mistakes it for a change
+// in the songbook.
+watch(
+  () => described.value.map((entry) => entry.source),
+  () => {
+    applyDefaults()
+  },
+  { flush: 'sync' },
+)
+
 /**
  * Reads the library for duplicate checks. A storage failure has already marked the songbook
  * unavailable, which LibraryGate shows with Try Again; anything else shows the import line.
@@ -222,9 +236,8 @@ async function addTexts(
     candidates.push(candidate)
   }
   applyDefaults()
-  // A failure line no longer applies once new cards are added; a summary of what was added stays,
-  // so focus on it is never dropped to the page.
-  if (outcome.value.kind === 'failed') outcome.value = { kind: 'idle' }
+  // What the last Import said (imported, or nothing imported) stays true when cards are added, so it
+  // stays; Import clears it when pressed again.
   return true
 }
 
