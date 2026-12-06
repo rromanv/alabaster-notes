@@ -435,7 +435,7 @@ describe('recovering from a removed cache', () => {
   })
 })
 
-describe('CacheStorage errors are misses, never failed requests (PR Council R1)', () => {
+describe('CacheStorage errors are misses, never failed requests', () => {
   function failingKeys(a: WorkerHarness): WorkerHarness {
     const caches = a.storage.asCacheStorage()
     const broken = Object.assign(Object.create(caches) as CacheStorage, {

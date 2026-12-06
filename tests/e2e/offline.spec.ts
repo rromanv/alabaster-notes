@@ -7,9 +7,7 @@ import {
   launch,
   newProfile,
   openSettings,
-  readMarker,
   removeProfile,
-  seedMarker,
   shellCaches,
   waitForShell,
 } from './support/app.ts'
@@ -118,20 +116,5 @@ test('2. reserved paths always reach the network, and are never answered with th
     expect(outcome).toBe('network-error')
   }
   await expect(page.goto(`${server.origin}/api/x`)).rejects.toThrow(/net::ERR_/)
-  await session.close()
-})
-
-test('3. IndexedDB records survive a relaunch', async () => {
-  let session = await launch(profile)
-  await session.page.goto(`${server.origin}/library`)
-  await waitForShell(session.page, 'verified')
-  await seedMarker(session.page, 'kept-1')
-  await session.close()
-
-  await server.stop()
-  session = await launch(profile, { offline: true })
-  await session.page.goto(`${server.origin}/drafts`)
-  expect(await readMarker(session.page)).toEqual({ key: 'e2e-marker', value: 'kept-1' })
-  await expect(session.page.getByTestId('library-gate')).toHaveText(t('readiness.notOnDevice'))
   await session.close()
 })

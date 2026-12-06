@@ -36,6 +36,7 @@ describe('B1.1 behavior differences', () => {
     '{__proto__: x}',
     '{meta: toString x}',
     '{meta: __proto__ x}',
+    '{meta: constructor x}',
   ])('D1: reads %s normally', (directive) => {
     const parsed = parseChart(`${directive}\n[G]a`)
     expect(parsed.mode).toBe('structured')
@@ -44,7 +45,7 @@ describe('B1.1 behavior differences', () => {
     expect(transposed(`${directive}\n[G]a`)).toBe(`${directive}\n[A]a`)
   })
 
-  it.each(['{meta}', '{meta: }', '{meta label="A"}'])(
+  it.each(['{meta}', '{meta: }', '{meta:}', '{meta-es}', '{meta label="A"}', '{meta: a="1"}'])(
     'D2: %s is one unreadable line, and the rest reads',
     (directive) => {
       const parsed = parseChart(`{title: Luz}\n${directive}\n[G]a`)
@@ -114,12 +115,6 @@ describe('B1.1 behavior differences', () => {
         expect(parsed.issues.map((issue) => issue.code)).toContain('sectionMismatch')
       }
     }
-  })
-
-  it('counts an indented closing line with extra text as a repair, as before B1.1', () => {
-    const block = '{sot}\ne|--3--|\n {eot} # back'
-    expect(parseChart(Array.from({ length: 20 }, () => block).join('\n')).mode).toBe('structured')
-    expect(parseChart(Array.from({ length: 21 }, () => block).join('\n')).mode).toBe('raw')
   })
 
   it('keeps the rest of a chart readable when a literal-block start is invalid', () => {
@@ -253,7 +248,7 @@ describe('B1.1 behavior differences', () => {
     expect(parsed.sections[0]?.label).toBe(value)
   })
 
-  it.each(['{meta:] x}', '{meta:* x y}', '{meta: é x}'])(
+  it.each(['{meta:] x}', '{meta:* x y}', '{meta: é x}', '{meta: [G] x}'])(
     'D8: %s is an unreadable line',
     (directive) => {
       const parsed = parseChart(`${directive}\n[G]a`)
@@ -319,10 +314,14 @@ describe('B1.1 behavior differences', () => {
       expect(issueCodes(parseChart(many('[G', 21).join('\n')))).toEqual(['unreadable'])
     })
 
-    it('counts a closing block line with extra text, as it did before B1.1', () => {
-      const block = '{start_of_tab}\nb\n{end_of_tab} # back'
-      expect(parseChart(many(block, 20).join('\n')).mode).toBe('structured')
-      expect(parseChart(many(block, 21).join('\n')).mode).toBe('raw')
+    it('counts a closing block line with extra text, indented or not, as it did before B1.1', () => {
+      for (const block of [
+        '{start_of_tab}\nb\n{end_of_tab} # back',
+        '{sot}\ne|--3--|\n {eot} # back',
+      ]) {
+        expect(parseChart(many(block, 20).join('\n')).mode, block).toBe('structured')
+        expect(parseChart(many(block, 21).join('\n')).mode, block).toBe('raw')
+      }
     })
 
     it('reports repaired lines first, then the rest in line order', () => {

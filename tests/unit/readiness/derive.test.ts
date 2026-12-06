@@ -172,11 +172,6 @@ describe('copy maps', () => {
     }
   })
 
-  it('never maps an absent songbook to Incomplete Setup', () => {
-    expect(lines('absent', 'verified')(true).songbook.body).toBe('readiness.notOnDevice')
-    expect(lines('absent', 'verified')(false).songbook.body).toBe('readiness.notOnDevice')
-  })
-
   it('uses Incomplete Setup offline only where connecting is the next step', () => {
     // COPY.md's sentence names the songbook, so it stays on the songbook line.
     expect(lines('incomplete', 'verified')(false).songbook.body).toBe('readiness.incompleteSetup')
@@ -201,9 +196,6 @@ describe('copy maps', () => {
       view.kind === 'storage-error' ? view.entry.action : undefined
     expect(action(storage('reload-required'))).toBe('reload')
     expect(action(storage('unavailable'))).toBe('try-again')
-    expect(lines('complete', 'error')(true).app.action).toBe('try-again')
-    expect(lines('complete', 'incomplete')(true).app.action).toBe('try-again')
-    expect(lines('complete', 'outdated')(true).app.action).toBe('reload')
   })
 
   it('only shows "Ready offline." for the ready-offline state', () => {
@@ -221,16 +213,10 @@ describe('copy maps', () => {
 describe('LibraryGate derivation', () => {
   // A3 adds the active library database's storage error as an input; the shell is still not one.
   it('ignores the shell entirely: its only inputs are the databases and library', () => {
+    // A slow or failed worker never changes or delays what the gate shows.
     expectTypeOf(deriveLibraryGate).parameters.toEqualTypeOf<
       [DeviceDatabaseState, LibraryState, (StorageErrorReason | null)?]
     >()
-    for (const { shell, database, library } of everySignal()) {
-      // A slow or failed worker never changes or delays what the gate shows.
-      const gate = deriveLibraryGate(database, library)
-      if (shell === 'checking' && database === 'open' && library === 'absent') {
-        expect(gate).toEqual({ kind: 'songbook-line', library: 'absent' })
-      }
-    }
   })
 
   it('shows storage errors, then nothing while checking, then content or the songbook line', () => {

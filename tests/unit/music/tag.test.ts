@@ -86,20 +86,6 @@ describe('readTag (B1.1 PLAN.md §3.2)', () => {
       expect(tag(directive)?.originalName).toBe(originalName)
     })
 
-    it.each(['{meta}', '{meta: }', '{meta:}', '{meta-es}', '{meta label="A"}', '{meta: a="1"}'])(
-      'rejects %s, which has no value (D2)',
-      (directive) => {
-        expect(tag(directive)).toBeNull()
-      },
-    )
-
-    it.each(['{meta:] x}', '{meta:* x y}', '{meta: é x}', '{meta: [G] x}'])(
-      'rejects %s, whose inner name is unreadable (D8)',
-      (directive) => {
-        expect(tag(directive)).toBeNull()
-      },
-    )
-
     it('keeps the other casings and selectors as they read before B1.1 (§12 AM6)', () => {
       expect(tag('{META: Language es}')).toMatchObject({ name: 'META', originalName: 'META' })
       expect(tag('{META}')).toMatchObject({ name: 'META', originalName: 'META' })

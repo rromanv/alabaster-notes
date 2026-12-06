@@ -21,36 +21,29 @@ const ACCESS = {
 } as const
 
 describe('parseServerConfig truth table (PLAN.md §5.1)', () => {
-  const cells = ENVIRONMENTS.flatMap((environment) =>
-    FLAGS.flatMap((flag) =>
-      Object.entries(ACCESS).map(([accessName, access]) => ({
-        environment,
-        flag,
-        accessName,
-        access,
-      })),
-    ),
-  )
-
-  it.each(cells)(
-    'ENVIRONMENT=$environment ALLOW_MOCK_AUTH=$flag access=$accessName',
-    ({ environment, flag, accessName, access }) => {
-      const result = parseServerConfig({
-        ENVIRONMENT: environment,
-        ALLOW_MOCK_AUTH: flag,
-        ...access,
-      })
-      if (accessName !== 'valid') {
-        // Only invalid Access settings fail closed; nothing is ever allowed then.
-        expect(result.ok).toBe(false)
-        return
+  it('fails closed on bad Access settings and allows mock auth only for local + true', () => {
+    for (const environment of ENVIRONMENTS) {
+      for (const flag of FLAGS) {
+        for (const [accessName, access] of Object.entries(ACCESS)) {
+          const cell = `ENVIRONMENT=${String(environment)} ALLOW_MOCK_AUTH=${String(flag)} access=${accessName}`
+          const result = parseServerConfig({
+            ENVIRONMENT: environment,
+            ALLOW_MOCK_AUTH: flag,
+            ...access,
+          })
+          if (accessName !== 'valid') {
+            // Only invalid Access settings fail closed; nothing is ever allowed then.
+            expect.soft(result.ok, cell).toBe(false)
+            continue
+          }
+          expect.soft(result.ok, cell).toBe(true)
+          const mockAuth = result.ok && result.config.mockAuth
+          // Mock auth only for exactly local + true; every other cell uses JWT validation.
+          expect.soft(mockAuth, cell).toBe(environment === 'local' && flag === 'true')
+        }
       }
-      expect(result.ok).toBe(true)
-      const mockAuth = result.ok && result.config.mockAuth
-      // Mock auth only for exactly local + true; every other cell uses JWT validation.
-      expect(mockAuth).toBe(environment === 'local' && flag === 'true')
-    },
-  )
+    }
+  })
 })
 
 describe('mock gate (PLAN.md §5.2)', () => {

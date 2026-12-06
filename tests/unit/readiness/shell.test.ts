@@ -525,7 +525,7 @@ describe('shell tracking', () => {
   })
 })
 
-describe('PR Council Round 2: workers that change underneath a request', () => {
+describe('workers that change underneath a request', () => {
   it('Try Again that gets the same installing worker back still sees it go redundant', async () => {
     const registration = new FakeRegistration()
     const worker = new FakeWorker('installing')
@@ -606,7 +606,7 @@ function waitingOther(): FakeWorker {
   return new FakeWorker('installed', { kind: 'status', buildId: OTHER_BUILD })
 }
 
-describe('PR Council Rounds 2–3: another version waits while this one is missing files', () => {
+describe('another version waits while this one is missing files', () => {
   it('is superseded when the waiting worker confirms a complete copy of another build', async () => {
     const worker = new FakeWorker('activated', { kind: 'status', missing: 1 })
     const container = controlledBy(worker)
@@ -689,7 +689,7 @@ describe('PR Council Rounds 2–3: another version waits while this one is missi
   })
 })
 
-describe('PR Council Round 3: Try Again after another worker takes the page', () => {
+describe('Try Again after another worker takes the page', () => {
   it('ends the voided repair at once, and the next Try Again repairs the new worker', async () => {
     const old = new DeferredWorker() // never answers its repair
     const registration = new FakeRegistration()

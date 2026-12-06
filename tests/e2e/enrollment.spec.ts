@@ -18,9 +18,11 @@ import {
   type Mode,
 } from './support/access-proxy.ts'
 import {
+  enrollAlice,
   launch,
   newProfile,
   openSettings,
+  readDatabase,
   removeProfile,
   waitForShell,
   type AppSession,
@@ -88,65 +90,7 @@ async function libraryStores(
   page: Page,
   libraryId: string,
 ): Promise<Record<string, number> | null> {
-  return page.evaluate(async (name) => {
-    const names = (await indexedDB.databases()).map((info) => info.name)
-    if (!names.includes(name)) return null
-    return new Promise<Record<string, number>>((resolve, reject) => {
-      const request = indexedDB.open(name)
-      request.onsuccess = () => {
-        const db = request.result
-        const stores = [...db.objectStoreNames]
-        const tx = db.transaction(stores)
-        const counts: Record<string, number> = {}
-        for (const store of stores) {
-          const count = tx.objectStore(store).count()
-          count.onsuccess = () => {
-            counts[store] = count.result
-          }
-        }
-        tx.oncomplete = () => {
-          db.close()
-          resolve(counts)
-        }
-        tx.onerror = () => {
-          reject(tx.error ?? new Error('count failed'))
-        }
-      }
-      request.onerror = () => {
-        reject(request.error ?? new Error('open failed'))
-      }
-    })
-  }, `alabaster-library-${libraryId}`)
-}
-
-async function firstSongTitle(page: Page, libraryId: string, id: string): Promise<string | null> {
-  return page.evaluate(
-    async ([name, key]) =>
-      new Promise<string | null>((resolve) => {
-        const request = indexedDB.open(name)
-        request.onsuccess = () => {
-          const db = request.result
-          const get = db.transaction('songs').objectStore('songs').get(key)
-          get.onsuccess = () => {
-            db.close()
-            resolve((get.result as { title?: string } | undefined)?.title ?? null)
-          }
-        }
-        request.onerror = () => {
-          resolve(null)
-        }
-      }),
-    [`alabaster-library-${libraryId}`, id] as const,
-  )
-}
-
-async function enrollAlice(page: Page): Promise<void> {
-  await page.goto(`${proxy.origin}/library`)
-  await waitForShell(page, 'verified')
-  await expect(page.getByTestId('song-count')).toHaveText(
-    format('library.count.other', { count: ALICE.songs }),
-    { timeout: 30_000 },
-  )
+  return (await readDatabase(page, `alabaster-library-${libraryId}`))?.counts ?? null
 }
 
 async function expectReadyOffline(page: Page): Promise<void> {
@@ -202,9 +146,11 @@ test('E1. enrollment: progress, saved counts, Ready offline, one device, the who
     outbox: 0,
     conflicts: 0,
   })
-  expect(await firstSongTitle(page, ALICE_LIBRARY, '50000001-0000-4000-8000-000000000003')).toBe(
-    'Canción de Ñandú 3',
-  )
+  const song = await readDatabase(page, `alabaster-library-${ALICE_LIBRARY}`, {
+    store: 'songs',
+    key: '50000001-0000-4000-8000-000000000003',
+  })
+  expect((song?.record as { title?: string } | undefined)?.title).toBe('Canción de Ñandú 3')
   expect(proxy.requests((p) => p === '/api/devices', 200)).toHaveLength(1)
   expect(proxy.requests(isSnapshot, 200).length).toBe(4)
   // The app never sent an identity header: the simulator strips and adds its own.
@@ -214,7 +160,7 @@ test('E1. enrollment: progress, saved counts, Ready offline, one device, the who
 
 test('E2. offline reload: songbook and Ready offline with no API request attempted', async () => {
   let { page } = await open()
-  await enrollAlice(page)
+  await enrollAlice(page, proxy.origin)
   await session?.close()
 
   const apiAttempts: string[] = []
@@ -314,7 +260,7 @@ test.describe('E3c. signed out during a real install and repair (§15 C3)', () =
 
   test('a repair while signed out is refused and caches nothing; signed in, it repairs', async () => {
     const { page } = await open()
-    await enrollAlice(page)
+    await enrollAlice(page, proxy.origin)
     const target = `/assets/${chunk ?? 'missing'}`
     const isTarget = (p: string) => p.split('?')[0] === target
     await page.evaluate(async (path) => {
@@ -351,7 +297,7 @@ test.describe('E3c. signed out during a real install and repair (§15 C3)', () =
 
 test('E4. session expired after enrollment: songbook and Ready offline stay; nothing redirects', async () => {
   let { page } = await open()
-  await enrollAlice(page)
+  await enrollAlice(page, proxy.origin)
   for (const [mode, body, action] of [
     [SIGNED_OUT, t('account.signedOut'), t('action.signIn')],
     [HTML_PAGE, t('account.signedOut'), t('action.signIn')],
@@ -380,6 +326,7 @@ test('E4. session expired after enrollment: songbook and Ready offline stay; not
       await page.evaluate(() => {
         document.dispatchEvent(new Event('visibilitychange'))
       })
+      // Waits out the /api/me check the online and visibility events would start at once.
       await page.waitForTimeout(500)
       expect(proxy.requests((p) => p === '/api/me').length).toBe(before)
     }
@@ -398,7 +345,7 @@ test('E5. an HTML sign-in page on /api during enrollment: sign-in line, nothing 
 
 test('E6. account switch: nothing changes until confirmed; each account keeps its own songbook', async () => {
   let { page } = await open()
-  await enrollAlice(page)
+  await enrollAlice(page, proxy.origin)
   const aliceStores = await libraryStores(page, ALICE_LIBRARY)
 
   proxy.mode = signedIn('bob')
@@ -462,7 +409,7 @@ test('E6. account switch: nothing changes until confirmed; each account keeps it
   expect(proxy.requests(isSnapshot).length).toBe(beforeBack)
 })
 
-test('E7. denied: the 403 line, no automatic retries, Try Again asks exactly once', async () => {
+test('E7. denied: no automatic retries, the 403 line outlasts going offline, Try Again asks exactly once', async () => {
   proxy.mode = signedIn('carol')
   const { page } = await open()
   await page.goto(`${proxy.origin}/library`)
@@ -473,28 +420,17 @@ test('E7. denied: the 403 line, no automatic retries, Try Again asks exactly onc
   await page.evaluate(() => {
     document.dispatchEvent(new Event('visibilitychange'))
   })
+  // Waits out the /api/me check the online and visibility events would start at once.
   await page.waitForTimeout(500)
   expect(proxy.requests((p) => p === '/api/me').length).toBe(before)
-  await page
-    .getByTestId('library-gate')
-    .getByRole('button', { name: t('action.tryAgain') })
-    .click()
-  await expect.poll(() => proxy.requests((p) => p === '/api/me').length).toBe(before + 1)
-  expect(await libraryStores(page, ALICE_LIBRARY)).toBeNull()
-})
 
-test('E7b. denied survives going offline: back online, the 403 line and Try Again are there', async () => {
-  proxy.mode = signedIn('carol')
-  const { page } = await open()
-  await page.goto(`${proxy.origin}/library`)
-  await expect(gateLine(page)).toHaveText(t('access.denied'))
-  const before = proxy.requests((p) => p === '/api/me').length
   await session?.context.setOffline(true)
-  // A check attempted while offline must not replace the denial (PR #5 round 3).
+  // A check attempted while offline must not replace the denial.
   await page.evaluate(() => {
     document.dispatchEvent(new Event('visibilitychange'))
   })
   await session?.context.setOffline(false)
+  // Waits out the /api/me check coming back online would start at once.
   await page.waitForTimeout(500)
   expect(proxy.requests((p) => p === '/api/me').length).toBe(before)
   await expect(gateLine(page)).toHaveText(t('access.denied'))
@@ -514,7 +450,7 @@ test('E8. retries: two one-shot 503s recover; an outage ends on the unreachable 
     2,
   )
   let { page } = await open()
-  await enrollAlice(page)
+  await enrollAlice(page, proxy.origin)
   expect(proxy.requests(firstPage, 503)).toHaveLength(2)
 
   await session?.close()
@@ -534,14 +470,14 @@ test('E8. retries: two one-shot 503s recover; an outage ends on the unreachable 
 test('E9. a snapshot restart (410 on page 2) completes with the right counts', async () => {
   proxy.fault(isLaterSnapshotPage, () => envelopeResponse('SNAPSHOT_EXPIRED', 410))
   const { page } = await open()
-  await enrollAlice(page)
+  await enrollAlice(page, proxy.origin)
   expect(proxy.requests(isLaterSnapshotPage, 410)).toHaveLength(1)
   expect(await libraryStores(page, ALICE_LIBRARY)).toMatchObject({ songs: 150, arrangements: 150 })
 })
 
 test('E10. two tabs: a switch and its download reach the other tab; bob downloads once', async () => {
   const { page: one } = await open()
-  await enrollAlice(one)
+  await enrollAlice(one, proxy.origin)
   const two = await session?.context.newPage()
   if (two === undefined) throw new Error('no second tab')
   await two.goto(`${proxy.origin}/library`)
@@ -577,7 +513,7 @@ test('E10. two tabs: a switch and its download reach the other tab; bob download
 
 test('E11. the account notice, the switch dialog and the denied line pass axe in light and dark', async () => {
   let { page } = await open()
-  await enrollAlice(page)
+  await enrollAlice(page, proxy.origin)
   proxy.mode = signedIn('bob')
   for (const colorScheme of ['light', 'dark'] as const) {
     await session?.close()

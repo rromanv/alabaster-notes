@@ -205,7 +205,7 @@ const SAME_SECOND_HIGH = '20260101000001-ffffffff'
 const SAME_SECOND_LOW = '20260101000001-00000001'
 const SKEWED_BEHIND = '20250101000000-00000002'
 
-describe('activation order uses this device’s install order, not BUILD_ID (PR Council R1)', () => {
+describe('activation order uses this device’s install order, not BUILD_ID', () => {
   it('keeps a same-second build that is still installing when the waiting build activates', async () => {
     const storage = new FakeCacheStorage()
     const caches = storage.asCacheStorage()
@@ -254,7 +254,7 @@ describe('activation order uses this device’s install order, not BUILD_ID (PR 
   })
 })
 
-describe('activation order ignores this device’s clock (PR Council R2)', () => {
+describe('activation order ignores this device’s clock', () => {
   it('keeps a later install whose attempt time is earlier (the clock moved backwards)', async () => {
     const storage = new FakeCacheStorage()
     const caches = storage.asCacheStorage()
@@ -323,7 +323,7 @@ describe('activation order ignores this device’s clock (PR Council R2)', () =>
   })
 })
 
-describe('a Try Again repair never moves the activation cutoff (PR Council R3)', () => {
+describe('a Try Again repair never moves the activation cutoff', () => {
   it('a rollback worker activating keeps an install that started before a later repair', async () => {
     const storage = new FakeCacheStorage()
     const caches = storage.asCacheStorage()

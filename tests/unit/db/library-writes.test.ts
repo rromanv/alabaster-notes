@@ -333,7 +333,7 @@ describe('records', () => {
   })
 })
 
-describe('runWrite guards (B2 PR Council Round 1)', () => {
+describe('runWrite guards', () => {
   const FIRST = '50000000-0000-4000-8000-000000000001'
   const SECOND = '50000000-0000-4000-8000-000000000002'
 

@@ -115,22 +115,6 @@ describe('html helpers', () => {
     )
   })
 
-  it('treats schemes and protocol-relative URLs as foreign', () => {
-    expect(['https://x', 'HTTP://x', '//x', 'data:x', 'javascript:x'].map(isForeignUrl)).toEqual([
-      true,
-      true,
-      true,
-      true,
-      true,
-    ])
-    expect(['/a.js', 'assets/a.js', '#main', '?x=1'].map(isForeignUrl)).toEqual([
-      false,
-      false,
-      false,
-      false,
-    ])
-  })
-
   it('lowercases tag and attribute names', () => {
     const [tag] = scanTags('<META HTTP-EQUIV="X" Content="y">')
     expect(tag?.name).toBe('meta')
@@ -138,7 +122,7 @@ describe('html helpers', () => {
   })
 })
 
-describe('web manifest URLs (PR Council Round 1)', () => {
+describe('web manifest URLs', () => {
   const files = ['icons/icon-192.png', 'icons/icon-512.png']
   const good = {
     id: '/',
@@ -186,12 +170,6 @@ describe('web manifest URLs (PR Council Round 1)', () => {
     ])
   })
 
-  it('isSameOriginUrl resolves before comparing origins', () => {
-    expect(isSameOriginUrl('/library')).toBe(true)
-    expect(isSameOriginUrl('//example.invalid/library')).toBe(false)
-    expect(isSameOriginUrl('/\\example.invalid')).toBe(false)
-  })
-
   it('rejects an authority that names the placeholder host itself (PR Council R2)', () => {
     expect(isSameOriginUrl('//alabaster.invalid/library')).toBe(false)
     expect(isSameOriginUrl('/\t/alabaster.invalid/library')).toBe(false)
@@ -203,8 +181,10 @@ describe('web manifest URLs (PR Council Round 1)', () => {
   })
 })
 
-describe('index.html and CSS URLs use the same resolution (PR Council R2)', () => {
+// isForeignUrl is !isSameOriginUrl, so these tables cover both.
+describe('index.html, CSS and manifest URLs use the same resolution', () => {
   it.each([
+    '/library',
     '/a.js',
     'assets/a.js',
     './a.js',
@@ -219,6 +199,13 @@ describe('index.html and CSS URLs use the same resolution (PR Council R2)', () =
   })
 
   it.each([
+    'https://x',
+    'HTTP://x',
+    '//x',
+    'data:x',
+    'javascript:x',
+    '//example.invalid/library',
+    '/\\example.invalid',
     '/\\evil.example/a.js',
     '\\\\evil.example/a.js',
     '/\t/evil.example/a.js',

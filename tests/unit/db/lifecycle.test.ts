@@ -335,7 +335,7 @@ function declaredRegistry(database: IDBDatabase): void {
   database.createObjectStore('deviceState', { keyPath: 'key' })
 }
 
-describe('PR Council Round 2: the opening protocol', () => {
+describe('the opening protocol', () => {
   it('a resumed attempt waits for the abandoned blocked open, says blocked, and opens once it finishes', async () => {
     idb = freshIndexedDb()
     const holder = await rawOpen(idb.raw, DEVICE_DB_NAME, 1, (database) => {

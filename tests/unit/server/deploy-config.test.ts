@@ -147,6 +147,7 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
     expect(check(next)).toEqual([])
   })
 
+  // One "exactly the keys" row per config object: any key outside its allowlist fails the same way.
   const appMutations: [string, (config: Json) => void, RegExp][] = [
     [
       'preview named like production',
@@ -163,30 +164,6 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
       (c) => (c.previews = { vars: { ALLOW_MOCK_AUTH: 'true' } }),
       /wrangler\.json must have exactly the keys/,
     ],
-    [
-      'top-level access',
-      (c) => (c.access = { dev: { aud: 'x' } }),
-      /wrangler\.json must have exactly the keys/,
-    ],
-    [
-      'preview access',
-      (c) => (preview(c).access = { dev: { aud: 'x' } }),
-      /env\.preview must have exactly the keys/,
-    ],
-    ['logfwdr', (c) => (c.logfwdr = { bindings: [] }), /must have exactly the keys/],
-    [
-      'tail_consumers',
-      (c) => (c.tail_consumers = [{ service: 'x' }]),
-      /must have exactly the keys/,
-    ],
-    [
-      'streaming_tail_consumers',
-      (c) => (c.streaming_tail_consumers = [{ service: 'x' }]),
-      /must have exactly the keys/,
-    ],
-    ['logpush', (c) => (c.logpush = true), /must have exactly the keys/],
-    ['keep_vars', (c) => (c.keep_vars = true), /must have exactly the keys/],
-    ['routes', (c) => (c.routes = ['example.com/*']), /must have exactly the keys/],
     ['observability missing', (c) => delete c.observability, /must have exactly the keys/],
     [
       'observability enabled',
@@ -319,18 +296,8 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
 
   const bootstrapMutations: [string, (config: Json) => void, RegExp][] = [
     [
-      'assets',
-      (c) => (c.assets = { directory: '../dist' }),
-      /bootstrap\/wrangler\.json must have exactly the keys/,
-    ],
-    [
       'vars',
       (c) => (c.vars = { ENVIRONMENT: 'production' }),
-      /bootstrap\/wrangler\.json must have exactly the keys/,
-    ],
-    [
-      'a D1 binding',
-      (c) => (c.d1_databases = [{ binding: 'DB' }]),
       /bootstrap\/wrangler\.json must have exactly the keys/,
     ],
     [

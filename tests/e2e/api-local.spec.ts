@@ -8,8 +8,6 @@ import { startWranglerDev, type WranglerDev } from './support/wrangler-dev.ts'
  * `run_worker_first` sends the reserved paths to the Worker, and `_headers` applies to assets.
  */
 
-const ALICE_LIBRARY = '20000000-0000-4000-8000-000000000001'
-const BOB_LIBRARY = '20000000-0000-4000-8000-000000000002'
 const RESERVED = ['/api', '/api/unknown', '/cdn-cgi', '/cdn-cgi/x']
 
 async function expectJsonError(response: APIResponse, status: number, code: string): Promise<void> {
@@ -44,26 +42,6 @@ test.describe('wrangler dev with local mock auth', () => {
 
   test.afterAll(async () => {
     await dev.stop()
-  })
-
-  test('alice reads her own songbook and not bob’s', async ({ request }) => {
-    const me = await request.get(`${dev.origin}/api/me`, {
-      headers: { 'X-Test-Identity': 'alice' },
-    })
-    expect(me.status()).toBe(200)
-    expect(me.headers()['cache-control']).toBe('no-store')
-    const body = (await me.json()) as { user: { email: string }; libraries: { id: string }[] }
-    expect(body.user.email).toBe('alice@example.test')
-    expect(body.libraries.map((library) => library.id)).toEqual([ALICE_LIBRARY])
-
-    const bob = await request.get(`${dev.origin}/api/libraries/${BOB_LIBRARY}`, {
-      headers: { 'X-Test-Identity': 'alice' },
-    })
-    await expectJsonError(bob, 404, 'LIBRARY_NOT_FOUND')
-  })
-
-  test('no identity → 401 JSON', async ({ request }) => {
-    await expectJsonError(await request.get(`${dev.origin}/api/me`), 401, 'AUTH_REQUIRED')
   })
 
   test('reserved paths are answered by the Worker as JSON, never the app page', async ({

@@ -311,7 +311,7 @@ describe('review', () => {
   })
 })
 
-describe('Round 1 import fixes', () => {
+describe('import flags, trailing chords and look-alike headers', () => {
   it('keeps trailing chords in order past the end of the lyric', () => {
     // Chords at columns 5, 10 and 14 keep those columns in the padded lyric.
     expect(merged('     G    C   D', 'Hi')).toEqual({
@@ -363,7 +363,7 @@ describe('Round 1 import fixes', () => {
   })
 })
 
-describe('Round 2 import fixes', () => {
+describe('import keys and free-text details', () => {
   it('reads every B1 key spelling, and keeps reading headers after an odd one', () => {
     expect(convert('Title: Song\nKey: A minor\nTempo: 120\n\n[Am]Hi', 'onsong').source).toBe(
       '{title: Song}\n{key: A minor}\n{tempo: 120}\n\n[Am]Hi',
@@ -398,7 +398,7 @@ describe('Round 2 import fixes', () => {
   })
 })
 
-describe('Round 3 import fixes', () => {
+describe('OnSong headers and edited chart text', () => {
   it('ends the OnSong headers at the first blank line (Sol and Opus probes, AM1)', () => {
     expect(
       convert('Title: The Key\nArtist: Ana\n\nKey: of my heart\nOpen the door', 'onsong', {

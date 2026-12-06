@@ -161,10 +161,7 @@ describe('format', () => {
 })
 
 describe('Ready offline', () => {
-  it('still has one path, and a library storage error is a storage error', () => {
-    expect(
-      deriveReadiness({ shell: 'verified', database: 'open', library: 'complete' }).state,
-    ).toBe('ready-offline')
+  it('is a storage error when the library storage fails, with everything else ready', () => {
     expect(
       deriveReadiness({
         shell: 'verified',

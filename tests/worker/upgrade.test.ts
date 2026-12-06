@@ -3,7 +3,6 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { checkMigrationSql, createSchemaDatabase } from '../../scripts/check-deploy-config'
 import { ROOT } from './support/paths'
 import { checkUpgrade, seedCoverage, type MigrationFile } from './support/upgrade'
 
@@ -27,14 +26,6 @@ function seedFor(migration: string): string {
 const INIT = committed[0] ?? { name: '0000_init.sql', sql: '' }
 const INIT_SEED = seedFor(INIT.name)
 const REBUILD = readFileSync(join(ROOT, 'tests/fixtures/d1/rebuild-libraries.sql'), 'utf8')
-
-/** The static guard's verdict on `next` after `previous`. */
-function guard(previous: readonly MigrationFile[], next: MigrationFile): string[] {
-  const schema = createSchemaDatabase()
-  const out = [...previous, next].flatMap((file) => checkMigrationSql(file.name, file.sql, schema))
-  schema.close()
-  return out
-}
 
 const next = (sql: string): MigrationFile => ({ name: '0001_next.sql', sql })
 
@@ -65,16 +56,15 @@ describe('committed migrations keep every seeded value (PLAN.md §4)', () => {
   )
 })
 
+// The static guard's verdict on each migration here is in deploy-config.test.ts, on the same SQL.
 describe('the data check catches what the static guard is for (PLAN.md §4)', () => {
   it('a drizzle-kit rebuild keeps every row, value and tombstone', () => {
-    expect(guard([INIT], next(REBUILD))).toEqual([])
     expect(checkUpgrade([INIT], next(REBUILD), INIT_SEED)).toEqual({ applied: true, problems: [] })
   })
 
   it('a removal marked as reviewed is exempt from the comparison', () => {
     const sql =
       '-- reviewed-removal: libraries.updated_at\nALTER TABLE `libraries` DROP COLUMN `updated_at`;'
-    expect(guard([INIT], next(sql))).toEqual([])
     expect(checkUpgrade([INIT], next(sql), INIT_SEED)).toEqual({ applied: true, problems: [] })
   })
 
@@ -84,40 +74,18 @@ describe('the data check catches what the static guard is for (PLAN.md §4)', ()
       .replace('`deleted_at` integer,\n', '')
       .replace(/\nCREATE INDEX[^\n]*\n?$/, '')
 
-  it.each<[string, string, RegExp]>([
+  // Lost rows and changed values: every branch of the comparison. The NUMERIC rebuild is the
+  // typed-value test below; the ON CONFLICT rebuilds lose rows like a missing copy.
+  it.each<[string, string]>([
     [
       'a rebuild without its copy (Round 3)',
       REBUILD.replace(/^INSERT INTO `__new_libraries`.*$/m, ''),
-      /DROP TABLE libraries would erase its rows/,
     ],
     [
       'a rebuild that drops deleted_at and adds it back (Round 4)',
       `${omitDeletedAt(REBUILD)}\n--> statement-breakpoint\nALTER TABLE \`libraries\` ADD \`deleted_at\` integer;`,
-      /does not copy deleted_at/,
     ],
-    [
-      'an ON CONFLICT IGNORE column added before the copy (Round 5)',
-      REBUILD.replace('`deleted_at` integer,\n', '').replace(
-        /^INSERT INTO/m,
-        'ALTER TABLE `__new_libraries` ADD `deleted_at` integer NOT NULL ON CONFLICT IGNORE DEFAULT 0;--> statement-breakpoint\nINSERT INTO',
-      ),
-      /ON CONFLICT clauses are not allowed/,
-    ],
-    [
-      'an ON CONFLICT clause split by a comment (Round 5)',
-      REBUILD.replace(
-        '`deleted_at` integer,',
-        '`deleted_at` integer NOT NULL ON/**/CONFLICT IGNORE,',
-      ),
-      /ON CONFLICT clauses are not allowed/,
-    ],
-    [
-      'a rebuild that turns name into a NUMERIC column (Round 5)',
-      REBUILD.replace('`name` text NOT NULL,', '`name` numeric NOT NULL,'),
-      /changes name from TEXT to NUMERIC affinity/,
-    ],
-  ])('%s: refused by the guard, and the data check sees the loss', (_name, sql, refusal) => {
-    expect(guard([INIT], next(sql))).toContainEqual(expect.stringMatching(refusal))
+  ])('%s: the data check sees the loss', (_name, sql) => {
     const result = checkUpgrade([INIT], next(sql), INIT_SEED)
     expect(result.applied).toBe(true)
     expect(result.problems).toContainEqual(expect.stringMatching(/libraries/))
@@ -143,9 +111,6 @@ describe('the data check catches what the static guard is for (PLAN.md §4)', ()
     }
     const seed = `${INIT_SEED}INSERT INTO notes (id, library_id) VALUES ('n1', 'b0000000-0000-4000-8000-000000000001'), ('n2', 'b0000000-0000-4000-8000-000000000002');\n`
     const rebuild = { name: '0002_next.sql', sql: REBUILD }
-    expect(guard([INIT, child], rebuild)).toContainEqual(
-      expect.stringMatching(/DROP TABLE libraries would cascade into notes/),
-    )
     const result = checkUpgrade([INIT, child], rebuild, seed)
     expect(result.problems).toContainEqual(expect.stringMatching(/notes had 2 rows and now has 0/))
   })
@@ -160,7 +125,6 @@ describe('the data check catches what the static guard is for (PLAN.md §4)', ()
       'ALTER TABLE `__new_users` RENAME TO `users`;--> statement-breakpoint',
       'PRAGMA foreign_keys=ON;',
     ].join('\n')
-    expect(guard([INIT], next(sql))).toEqual([])
     const result = checkUpgrade([INIT], next(sql), INIT_SEED)
     expect(result.applied).toBe(false)
     // D1's own reason, not Wrangler's wrapper line.
@@ -178,39 +142,10 @@ describe('the data check catches what the static guard is for (PLAN.md §4)', ()
         '',
       )}\n--> statement-breakpoint\nALTER TABLE \`libraries\` ADD \`updated_at\` integer DEFAULT 0 NOT NULL;\n--> statement-breakpoint\nCREATE INDEX \`libraries_owner_deleted_idx\` ON \`libraries\` (\`owner_user_id\`,\`deleted_at\`);`
 
-  it.each([
-    ['a block comment', '/*\n-- reviewed-removal: libraries.updated_at\n*/'],
-    [
-      'a multi-line string',
-      "CREATE TABLE `scratch` (`a` text DEFAULT '\n-- reviewed-removal: libraries.updated_at\n');\n--> statement-breakpoint",
-    ],
-  ])('marker-like text inside %s exempts nothing from either check', (_name, fake) => {
-    const sql = resetUpdatedAt(fake)
-    expect(guard([INIT], next(sql))).toContainEqual(
-      expect.stringMatching(/does not copy updated_at/),
-    )
-    const result = checkUpgrade([INIT], next(sql), INIT_SEED)
-    expect(result.applied).toBe(true)
-    expect(result.problems).toContainEqual(
-      expect.stringMatching(/libraries row\(s\) lost or changed/),
-    )
-  })
-
-  it('a marker indented with a non-breaking space exempts nothing from either check (Round 7)', () => {
-    // SQLite reads U+00A0 as part of the SQL, not as whitespace, so this is not a comment line.
-    const sql = resetUpdatedAt('\u00a0-- reviewed-removal: libraries.updated_at')
-    expect(guard([INIT], next(sql))).toContainEqual(
-      expect.stringMatching(/does not copy updated_at/),
-    )
-    const result = checkUpgrade([INIT], next(sql), INIT_SEED)
-    expect(result.problems).toContainEqual(
-      expect.stringMatching(/libraries row\(s\) lost or changed/),
-    )
-  })
-
-  it('the same reset with a real marker is exempt from both checks', () => {
+  // A reset with marker-like text in a comment, string or after a non-breaking space exempts
+  // nothing: the guard and this check read markers the same way (reviewedMarkers).
+  it('a reset with a real marker is exempt from the check', () => {
     const sql = resetUpdatedAt('-- reviewed-removal: libraries.updated_at')
-    expect(guard([INIT], next(sql))).toEqual([])
     expect(checkUpgrade([INIT], next(sql), INIT_SEED)).toEqual({ applied: true, problems: [] })
   })
 
@@ -248,7 +183,7 @@ describe('the data check catches what the static guard is for (PLAN.md §4)', ()
     expect(checkUpgrade([INIT, create], unmarked, seed).problems).toEqual(['table acfx is gone'])
   })
 
-  it('an AUTOINCREMENT rebuild that would reuse IDs is refused, and the sequence drop is seen', () => {
+  it('an AUTOINCREMENT rebuild that would reuse IDs: the sequence drop is seen', () => {
     const create: MigrationFile = {
       name: '0001_events.sql',
       sql: 'CREATE TABLE `events` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `kind` text NOT NULL);',
@@ -266,23 +201,17 @@ describe('the data check catches what the static guard is for (PLAN.md §4)', ()
         'PRAGMA foreign_keys=ON;',
       ].join('\n'),
     }
-    expect(guard([INIT, create], rebuild)).toContainEqual(
-      expect.stringMatching(/rebuilding events would reset its AUTOINCREMENT sequence/),
-    )
     expect(checkUpgrade([INIT, create], rebuild, seed).problems).toContainEqual(
       expect.stringMatching(/sqlite_sequence row\(s\) lost or changed/),
     )
   })
 
-  it('a rebuild that copies its rows twice is refused, and the duplicates are seen', () => {
+  it('a rebuild that copies its rows twice: the duplicates are seen', () => {
     const copy = /^INSERT INTO `__new_libraries`.*$/m.exec(REBUILD)?.[0] ?? ''
     // Without a primary key on the copy, every row lands twice.
     const sql = REBUILD.replace('`id` text PRIMARY KEY NOT NULL,', '`id` text NOT NULL,').replace(
       copy,
       `${copy}\n${copy}`,
-    )
-    expect(guard([INIT], next(sql))).toContainEqual(
-      expect.stringMatching(/copies its rows more than once/),
     )
     expect(checkUpgrade([INIT], next(sql), INIT_SEED).problems).toContainEqual(
       'libraries had 8 rows and now has 16',

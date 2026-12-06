@@ -11,7 +11,13 @@ import { libraryTables } from '@/db/records'
 import { accountNotice, songbookEntry } from '@/readiness/copy-map'
 
 import { ALICE, BOB, CAROL, envelope, fakeApi, once, type FakeApi } from '../../support/fake-api'
-import { databaseNames, freshIndexedDb, rawDelete, type TestIndexedDb } from '../../support/idb'
+import {
+  databaseNames,
+  eventually,
+  freshIndexedDb,
+  rawDelete,
+  type TestIndexedDb,
+} from '../../support/idb'
 
 /**
  * The enrollment runner (A3 PLAN.md §4.3–4.5, §15 C1, C4, C5, C8) over fake-indexeddb and an
@@ -133,11 +139,6 @@ async function songsIn(idb: TestIndexedDb, libraryId: string): Promise<number | 
 const snapshotRequests = (api: FakeApi) =>
   api.requests.filter((request) => request.includes('/api/sync/snapshot')).length
 
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 5))
-  expect(check()).toBe(true)
-}
-
 describe('AccountRuntime enrollment', () => {
   it('enrolls a fresh device: profile, device, snapshot, one commit, complete', async () => {
     const idb = freshIndexedDb()
@@ -187,32 +188,6 @@ describe('AccountRuntime enrollment', () => {
     expect(await databaseNames(idb.raw)).toEqual(['alabaster-device'])
     tab.runtime.signIn()
     expect(tab.navigations).toEqual(['/api/me'])
-    close(tab)
-  })
-
-  it.each([
-    ['denied', () => envelope('ACCESS_DENIED', 403)],
-    [
-      'blocked',
-      () =>
-        new Response('<p>blocked</p>', { status: 403, headers: { 'Content-Type': 'text/html' } }),
-    ],
-  ] as const)('%s stops automatic runs until Try Again (§15 C4)', async (session, response) => {
-    const idb = freshIndexedDb()
-    const api = fakeApi()
-    api.faults = [(path) => (path === '/api/me' ? response() : null)]
-    let clock = 1_000_000
-    const tab = await openTab(idb, api, browser(), undefined, () => clock)
-    await tab.runtime.run('launch')
-    expect(tab.state.session).toBe(session)
-    const before = api.requests.length
-    // Past every throttle: only the stop keeps these from running.
-    clock += 60 * 60_000
-    await tab.runtime.run('online')
-    await tab.runtime.run('visible')
-    expect(api.requests.length).toBe(before)
-    await tab.runtime.run('try-again')
-    expect(api.requests.length).toBe(before + 1)
     close(tab)
   })
 
@@ -334,7 +309,7 @@ describe('AccountRuntime enrollment', () => {
   })
 })
 
-describe('AccountRuntime review fixes (PR #5)', () => {
+describe('AccountRuntime sessions, switches and reconnects', () => {
   it('control: a signed-out session is not stopped, so past the throttle a visible run asks again', async () => {
     const idb = freshIndexedDb()
     const api = fakeApi()
@@ -529,7 +504,10 @@ describe('AccountRuntime review fixes (PR #5)', () => {
     const tab = await openTab(idb, api, browser(), undefined, undefined, wrap)
     runtime = tab.runtime
     await tab.runtime.run('launch')
-    await until(() => tab.state.library === 'complete')
+    await eventually(
+      () => tab.state.library,
+      (library) => library === 'complete',
+    )
     expect(armed).toBe(false)
     close(tab)
   })
@@ -598,7 +576,7 @@ describe('AccountRuntime review fixes (PR #5)', () => {
   })
 })
 
-describe('AccountRuntime review fixes (PR #5 round 3)', () => {
+describe('AccountRuntime denials, switch races and rechecks', () => {
   it.each([
     ['denied', () => envelope('ACCESS_DENIED', 403), 'try-again'],
     [
@@ -608,7 +586,7 @@ describe('AccountRuntime review fixes (PR #5 round 3)', () => {
       'sign-in',
     ],
   ] as const)(
-    '%s outlasts going offline: back online, its line and action are there and nothing runs',
+    '%s stops automatic runs until Try Again and outlasts going offline, its line and action kept (§15 C4)',
     async (session, response, action) => {
       const idb = freshIndexedDb()
       const api = fakeApi()
@@ -618,6 +596,11 @@ describe('AccountRuntime review fixes (PR #5 round 3)', () => {
       await tab.runtime.run('launch')
       expect(tab.state.session).toBe(session)
       const before = api.requests.length
+      // Past every throttle: only the stop keeps these from running.
+      clock += 60 * 60_000
+      await tab.runtime.run('online')
+      await tab.runtime.run('visible')
+      expect(api.requests.length).toBe(before)
       api.online = false
       await tab.runtime.run('visible')
       expect(tab.state.session).toBe(session)
@@ -628,6 +611,8 @@ describe('AccountRuntime review fixes (PR #5 round 3)', () => {
       const signals = { ...tab.state, ownerEmail: null }
       expect(tab.state.library).toBe('absent')
       expect(songbookEntry('absent', signals, true)).toEqual({ body: 'access.denied', action })
+      await tab.runtime.run('try-again')
+      expect(api.requests.length).toBe(before + 1)
       close(tab)
     },
   )
@@ -667,7 +652,10 @@ describe('AccountRuntime review fixes (PR #5 round 3)', () => {
       api.signedIn = BOB
       await one.runtime.run('try-again')
       await one.runtime.switchAccount(BOB.id)
-      await until(() => two.state.profile?.userId === BOB.id && two.state.library === 'complete')
+      await eventually(
+        () => two.state,
+        (state) => state.profile?.userId === BOB.id && state.library === 'complete',
+      )
       expect(seen.length).toBeGreaterThan(0)
       expect(seen[0]).toEqual({ library: 'unknown', counts: null })
       expect(two.state.counts?.songs).toBe(2)
@@ -697,7 +685,10 @@ describe('AccountRuntime review fixes (PR #5 round 3)', () => {
     expect(tab.state.profile?.userId).toBe(ALICE.id)
     expect(await songsIn(idb, BOB.library)).toBeNull()
     // The reconnect is not lost: it runs once the switch has settled.
-    await until(() => tab.state.session === 'signed-in')
+    await eventually(
+      () => tab.state.session,
+      (session) => session === 'signed-in',
+    )
     expect(tab.state.mismatch).toEqual({ email: BOB.email, userId: BOB.id })
     close(tab)
   })
@@ -919,7 +910,10 @@ describe('AccountRuntime accounts and tabs', () => {
     await one.runtime.run('try-again')
     const before = snapshotRequests(api)
     await one.runtime.switchAccount(BOB.id)
-    await until(() => two.state.profile?.userId === BOB.id && two.state.library === 'complete')
+    await eventually(
+      () => two.state,
+      (state) => state.profile?.userId === BOB.id && state.library === 'complete',
+    )
     expect(two.state.counts?.songs).toBe(2)
     // Tab two re-checks under the lock and finds bob complete: no second download.
     await two.runtime.run('try-again')
@@ -939,7 +933,10 @@ describe('AccountRuntime accounts and tabs', () => {
     await Promise.all([one.runtime.run('launch'), two.runtime.run('launch')])
     // Five songs plus arrangements and a setlist in pages of four: three pages, once.
     expect(snapshotRequests(api)).toBe(3)
-    await until(() => one.state.library === 'complete' && two.state.library === 'complete')
+    await eventually(
+      () => [one.state.library, two.state.library],
+      (libraries) => libraries.every((library) => library === 'complete'),
+    )
     close(one, two)
   })
 })

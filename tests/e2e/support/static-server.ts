@@ -45,13 +45,13 @@ export interface LoggedRequest {
   readonly navigate: boolean
 }
 
-export function mediaType(pathname: string): string {
+function mediaType(pathname: string): string {
   return (
     MEDIA_TYPES[extname(pathname === '/' ? '/index.html' : pathname)] ?? 'application/octet-stream'
   )
 }
 
-export function sendBody(
+function sendBody(
   response: ServerResponse,
   status: number,
   pathname: string,
