@@ -364,7 +364,7 @@ export const REVIEWED_CREDITS: Readonly<Record<string, Readonly<Record<string, s
   },
   'zod@4.6.7': {
     'Adapted from https://stackoverflow.com/a/3143231':
-      'datetime(): shares only the ISO 8601 date-T-time-(offset|Z) shape with the answer; the ranges and precision handling are zod’s own. Recorded for the owner (PR Round 3).',
+      'datetime(): shares only the ISO 8601 date-T-time-(offset|Z) shape with the answer; the ranges and precision handling are zod’s own. Owner accepted as reviewed on 2026-12-05.',
     'Luhn checksum on a digit-only string. Adapted from valibot (MIT).':
       'isValidCreditCard() is tree-shaken out; it doesn’t ship',
     'based on https://stackoverflow.com/questions/106179':
