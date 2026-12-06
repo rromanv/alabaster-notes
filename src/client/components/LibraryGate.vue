@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue'
 
 import type { CopyKey } from '@/copy/en'
-import { libraryGateCopy, type RecoveryAction } from '@/readiness/copy-map'
+import { libraryGateCopy } from '@/readiness/copy-map'
+import { useSongbookNotices } from '@/readiness/use-songbook-notices'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
@@ -31,14 +32,10 @@ const library = useLibraryStore()
 const switching = ref(false)
 
 const view = computed(() => readiness.gate)
-const entry = computed(() =>
-  libraryGateCopy(readiness.gate, readiness.online, {
-    session: account.session,
-    bootstrap: account.bootstrap,
-    mismatch: account.mismatch,
-    ownerEmail: account.profile?.email ?? null,
-  }),
-)
+const { signals, onSongbookAction, onStorageAction } = useSongbookNotices(() => {
+  switching.value = true
+})
+const entry = computed(() => libraryGateCopy(readiness.gate, readiness.online, signals.value))
 const count = computed(() =>
   props.countKind === undefined ? 0 : (account.counts?.[props.countKind] ?? 0),
 )
@@ -53,17 +50,6 @@ const keepContent = computed(
       view.value.kind === 'pending' ||
       view.value.kind === 'storage-error'),
 )
-
-function onStorageAction(action: RecoveryAction): void {
-  if (action === 'reload') readiness.reload()
-  else void readiness.retryStorage()
-}
-
-function onSongbookAction(action: RecoveryAction): void {
-  if (action === 'sign-in') account.signIn()
-  else if (action === 'switch') switching.value = true
-  else void account.tryAgain()
-}
 </script>
 
 <template>

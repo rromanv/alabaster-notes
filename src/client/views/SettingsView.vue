@@ -10,37 +10,23 @@ import { t } from '@/copy/en'
 import { noticeLabel } from '@/legal/label'
 import { NOTICES } from '@/legal/notices.generated'
 import { settingsReadinessView, type RecoveryAction } from '@/readiness/copy-map'
-import { useAccountStore } from '@/stores/account'
+import { useSongbookNotices } from '@/readiness/use-songbook-notices'
 import { useReadinessStore } from '@/stores/readiness'
 
 const readiness = useReadinessStore()
-const account = useAccountStore()
-const view = computed(() =>
-  settingsReadinessView(readiness.readiness, readiness.online, {
-    session: account.session,
-    bootstrap: account.bootstrap,
-    mismatch: account.mismatch,
-    ownerEmail: account.profile?.email ?? null,
-  }),
-)
 const switching = ref(false)
+const { signals, onSongbookAction, onStorageAction } = useSongbookNotices(() => {
+  switching.value = true
+})
+const view = computed(() =>
+  settingsReadinessView(readiness.readiness, readiness.online, signals.value),
+)
 const versionLine = `${__APP_VERSION__} (${__BUILD_ID__})`
 
 // The app line reflects what is stored right now, not only what was stored at launch.
 onMounted(() => {
   void readiness.recheckShell()
 })
-
-function onStorageAction(action: RecoveryAction): void {
-  if (action === 'reload') readiness.reload()
-  else void readiness.retryStorage()
-}
-
-function onSongbookAction(action: RecoveryAction): void {
-  if (action === 'sign-in') account.signIn()
-  else if (action === 'switch') switching.value = true
-  else void account.tryAgain()
-}
 
 function onAppAction(action: RecoveryAction): void {
   if (action === 'reload') readiness.reload()
@@ -54,7 +40,7 @@ function onAppAction(action: RecoveryAction): void {
       {{ t('nav.settings') }}
     </h1>
 
-    <AccountSection />
+    <AccountSection @switch="switching = true" />
 
     <section aria-labelledby="offline-heading" class="mt-8">
       <h2 id="offline-heading" class="text-lg font-semibold">{{ t('settings.offlineHeading') }}</h2>

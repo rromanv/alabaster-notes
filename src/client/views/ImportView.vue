@@ -200,6 +200,12 @@ function cardRef(key: string, card: unknown): void {
   else cards.set(key, card as { flush: () => void })
 }
 
+/** Applies a card's change to its candidate, found by key (MR F29). */
+function applyUpdate(key: string, patch: Partial<Candidate>): void {
+  const candidate = candidates.find((entry) => entry.key === key)
+  if (candidate !== undefined) Object.assign(candidate, patch)
+}
+
 const importButton = useTemplateRef<{ $el: HTMLElement }>('importButton')
 const doneSummary = useTemplateRef<HTMLElement>('doneSummary')
 
@@ -383,6 +389,7 @@ const importLabel = computed(() =>
             :title-of="titleOf"
             :songs="songChoices"
             :target-gone="targetGone(candidate)"
+            @update="applyUpdate"
           />
           <label class="flex min-h-11 items-center gap-3">
             <Checkbox v-model="drafts" />

@@ -15,7 +15,9 @@ import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { t, type CopyKey } from '@/copy/en'
 
-/** Renames an arrangement (B2 PLAN.md §4.4): 1–120 characters. */
+import { LIMITS } from '../../../shared/limits'
+
+/** Renames an arrangement (B2 PLAN.md §4.4): 1 to `LIMITS.arrangementName` characters. */
 const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{ name: string }>()
 const emit = defineEmits<{ rename: [name: string] }>()
@@ -28,7 +30,11 @@ watch(open, (isOpen) => {
   attempted.value = false
 })
 const errorOf = (text: string): CopyKey | null =>
-  text.trim() === '' ? 'rename.error.empty' : text.trim().length > 120 ? 'form.error.tooLong' : null
+  text.trim() === ''
+    ? 'rename.error.empty'
+    : text.trim().length > LIMITS.arrangementName
+      ? 'form.error.tooLong'
+      : null
 
 function submit(): void {
   attempted.value = true
@@ -51,7 +57,7 @@ function submit(): void {
           <Input
             id="rename-name"
             v-model="value"
-            maxlength="120"
+            :maxlength="LIMITS.arrangementName"
             :aria-invalid="attempted && errorOf(value) !== null ? 'true' : undefined"
             :aria-describedby="attempted && errorOf(value) !== null ? 'rename-error' : undefined"
           />

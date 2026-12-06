@@ -293,3 +293,83 @@ describe('status lines live in regions that were already there (F12)', () => {
     expect(region.textContent).toContain('.chordpro')
   })
 })
+
+describe('document titles name the screen (F27)', () => {
+  it('names the song once it’s read, keeps it on an arrangement switch, and leaves on navigation', async () => {
+    app = await libraryApp(
+      [
+        song(1, { title: 'Luz del alba' }),
+        chart(1, 1, '[G]Luz'),
+        chart(2, 1, '[D]Luz', 'Acoustic'),
+      ],
+      `/songs/${songId(1)}`,
+      { shell: true },
+    )
+    expect(document.title).toBe('Luz del alba · Alabaster Notes')
+    await app.router.replace({ query: { arrangement: '60000000-0000-4000-8000-000000000002' } })
+    await app.settle()
+    expect(document.title).toBe('Luz del alba · Alabaster Notes')
+    await app.router.push('/settings')
+    await app.settle()
+    expect(document.title).toBe('Settings · Alabaster Notes')
+  })
+
+  it('is never empty while a song is read, and names an edit by its song', async () => {
+    app = await libraryApp([song(1, { title: 'Luz' })], '/library', { shell: true })
+    void app.router.push(`/songs/${songId(1)}/edit`)
+    await flushPromises()
+    expect(document.title).not.toBe('')
+    await app.settle()
+    expect(document.title).toBe(`${format('form.editTitleOf', { title: 'Luz' })} · Alabaster Notes`)
+  })
+})
+
+describe('the navigation shows the section you’re in (F28)', () => {
+  it('marks Library current on a song and on Import, and the page itself on Library', async () => {
+    app = await libraryApp([song(1)], '/library', { shell: true })
+    const library = () =>
+      must(document.querySelector('[data-testid="sidebar"] a[href="/library"]')).getAttribute(
+        'aria-current',
+      )
+    expect(library()).toBe('page')
+    await app.router.push(`/songs/${songId(1)}`)
+    await app.settle()
+    expect(library()).toBe('true')
+    await app.router.push('/import')
+    await app.settle()
+    expect(library()).toBe('true')
+    await app.router.push('/settings')
+    await app.settle()
+    expect(library()).toBeNull()
+  })
+})
+
+describe('copies are named without splitting a character (F30)', () => {
+  it('Duplicate Song and Add Arrangement fit an emoji title to the limit', async () => {
+    // A full-length emoji title and arrangement name: the copy's name is fitted with fitUtf16,
+    // so it stays within the synced limits and is accepted by the entity schemas.
+    const title = 'a' + '🎸'.repeat(149) + 'b'
+    app = await libraryApp(
+      [song(1, { title }), chart(1, 1, '[G]Luz', '🎸'.repeat(60))],
+      `/songs/${songId(1)}`,
+    )
+    buttonNamed(t('action.duplicateSong')).click()
+    await app.settle()
+    const songs = await tables().songs.toArray()
+    const copy = must(songs.find((entry) => entry.id !== songId(1)))
+    expect(copy.title.length).toBeLessThanOrEqual(300)
+    expect(/[\uD800-\uDBFF]$/.test(copy.title)).toBe(false)
+    await app.router.push(`/songs/${songId(1)}`)
+    await app.settle()
+    buttonNamed(t('action.addArrangement')).click()
+    await app.settle()
+    const names = (await tables().arrangements.where('songId').equals(songId(1)).toArray()).map(
+      (entry) => entry.name,
+    )
+    expect(names).toHaveLength(2)
+    for (const name of names) {
+      expect(name.length).toBeLessThanOrEqual(120)
+      expect(/[\uD800-\uDBFF]$/.test(name)).toBe(false)
+    }
+  })
+})

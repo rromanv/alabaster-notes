@@ -29,7 +29,8 @@ const props = defineProps<{
   /** The chosen song was deleted elsewhere: choose again (§7.4). */
   targetGone: boolean
 }>()
-const emit = defineEmits<{ change: [] }>()
+/** Changes go up as patches by candidate key; ImportView owns the candidates (MR F29). */
+const emit = defineEmits<{ update: [key: string, patch: Partial<Candidate>] }>()
 
 const FORMAT_KEYS: Record<ImportFormat, CopyKey> = {
   chordpro: 'import.format.chordpro',
@@ -76,8 +77,7 @@ function flagText(code: FlagCode, line: number): string {
 }
 
 function set<K extends keyof Candidate>(key: K, value: Candidate[K]): void {
-  ;(props.candidate as Record<K, Candidate[K]>)[key] = value
-  emit('change')
+  emit('update', c.value.key, { [key]: value })
 }
 
 function accept(field: 'title' | 'artist'): void {

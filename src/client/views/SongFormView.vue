@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue'
-import { useEventListener } from '@vueuse/core'
+import { useEventListener, useTitle } from '@vueuse/core'
 import { computed, nextTick, reactive, ref, toRaw, useTemplateRef, watch } from 'vue'
 import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
 
@@ -21,16 +21,19 @@ import {
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
-import { format, t, type CopyKey } from '@/copy/en'
+import { documentTitle, documentTitleFor, format, t, type CopyKey } from '@/copy/en'
 import { createSong, updateSong } from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
 import type { WriteFailure } from '@/db/library/writes'
 import { failureKey } from '@/library/messages'
 import { useSongDetail } from '@/library/use-song'
-import { isWritableValue, readHeader, updateDirectives, type DirectiveChange } from '@/music/light'
+import { readHeader, updateDirectives, type DirectiveChange } from '@/music/light'
 import { useOwnerSession } from '@/library/use-owner'
+import { validateSongForm } from '@/library/song-form'
 import { useRouteHeading } from '@/library/use-route-heading'
 import { useReadinessStore } from '@/stores/readiness'
+
+import { LIMITS } from '../../shared/limits'
 
 /**
  * New song and Edit details (B2 PLAN.md §6.3, §17 AM6, AM10). Only fields the musician changed
@@ -72,9 +75,6 @@ const KEYS = [
   'Bbm',
   'Bm',
 ]
-const MAX_NOTES = 5_000
-const MAX_CREDIT = 300
-const MAX_COPYRIGHT = 500
 
 interface FormState {
   title: string
@@ -232,47 +232,9 @@ const keyOptions = computed(() => {
 
 // Validation ---------------------------------------------------------------------------------
 
-const errors = computed<Partial<Record<SongField, CopyKey>>>(() => {
-  const out: Partial<Record<SongField, CopyKey>> = {}
-  const touched = new Set(changed.value)
-  if (form.title.trim() === '') out.title = 'form.error.title'
-  else if (form.title.trim().length > 300) out.title = 'form.error.tooLong'
-  else if (touched.has('title') && !isWritableValue(form.title)) out.title = 'form.error.braces'
-  if (form.alternateTitle.trim().length > 300) out.alternateTitle = 'form.error.tooLong'
-  if (touched.has('notes') && form.notes.length > MAX_NOTES) out.notes = 'form.error.tooLong'
-  if (form.sourceReference.trim().length > 500) out.sourceReference = 'form.error.tooLong'
-  if (form.newTags.split(',').some((label) => label.trim().length > 60))
-    out.tags = 'form.error.tooLong'
-  // Credit limits apply to what the musician changed, so an imported chart with a long credit
-  // still saves after an unrelated edit (MR F2, OD5).
-  for (const field of ['artists', 'composers'] as const) {
-    if (touched.has(field) && form[field].some((value) => value.trim().length > MAX_CREDIT)) {
-      out[field] = 'form.error.tooLong'
-    } else if (touched.has(field) && form[field].some((value) => !isWritableValue(value))) {
-      out[field] = 'form.error.braces'
-    }
-  }
-  if (touched.has('copyright') && form.copyright.trim().length > MAX_COPYRIGHT) {
-    out.copyright = 'form.error.tooLong'
-  }
-  for (const field of ['time', 'copyright', 'tempo'] as const) {
-    if (touched.has(field) && out[field] === undefined && !isWritableValue(form[field])) {
-      out[field] = 'form.error.braces'
-    }
-  }
-  if (touched.has('tempo') && form.tempo.trim() !== '') {
-    const bpm = Number(form.tempo.trim())
-    if (!/^\d{1,3}$/.test(form.tempo.trim()) || bpm < 1 || bpm > 400) out.tempo = 'form.error.tempo'
-  }
-  if (
-    touched.has('time') &&
-    form.time.trim() !== '' &&
-    !/^\d{1,2}\/\d{1,2}$/.test(form.time.trim())
-  ) {
-    out.time = 'form.error.time'
-  }
-  return out
-})
+const errors = computed<Partial<Record<SongField, CopyKey>>>(() =>
+  validateSongForm(form, new Set(changed.value)),
+)
 
 /**
  * An error shows once the musician has changed a field and moved on, or tried to save (MR F10):
@@ -348,7 +310,7 @@ function newTagLabels(): string[] {
   return form.newTags
     .split(',')
     .map((label) => label.trim())
-    .filter((label) => label !== '' && label.length <= 60)
+    .filter((label) => label !== '' && label.length <= LIMITS.tag)
 }
 
 const formElement = useTemplateRef<HTMLFormElement>('formElement')
@@ -580,6 +542,18 @@ const deleted = computed(() => songDeleted.value || chartDeleted.value)
 
 const headingElement = useTemplateRef<HTMLElement>('headingElement')
 useRouteHeading(headingElement)
+
+// Editing names the song once it's read; never empty, and nothing read from the route (MR F27).
+useTitle(
+  computed(() => {
+    if (isNew.value) return documentTitle('form.newTitle')
+    const title = detail.value?.song?.title
+    return title === undefined
+      ? documentTitle('form.editTitle')
+      : documentTitleFor(format('form.editTitleOf', { title }))
+  }),
+  { restoreOnUnmount: false },
+)
 
 const saveLine = computed(() => {
   if (status.value.kind === 'saving') return t('save.saving')

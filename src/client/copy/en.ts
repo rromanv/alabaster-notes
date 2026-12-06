@@ -220,6 +220,7 @@ export const proposed = {
   'form.newTitle': 'New Song',
   'form.newDraftTitle': 'New Draft',
   'form.editTitle': 'Edit Details',
+  'form.editTitleOf': 'Edit “{title}”',
   'form.songGroup': 'Song details',
   'form.chartGroup': 'Chart details for “{name}”',
   'form.chartGroupNew': 'Chart details',
@@ -418,5 +419,10 @@ export function format(key: CopyKey, params: CopyParams = {}): string {
 
 /** Joins a screen name with the app name for `document.title`. */
 export function documentTitle(screen: CopyKey): string {
-  return screen === 'app.name' ? t('app.name') : `${t(screen)} · ${t('app.name')}`
+  return screen === 'app.name' ? t('app.name') : documentTitleFor(t(screen))
+}
+
+/** A title from the musician's own text, such as a song title (MR F27). */
+export function documentTitleFor(text: string): string {
+  return `${text} · ${t('app.name')}`
 }

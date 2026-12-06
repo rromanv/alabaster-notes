@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Star } from '@lucide/vue'
+import { useTitle } from '@vueuse/core'
 import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
@@ -13,7 +14,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Toggle } from '@/components/ui/toggle'
-import { format, t } from '@/copy/en'
+import { documentTitle, documentTitleFor, format, t } from '@/copy/en'
 import { localRevOf } from '@/db/library/records'
 import {
   addArrangement,
@@ -34,6 +35,8 @@ import { useRouteHeading } from '@/library/use-route-heading'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { cn } from '@/lib/utils'
 import { useReadinessStore } from '@/stores/readiness'
+
+import { fitUtf16, LIMITS } from '../../shared/limits'
 
 /**
  * One song (B2 PLAN.md §6.2): its details, its arrangements, the chart as written, and every
@@ -148,7 +151,11 @@ function duplicate(): void {
       const d = deps()
       return d === null
         ? null
-        : duplicateSong(d, songId.value, format('name.copy', { name: title }).slice(0, 300))
+        : duplicateSong(
+            d,
+            songId.value,
+            fitUtf16(format('name.copy', { name: title }), LIMITS.title),
+          )
     },
     (id) => {
       void router.push({ name: 'song', params: { songId: id } })
@@ -164,7 +171,11 @@ function addOne(): void {
       const d = deps()
       return d === null
         ? null
-        : addArrangement(d, from.id, format('name.copy', { name: from.name }).slice(0, 120))
+        : addArrangement(
+            d,
+            from.id,
+            fitUtf16(format('name.copy', { name: from.name }), LIMITS.arrangementName),
+          )
     },
     (id) => {
       chooseArrangement(id)
@@ -281,6 +292,17 @@ function onConfirm(): void {
 
 const headingElement = useTemplateRef<HTMLElement>('headingElement')
 useRouteHeading(headingElement)
+
+// The song's own title once it's read; the screen's title until then, so it's never empty. It
+// reads nothing from the route, so leaving the screen can't overwrite the next one's (MR F27).
+useTitle(
+  computed(() => {
+    if (detail.value?.song) return documentTitleFor(detail.value.song.title)
+    if (detail.value !== undefined) return documentTitle('song.notFound')
+    return documentTitle('nav.library')
+  }),
+  { restoreOnUnmount: false },
+)
 
 async function prepare(kind: ExportKind) {
   const current = arrangement.value
