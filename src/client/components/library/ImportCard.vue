@@ -2,7 +2,12 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 
 import ChartView from '@/components/music/ChartView.vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Field, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { NativeSelect } from '@/components/ui/native-select'
+import { Textarea } from '@/components/ui/textarea'
 import { format, t, type CopyKey } from '@/copy/en'
 import type { FlagCode } from '@/import/convert'
 import { FORMATS, type ImportFormat } from '@/import/detect'
@@ -149,37 +154,37 @@ const targets = computed(() => {
     <h2 class="font-semibold break-words">{{ name }}</h2>
 
     <div class="flex flex-wrap gap-3">
-      <label class="flex flex-col gap-1">
-        <span class="text-sm font-medium">{{ t('import.format') }}</span>
-        <select
-          class="min-h-11 rounded-md border bg-background px-2"
-          :value="c.format"
+      <Field class="w-auto">
+        <FieldLabel :for="`format-${c.key}`">{{ t('import.format') }}</FieldLabel>
+        <NativeSelect
+          :id="`format-${c.key}`"
+          :model-value="c.format"
           :disabled="c.edited !== null || draft !== null"
-          @change="chooseFormat(($event.target as HTMLSelectElement).value)"
+          @update:model-value="(value) => value !== undefined && chooseFormat(value)"
         >
           <option v-for="option in FORMATS" :key="option" :value="option">
             {{ t(FORMAT_KEYS[option]) }}
           </option>
-        </select>
-      </label>
-      <label class="flex min-w-48 flex-1 flex-col gap-1">
-        <span class="text-sm font-medium">{{ t('form.title') }}</span>
-        <input
-          class="min-h-11 rounded-md border bg-background px-3"
+        </NativeSelect>
+      </Field>
+      <Field class="min-w-48 flex-1">
+        <FieldLabel :for="`title-${c.key}`">{{ t('form.title') }}</FieldLabel>
+        <Input
+          :id="`title-${c.key}`"
           data-testid="import-title"
-          :value="c.title ?? described.title"
-          @input="setField('title', ($event.target as HTMLInputElement).value)"
+          :model-value="c.title ?? described.title"
+          @update:model-value="(value) => setField('title', value)"
         />
-      </label>
-      <label class="flex w-28 flex-col gap-1">
-        <span class="text-sm font-medium">{{ t('form.key') }}</span>
-        <input
-          class="min-h-11 rounded-md border bg-background px-3"
+      </Field>
+      <Field class="w-28">
+        <FieldLabel :for="`key-${c.key}`">{{ t('form.key') }}</FieldLabel>
+        <Input
+          :id="`key-${c.key}`"
           data-testid="import-key"
-          :value="c.chartKey ?? described.key ?? ''"
-          @input="setField('chartKey', ($event.target as HTMLInputElement).value)"
+          :model-value="c.chartKey ?? described.key ?? ''"
+          @update:model-value="(value) => setField('chartKey', value)"
         />
-      </label>
+      </Field>
     </div>
 
     <div
@@ -214,18 +219,19 @@ const targets = computed(() => {
       </ul>
     </div>
 
-    <p v-if="duplicates.sameChart.length > 0" class="text-sm" role="status">
-      {{ t('import.sameChart') }}
+    <p v-if="duplicates.sameChart.length > 0" class="flex flex-wrap items-center gap-2 text-sm">
+      <Badge variant="secondary">{{ t('import.sameChart') }}</Badge>
     </p>
-    <p v-else-if="duplicates.sameTitle.length > 0" class="text-sm" role="status">
+    <p v-else-if="duplicates.sameTitle.length > 0" class="text-sm">
       {{ format('import.sameTitle', { title: titleOf(duplicates.sameTitle[0] ?? '') }) }}
     </p>
-    <p v-if="duplicates.sameTitleInImport.length > 0" class="text-sm" role="status">
+    <p v-if="duplicates.sameTitleInImport.length > 0" class="text-sm">
       {{ t('import.sameTitleInImport') }}
     </p>
 
-    <fieldset class="flex flex-col gap-1">
-      <legend class="text-sm font-medium">{{ t('import.choice') }}</legend>
+    <!-- Native radios: accessible as they are, styled through accent-color (MR F18). -->
+    <FieldSet class="gap-1">
+      <FieldLegend variant="label" class="mb-1">{{ t('import.choice') }}</FieldLegend>
       <label class="flex min-h-11 items-center gap-2">
         <input
           type="radio"
@@ -251,18 +257,18 @@ const targets = computed(() => {
         />
         {{ t('import.choice.arrangement') }}
       </label>
-      <label v-if="c.choice === 'arrangement'" class="ml-7 flex flex-col gap-1">
-        <span class="text-sm font-medium">{{ t('import.target') }}</span>
-        <select
-          class="min-h-11 rounded-md border bg-background px-2"
-          :value="c.target ?? ''"
-          @change="set('target', ($event.target as HTMLSelectElement).value)"
+      <Field v-if="c.choice === 'arrangement'" class="pl-7">
+        <FieldLabel :for="`target-${c.key}`">{{ t('import.target') }}</FieldLabel>
+        <NativeSelect
+          :id="`target-${c.key}`"
+          :model-value="c.target ?? ''"
+          @update:model-value="(value) => value !== undefined && set('target', value)"
         >
           <option v-for="target in targets" :key="target.id" :value="target.id">
             {{ target.title }}
           </option>
-        </select>
-      </label>
+        </NativeSelect>
+      </Field>
       <label class="flex min-h-11 items-center gap-2">
         <input
           type="radio"
@@ -273,7 +279,7 @@ const targets = computed(() => {
         />
         {{ t('import.choice.skip') }}
       </label>
-    </fieldset>
+    </FieldSet>
 
     <div class="flex flex-wrap gap-2">
       <Button variant="outline" :aria-expanded="showChart" @click="showChart = !showChart">
@@ -292,15 +298,16 @@ const targets = computed(() => {
       <p class="text-sm">{{ t('import.editedNote') }}</p>
       <Button variant="outline" @click="startOver">{{ t('action.resetChartText') }}</Button>
     </div>
-    <label v-if="editing" class="flex flex-col gap-1">
-      <span class="text-sm font-medium">{{ t('import.chartText') }}</span>
-      <textarea
+    <Field v-if="editing">
+      <FieldLabel :for="`text-${c.key}`">{{ t('import.chartText') }}</FieldLabel>
+      <Textarea
+        :id="`text-${c.key}`"
         rows="12"
-        class="rounded-md border bg-background p-3 font-mono text-sm"
-        :value="draft ?? described.source"
-        @input="onText(($event.target as HTMLTextAreaElement).value)"
+        class="font-mono text-sm"
+        :model-value="draft ?? described.source"
+        @update:model-value="onText"
       />
-    </label>
+    </Field>
     <ChartView v-if="layout" :layout="layout" />
   </article>
 </template>

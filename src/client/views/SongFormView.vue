@@ -1,11 +1,26 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
+import { useEventListener } from '@vueuse/core'
+import { computed, nextTick, reactive, ref, toRaw, useTemplateRef, watch } from 'vue'
 import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
+import LiveRegion from '@/components/LiveRegion.vue'
 import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { NativeSelect } from '@/components/ui/native-select'
+import { Textarea } from '@/components/ui/textarea'
 import { format, t, type CopyKey } from '@/copy/en'
 import { createSong, updateSong } from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
@@ -14,6 +29,7 @@ import { failureKey } from '@/library/messages'
 import { useSongDetail } from '@/library/use-song'
 import { isWritableValue, readHeader, updateDirectives, type DirectiveChange } from '@/music/light'
 import { useOwnerSession } from '@/library/use-owner'
+import { useRouteHeading } from '@/library/use-route-heading'
 import { useReadinessStore } from '@/stores/readiness'
 
 /**
@@ -258,6 +274,26 @@ const errors = computed<Partial<Record<SongField, CopyKey>>>(() => {
   return out
 })
 
+/**
+ * An error shows once the musician has changed a field and moved on, or tried to save (MR F10):
+ * a new song's empty title isn't marked wrong before anything was typed.
+ */
+const attempted = ref(false)
+const left = ref(new Set<SongField>())
+function leave(field: SongField): void {
+  if (!changed.value.includes(field) || left.value.has(field)) return
+  left.value = new Set([...left.value, field])
+}
+function shownError(field: SongField): CopyKey | undefined {
+  const error = errors.value[field]
+  return error !== undefined && (attempted.value || left.value.has(field)) ? error : undefined
+}
+/** The ids a control's description and error use, only when they exist (MR F10). */
+function describedBy(field: SongField, ...always: string[]): string | undefined {
+  const ids = [...always, ...(shownError(field) === undefined ? [] : [`${field}-error`])]
+  return ids.length === 0 ? undefined : ids.join(' ')
+}
+
 // Saving -----------------------------------------------------------------------------------------
 
 type Status =
@@ -315,11 +351,15 @@ function newTagLabels(): string[] {
     .filter((label) => label !== '' && label.length <= 60)
 }
 
+const formElement = useTemplateRef<HTMLFormElement>('formElement')
+
 async function save(): Promise<void> {
-  // Enter submits the form even when Save is disabled.
-  if (deleted.value) return
+  // Enter submits the form even while Save is busy or unavailable, so the guard lives here (A5).
+  if (deleted.value || status.value.kind === 'saving') return
   if (Object.keys(errors.value).length > 0) {
-    document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+    attempted.value = true
+    await nextTick()
+    formElement.value?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
     return
   }
   const deps = owner.deps()
@@ -500,14 +540,8 @@ onBeforeRouteLeave((to) => {
   leaveOpen.value = true
   return false
 })
-function onBeforeUnload(event: BeforeUnloadEvent): void {
+useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
   if (!leaving && dirty.value) event.preventDefault()
-}
-onMounted(() => {
-  window.addEventListener('beforeunload', onBeforeUnload)
-})
-onBeforeUnmount(() => {
-  window.removeEventListener('beforeunload', onBeforeUnload)
 })
 
 function removeTag(label: string): void {
@@ -543,14 +577,37 @@ const chartDeleted = computed(
     arrangement.value === null,
 )
 const deleted = computed(() => songDeleted.value || chartDeleted.value)
-const inputClass = 'min-h-11 rounded-md border bg-background px-3'
+
+const headingElement = useTemplateRef<HTMLElement>('headingElement')
+useRouteHeading(headingElement)
+
+const saveLine = computed(() => {
+  if (status.value.kind === 'saving') return t('save.saving')
+  if (status.value.kind === 'saved')
+    return readiness.online ? t('save.saved') : t('save.savedOnDevice')
+  if (bothChanged.value.length > 0) {
+    return format('form.bothChanged', { fields: bothChanged.value.join(', ') })
+  }
+  return null
+})
+const failureLine = computed(() => {
+  if (deleted.value) {
+    return chartDeleted.value ? t('form.chartDeletedElsewhere') : t('form.deletedElsewhere')
+  }
+  return status.value.kind === 'failed' ? t(failureKey(status.value.reason, 'form')) : null
+})
 </script>
 
 <template>
-  <section aria-labelledby="form-heading" class="mx-auto max-w-3xl">
+  <section :aria-labelledby="headingElement ? 'form-heading' : undefined" class="mx-auto max-w-3xl">
     <LibraryGate>
       <div v-if="notFound" class="flex flex-col gap-4">
-        <h1 id="form-heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">
+        <h1
+          id="form-heading"
+          ref="headingElement"
+          tabindex="-1"
+          class="text-2xl font-semibold tracking-tight"
+        >
           {{ t('song.notFound') }}
         </h1>
         <RouterLink :to="{ name: 'library' }" :class="buttonVariants({ variant: 'outline' })">
@@ -559,218 +616,223 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
       </div>
       <form
         v-else-if="loaded"
-        class="flex flex-col gap-6"
+        ref="formElement"
+        class="flex flex-col gap-10"
         novalidate
         data-testid="song-form"
         @submit.prevent="save"
       >
-        <h1 id="form-heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">
+        <h1
+          id="form-heading"
+          ref="headingElement"
+          tabindex="-1"
+          class="text-2xl font-semibold tracking-tight"
+        >
           {{ heading }}
         </h1>
 
-        <fieldset class="flex flex-col gap-4">
-          <legend class="text-lg font-semibold">{{ t('form.songGroup') }}</legend>
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('form.title') }}</span>
-            <input
-              v-model="form.title"
-              name="title"
-              :class="inputClass"
-              :aria-invalid="errors.title !== undefined"
-              aria-describedby="title-error"
-            />
-            <span v-if="errors.title" id="title-error" class="text-sm text-destructive">{{
-              t(errors.title)
-            }}</span>
-          </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('form.alternateTitle') }}</span>
-            <input
-              v-model="form.alternateTitle"
-              name="alternateTitle"
-              :class="inputClass"
-              :aria-invalid="errors.alternateTitle !== undefined"
-            />
-            <span v-if="errors.alternateTitle" class="text-sm text-destructive">{{
-              t(errors.alternateTitle)
-            }}</span>
-          </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('form.language') }}</span>
-            <select v-model="form.language" name="language" :class="inputClass">
-              <option v-for="option in languageOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
-          </label>
-          <div class="flex flex-col gap-2">
-            <span id="tags-label" class="text-sm font-medium">{{ t('form.tags') }}</span>
-            <div v-if="form.tags.length > 0" class="flex flex-wrap gap-2">
-              <Button
-                v-for="tag in form.tags"
-                :key="tag"
-                type="button"
-                variant="outline"
-                :aria-label="format('form.removeTag', { tag })"
-                @click="removeTag(tag)"
-              >
-                {{ tag }} <X aria-hidden="true" />
-              </Button>
-            </div>
-            <input
-              v-model="form.newTags"
-              name="newTags"
-              :class="inputClass"
-              :aria-invalid="errors.tags !== undefined"
-              aria-labelledby="tags-label"
-              aria-describedby="tags-hint"
-            />
-            <span id="tags-hint" class="text-sm text-muted-foreground">{{
-              t('form.tagsHint')
-            }}</span>
-            <span v-if="errors.tags" class="text-sm text-destructive">{{ t(errors.tags) }}</span>
-          </div>
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('form.notes') }}</span>
-            <textarea
-              v-model="form.notes"
-              name="notes"
-              rows="4"
-              class="rounded-md border bg-background p-3"
-              :aria-invalid="errors.notes !== undefined"
-            />
-            <span v-if="errors.notes" class="text-sm text-destructive">{{ t(errors.notes) }}</span>
-          </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('form.sourceReference') }}</span>
-            <input
-              v-model="form.sourceReference"
-              name="sourceReference"
-              :class="inputClass"
-              :aria-invalid="errors.sourceReference !== undefined"
-            />
-            <span v-if="errors.sourceReference" class="text-sm text-destructive">{{
-              t(errors.sourceReference)
-            }}</span>
-          </label>
-          <label class="flex min-h-11 items-center gap-2">
-            <input v-model="form.draft" type="checkbox" name="draft" class="size-5" />
-            <span>{{ t('form.draft') }}</span>
-          </label>
-        </fieldset>
-
-        <fieldset class="flex flex-col gap-4">
-          <legend class="text-lg font-semibold">{{ chartHeading }}</legend>
-          <div
-            v-for="field in ['artists', 'composers'] as const"
-            :key="field"
-            class="flex flex-col gap-2"
-          >
-            <span class="text-sm font-medium">{{ labelOf(field) }}</span>
-            <div v-for="(_value, index) in form[field]" :key="index" class="flex gap-2">
-              <input
-                v-model="form[field][index]"
-                :name="`${field}.${index}`"
-                :class="`${inputClass} flex-1`"
-                :aria-label="labelOf(field)"
-                :aria-invalid="errors[field] !== undefined"
+        <FieldSet>
+          <FieldLegend class="text-lg font-semibold">{{ t('form.songGroup') }}</FieldLegend>
+          <FieldGroup class="gap-6">
+            <Field :data-invalid="shownError('title') ? 'true' : undefined">
+              <FieldLabel for="field-title">{{ t('form.title') }}</FieldLabel>
+              <Input
+                id="field-title"
+                v-model="form.title"
+                name="title"
+                :aria-invalid="shownError('title') ? 'true' : undefined"
+                :aria-describedby="describedBy('title')"
+                @blur="leave('title')"
               />
+              <FieldError v-if="shownError('title')" id="title-error">{{
+                t(shownError('title') ?? 'form.error.title')
+              }}</FieldError>
+            </Field>
+            <Field :data-invalid="shownError('alternateTitle') ? 'true' : undefined">
+              <FieldLabel for="field-alternate-title">{{ t('form.alternateTitle') }}</FieldLabel>
+              <Input
+                id="field-alternate-title"
+                v-model="form.alternateTitle"
+                name="alternateTitle"
+                :aria-invalid="shownError('alternateTitle') ? 'true' : undefined"
+                :aria-describedby="describedBy('alternateTitle')"
+                @blur="leave('alternateTitle')"
+              />
+              <FieldError v-if="shownError('alternateTitle')" id="alternateTitle-error">{{
+                t(shownError('alternateTitle') ?? 'form.error.tooLong')
+              }}</FieldError>
+            </Field>
+            <Field>
+              <FieldLabel for="field-language">{{ t('form.language') }}</FieldLabel>
+              <NativeSelect id="field-language" v-model="form.language" name="language">
+                <option v-for="option in languageOptions" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </NativeSelect>
+            </Field>
+            <Field :data-invalid="shownError('tags') ? 'true' : undefined">
+              <FieldLabel for="field-tags">{{ t('form.tags') }}</FieldLabel>
+              <div v-if="form.tags.length > 0" class="flex flex-wrap gap-2">
+                <Button
+                  v-for="tag in form.tags"
+                  :key="tag"
+                  type="button"
+                  variant="outline"
+                  :aria-label="format('form.removeTag', { tag })"
+                  @click="removeTag(tag)"
+                >
+                  {{ tag }} <X aria-hidden="true" />
+                </Button>
+              </div>
+              <Input
+                id="field-tags"
+                v-model="form.newTags"
+                name="newTags"
+                :aria-invalid="shownError('tags') ? 'true' : undefined"
+                :aria-describedby="describedBy('tags', 'tags-hint')"
+                @blur="leave('tags')"
+              />
+              <FieldDescription id="tags-hint">{{ t('form.tagsHint') }}</FieldDescription>
+              <FieldError v-if="shownError('tags')" id="tags-error">{{
+                t(shownError('tags') ?? 'form.error.tooLong')
+              }}</FieldError>
+            </Field>
+            <Field :data-invalid="shownError('notes') ? 'true' : undefined">
+              <FieldLabel for="field-notes">{{ t('form.notes') }}</FieldLabel>
+              <Textarea
+                id="field-notes"
+                v-model="form.notes"
+                name="notes"
+                rows="4"
+                :aria-invalid="shownError('notes') ? 'true' : undefined"
+                :aria-describedby="describedBy('notes')"
+                @blur="leave('notes')"
+              />
+              <FieldError v-if="shownError('notes')" id="notes-error">{{
+                t(shownError('notes') ?? 'form.error.tooLong')
+              }}</FieldError>
+            </Field>
+            <Field :data-invalid="shownError('sourceReference') ? 'true' : undefined">
+              <FieldLabel for="field-source">{{ t('form.sourceReference') }}</FieldLabel>
+              <Input
+                id="field-source"
+                v-model="form.sourceReference"
+                name="sourceReference"
+                :aria-invalid="shownError('sourceReference') ? 'true' : undefined"
+                :aria-describedby="describedBy('sourceReference')"
+                @blur="leave('sourceReference')"
+              />
+              <FieldError v-if="shownError('sourceReference')" id="sourceReference-error">{{
+                t(shownError('sourceReference') ?? 'form.error.tooLong')
+              }}</FieldError>
+            </Field>
+            <Field orientation="horizontal">
+              <label class="flex min-h-11 items-center gap-3">
+                <Checkbox v-model="form.draft" name="draft" />
+                <span>{{ t('form.draft') }}</span>
+              </label>
+            </Field>
+          </FieldGroup>
+        </FieldSet>
+
+        <FieldSet>
+          <FieldLegend class="text-lg font-semibold">{{ chartHeading }}</FieldLegend>
+          <FieldGroup class="gap-6">
+            <Field
+              v-for="field in ['artists', 'composers'] as const"
+              :key="field"
+              :data-invalid="shownError(field) ? 'true' : undefined"
+            >
+              <span class="text-sm font-medium">{{ labelOf(field) }}</span>
+              <div v-for="(value, index) in form[field]" :key="index" class="flex gap-2">
+                <Input
+                  v-model="form[field][index]"
+                  :name="`${field}.${index}`"
+                  class="flex-1"
+                  :aria-label="
+                    format(field === 'artists' ? 'form.artistN' : 'form.composerN', {
+                      n: index + 1,
+                    })
+                  "
+                  :aria-invalid="shownError(field) ? 'true' : undefined"
+                  :aria-describedby="describedBy(field)"
+                  @blur="leave(field)"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  :aria-label="
+                    (value ?? '').trim() === ''
+                      ? t(
+                          field === 'artists'
+                            ? 'form.removeEmptyArtist'
+                            : 'form.removeEmptyComposer',
+                        )
+                      : format('form.removeEntry', { value: value ?? '' })
+                  "
+                  @click="removeEntry(field, index)"
+                >
+                  <X aria-hidden="true" />
+                </Button>
+              </div>
+              <FieldError v-if="shownError(field)" :id="`${field}-error`">{{
+                t(shownError(field) ?? 'form.error.tooLong')
+              }}</FieldError>
               <Button
                 type="button"
                 variant="outline"
-                :aria-label="format('form.removeEntry', { value: form[field][index] ?? '' })"
-                @click="removeEntry(field, index)"
+                class="self-start"
+                @click="form[field].push('')"
               >
-                <X aria-hidden="true" />
+                {{ field === 'artists' ? t('form.addArtist') : t('form.addComposer') }}
               </Button>
-            </div>
-            <span v-if="errors[field]" class="text-sm text-destructive">{{
-              t(errors[field])
-            }}</span>
-            <Button
-              type="button"
-              variant="outline"
-              class="self-start"
-              @click="form[field].push('')"
+            </Field>
+            <Field>
+              <FieldLabel for="field-key">{{ t('form.key') }}</FieldLabel>
+              <NativeSelect id="field-key" v-model="form.key" name="key">
+                <option value="">{{ t('form.keyNone') }}</option>
+                <option v-for="key in keyOptions" :key="key" :value="key">{{ key }}</option>
+              </NativeSelect>
+            </Field>
+            <Field
+              v-for="field in ['tempo', 'time', 'copyright'] as const"
+              :key="field"
+              :data-invalid="shownError(field) ? 'true' : undefined"
             >
-              {{ field === 'artists' ? t('form.addArtist') : t('form.addComposer') }}
-            </Button>
-          </div>
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('form.key') }}</span>
-            <select v-model="form.key" name="key" :class="inputClass">
-              <option value="">{{ t('form.keyNone') }}</option>
-              <option v-for="key in keyOptions" :key="key" :value="key">{{ key }}</option>
-            </select>
-          </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('form.tempo') }}</span>
-            <input
-              v-model="form.tempo"
-              name="tempo"
-              inputmode="numeric"
-              :class="inputClass"
-              :aria-invalid="errors.tempo !== undefined"
-            />
-            <span v-if="errors.tempo" class="text-sm text-destructive">{{ t(errors.tempo) }}</span>
-          </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('form.time') }}</span>
-            <input
-              v-model="form.time"
-              name="time"
-              :class="inputClass"
-              :aria-invalid="errors.time !== undefined"
-            />
-            <span v-if="errors.time" class="text-sm text-destructive">{{ t(errors.time) }}</span>
-          </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('form.copyright') }}</span>
-            <input
-              v-model="form.copyright"
-              name="copyright"
-              :class="inputClass"
-              :aria-invalid="errors.copyright !== undefined"
-            />
-            <span v-if="errors.copyright" class="text-sm text-destructive">{{
-              t(errors.copyright)
-            }}</span>
-          </label>
-        </fieldset>
+              <FieldLabel :for="`field-${field}`">{{ labelOf(field) }}</FieldLabel>
+              <Input
+                :id="`field-${field}`"
+                v-model="form[field]"
+                :name="field"
+                :inputmode="field === 'tempo' ? 'numeric' : undefined"
+                :aria-invalid="shownError(field) ? 'true' : undefined"
+                :aria-describedby="describedBy(field)"
+                @blur="leave(field)"
+              />
+              <FieldError v-if="shownError(field)" :id="`${field}-error`">{{
+                t(shownError(field) ?? 'form.error.tooLong')
+              }}</FieldError>
+            </Field>
+          </FieldGroup>
+        </FieldSet>
 
         <div class="flex flex-col gap-3" data-testid="save-status" :data-state="status.kind">
-          <div
-            v-if="deleted"
-            role="alert"
-            class="flex flex-wrap items-center gap-2"
-            data-testid="deleted-elsewhere"
-          >
-            <p>{{ chartDeleted ? t('form.chartDeletedElsewhere') : t('form.deletedElsewhere') }}</p>
+          <LiveRegion role="alert" :text="failureLine" data-testid="save-failure" />
+          <div v-if="deleted" class="flex flex-wrap gap-2" data-testid="deleted-elsewhere">
             <Button type="button" variant="outline" @click="exportCopy">{{
               t('action.exportCopy')
             }}</Button>
           </div>
-          <p v-if="status.kind === 'saving'" role="status">{{ t('save.saving') }}</p>
-          <p v-else-if="status.kind === 'saved'" role="status">
-            {{ readiness.online ? t('save.saved') : t('save.savedOnDevice') }}
-          </p>
-          <template v-else-if="status.kind === 'failed' && !deleted">
-            <p role="alert">
-              {{ t(failureKey(status.reason, 'form')) }}
-            </p>
-            <div class="flex flex-wrap gap-2">
-              <Button
-                v-if="status.reason === 'changed' && !deleted"
-                type="button"
-                @click="loadLatest"
-                >{{ t('action.loadLatest') }}</Button
-              >
-              <Button v-else type="submit">{{ t('action.tryAgain') }}</Button>
-              <Button type="button" variant="outline" @click="exportCopy">{{
-                t('action.exportCopy')
-              }}</Button>
-            </div>
-          </template>
+          <div v-else-if="status.kind === 'failed'" class="flex flex-wrap gap-2">
+            <Button v-if="status.reason === 'changed'" type="button" @click="loadLatest">{{
+              t('action.loadLatest')
+            }}</Button>
+            <Button v-else type="submit">{{ t('action.tryAgain') }}</Button>
+            <Button type="button" variant="outline" @click="exportCopy">{{
+              t('action.exportCopy')
+            }}</Button>
+          </div>
           <div
             v-if="status.kind === 'idle' && dirty && !deleted"
             class="flex flex-wrap items-center gap-2"
@@ -780,13 +842,15 @@ const inputClass = 'min-h-11 rounded-md border bg-background px-3'
               t('action.exportCopy')
             }}</Button>
           </div>
-          <p v-if="bothChanged.length > 0" role="status">
-            {{ format('form.bothChanged', { fields: bothChanged.join(', ') }) }}
-          </p>
+          <LiveRegion :text="saveLine" />
           <div class="flex flex-wrap gap-2">
-            <Button type="submit" :disabled="status.kind === 'saving' || deleted">{{
-              t('action.save')
-            }}</Button>
+            <Button
+              type="submit"
+              :disabled="deleted"
+              :aria-disabled="status.kind === 'saving' ? 'true' : undefined"
+              :aria-busy="status.kind === 'saving' ? 'true' : undefined"
+              >{{ t('action.save') }}</Button
+            >
             <RouterLink
               :to="isNew ? { name: 'library' } : { name: 'song', params: { songId } }"
               :class="buttonVariants({ variant: 'outline' })"

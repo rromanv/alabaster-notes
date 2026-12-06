@@ -167,6 +167,8 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
     ],
   },
   'minisearch@7.2.0': MIT,
+  // Reka's toggle-group value comparison; no dependencies or embedded code (MR, 2026-12-05).
+  'ohash@2.0.12': MIT,
   'pinia@4.1.0': {
     license: 'MIT',
     embeds: [

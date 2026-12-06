@@ -3,12 +3,19 @@ import { Star } from '@lucide/vue'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 
-import { buttonVariants } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Toggle } from '@/components/ui/toggle'
 import { format, t } from '@/copy/en'
 import type { ListSong } from '@/library/filters'
 import type { RowSummary } from '@/library/search'
+import { cn } from '@/lib/utils'
 
-/** One song in a list (B2 PLAN.md §6.1). The favorite toggle is a 44×44 px target. */
+/**
+ * One song in a list (B2 PLAN.md §6.1). The favorite toggle and the selection checkbox are
+ * 44×44 px targets; the favorite keeps one label and says its state through `aria-pressed`
+ * (MR F13, F14).
+ */
 const props = defineProps<{
   song: ListSong
   alternateTitle: string | null
@@ -32,56 +39,42 @@ const details = computed(() =>
   <li
     data-testid="song-row"
     :data-song="song.id"
-    class="flex items-start gap-3 border-b px-1 py-3 last:border-b-0"
+    class="flex items-start gap-2 border-b px-3 py-3 last:border-b-0"
   >
-    <input
-      v-if="selecting"
-      type="checkbox"
-      class="mt-3 size-5 shrink-0"
-      :checked="selected"
-      :aria-label="song.title"
-      @change="emit('select', ($event.target as HTMLInputElement).checked)"
-    />
-    <div class="min-w-0 flex-1">
+    <label v-if="selecting" class="flex size-11 shrink-0 items-center justify-center">
+      <Checkbox
+        :model-value="selected"
+        :aria-label="song.title"
+        @update:model-value="(value) => emit('select', value === true)"
+      />
+    </label>
+    <div class="flex min-w-0 flex-1 flex-col gap-1">
       <RouterLink
         :to="{ name: 'song', params: { songId: song.id } }"
-        class="block min-h-11 rounded-md py-1 font-medium break-words hover:underline"
+        class="flex min-h-11 flex-col justify-center rounded-md font-medium break-words hover:underline"
       >
         {{ song.title }}
-        <span v-if="alternateTitle" class="block text-sm font-normal text-muted-foreground">
+        <span v-if="alternateTitle" class="text-sm font-normal text-muted-foreground">
           {{ alternateTitle }}
         </span>
       </RouterLink>
       <p v-if="details.length > 0" class="text-sm text-muted-foreground">
         {{ details.join(' · ') }}
       </p>
-      <p class="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-        <span
-          v-if="song.isDraft"
-          class="rounded border px-1.5 py-0.5 text-xs font-medium text-foreground"
-          >{{ t('song.draft') }}</span
-        >
-        <span
-          v-if="song.isArchived"
-          class="rounded border px-1.5 py-0.5 text-xs font-medium text-foreground"
-          >{{ t('song.archived') }}</span
-        >
-        <span v-for="tag in tags" :key="tag" class="rounded bg-muted px-1.5 py-0.5 text-xs">{{
-          tag
-        }}</span>
+      <p class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        <Badge v-if="song.isDraft" variant="outline">{{ t('song.draft') }}</Badge>
+        <Badge v-if="song.isArchived" variant="outline">{{ t('song.archived') }}</Badge>
+        <Badge v-for="tag in tags" :key="tag" variant="secondary">{{ tag }}</Badge>
         <span>{{ edited }}</span>
       </p>
     </div>
-    <button
-      type="button"
-      :class="buttonVariants({ variant: 'ghost', size: 'icon' })"
-      :aria-pressed="song.isFavorite"
-      :aria-label="
-        format(song.isFavorite ? 'song.unfavorite' : 'song.favorite', { title: song.title })
-      "
-      @click="emit('favorite', !song.isFavorite)"
+    <Toggle
+      size="icon"
+      :model-value="song.isFavorite"
+      :aria-label="format('song.favorite', { title: song.title })"
+      @update:model-value="(value) => emit('favorite', value)"
     >
-      <Star :class="song.isFavorite ? 'fill-current' : ''" aria-hidden="true" />
-    </button>
+      <Star :class="cn(song.isFavorite && 'fill-current')" aria-hidden="true" />
+    </Toggle>
   </li>
 </template>

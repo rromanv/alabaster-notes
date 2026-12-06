@@ -7,8 +7,9 @@ const props = defineProps<{
 }>()
 </script>
 
+<!-- Owned: a heading, so an empty screen keeps its outline (MR F19). -->
 <template>
-  <div data-slot="empty-title" :class="cn('text-lg font-medium tracking-tight', props.class)">
+  <h2 data-slot="empty-title" :class="cn('text-lg font-medium tracking-tight', props.class)">
     <slot />
-  </div>
+  </h2>
 </template>

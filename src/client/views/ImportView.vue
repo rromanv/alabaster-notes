@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, shallowRef } from 'vue'
+import { computed, nextTick, reactive, ref, shallowRef, useTemplateRef } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
+import LiveRegion from '@/components/LiveRegion.vue'
 import ImportCard from '@/components/library/ImportCard.vue'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { Textarea } from '@/components/ui/textarea'
 import { format, t, type CopyKey } from '@/copy/en'
 import { importBatch } from '@/db/library/operations'
 import {
@@ -196,7 +200,24 @@ function cardRef(key: string, card: unknown): void {
   else cards.set(key, card as { flush: () => void })
 }
 
+const importButton = useTemplateRef<{ $el: HTMLElement }>('importButton')
+const doneSummary = useTemplateRef<HTMLElement>('doneSummary')
+
+/** Set before the first await, so a second press while Import runs does nothing (A5). */
+let committing = false
+
 async function commit(): Promise<void> {
+  // Import stays focusable while it runs (MR F11), so a second activation must do nothing.
+  if (committing) return
+  committing = true
+  try {
+    await runImport()
+  } finally {
+    committing = false
+  }
+}
+
+async function runImport(): Promise<void> {
   for (const card of cards.values()) card.flush()
   await nextTick()
   if (blocked.value || items.value.length === 0) return
@@ -208,9 +229,16 @@ async function commit(): Promise<void> {
   outcome.value = { kind: 'importing' }
   const result = await importBatch(deps, items.value, drafts.value)
   if (result.kind === 'ok') {
+    // The Import button goes with the cards; if it had focus, the summary of what was added
+    // takes it, so focus never drops to the page (A5).
+    const hadFocus = document.activeElement === importButton.value?.$el
     outcome.value = { kind: 'done', ids: result.value }
     candidates.splice(0, candidates.length)
     index.value = null
+    if (hadFocus) {
+      await nextTick()
+      doneSummary.value?.focus()
+    }
   } else {
     outcome.value = {
       kind: 'failed',
@@ -226,6 +254,39 @@ async function commit(): Promise<void> {
 }
 
 const titleOf = (songId: string) => library.songsById.get(songId)?.title ?? ''
+
+const rejectedLines = computed(() =>
+  rejected.value.map((entry) =>
+    entry.reason === 'tooMany'
+      ? format(REJECT_KEYS[entry.reason], { name: entry.name, max: MAX_IMPORT_FILES })
+      : format(REJECT_KEYS[entry.reason], { name: entry.name }),
+  ),
+)
+const doneLine = computed(() =>
+  outcome.value.kind !== 'done'
+    ? null
+    : outcome.value.ids.length === 1
+      ? t('import.done.one')
+      : format('import.done.other', { count: outcome.value.ids.length }),
+)
+const failureLine = computed(() => {
+  if (readFailed.value) return t('import.readFailed')
+  if (outcome.value.kind !== 'failed') return null
+  return outcome.value.reason === 'changed'
+    ? t('import.changed')
+    : outcome.value.reason === 'storage-full'
+      ? t('form.storageFull')
+      : t('import.failed')
+})
+const reviewLine = computed(() =>
+  candidates.length === 0
+    ? null
+    : items.value.length === 0
+      ? t('import.nothingChosen')
+      : blocked.value
+        ? t('import.fixFirst')
+        : null,
+)
 const importLabel = computed(() =>
   items.value.length === 1
     ? t('action.importOne')
@@ -239,29 +300,30 @@ const importLabel = computed(() =>
       {{ t('import.title') }}
     </h1>
     <LibraryGate class="mt-6">
-      <div class="flex flex-col gap-6" data-testid="import-view">
+      <div class="flex flex-col gap-8" data-testid="import-view">
         <p>{{ t('import.intro') }}</p>
-        <label class="flex flex-col gap-2">
-          <span class="text-sm font-medium">{{ t('import.filesLabel') }}</span>
+        <Field>
+          <FieldLabel for="import-files">{{ t('import.filesLabel') }}</FieldLabel>
+          <!-- Native on purpose: a file input can't take a v-model value (MR F18). -->
           <input
+            id="import-files"
             type="file"
             multiple
             data-testid="import-files"
             accept=".chordpro,.cho,.chopro,.crd,.txt,.onsong,text/plain"
-            class="min-h-11"
+            class="min-h-11 w-full rounded-md border border-input bg-background text-base file:mr-3 file:min-h-11 file:border-0 file:border-r file:border-input file:bg-secondary file:px-4 file:font-medium file:text-secondary-foreground"
             @change="onFiles"
           />
-        </label>
-        <div class="flex flex-col gap-2">
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('import.pasteLabel') }}</span>
-            <textarea
-              v-model="pasted"
-              rows="6"
-              data-testid="import-paste"
-              class="rounded-md border bg-background p-3 font-mono text-sm"
-            />
-          </label>
+        </Field>
+        <Field>
+          <FieldLabel for="import-paste">{{ t('import.pasteLabel') }}</FieldLabel>
+          <Textarea
+            id="import-paste"
+            v-model="pasted"
+            rows="6"
+            data-testid="import-paste"
+            class="font-mono text-sm"
+          />
           <Button
             variant="outline"
             class="self-start"
@@ -270,43 +332,40 @@ const importLabel = computed(() =>
           >
             {{ t('action.reviewPaste') }}
           </Button>
-        </div>
+        </Field>
 
-        <p v-if="readFailed" role="alert">{{ t('import.readFailed') }}</p>
+        <LiveRegion role="alert" :text="failureLine" data-testid="import-failure" />
 
-        <section v-if="rejected.length > 0" aria-labelledby="rejected-heading">
-          <h2 id="rejected-heading" class="font-semibold">{{ t('import.rejected') }}</h2>
-          <ul class="list-disc pl-5" data-testid="import-rejected">
-            <li v-for="(entry, position) in rejected" :key="position">
-              {{
-                entry.reason === 'tooMany'
-                  ? format(REJECT_KEYS[entry.reason], { name: entry.name, max: MAX_IMPORT_FILES })
-                  : format(REJECT_KEYS[entry.reason], { name: entry.name })
-              }}
-            </li>
-          </ul>
+        <section aria-labelledby="rejected-heading" :class="rejected.length === 0 ? 'sr-only' : ''">
+          <div role="status" aria-atomic="true" data-testid="import-rejected-region">
+            <template v-if="rejected.length > 0">
+              <h2 id="rejected-heading" class="font-semibold">{{ t('import.rejected') }}</h2>
+              <ul class="list-disc pl-5" data-testid="import-rejected">
+                <li v-for="(line, position) in rejectedLines" :key="position">{{ line }}</li>
+              </ul>
+            </template>
+          </div>
         </section>
 
-        <div
-          v-if="outcome.kind === 'done'"
-          role="status"
-          data-testid="import-done"
-          class="flex flex-col gap-2"
-        >
-          <p>
-            {{
-              outcome.ids.length === 1
-                ? t('import.done.one')
-                : format('import.done.other', { count: outcome.ids.length })
-            }}
-          </p>
-          <ul class="list-disc pl-5">
-            <li v-for="id in [...new Set(outcome.ids)]" :key="id">
-              <RouterLink :to="{ name: 'song', params: { songId: id } }" class="underline">{{
-                titleOf(id)
-              }}</RouterLink>
-            </li>
-          </ul>
+        <div role="status" aria-atomic="true" data-testid="import-done-region">
+          <div
+            v-if="outcome.kind === 'done'"
+            ref="doneSummary"
+            tabindex="-1"
+            data-testid="import-done"
+            class="flex flex-col gap-2"
+          >
+            <p>{{ doneLine }}</p>
+            <ul class="list-disc pl-5">
+              <li v-for="id in [...new Set(outcome.ids)]" :key="id">
+                <RouterLink
+                  :to="{ name: 'song', params: { songId: id } }"
+                  class="inline-flex min-h-11 items-center underline"
+                  >{{ titleOf(id) }}</RouterLink
+                >
+              </li>
+            </ul>
+          </div>
         </div>
 
         <template v-if="candidates.length > 0">
@@ -323,32 +382,24 @@ const importLabel = computed(() =>
             :songs="songChoices"
             :target-gone="targetGone(candidate)"
           />
-          <label class="flex min-h-11 items-center gap-2">
-            <input v-model="drafts" type="checkbox" class="size-5" />
-            {{ t('import.drafts') }}
+          <label class="flex min-h-11 items-center gap-3">
+            <Checkbox v-model="drafts" />
+            <span>{{ t('import.drafts') }}</span>
           </label>
-          <p v-if="outcome.kind === 'failed'" role="alert">
-            {{
-              outcome.reason === 'changed'
-                ? t('import.changed')
-                : outcome.reason === 'storage-full'
-                  ? t('form.storageFull')
-                  : t('import.failed')
-            }}
-          </p>
-          <p v-if="items.length === 0" role="status">{{ t('import.nothingChosen') }}</p>
-          <p v-else-if="blocked" role="status" data-testid="import-blocked">
-            {{ t('import.fixFirst') }}
-          </p>
-          <Button
-            class="self-start"
-            data-testid="import-commit"
-            :disabled="items.length === 0 || blocked || outcome.kind === 'importing'"
-            @click="commit"
-          >
-            {{ importLabel }}
-          </Button>
         </template>
+        <LiveRegion :text="reviewLine" :data-testid="blocked ? 'import-blocked' : undefined" />
+        <Button
+          v-if="candidates.length > 0"
+          ref="importButton"
+          class="self-start"
+          data-testid="import-commit"
+          :disabled="items.length === 0 || blocked"
+          :aria-disabled="outcome.kind === 'importing' ? 'true' : undefined"
+          :aria-busy="outcome.kind === 'importing' ? 'true' : undefined"
+          @click="commit"
+        >
+          {{ importLabel }}
+        </Button>
       </div>
     </LibraryGate>
   </section>

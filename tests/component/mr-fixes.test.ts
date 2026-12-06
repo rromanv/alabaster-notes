@@ -255,3 +255,41 @@ describe('credit limits apply to what the musician changed (F2)', () => {
     expect((await tables().songs.get(songId(1)))?.title).toBe('Luz del alba')
   })
 })
+
+describe('busy actions run once (A5)', () => {
+  it('Enter pressed again while a song saves starts no second write', async () => {
+    app = await libraryApp([song(1, { title: 'Luz' })], `/songs/${songId(1)}/edit`)
+    const outboxBefore = await tables().outbox.count()
+    await app.wrapper.get('input[name="title"]').setValue('Luz del alba')
+    const form = app.wrapper.get('[data-testid="song-form"]')
+    void form.trigger('submit')
+    void form.trigger('submit')
+    await app.settle()
+    expect(await tables().outbox.count()).toBe(outboxBefore + 1)
+  })
+
+  it('Import pressed again while it runs imports once', async () => {
+    app = await libraryApp([], '/import')
+    await app.wrapper.get('[data-testid="import-paste"]').setValue('{title: Luz}\n[G]Luz')
+    buttonNamed(t('action.reviewPaste')).click()
+    await app.settle()
+    const commit = app.wrapper.get('[data-testid="import-commit"]')
+    void commit.trigger('click')
+    void commit.trigger('click')
+    await app.settle()
+    expect(await tables().songs.count()).toBe(1)
+  })
+})
+
+describe('status lines live in regions that were already there (F12)', () => {
+  it('the export status is announced in the same node that was mounted, empty, before', async () => {
+    app = await libraryApp([song(1), chart(1, 1, '[G]Luz')], `/songs/${songId(1)}`)
+    const panel = app.wrapper.get('[data-testid="export-panel"]')
+    const region = panel.get('[role="status"]').element
+    expect(region.textContent.trim()).toBe('')
+    await panel.get('button').trigger('click')
+    await app.settle()
+    expect(panel.get('[role="status"]').element).toBe(region)
+    expect(region.textContent).toContain('.chordpro')
+  })
+})

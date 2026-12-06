@@ -8,6 +8,7 @@ import {
 } from 'vue-router'
 
 import { documentTitle, type CopyKey } from '@/copy/en'
+import { focusHeading, requestHeadingFocus } from '@/lib/route-focus'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -90,8 +91,10 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
     if (from === START_LOCATION) return
     // A query change (search, filters) stays on the same screen; focus stays where it is.
     if (to.path === from.path) return
+    // A heading that renders later (its song still being read) takes the focus when it arrives.
+    requestHeadingFocus(to.path)
     void nextTick(() => {
-      document.querySelector<HTMLElement>('main h1')?.focus({ preventScroll: true })
+      focusHeading(document.querySelector<HTMLElement>('main h1'), to.path)
     })
   })
 

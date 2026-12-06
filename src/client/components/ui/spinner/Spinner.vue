@@ -9,5 +9,9 @@ const props = defineProps<{
 </script>
 
 <template>
-  <Loader2Icon aria-hidden="true" :class="cn('size-4 animate-spin', props.class)" />
+  <Loader2Icon
+    data-slot="spinner"
+    aria-hidden="true"
+    :class="cn('size-4 animate-spin', props.class)"
+  />
 </template>

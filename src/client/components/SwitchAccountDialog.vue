@@ -1,20 +1,20 @@
 <script setup lang="ts">
-import {
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogOverlay,
-  AlertDialogPortal,
-  AlertDialogRoot,
-  AlertDialogTitle,
-} from 'reka-ui'
 import { computed, ref, watch } from 'vue'
 
 import type { Mismatch } from '@/bootstrap/runner'
 
 import ExportPanel from '@/components/library/ExportPanel.vue'
-import { Button, buttonVariants } from '@/components/ui/button'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
 import { format, t } from '@/copy/en'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
@@ -91,17 +91,11 @@ async function tryAgain(): Promise<void> {
 </script>
 
 <template>
-  <AlertDialogRoot v-model:open="open">
-    <AlertDialogPortal>
-      <AlertDialogOverlay class="fixed inset-0 z-40 bg-black/50" />
-      <AlertDialogContent
-        data-testid="switch-dialog"
-        class="fixed top-1/2 left-1/2 z-50 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-background p-6 shadow-lg"
-      >
-        <AlertDialogTitle class="text-lg font-semibold">
-          {{ format('account.switch.title', { current }) }}
-        </AlertDialogTitle>
-        <AlertDialogDescription class="flex flex-col gap-2 text-muted-foreground">
+  <AlertDialog v-model:open="open">
+    <AlertDialogContent data-testid="switch-dialog">
+      <AlertDialogHeader>
+        <AlertDialogTitle>{{ format('account.switch.title', { current }) }}</AlertDialogTitle>
+        <AlertDialogDescription class="flex flex-col gap-2">
           <span v-if="complete">{{ format('account.switch.body', { owner }) }}</span>
           <span v-else>{{ format('account.switch.bodyIncomplete', { owner }) }}</span>
           <span v-if="shown.outbox === null">{{
@@ -111,22 +105,20 @@ async function tryAgain(): Promise<void> {
             format('account.switch.unsynced', { owner })
           }}</span>
         </AlertDialogDescription>
-        <ExportPanel
-          v-if="shown.outbox !== null && shown.outbox > 0 && library.session !== null"
-          :label="t('export.songsFirst')"
-          :prepare="exportSongs"
-          :note="t('export.notBackup')"
-        />
-        <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <AlertDialogCancel :class="buttonVariants({ variant: 'outline' })">
-            {{ t('action.cancel') }}
-          </AlertDialogCancel>
-          <Button v-if="shown.outbox === null" @click="tryAgain">{{ t('action.tryAgain') }}</Button>
-          <AlertDialogAction v-else :class="buttonVariants()" @click="confirm">
-            {{ t('account.switch.confirm') }}
-          </AlertDialogAction>
-        </div>
-      </AlertDialogContent>
-    </AlertDialogPortal>
-  </AlertDialogRoot>
+      </AlertDialogHeader>
+      <ExportPanel
+        v-if="shown.outbox !== null && shown.outbox > 0 && library.session !== null"
+        :label="t('export.songsFirst')"
+        :prepare="exportSongs"
+        :note="t('export.notBackup')"
+      />
+      <AlertDialogFooter>
+        <AlertDialogCancel>{{ t('action.cancel') }}</AlertDialogCancel>
+        <Button v-if="shown.outbox === null" @click="tryAgain">{{ t('action.tryAgain') }}</Button>
+        <AlertDialogAction v-else @click="confirm">
+          {{ t('account.switch.confirm') }}
+        </AlertDialogAction>
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>
 </template>
