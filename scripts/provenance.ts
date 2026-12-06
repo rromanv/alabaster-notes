@@ -102,6 +102,14 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
         texts: [{ repo: 'src/client/legal/texts/safari-14-idb-fix-3.0.0.LICENSE' }],
         note: 'idbReady(), bundled into dist/dexie.js per its source map; text from the published 3.0.0 package.',
       },
+      {
+        name: 'promise-light',
+        version: null,
+        license: 'MIT',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/promise-light.LICENSE' }],
+        note: 'src/helpers/promise.js "started out ... by copying promise-light"; fragments ship in dist/dexie.js. Text from taylorhakes/promise-light (now promise-polyfill).',
+      },
     ],
   },
   'jszip@3.10.2': {
@@ -206,7 +214,19 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
 
 /** Packages a `src/**\/*.css` module imports with a bare `@import`, resolved from root `node_modules`. */
 export const CSS_PACKAGES: Readonly<Record<string, Review>> = {
-  'tailwindcss@4.3.5': MIT,
+  'tailwindcss@4.3.5': {
+    license: 'MIT',
+    embeds: [
+      {
+        name: 'modern-normalize',
+        version: null,
+        license: 'MIT',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/modern-normalize.license' }],
+        note: 'Preflight (preflight.css) is built on modern-normalize, per Tailwind’s docs; its rules ship in the app CSS.',
+      },
+    ],
+  },
   'tw-animate-css@1.4.0': MIT,
 }
 
@@ -284,4 +304,54 @@ export const COPIED: readonly (Embedded & { readonly paths: readonly string[] })
 export const BUILD_OUTPUTS: Readonly<Record<string, string>> = {
   'index.html': 'first-party: the app shell',
   'manifest.webmanifest': 'first-party: written by vite-plugin-pwa from vite.config.ts',
+}
+
+/**
+ * Credit and copyright comments in the shipped packages' files and source maps, each reviewed
+ * (PR Round 2). The build fails on a new one, so an upgrade that copies in someone else's code is
+ * seen; and on one that's gone, so the list stays true. Keyed by `name@version`, then by the
+ * comment's start; the value says where its notice is, or why none is needed.
+ */
+export const REVIEWED_CREDITS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  '@tonaljs/key@4.14.1': {
+    '"chromatic" or borrowed from a mode': 'music term ("borrowed chords"), not a credit',
+    '(secondary dominants, borrowed from the parallel': 'music term, not a credit',
+    'A chord borrowed from a parallel scale': 'music term, not a credit',
+    'Parallel scales a chord can be borrowed from': 'music term, not a credit',
+  },
+  'class-variance-authority@0.7.1': {
+    'Copyright 2022 Joe Bell.': 'the package’s own notice; its Apache-2.0 text is listed',
+  },
+  'dexie@4.4.7': {
+    'Copyright (c) 2014-2017 David Fahlander':
+      'the package’s own notice; its Apache-2.0 text is listed',
+    'I started out writing this Promise class by copying promise-light':
+      'listed: embed promise-light',
+  },
+  'minisearch@7.2.0': {
+    'The result is a list of suggested modified search queries, derived from':
+      'describes the algorithm, not a credit',
+  },
+  'reka-ui@2.12.0': {
+    'Credit: https://github.com/discord/focus-layers': 'listed: embed focus-layers',
+  },
+  'tailwind-merge@3.7.3': {
+    'Inspired by `splitAtTopLevelOnly` used in Tailwind CSS':
+      'idea only, written anew; Tailwind CSS (MIT) is listed in any case',
+    'Original code has MIT license: Copyright (c) Luke Edwards': 'listed: embed clsx@1.2.1',
+    'The code in this file is copied from https://github.com/lukeed/clsx':
+      'listed: embed clsx@1.2.1',
+  },
+  'vue-router@5.6.0': {
+    'you should avoid doing this because it changes the original url and breaks copying urls':
+      'about copying URLs, not a credit',
+  },
+  'zod@4.6.7': {
+    'Adapted from https://stackoverflow.com/a/3143231':
+      'datetime(): shares only the ISO 8601 date-T-time-(offset|Z) shape with the answer; the ranges and precision handling are zod’s own. Recorded for the owner (PR Round 3).',
+    'Luhn checksum on a digit-only string. Adapted from valibot (MIT).':
+      'isValidCreditCard() is tree-shaken out; it doesn’t ship',
+    'based on https://stackoverflow.com/questions/106179':
+      'links a question; the hostname regex is zod’s own',
+  },
 }

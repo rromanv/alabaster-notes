@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 
 import { chunkMapPath, type ChunkRecord } from './chunk-map.ts'
 import {
@@ -12,6 +12,7 @@ import {
   type Embedded,
   type Review,
   type TextSource,
+  REVIEWED_CREDITS,
 } from './provenance.ts'
 
 /**
@@ -97,10 +98,16 @@ function walk(dir: string, name: string, path: readonly string[]): string | null
 }
 
 /** Bare `@import` specifiers of a stylesheet, as package names (`@scope/pkg/sub` → `@scope/pkg`). */
+function importSources(css: string): string[] {
+  return [...css.matchAll(/@import\s+(?:url\(\s*)?["']([^"']+)["']/g)].map(
+    (match) => match[1] ?? '',
+  )
+}
+
+/** The packages a stylesheet imports by bare name. */
 export function cssImports(css: string): string[] {
   const names: string[] = []
-  for (const match of css.matchAll(/@import\s+(?:url\(\s*)?["']([^"']+)["']/g)) {
-    const source = match[1] ?? ''
+  for (const source of importSources(css)) {
     if (/^(?:\.{1,2}\/|\/|[a-z]+:)/i.test(source)) continue
     const parts = source.split('/')
     names.push(source.startsWith('@') ? parts.slice(0, 2).join('/') : (parts[0] ?? source))
@@ -108,14 +115,79 @@ export function cssImports(css: string): string[] {
   return names
 }
 
+/** The stylesheets a stylesheet imports by relative path. */
+export function cssRelativeImports(css: string): string[] {
+  return importSources(css).filter((source) => /^\.{1,2}\//.test(source))
+}
+
+/** A package's own stylesheet entry: `exports["."].style`, `style`, or `index.css`. */
+function styleEntry(dir: string): string | null {
+  const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+    style?: string
+    exports?: Record<string, unknown>
+  }
+  const dot = manifest.exports?.['.']
+  const fromExports =
+    typeof dot === 'object' &&
+    dot !== null &&
+    typeof (dot as { style?: unknown }).style === 'string'
+      ? (dot as { style: string }).style
+      : undefined
+  for (const candidate of [fromExports, manifest.style, 'index.css']) {
+    if (candidate !== undefined && existsSync(join(dir, candidate))) return join(dir, candidate)
+  }
+  return null
+}
+
+/**
+ * The packages the app's stylesheets reach through `@import`, following relative imports and
+ * each package's own stylesheet, which the build inlines without listing them in the chunk map.
+ */
+export function readCssImports(
+  cssModules: Iterable<string>,
+  root = ROOT,
+): { cssPackages: Map<string, string>; unresolvedCss: string[] } {
+  const cssPackages = new Map<string, string>()
+  const unresolvedCss: string[] = []
+  const seen = new Set<string>()
+  const visit = (file: string, label: string, from: string): void => {
+    if (seen.has(file)) return
+    seen.add(file)
+    if (!existsSync(file)) {
+      unresolvedCss.push(`${label} imports ${relative(root, file)}`)
+      return
+    }
+    const css = readFileSync(file, 'utf8')
+    for (const source of cssRelativeImports(css)) {
+      const next = resolve(dirname(file), source)
+      visit(next, relative(root, file), from)
+    }
+    for (const name of cssImports(css)) {
+      const dir = join(from, 'node_modules', name)
+      if (!existsSync(join(dir, 'package.json'))) {
+        unresolvedCss.push(`${relative(root, file)} imports ${name}`)
+        continue
+      }
+      const real = realpathSync(dir)
+      cssPackages.set(`${name}@${versionOf(real)}`, real)
+      const entry = styleEntry(real)
+      // A package's stylesheet resolves bare imports beside it (`.pnpm/<pkg>@<v>/node_modules`).
+      const base = resolve(real, ...name.split('/').map(() => '..'), '..')
+      if (entry !== null) visit(entry, name, base)
+    }
+  }
+  for (const module of cssModules) {
+    if (module.startsWith('src/')) visit(join(root, module), module, root)
+  }
+  return { cssPackages, unresolvedCss }
+}
+
 export function readBuild(outDir: string, root = ROOT): BuildFacts {
   const packages = new Map<string, { dir: string; files: string[] }>()
-  const cssPackages = new Map<string, string>()
   const injected = new Set<string>()
   const chunkFiles = new Set<string>()
   const cssModules = new Set<string>()
   const cssFiles = new Set<string>()
-  const unresolvedCss: string[] = []
   for (const label of ['main', 'sw'] as const) {
     const path = chunkMapPath(root, outDir, label)
     if (!existsSync(path)) throw new Error(`Missing ${path}: run the build first.`)
@@ -139,18 +211,7 @@ export function readBuild(outDir: string, root = ROOT): BuildFacts {
       }
     }
   }
-  for (const module of cssModules) {
-    if (!module.startsWith('src/')) continue
-    for (const name of cssImports(readFileSync(join(root, module), 'utf8'))) {
-      const dir = join(root, 'node_modules', name)
-      if (!existsSync(join(dir, 'package.json'))) {
-        unresolvedCss.push(`${module} imports ${name}`)
-        continue
-      }
-      const real = realpathSync(dir)
-      cssPackages.set(`${name}@${versionOf(real)}`, real)
-    }
-  }
+  const { cssPackages, unresolvedCss } = readCssImports(cssModules, root)
   return { packages, cssPackages, injected, chunkFiles, cssModules, cssFiles, unresolvedCss }
 }
 
@@ -449,6 +510,74 @@ export function checkEmitted(
 }
 
 /** No trace of ChordSheetJS anywhere (B1.1 PLAN.md §4.3, case-insensitive per §12 AM15). */
+/** A comment that credits or copies someone else's code, or carries a copyright line. */
+const CREDIT =
+  /\b(?:credit:|copied from|copying|ported from|port of|adapted from|borrowed from|taken from|forked from|derived from|originally (?:by|from|written)|inspired by|based on https?:|copyright\b|\(c\) \d{4})/i
+
+/** Comment lines with credits in a shipped package's files, and in its source maps' sources. */
+export function creditLines(dir: string, files: readonly string[]): string[] {
+  const found = new Set<string>()
+  for (const file of files) {
+    const path = join(dir, file)
+    const texts = [readFileSync(path, 'utf8')]
+    const map = [`${path}.map`, path.replace(/\.m?js$/, '.js.map')].find((candidate) =>
+      existsSync(candidate),
+    )
+    if (map !== undefined) {
+      try {
+        const { sourcesContent } = JSON.parse(readFileSync(map, 'utf8')) as {
+          sourcesContent?: (string | null)[]
+        }
+        for (const text of sourcesContent ?? []) if (text !== null) texts.push(text)
+      } catch {
+        // A source map that isn't JSON adds nothing to check.
+      }
+    }
+    for (const text of texts) {
+      for (const line of text.split('\n')) {
+        const comment = line.trim()
+        if (/^(?:\/\/|\/?\*|<!--)/.test(comment) && CREDIT.test(comment)) {
+          found.add(comment.replace(/^[/*\s]+/, ''))
+        }
+      }
+    }
+  }
+  return [...found]
+}
+
+/**
+ * Every credit comment in the shipped packages must be reviewed in `REVIEWED_CREDITS`, and every
+ * reviewed one must still be there (PR Round 2).
+ */
+export function checkCredits(
+  facts: Pick<BuildFacts, 'packages'>,
+  reviewed: Readonly<Record<string, Readonly<Record<string, string>>>> = REVIEWED_CREDITS,
+  read: (dir: string, files: readonly string[]) => string[] = creditLines,
+): string[] {
+  const failures: string[] = []
+  for (const [id, { dir, files }] of facts.packages) {
+    const known = Object.keys(reviewed[id] ?? {})
+    const lines = read(dir, files)
+    for (const line of lines) {
+      if (!known.some((start) => line.startsWith(start))) {
+        failures.push(
+          `${id} has an unreviewed credit: "${line.slice(0, 100)}". Review it in REVIEWED_CREDITS.`,
+        )
+      }
+    }
+    for (const start of known) {
+      if (!lines.some((line) => line.startsWith(start))) {
+        failures.push(`${id}: the reviewed credit "${start}" is gone; update REVIEWED_CREDITS.`)
+      }
+    }
+  }
+  for (const id of Object.keys(reviewed)) {
+    if (!facts.packages.has(id))
+      failures.push(`REVIEWED_CREDITS lists ${id}, which the build doesn't ship.`)
+  }
+  return failures
+}
+
 export function findChordSheetJS(
   texts: readonly { readonly name: string; readonly text: string }[],
 ): string[] {

@@ -1,13 +1,16 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
 import {
+  checkCredits,
   checkEmitted,
   checkEntries,
   checkInventory,
   cssImports,
+  readCssImports,
   findChordSheetJS,
   licenseParts,
   type BuildFacts,
@@ -262,6 +265,49 @@ describe('no trace of ChordSheetJS (§4.3, §12 AM15)', () => {
         { name: 'dist/sw.js', text: 'clean' },
       ]),
     ).toEqual(['pnpm-lock.yaml mentions ChordSheetJS.', 'dist/assets/a.js mentions ChordSheetJS.'])
+  })
+})
+
+describe('stylesheet imports (§12 AM1, PR Round 2)', () => {
+  it('follows relative imports and package stylesheets to every package they reach', () => {
+    const root = mkdtempSync(join(process.env.TMPDIR ?? ROOT, 'css-'))
+    try {
+      const write = (path: string, text: string): void => {
+        mkdirSync(join(root, path, '..'), { recursive: true })
+        writeFileSync(join(root, path), text)
+      }
+      write('src/main.css', "@import './nested/more.css';\n")
+      write('src/nested/more.css', "@import 'theme-pkg';\n@import './missing.css';\n")
+      write('node_modules/theme-pkg/package.json', '{"name":"theme-pkg","version":"1.0.0","style":"theme.css"}')
+      write('node_modules/theme-pkg/theme.css', "@import 'base-pkg';\n")
+      write('node_modules/base-pkg/package.json', '{"name":"base-pkg","version":"2.0.0"}')
+      write('node_modules/base-pkg/index.css', 'a{}\n')
+      const { cssPackages, unresolvedCss } = readCssImports(['src/main.css'], root)
+      expect([...cssPackages.keys()].sort()).toEqual(['base-pkg@2.0.0', 'theme-pkg@1.0.0'])
+      expect(unresolvedCss).toEqual(['src/nested/more.css imports src/nested/missing.css'])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('credits in shipped code (PR Round 2)', () => {
+  const build = (): Pick<BuildFacts, 'packages'> => ({
+    packages: new Map([['pkg@1.0.0', { dir: '/pkg', files: ['index.js'] }]]),
+  })
+  it('fails on an unreviewed credit, and on a reviewed one that is gone', () => {
+    const reviewed = { 'pkg@1.0.0': { 'Copyright (c) 2020 Pkg': 'its own notice' } }
+    const read = (lines: string[]) => () => lines
+    expect(checkCredits(build(), reviewed, read(['Copyright (c) 2020 Pkg Authors']))).toEqual([])
+    expect(checkCredits(build(), reviewed, read(['Copyright (c) 2020 Pkg', 'Adapted from other-lib']))).toEqual([
+      'pkg@1.0.0 has an unreviewed credit: "Adapted from other-lib". Review it in REVIEWED_CREDITS.',
+    ])
+    expect(checkCredits(build(), reviewed, read([]))).toEqual([
+      'pkg@1.0.0: the reviewed credit "Copyright (c) 2020 Pkg" is gone; update REVIEWED_CREDITS.',
+    ])
+    expect(checkCredits(build(), { ...reviewed, 'old@1.0.0': {} }, read(['Copyright (c) 2020 Pkg']))).toEqual([
+      "REVIEWED_CREDITS lists old@1.0.0, which the build doesn't ship.",
+    ])
   })
 })
 

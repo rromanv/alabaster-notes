@@ -74,18 +74,50 @@ export function readHead(inner: string): TagHead | null {
   return { name, selector: selector ?? null, rest }
 }
 
-/** A `%{…}` span inside a quoted attribute value: up to its first `}`, with no `{` inside. */
-const QUOTED_EXPRESSION = /%\{[^{}]*\}/y
+/** Per-line facts computed once, so repeated directives on one line stay linear. */
+interface LineFacts {
+  readonly text: string
+  /** Each `%{` start mapped to the end of its span as a quoted attribute value reads it. */
+  readonly spans: ReadonlyMap<number, number>
+  /** The last `}` that isn't escaped. */
+  readonly lastClose: number
+}
+let facts: LineFacts = { text: '', spans: new Map(), lastClose: -1 }
+
+function factsOf(text: string): LineFacts {
+  if (facts.text === text) return facts
+  // `%{…}` spans nest (`%{verse|%{title}}`); a bare `{` breaks every span still open.
+  const spans = new Map<number, number>()
+  const open: number[] = []
+  let lastClose = -1
+  for (let cursor = 0; cursor < text.length; cursor += 1) {
+    if (text.startsWith('%{', cursor)) {
+      open.push(cursor)
+      cursor += 1
+    } else if (text[cursor] === '{') {
+      open.length = 0
+    } else if (text[cursor] === '}') {
+      const start = open.pop()
+      if (start !== undefined) spans.set(start, cursor + 1)
+    }
+  }
+  for (let cursor = 0; cursor < text.length; cursor += text[cursor] === '\\' ? 2 : 1) {
+    if (text[cursor] === '}') lastClose = cursor
+  }
+  facts = { text, spans, lastClose }
+  return facts
+}
 
 /**
  * The end (just past its closing quote) of the quoted attribute value starting at `from`, or -1.
  * A `}` outside a `%{…}` span ends the attempt.
  */
 function quotedEnd(text: string, from: number): number {
+  const { spans } = factsOf(text)
   let end = from
   while (end < text.length && text[end] !== '"') {
-    QUOTED_EXPRESSION.lastIndex = end
-    if (text[end] === '%' && QUOTED_EXPRESSION.test(text)) end = QUOTED_EXPRESSION.lastIndex
+    const span = spans.get(end) ?? -1
+    if (span !== -1) end = span
     else if (text[end] === '}') return -1
     else end += 1
   }
@@ -267,10 +299,7 @@ export function tagEnd(
 ): number {
   const attributes = attributeTagEnd(text, start)
   if (attributes !== -1) return attributes
-  let lastClose = -1
-  for (let cursor = start + 1; cursor < text.length; cursor += text[cursor] === '\\' ? 2 : 1) {
-    if (text[cursor] === '}') lastClose = cursor
-  }
+  const { lastClose } = factsOf(text)
   let cursor = start + 1
   while (cursor < text.length) {
     const char = text[cursor]

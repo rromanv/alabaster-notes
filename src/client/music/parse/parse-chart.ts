@@ -126,17 +126,28 @@ function sectionStart(text: string): string | null {
   return match?.[1] !== undefined && SECTION_KINDS.has(match[1]) ? match[1] : null
 }
 
-/** The length of the bare end directive of `kind` that `text` starts with (indent included), or -1. */
-function sectionEnd(text: string, kind: string): number {
-  const match = /^[ \t]*\{[ \t]*([A-Za-z_]+)[ \t]*\}/.exec(text)
-  return match?.[1] !== undefined && expandShortForm(match[1]) === `end_of_${kind}`
-    ? match[0].length
-    : -1
+/**
+ * The first bare end directive of `kind` on a line, as `[start, end]`, or `null`. Inside a literal
+ * section it ends the section wherever it stands; text before it on the line is literal text.
+ */
+function sectionEnd(text: string, kind: string): readonly [number, number] | null {
+  const pattern = /\{[ \t]*([A-Za-z_]+)[ \t]*\}/g
+  for (const match of text.matchAll(pattern)) {
+    if (match[1] !== undefined && expandShortForm(match[1]) === `end_of_${kind}`) {
+      return [match.index, match.index + match[0].length]
+    }
+  }
+  return null
 }
 
 interface DocumentView {
   /** Where reading stopped at a syntax error: the 0-based line, and whether it is at its start. */
   readonly error: { readonly line: number; readonly atLineStart: boolean } | null
+  /**
+   * Whether a section ends after other text on its line, which made the line reader see one line
+   * more than the chart has. Before B1.1 that showed the whole chart as written; it still does.
+   */
+  readonly split: boolean
   readonly views: readonly (LineView | undefined)[]
   /** Lines inside a literal section as the line reader sees it. */
   readonly sectionLines: ReadonlySet<number>
@@ -168,7 +179,7 @@ function readDocument(working: readonly string[], cache: Map<string, LineView>):
     if (ends === undefined) {
       ends = new Int32Array(working.length + 1).fill(working.length)
       for (let line = working.length - 1; line >= 0; line -= 1) {
-        ends[line] = sectionEnd(working[line] ?? '', kind) === -1 ? (ends[line + 1] ?? -1) : line
+        ends[line] = sectionEnd(working[line] ?? '', kind) === null ? (ends[line + 1] ?? -1) : line
       }
       nextEnd.set(kind, ends)
     }
@@ -180,7 +191,7 @@ function readDocument(working: readonly string[], cache: Map<string, LineView>):
     const error = reachesEnd
       ? { line: last, atLineStart: (working[last] ?? '') === '' }
       : { line, atLineStart: false }
-    return { error, views, sectionLines }
+    return { error, split: false, views, sectionLines }
   }
   for (let index = 0; index < working.length; index += 1) {
     const text = working[index] ?? ''
@@ -189,7 +200,15 @@ function readDocument(working: readonly string[], cache: Map<string, LineView>):
       const end = closerAfter(kind, index + 1)
       if (end < working.length) {
         const endText = working[end] ?? ''
-        if (!/^[ \t]*$/.test(endText.slice(sectionEnd(endText, kind)))) return fail(end)
+        const [at, after] = sectionEnd(endText, kind) ?? [0, 0]
+        const tail = endText.slice(after)
+        if (/^[ \t]*$/.test(endText.slice(0, at))) {
+          if (!/^[ \t]*$/.test(tail)) return fail(end)
+        } else if (tail !== '') {
+          return fail(end)
+        } else {
+          return { error: null, split: true, views, sectionLines }
+        }
         views[index] = read(text)
         for (let inside = index + 1; inside < end; inside += 1) sectionLines.add(inside)
         views[end] = { ...read(endText), onlyTags: true }
@@ -202,7 +221,7 @@ function readDocument(working: readonly string[], cache: Map<string, LineView>):
     if (view.error) return fail(index)
     views[index] = view
   }
-  return { error: null, views, sectionLines }
+  return { error: null, split: false, views, sectionLines }
 }
 
 type ParseOutcome =
@@ -220,6 +239,7 @@ function readWithRepair(
   for (let attempt = 0; attempt <= MAX_REPAIRS; attempt += 1) {
     const working = lines.map((_, index) => workingLine(lines, index, blanked, literal, replaced))
     const document = readDocument(working, cache)
+    if (document.split) return { ok: false, code: 'unreadable' }
     if (document.error === null) return { ok: true, document }
     const target = culprit(lines, blanked, literal, document.error.line, document.error.atLineStart)
     if (blanked.has(target)) return { ok: false, code: 'unreadable' }

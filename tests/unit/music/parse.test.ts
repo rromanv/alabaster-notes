@@ -135,7 +135,7 @@ describe('T2 parse and preservation', () => {
     },
   )
 
-  it('reads # comments the way ChordSheetJS does: indented lines, and the rest of a line (PR Round 3)', () => {
+  it('reads # comments as before B1.1: indented lines, and the rest of a line (PR Round 3)', () => {
     const parsed = parseChart('  # [G] rehearsal note\n[G]verse # Wait for [D]\n[C]50# off')
     expect(parsed.chartLines.map((line) => line.kind)).toEqual(['comment', 'lyrics', 'lyrics'])
     expect(chordTokens(parsed)).toEqual(['G', 'C'])

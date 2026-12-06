@@ -137,6 +137,31 @@ describe('B1.1 behavior differences', () => {
     expect(performance.now() - started).toBeLessThan(1000)
   })
 
+  it('reads many directives on one line in linear time', () => {
+    for (const unit of ['{a}', '{c: x}', '{c: %{a}}']) {
+      const line = unit.repeat(Math.floor(MAX_CHART_CHARS / unit.length))
+      const started = performance.now()
+      expect(parseChart(line).mode).toBe('structured')
+      expect(performance.now() - started).toBeLessThan(1000)
+    }
+  })
+
+  it('keeps nested %{…} spans inside a quoted attribute value, as before B1.1', () => {
+    const parsed = parseChart('{sov label="%{verse|%{title}}"}\n[G]a\n{eov}')
+    expect(parsed.sections[0]?.label).toBe('%{verse|%{title}}')
+    expect(parsed.directives[0]?.attributes).toEqual({ label: '%{verse|%{title}}' })
+    expect(parseChart('{sov label="%{a|x{b}}"}').sections[0]?.label).toBe('label="%{a|x{b}}"')
+  })
+
+  it('ends a literal block at an end directive after other text on its line, as before B1.1', () => {
+    // A line the block reader takes as an end, with the strict end after it: a later end is an error…
+    const tail = parseChart('{start_of_tab}\nbody\n{End_Of_TAB}{end_of_tab} x\n[G]after')
+    expect(unreadableLines(tail)).toEqual([2])
+    // …and with nothing after it, the chart is shown as written (§13 B10).
+    const split = parseChart('{start_of_tab}\nbody\n{End_Of_TAB}{end_of_tab}\n[G]after')
+    expect(split.mode).toBe('raw')
+  })
+
   it('reads [] before a comment as a comment line, as before B1.1', () => {
     expect(kinds(parseChart('[]#x'))).toEqual(['comment'])
     expect(kinds(parseChart('x[]#y'))).toEqual(['lyrics'])
@@ -199,10 +224,19 @@ describe('B1.1 behavior differences', () => {
     expect(parsed.metadata.title).toEqual([''])
   })
 
-  it('D10: an unclosed { after a { inside a directive value changes only the issue order', () => {
+  it('D10: an unclosed { after a { inside a directive value changes the issue order and the repair count', () => {
     const parsed = parseChart('{c: a {}\n{\nx}')
     expect(kinds(parsed)).toEqual(['unreadable', 'unreadable', 'lyrics'])
     expect(parsed.issues.map((issue) => issue.line).sort()).toEqual([0, 1])
+    // One line fewer is counted as a repair, so at the limit the chart now stays structured.
+    const atLimit = [
+      '{c: a {}',
+      '{',
+      'x}',
+      ...Array.from({ length: 19 }, () => '[G broken'),
+      '[G]ok',
+    ]
+    expect(parseChart(atLimit.join('\n')).mode).toBe('structured')
   })
 
   it('D11: reads a chart that has an empty %{} in a directive after other directives', () => {

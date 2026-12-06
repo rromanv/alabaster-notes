@@ -196,6 +196,7 @@ async function verifyNotices(dist: string, files: string[]): Promise<void> {
   for (const failure of collected.failures) fail(failure)
   for (const failure of notices.checkInventory(facts)) fail(failure)
   for (const failure of notices.checkEntries(collected.entries)) fail(failure)
+  for (const failure of notices.checkCredits(facts)) fail(failure)
 
   const hash = async (path: string): Promise<string> =>
     digest('sha384', await readFile(path), 'hex')
