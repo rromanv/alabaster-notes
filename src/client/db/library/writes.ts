@@ -66,6 +66,8 @@ export interface WriteContext {
   get<T extends EntityType>(type: T, id: string): Promise<RecordOfType[T] | undefined>
   /** Live records of a type matching an indexed field. */
   liveBy<T extends EntityType>(type: T, index: string, value: unknown): Promise<RecordOfType[T][]>
+  /** Every live record of a type, as this write sees it. */
+  liveAll<T extends EntityType>(type: T): Promise<RecordOfType[T][]>
   /** The current record if it is live; otherwise the write stops as `changed`. */
   live<T extends EntityType>(type: T, id: string): Promise<RecordOfType[T]>
   put<T extends EntityType>(type: T, record: RecordOfType[T]): void
@@ -147,6 +149,13 @@ export async function runWrite<T>(
             .where(index)
             .equals(value as string)
             .toArray()
+          return rows
+            .map((row) => pending(type, row.id) ?? row)
+            .filter((row) => row.deletedAt === null && row.libraryId === session.libraryId)
+        },
+        async liveAll(type) {
+          inside()
+          const rows = await table(type).toArray()
           return rows
             .map((row) => pending(type, row.id) ?? row)
             .filter((row) => row.deletedAt === null && row.libraryId === session.libraryId)

@@ -11,7 +11,7 @@ import { Field, FieldLabel, FieldSet } from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { format, t, type CopyKey } from '@/copy/en'
-import { importBatch } from '@/db/library/operations'
+import { importBatch, type ImportItem } from '@/db/library/operations'
 import {
   MAX_IMPORT_FILES,
   readFiles,
@@ -114,22 +114,48 @@ async function ensureIndex(fresh = false): Promise<DuplicateIndex> {
 
 /**
  * Gives every card not yet checked against the current index its default choice (B2 PLAN.md §13
- * D2): an identical chart is skipped. A choice the musician set stays. True when the default of a
- * card in `watched` moved after the musician had seen it.
+ * D2): an identical chart is skipped. A choice the musician set stays.
  */
-function applyDefaults(watched: ReadonlySet<string> = new Set()): boolean {
-  let moved = false
+function applyDefaults(): void {
   candidates.forEach((candidate, position) => {
     const dup = duplicates.value[position]
     if (dup === undefined || checkedAt.get(candidate.key) === indexRev) return
-    const seen = checkedAt.has(candidate.key)
     checkedAt.set(candidate.key, indexRev)
-    if (chosen.has(candidate.key)) return
-    const next = defaultChoice(dup)
-    if (seen && watched.has(candidate.key) && candidate.choice !== next) moved = true
-    candidate.choice = next
+    if (!chosen.has(candidate.key)) candidate.choice = defaultChoice(dup)
   })
-  return moved
+}
+
+/** What a card showed: its choice, and whether it said the chart is already in the songbook. */
+interface Shown {
+  readonly choice: Candidate['choice']
+  readonly matched: boolean
+}
+function shownNow(): Map<string, Shown> {
+  return new Map(
+    candidates.map((candidate, position) => [
+      candidate.key,
+      {
+        choice: candidate.choice,
+        matched: (duplicates.value[position]?.sameChart.length ?? 0) > 0,
+      },
+    ]),
+  )
+}
+
+/**
+ * True when a card Import was pressed for no longer shows what the musician saw: its choice moved
+ * (whoever moved it), or it now matches a stored chart they never saw and would still be imported.
+ */
+function differsFrom(shown: ReadonlyMap<string, Shown>): boolean {
+  const now = shownNow()
+  return [...shown].some(([key, before]) => {
+    const after = now.get(key)
+    if (after === undefined) return false
+    return (
+      after.choice !== before.choice ||
+      (after.matched && !before.matched && after.choice !== 'skip')
+    )
+  })
 }
 
 /** Brings the cards up to date with the songbook; a failed read waits for Import, which reads. */
@@ -229,17 +255,21 @@ async function onPaste(): Promise<void> {
 }
 
 /** What Import writes for these cards (all of them by default), in order, skipping Skip. */
-function itemsOf(keys?: ReadonlySet<string>) {
+function itemsOf(shown?: ReadonlyMap<string, Shown>): ImportItem[] {
   return candidates
-    .map((candidate, position) => {
-      if (keys !== undefined && !keys.has(candidate.key)) return null
+    .map((candidate, position): ImportItem | null => {
+      const seen = shown?.get(candidate.key)
+      if (shown !== undefined && seen === undefined) return null
       const entry = described.value[position]
-      return entry === undefined
-        ? null
-        : importItem(candidate, entry, {
-            original: t('name.original'),
-            imported: t('name.imported'),
-          })
+      const item =
+        entry === undefined
+          ? null
+          : importItem(candidate, entry, {
+              original: t('name.original'),
+              imported: t('name.imported'),
+            })
+      // No match was showing: the write refuses this chart if a stored copy has appeared since.
+      return item === null || seen === undefined ? item : { ...item, unmatched: !seen.matched }
     })
     .filter((item) => item !== null)
 }
@@ -300,32 +330,35 @@ async function commit(): Promise<void> {
 async function runImport(): Promise<void> {
   for (const card of cards.values()) card.flush()
   await nextTick()
-  // The cards as they were when Import was pressed; one that arrives meanwhile waits for review.
-  const reviewed = new Set(candidates.map((candidate) => candidate.key))
+  // The cards as they were when Import was pressed, and what each showed; one that arrives
+  // meanwhile waits for review.
+  const shown = shownNow()
+  const reviewed = new Set(shown.keys())
   if (blocked.value || items.value.length === 0) return
+  // A line from an earlier review or import no longer describes anything once Import is pressed.
+  readFailed.value = false
   // Every card is checked against the songbook as stored now, read fresh, before anything is
-  // written (IMP-03). If that read fails, nothing is written; if it moves a choice the musician
-  // had seen, nothing is written and the line says to check the choices.
+  // written (IMP-03). If that read fails, nothing is written; if a card no longer shows what the
+  // musician saw, nothing is written and the line says to check the choices.
   try {
     await ensureIndex(true)
   } catch {
     outcome.value = { kind: 'failed', reason: 'other' }
     return
   }
-  if (applyDefaults(reviewed)) {
+  applyDefaults()
+  if (differsFrom(shown)) {
     outcome.value = { kind: 'failed', reason: 'rechecked' }
     return
   }
-  const batch = itemsOf(reviewed)
+  const batch = itemsOf(shown)
   if (batch.length === 0) return
   const deps = owner.deps()
   if (deps === null) {
     outcome.value = { kind: 'failed', reason: 'other' }
     return
   }
-  // A failed check or import from before this one no longer describes anything on screen.
   outcome.value = { kind: 'idle' }
-  readFailed.value = false
   const result = await importBatch(deps, batch, drafts.value)
   if (result.kind === 'ok') {
     // The Import button goes with the cards; if it had focus, the summary of what was added
@@ -348,8 +381,12 @@ async function runImport(): Promise<void> {
       reason: result.kind === 'changed' || result.kind === 'storage-full' ? result.kind : 'other',
     }
     // Something changed elsewhere: read the library again so the cards show what's there now.
-    // If that read fails, the cards and the changed line stay; Import reads again.
-    if (result.kind === 'changed') await refresh()
+    // If that read fails, the cards and the changed line stay; Import reads again. A stored copy
+    // of a chart that showed no match is the songbook changing under the cards, not a target.
+    if (result.kind === 'changed') {
+      await refresh()
+      if (differsFrom(shown)) outcome.value = { kind: 'failed', reason: 'rechecked' }
+    }
   }
 }
 
@@ -504,8 +541,7 @@ const importLabel = computed(() =>
           ref="importButton"
           class="self-start"
           data-testid="import-commit"
-          :disabled="items.length === 0 || blocked"
-          :aria-disabled="importing ? 'true' : undefined"
+          :aria-disabled="importing || items.length === 0 || blocked ? 'true' : undefined"
           :aria-busy="importing ? 'true' : undefined"
           @click="commit"
         >

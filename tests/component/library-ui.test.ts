@@ -436,7 +436,9 @@ describe('Import review: language, held cards and targets', () => {
     await app.wrapper.get('[data-testid="import-key"]').setValue('G}')
     await app.settle()
     expect(text()).toContain(t('import.flag.invalidEdit'))
-    expect(app.wrapper.get('[data-testid="import-commit"]').attributes('disabled')).toBeDefined()
+    expect(app.wrapper.get('[data-testid="import-commit"]').attributes('aria-disabled')).toBe(
+      'true',
+    )
   })
 
   it('offers every song as a target, and marks a target deleted meanwhile', async () => {
@@ -457,7 +459,9 @@ describe('Import review: language, held cards and targets', () => {
     await tables().songs.put({ ...target, deletedAt: 9000 })
     await app.settle()
     expect(app.wrapper.find('[data-testid="target-gone"]').exists()).toBe(true)
-    expect(app.wrapper.get('[data-testid="import-commit"]').attributes('disabled')).toBeDefined()
+    expect(app.wrapper.get('[data-testid="import-commit"]').attributes('aria-disabled')).toBe(
+      'true',
+    )
   })
 })
 

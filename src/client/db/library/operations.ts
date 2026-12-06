@@ -335,7 +335,11 @@ export function deleteArrangement(deps: WriteDeps, id: string): Promise<WriteRes
   })
 }
 
-export type ImportItem =
+/**
+ * One chart to import. `unmatched`: the musician saw no stored copy of this chart when they pressed
+ * Import, so the write stops as `changed` if one has appeared since (IMP-03).
+ */
+export type ImportItem = { readonly unmatched?: boolean } & (
   | {
       readonly kind: 'song'
       readonly fields: SongFields
@@ -348,6 +352,7 @@ export type ImportItem =
       readonly name: string
       readonly source: string
     }
+)
 
 /** The whole import in one transaction: all of it is saved, or none (B2 PLAN.md §7.4). */
 export function importBatch(
@@ -356,6 +361,15 @@ export function importBatch(
   draft: boolean,
 ): Promise<WriteResult<string[]>> {
   return run(deps, async (context, newId) => {
+    // Checked inside the write, so a copy saved after the musician's last look can't slip in.
+    if (items.some((item) => item.unmatched === true)) {
+      const stored = new Set(
+        (await context.liveAll('arrangement')).map((arrangement) => arrangement.source),
+      )
+      if (items.some((item) => item.unmatched === true && stored.has(item.source))) {
+        context.changed()
+      }
+    }
     const ids: string[] = []
     for (const item of items) {
       if (item.kind === 'song') {

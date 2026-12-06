@@ -25,6 +25,8 @@ const faults = vi.hoisted(() => ({
   importHeld: null as null | Promise<unknown>,
   /** Runs once the next import's write is done, before the view hears back. */
   afterImport: null as null | (() => void),
+  /** Runs just before the next import's write, after the view's own check. */
+  beforeImport: null as null | (() => Promise<void>),
   /** Hands each arrangement page over in reverse id order, as no index promises otherwise. */
   reversePages: false,
 }))
@@ -38,6 +40,11 @@ vi.mock('@/db/library/operations', async (importOriginal) => {
       if (held !== null) {
         faults.importHeld = null
         await held
+      }
+      const before = faults.beforeImport
+      if (before !== null) {
+        faults.beforeImport = null
+        await before()
       }
       const after = faults.afterImport
       if (after !== null) {
@@ -92,6 +99,7 @@ afterEach(() => {
   faults.importChanged = false
   faults.importHeld = null
   faults.afterImport = null
+  faults.beforeImport = null
   faults.reversePages = false
   document.body.innerHTML = ''
 })
@@ -577,9 +585,9 @@ describe('round 3 review fixes (PR #10)', () => {
     expect(card.text()).toContain(t('import.sameChart'))
     expect(card.attributes('data-choice')).toBe('skip')
     // So pressing Import again adds nothing.
-    expect(
-      current.wrapper.find('[data-testid="import-commit"]').attributes('disabled'),
-    ).toBeDefined()
+    expect(current.wrapper.find('[data-testid="import-commit"]').attributes('aria-disabled')).toBe(
+      'true',
+    )
     expect(await tables().songs.count()).toBe(2)
   })
 })
@@ -755,6 +763,114 @@ describe('round 5 review fixes (PR #10)', () => {
       expect(card().text()).not.toContain(t('import.sameChart'))
     })
     expect(card().attributes('data-choice')).toBe('skip')
+  })
+})
+
+describe('round 6 review fixes (PR #10)', () => {
+  async function reviewPaste(text: string): Promise<void> {
+    const current = must(app)
+    await current.wrapper.get('[data-testid="import-paste"]').setValue(text)
+    buttonNamed(t('action.reviewPaste')).click()
+    await current.settle()
+  }
+  /** Each test reviews one chart, so this is its card. */
+  const onlyCard = () => must(app).wrapper.get('[data-testid="import-card"]')
+  /** Saves a chart to song 1 straight to storage, as another window would. */
+  async function storeElsewhere(source: string): Promise<void> {
+    const existing = must((await tables().arrangements.toArray())[0])
+    await tables().arrangements.put({ ...existing, id: `${existing.id.slice(0, -1)}8`, source })
+  }
+
+  it('a Skip turned to New by a check running when Import is pressed stops the import', async () => {
+    app = await libraryApp([song(1), chart(1, 1, '[G]Luz de siempre')], '/import')
+    const current = app
+    await reviewPaste('[G]Luz de siempre')
+    await reviewPaste('{title: Nueva}\n[D]Nueva')
+    const cards = () => current.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards().map((card) => card.attributes('data-choice'))).toEqual(['skip', 'new'])
+    // The matching chart is deleted elsewhere; the check that follows is held, then Import.
+    const library = current.library
+    const read = library.songsNow.bind(library)
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let calls = 0
+    vi.spyOn(library, 'songsNow').mockImplementation(async () => {
+      if (++calls === 1) await held
+      return read()
+    })
+    const matching = must(await tables().songs.get(songId(1)))
+    await tables().songs.put({ ...matching, deletedAt: Date.now() })
+    await vi.waitFor(() => {
+      expect(calls).toBe(1)
+    })
+    void current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await flushPromises()
+    release()
+    await current.settle()
+    // The first card now says New, which the musician never saw: nothing is written, not even the
+    // card that was New all along, and the line says so.
+    expect(cards().map((card) => card.attributes('data-choice'))).toEqual(['new', 'new'])
+    expect(await tables().songs.toArray()).toHaveLength(1)
+    expect(current.wrapper.text()).toContain(t('import.rechecked'))
+  })
+
+  it('a New chosen before its chart was stored elsewhere stops at the match, then imports once seen', async () => {
+    app = await libraryApp([song(1), chart(1, 1, '[G]Luz')], '/import')
+    const current = app
+    const text = '{title: Mañana}\n[D]Mañana'
+    await reviewPaste(text)
+    const radio = (key: 'import.choice.new' | 'import.choice.skip') =>
+      must(
+        onlyCard()
+          .findAll('label')
+          .find((label) => label.text().includes(t(key))),
+      ).get('input')
+    // The musician picks Skip, then New: an explicit New, made before any match existed.
+    await radio('import.choice.skip').setValue(true)
+    await radio('import.choice.new').setValue(true)
+    await storeElsewhere(text)
+    await current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await current.settle()
+    expect(await tables().songs.count()).toBe(1)
+    expect(onlyCard().text()).toContain(t('import.sameChart'))
+    expect(onlyCard().attributes('data-choice')).toBe('new')
+    expect(current.wrapper.text()).toContain(t('import.rechecked'))
+    // The musician has now seen the match and keeps New: Import adds it.
+    await current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await current.settle()
+    expect(await tables().songs.count()).toBe(2)
+  })
+
+  it('a copy stored between Import’s check and its write is refused inside the write', async () => {
+    app = await libraryApp([song(1), chart(1, 1, '[G]Luz')], '/import')
+    const current = app
+    const text = '{title: Mañana}\n[D]Mañana'
+    await reviewPaste(text)
+    faults.beforeImport = () => storeElsewhere(text)
+    await current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await current.settle()
+    expect(await tables().songs.count()).toBe(1)
+    expect(onlyCard().text()).toContain(t('import.sameChart'))
+    expect(current.wrapper.text()).toContain(t('import.rechecked'))
+  })
+
+  it('when a check turns every card to Skip, Import keeps focus and says why', async () => {
+    app = await libraryApp([song(1), chart(1, 1, '[G]Luz')], '/import')
+    const current = app
+    const text = '{title: Mañana}\n[D]Mañana'
+    await reviewPaste(text)
+    await storeElsewhere(text)
+    const commit = current.wrapper.get<HTMLButtonElement>('[data-testid="import-commit"]')
+    commit.element.focus()
+    await commit.trigger('click')
+    await current.settle()
+    expect(onlyCard().attributes('data-choice')).toBe('skip')
+    expect(commit.attributes('aria-disabled')).toBe('true')
+    expect(commit.element.disabled).toBe(false)
+    expect(document.activeElement).toBe(commit.element)
+    expect(await tables().songs.count()).toBe(1)
   })
 })
 

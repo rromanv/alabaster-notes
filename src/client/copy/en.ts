@@ -338,8 +338,7 @@ export const proposed = {
     'This device is running low on storage, so nothing was imported. Free up some space on your device, then try again.',
   'import.changed':
     'A song you chose was changed or deleted in another window, so nothing was imported. Check your choices and try again.',
-  'import.rechecked':
-    'Your songbook changed since you started, so nothing was imported. Check each chart’s choice, then try again.',
+  'import.rechecked': 'Nothing was imported. Check each chart’s choice, then try again.',
   'import.nothingChosen': 'Every chart is set to Skip.',
 
   'export.chordpro': 'Export as ChordPro',
