@@ -56,6 +56,7 @@ export function requireUser(deps: AuthDeps): MiddlewareHandler<ApiEnv> {
       c.req.header(ACCESS_JWT_HEADER),
       deps.keySourceFor(config.access.teamDomain),
       config.access,
+      deps.now,
     )
     if (!verified.ok) throw new ApiError(verified.code)
 

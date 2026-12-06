@@ -1,12 +1,13 @@
 import { z } from 'zod'
 
 /** Worker bindings (wrangler.json). Vars arrive as strings or not at all. */
-export interface Env {
-  readonly DB: D1Database
-  readonly ENVIRONMENT?: string
+/**
+ * The Worker's bindings: `WranglerEnv` is generated from wrangler.json by `pnpm types:worker`
+ * (worker-configuration.d.ts; typecheck fails when it's out of date). ALLOW_MOCK_AUTH is passed
+ * only with `--var` locally, never in wrangler.json, so it's declared here (MR F36).
+ */
+export interface Env extends WranglerEnv {
   readonly ALLOW_MOCK_AUTH?: string
-  readonly ACCESS_TEAM_DOMAIN?: string
-  readonly ACCESS_AUD?: string
 }
 
 export const TEAM_DOMAIN_PATTERN = /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/

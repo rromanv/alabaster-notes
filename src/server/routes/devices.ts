@@ -13,11 +13,20 @@ import { readJsonBody } from '../http/json-body'
 /**
  * `POST /api/devices` (A3 PLAN.md §3.2). Never links an identity (A2 §17 B11). Ownership of the
  * named library is checked before any write: someone else's library is `404 LIBRARY_NOT_FOUND`.
+ * Timestamps come from the app's clock (MR F37).
  */
-export const deviceRoutes = new Hono<ApiEnv>().post('/', async (c) => {
-  const request = await readJsonBody(c.req.raw, DeviceRegisterRequestSchema, MAX_DEVICE_BODY_BYTES)
-  await requireOwnedLibrary(c.var.db, c.var.user.id, request.libraryId)
-  const device = await registerDevice(c.var.db, c.var.user.id, request, Date.now())
-  const body: DeviceResponse = { device }
-  return c.json(body)
-})
+export function deviceRoutes(now: () => number): Hono<ApiEnv> {
+  const routes = new Hono<ApiEnv>()
+  routes.post('/', async (c) => {
+    const request = await readJsonBody(
+      c.req.raw,
+      DeviceRegisterRequestSchema,
+      MAX_DEVICE_BODY_BYTES,
+    )
+    await requireOwnedLibrary(c.var.db, c.var.user.id, request.libraryId)
+    const device = await registerDevice(c.var.db, c.var.user.id, request, now())
+    const body: DeviceResponse = { device }
+    return c.json(body)
+  })
+  return routes
+}

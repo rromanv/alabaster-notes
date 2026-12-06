@@ -63,6 +63,8 @@ export async function verifyAccessJwt(
   token: string | null | undefined,
   keys: KeySource,
   settings: AccessSettings,
+  /** The Worker's clock, injected so expiry is tested against a known time (MR F37). */
+  now: () => number = () => Date.now(),
 ): Promise<VerifyResult> {
   // Anything that cannot be a compact JWS is a bad token: no key lookup, no retry hint.
   if (
@@ -103,6 +105,7 @@ export async function verifyAccessJwt(
       algorithms: ['RS256'],
       requiredClaims: ['exp', 'iat', 'nbf', 'sub', 'email'],
       clockTolerance: CLOCK_TOLERANCE_SECONDS,
+      currentDate: new Date(now()),
     })
     payload = result.payload
   } catch (error) {

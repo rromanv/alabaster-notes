@@ -246,6 +246,18 @@ describe('createKeySource fetching', () => {
     },
   )
 
+  it('cancels the body of a refused answer, so its connection is released (MR F34)', async () => {
+    let cancelled = false
+    const body = new ReadableStream({
+      cancel() {
+        cancelled = true
+      },
+    })
+    const { keys } = source(() => new Response(body, { status: 503 }))
+    expect(statusOf(await keys.get('current'))).toBe('unavailable')
+    expect(cancelled).toBe(true)
+  })
+
   it('verifies the usable kid in a set that also holds a skipped non-RSA entry', async () => {
     const { keys } = source(
       json({ keys: [{ kty: 'EC', kid: 'ec', crv: 'P-256', x: 'AA', y: 'AA' }, current.publicJwk] }),
