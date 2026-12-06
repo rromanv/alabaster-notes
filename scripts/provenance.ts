@@ -370,7 +370,7 @@ export const REVIEWED_CREDITS: Readonly<Record<string, Readonly<Record<string, s
     'Luhn checksum on a digit-only string. Adapted from valibot (MIT).':
       'isValidCreditCard() is tree-shaken out; it doesn’t ship',
     'https://stackoverflow.com/questions/7860392':
-      'base64: the regex is Stack Overflow answer 7874175 (CC BY-SA 3.0) with non-capturing groups and an empty-string branch, and it ships. Pending the owner’s decision (PR Round 4).',
+      'base64: the regex is Stack Overflow answer 7874175 (CC BY-SA 3.0) with non-capturing groups and an empty-string branch, and it ships. Owner accepted as reviewed (de minimis) on 2026-12-05.',
     'based on https://stackoverflow.com/questions/106179':
       'links a question; the hostname regex is zod’s own',
   },
