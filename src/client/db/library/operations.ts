@@ -2,6 +2,7 @@ import { foldKey } from '@/bootstrap/project'
 import { updateDirectives, type DirectiveChange } from '@/music/light'
 
 import type { EntityBody } from '../../../shared/entities'
+import { LIMITS } from '../../../shared/limits'
 import type { ArrangementRecord, SongRecord, TagRecord } from '../records'
 
 import type { LibraryAccess, LibrarySession } from './access'
@@ -391,5 +392,76 @@ export function importBatch(
       }
     }
     return ids
+  })
+}
+
+// Chart editor (B3 PLAN.md §9.1) ---------------------------------------------------------------
+
+export type ChartTarget =
+  | { readonly kind: 'arrangement'; readonly id: string; readonly rev: number }
+  | { readonly kind: 'first'; readonly name: string }
+
+export interface SaveChartInput {
+  readonly songId: string
+  readonly target: ChartTarget
+  readonly source: string
+}
+
+/** Where a chart now lives, and the `localRev` its record has after this write. */
+export interface SavedChart {
+  readonly arrangementId: string
+  readonly rev: number
+}
+
+/**
+ * The chart editor's one write: the arrangement's whole ChordPro text, checked against the
+ * revision the editor last saw, so another window's newer chart is never overwritten (EDT-08).
+ * `first` writes a song's first chart, and only if it still has none. Song fields never change:
+ * editing `{title}` changes only the chart (B2 PLAN.md §3.2).
+ */
+export function saveChart(
+  deps: WriteDeps,
+  input: SaveChartInput,
+): Promise<WriteResult<SavedChart>> {
+  return run(deps, async (context, newId) => {
+    if (input.source.length > LIMITS.chartSource) context.invalid()
+    const song = await context.live('song', input.songId)
+    const target = input.target
+    if (target.kind === 'first') {
+      if ((await context.liveBy('arrangement', 'songId', song.id)).length > 0) context.changed()
+      const created = newArrangement(context, newId(), song.id, target.name, input.source)
+      context.put('arrangement', created)
+      context.touch(song)
+      // `runWrite` raises every written record's `localRev` by one.
+      return { arrangementId: created.id, rev: localRevOf(created) + 1 }
+    }
+    const arrangement = await context.live('arrangement', target.id)
+    if (arrangement.songId !== song.id || localRevOf(arrangement) !== target.rev) context.changed()
+    if (arrangement.source === input.source)
+      return { arrangementId: arrangement.id, rev: target.rev }
+    context.put('arrangement', { ...arrangement, source: input.source })
+    context.touch(song)
+    return { arrangementId: arrangement.id, rev: target.rev + 1 }
+  })
+}
+
+export interface ArrangementFromInput {
+  readonly songId: string
+  readonly name: string
+  readonly source: string
+}
+
+/** Save as New Arrangement (EDT-08): the editor's text as a new arrangement of a live song. */
+export function addArrangementFrom(
+  deps: WriteDeps,
+  input: ArrangementFromInput,
+): Promise<WriteResult<SavedChart>> {
+  return run(deps, async (context, newId) => {
+    if (input.source.length > LIMITS.chartSource) context.invalid()
+    const song = await context.live('song', input.songId)
+    const created = newArrangement(context, newId(), song.id, input.name, input.source)
+    context.put('arrangement', created)
+    context.touch(song)
+    return { arrangementId: created.id, rev: localRevOf(created) + 1 }
   })
 }
