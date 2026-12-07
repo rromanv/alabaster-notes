@@ -21,16 +21,26 @@ export interface OpenEditor {
   setInert(inert: boolean): void
   /** Bumped by every edit, so a change during the switch can be noticed. */
   generation(): number
+  /**
+   * Whether the chart on screen is still stored as it was read, read from storage now: another
+   * window may have deleted or replaced it without this one hearing yet (Sol R7).
+   */
+  stored(): Promise<boolean>
 }
 
 const editors = new Set<OpenEditor>()
-let discarding = false
+/** What a confirmed switch may let go of: each open editor as the warning showed it (Sol R7). */
+let consent: ReadonlyMap<OpenEditor, string> | null = null
+
+function stateOf(editor: OpenEditor): string {
+  return JSON.stringify([editor.generation(), editor.risk()])
+}
 
 export function registerEditor(editor: OpenEditor): () => void {
   editors.add(editor)
   // A chart opened while a confirmed switch runs is read-only too (Sol R2): nothing can be typed
   // into it that the warning didn't cover and the switch would then let go.
-  if (discarding) editor.setInert(true)
+  if (consent !== null) editor.setInert(true)
   return () => editors.delete(editor)
 }
 
@@ -54,28 +64,46 @@ export function generations(): number[] {
  * chart can come to need the warning with nothing typed, as when another window deletes it (Sol R6).
  */
 export function checkpoint(): string {
-  return JSON.stringify([...editors].map((editor) => [editor.generation(), editor.risk()]))
+  return JSON.stringify([...editors].map(stateOf))
 }
 
 /**
  * The musician confirmed a switch after the warning: editors are read-only until it's done, and
- * their unsaved text is let go rather than kept (it was offered for export). `release` undoes both
- * when the switch didn't happen.
+ * what the warning showed is let go rather than kept (it was offered for export). Consent covers
+ * that and nothing else (Sol R7): `stillAsShown` says whether it still describes every chart,
+ * for the switch to check just before it happens, and `release` undoes it all when the switch
+ * didn't happen.
  */
-export function beginConfirmedSwitch(): { release(): void } {
-  discarding = true
+export function beginConfirmedSwitch(): { release(): void; stillAsShown(): Promise<boolean> } {
+  const shown = new Map([...editors].map((editor) => [editor, stateOf(editor)]))
+  consent = shown
   for (const editor of editors) editor.setInert(true)
   return {
     release() {
-      discarding = false
+      if (consent === shown) consent = null
       for (const editor of editors) editor.setInert(false)
+    },
+    async stillAsShown() {
+      for (const editor of editors) {
+        const seen = shown.get(editor)
+        // A chart opened meanwhile was never shown: it may go only with nothing at risk in it.
+        if (seen === undefined ? editor.risk() !== null : seen !== stateOf(editor)) return false
+      }
+      // A chart with nothing at risk may have been deleted or replaced elsewhere since.
+      const clean = [...editors].filter((editor) => editor.risk() === null)
+      const stored = await Promise.all(clean.map((editor) => editor.stored().catch(() => false)))
+      return stored.every(Boolean)
     },
   }
 }
 
-/** Whether a closing editor's text was let go by a confirmed switch. */
-export function isDiscarding(): boolean {
-  return discarding
+/**
+ * Whether a confirmed switch lets go of this closing editor's text: only as the warning showed
+ * it. Anything at risk that it didn't show is kept for its owner, as after a switch made in
+ * another window (Sol R7).
+ */
+export function lettingGo(editor: OpenEditor): boolean {
+  return consent !== null && consent.get(editor) === stateOf(editor)
 }
 
 /**
@@ -83,7 +111,7 @@ export function isDiscarding(): boolean {
  * account's, opened while the switch ran, and becomes writable (Sol R3).
  */
 export function endConfirmedSwitch(): void {
-  discarding = false
+  consent = null
   for (const editor of editors) editor.setInert(false)
 }
 
@@ -92,6 +120,8 @@ export function endConfirmedSwitch(): void {
 export interface Recovery {
   readonly owner: LibrarySession
   readonly songId: string
+  /** The song's title as last read, for a copy exported after the song is gone (Sol R7). */
+  readonly title: string
   /** `null`: the song had no chart yet. */
   readonly arrangementId: string | null
   /** The `localRev` and text the unsaved text was based on (§18 AM1). */
@@ -181,5 +211,5 @@ export function forget(recovery: Recovery): void {
 export function resetUnsaved(): void {
   editors.clear()
   recoveries.clear()
-  discarding = false
+  consent = null
 }

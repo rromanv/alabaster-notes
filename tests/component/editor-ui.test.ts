@@ -17,6 +17,7 @@ import SourceIssues from '@/components/editor/SourceIssues.vue'
 import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import { format, t } from '@/copy/en'
 import * as live from '@/db/library/live'
+import * as download from '@/export/download'
 import * as operations from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
 import { libraryTables } from '@/db/records'
@@ -169,6 +170,36 @@ async function saved(): Promise<void> {
     },
     { timeout: 4000 },
   )
+}
+
+/** Another window deletes the open arrangement; waits for the conflict, returns its text. */
+async function deleteElsewhere(): Promise<string> {
+  const row = await tables().arrangements.get(ARRANGEMENT)
+  if (row === undefined) throw new Error('no chart')
+  await tables().arrangements.put({ ...row, localRev: localRevOf(row) + 1, deletedAt: Date.now() })
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+  })
+  return row.source
+}
+
+/** Mounts the switch dialog over the app and waits until it can be confirmed. */
+async function openSwitchDialog() {
+  const pinia = getActivePinia()
+  if (pinia === undefined) throw new Error('no pinia')
+  const dialog = mount(SwitchAccountDialog, {
+    props: { open: true },
+    global: { plugins: [pinia] },
+    attachTo: document.body,
+  })
+  await vi.waitFor(
+    () => {
+      expect(document.querySelector('[data-testid="switch-confirm"]')).not.toBeNull()
+      expect(document.querySelector('[data-testid="switch-checking"]')).toBeNull()
+    },
+    { timeout: 8000 },
+  )
+  return dialog
 }
 
 describe('the chart editor', () => {
@@ -1493,20 +1524,6 @@ describe('the chart editor, round 5 regressions', () => {
 })
 
 describe('the chart editor, round 6 regressions', () => {
-  async function deleteElsewhere(): Promise<string> {
-    const row = await tables().arrangements.get(ARRANGEMENT)
-    if (row === undefined) throw new Error('no chart')
-    await tables().arrangements.put({
-      ...row,
-      localRev: localRevOf(row) + 1,
-      deletedAt: Date.now(),
-    })
-    await vi.waitFor(() => {
-      expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
-    })
-    return row.source
-  }
-
   it('the switch dialog checks again when a conflict arrives after it opened, and says why (Sol, Neon, Opus R6)', async () => {
     app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
       shell: true,
@@ -1573,6 +1590,109 @@ describe('the chart editor, round 6 regressions', () => {
     window.dispatchEvent(after)
     expect(after.defaultPrevented).toBe(true)
   })
+})
+
+describe('the chart editor, round 7 regressions', () => {
+  it('a chart deleted elsewhere while a confirmed switch waits makes it ask again, naming the chart (Sol R7)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    await visualEditor()
+    app.account.mismatch = { email: BOB.email, userId: BOB.id }
+    const dialog = await openSwitchDialog()
+    // The switch waits on the network; another tab deletes the chart meanwhile, and the outbox
+    // count can stay the same. The check just before the switch reads storage, not the screen.
+    const switching = vi
+      .spyOn(app.account, 'switchAccount')
+      .mockImplementation(async (_user, _outbox, _from, _library, stillAsShown) => {
+        const row = await tables().arrangements.get(ARRANGEMENT)
+        if (row === undefined) throw new Error('no chart')
+        await tables().arrangements.put({
+          ...row,
+          localRev: localRevOf(row) + 1,
+          deletedAt: Date.now(),
+        })
+        return (await stillAsShown?.()) === false ? 'ask-again' : 'switched'
+      })
+    document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.click()
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('[data-testid="switch-dialog"]')?.textContent).toContain(
+          format('switch.conflictChart', { title: 'Corazón Abierto' }),
+        )
+      },
+      { timeout: 8000 },
+    )
+    expect(switching).toHaveBeenCalledOnce()
+    expect(document.querySelector('[data-testid="switch-export-chart"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+    dialog.unmount()
+  }, 20_000)
+
+  it('a confirmed switch keeps a chart that fell into a conflict its warning never showed (Sol R7)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    await visualEditor()
+    app.account.mismatch = { email: BOB.email, userId: BOB.id }
+    const dialog = await openSwitchDialog()
+    let source = ''
+    vi.spyOn(app.account, 'switchAccount').mockImplementation(async () => {
+      // The deletion arrives after the last check, as the switch happens.
+      source = await deleteElsewhere()
+      await app?.switchTo(BOB)
+      return 'switched'
+    })
+    document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.click()
+    await vi.waitFor(() => {
+      expect(
+        recoveryFor({ userId: ALICE.id, libraryId: ALICE.library }, songId(1), ARRANGEMENT)?.text,
+      ).toBe(source)
+    })
+    expect(
+      recoveryFor({ userId: BOB.id, libraryId: BOB.library }, songId(1), ARRANGEMENT),
+    ).toBeUndefined()
+    dialog.unmount()
+  }, 20_000)
+
+  it('kept text for a song deleted elsewhere can still be exported from its screen (Sol R7)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
+    const editor = await visualEditor()
+    const current = await tables().songs.get(songId(1))
+    if (current === undefined) throw new Error('missing')
+    await tables().songs.put({ ...current, deletedAt: Date.now() })
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+    })
+    typeAt(editor, LYRIC, 'kept ')
+    await app.switchTo(BOB)
+    const kept = recoveryFor({ userId: ALICE.id, libraryId: ALICE.library }, songId(1), ARRANGEMENT)
+    expect(kept?.text).toContain('[G]kept Te doy')
+    // Another account's screen for that address never offers it.
+    expect(document.querySelector('[data-testid="editor-orphan"]')).toBeNull()
+    await app.switchBack()
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="editor-orphan"]')?.textContent).toContain(
+        format('editor.recoveryDeleted', { title: 'Corazón Abierto' }),
+      )
+    })
+    expect(document.body.textContent).toContain(t('song.notFound'))
+    const saved = vi.spyOn(download, 'saveFile').mockImplementation(() => undefined)
+    buttonNamed(t('action.exportCopy')).click()
+    expect(saved).toHaveBeenCalledOnce()
+    const file = saved.mock.calls[0]?.[0]
+    if (file === undefined) throw new Error('nothing exported')
+    expect(file.name).toBe('Corazón Abierto.chordpro')
+    expect(new TextDecoder().decode(await file.blob.arrayBuffer())).toBe(kept?.text)
+    buttonNamed(t('action.discard')).click()
+    await app.settle()
+    expect(document.querySelector('[data-testid="editor-orphan"]')).toBeNull()
+    expect(
+      recoveryFor({ userId: ALICE.id, libraryId: ALICE.library }, songId(1), ARRANGEMENT),
+    ).toBeUndefined()
+    // Nothing brings the song back.
+    expect((await tables().songs.get(songId(1)))?.deletedAt).not.toBeNull()
+  }, 20_000)
 })
 
 describe('Song screen', () => {

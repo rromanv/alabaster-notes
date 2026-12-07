@@ -320,7 +320,14 @@ describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
     const dialog = await openSwitch()
     buttonNamed(t('account.switch.confirm')).click()
     await app.settle()
-    expect(switching).toHaveBeenCalledWith(BOB.id, 0, ALICE.id, must(app.account.profile).libraryId)
+    // The fifth argument rechecks the open charts just before the switch (B3 Sol R7).
+    expect(switching).toHaveBeenCalledWith(
+      BOB.id,
+      0,
+      ALICE.id,
+      must(app.account.profile).libraryId,
+      expect.any(Function),
+    )
     const reopened = must(document.querySelector('[data-testid="switch-dialog"]'))
     expect(reopened.textContent).toContain(
       format('account.switch.unsyncedUnknown', { owner: ALICE.email }),

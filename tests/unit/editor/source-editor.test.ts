@@ -355,6 +355,10 @@ describe('Source editor', () => {
     expect(closingBracket('[G Hola [C]la', 2)).toBeNull()
     expect(closingBracket('[G7\rx]', 2)).toBeNull()
     expect(closingBracket('[x\r[G7]', 5)).toBe(1)
+    // Malformed text after the chord, or before it, doesn't hide its `]` (Sol, Opus, Neon R7).
+    expect(closingBracket('[G7]Hola [C', 2)).toBe(1)
+    expect(closingBracket('[G7] Hola {c: x', 2)).toBe(1)
+    expect(closingBracket('[C Hola [G7]la', 10)).toBe(1)
   })
 
   it('accepting inside a padded chord replaces all of it, and a new chord still closes (Sol R6)', async () => {
@@ -374,6 +378,8 @@ describe('Source editor', () => {
     }
     expect(await accept('[G7 ]Hola', 2)).toBe('[G]Hola')
     expect(await accept('[G Hola [C]la', 2)).toBe('[G] Hola [C]la')
+    // An unfinished chord later on the line leaves this one's `]` alone (Sol, Opus R7).
+    expect(await accept('[G7]Hola [C', 2)).toBe('[G]Hola [C')
   })
 
   it('lint marks the issue’s own text in a mixed-ending chart (§18 AM10)', () => {
@@ -443,6 +449,13 @@ describe('Source helpers', () => {
     expect(openChordAt('[G]Ho')).toBeNull()
     expect(openChordAt('[*cue')).toBeNull()
     expect(openChordAt('one [x\rtwo')).toBeNull()
+    // Only a `[` the lexer reads as a chord (Sol R7): never escaped, in a comment, in a
+    // directive, or inside a bracket left open before it.
+    expect(openChordAt('Hola \\[G')).toBeNull()
+    expect(openChordAt('Hola # [G')).toBeNull()
+    expect(openChordAt('{c: [G')).toBeNull()
+    expect(openChordAt('[C Hola [G')).toBeNull()
+    expect(openChordAt('Hola \\# [G')).toEqual({ start: 9, prefix: 'G' })
     expect(candidates({ suggestions: ['G', 'Bm7b5'], songChords: ['G', 'Chorus'] })).toEqual([
       'G',
       'Bm7b5',

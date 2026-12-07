@@ -6,8 +6,8 @@ import {
   flushAll,
   forget,
   generations,
-  isDiscarding,
   keep,
+  lettingGo,
   recoveryFor,
   recoveryToOffer,
   registerEditor,
@@ -25,9 +25,22 @@ afterEach(() => {
   resetUnsaved()
 })
 
-function editor(saves: boolean, unsaved = true): OpenEditor & { inert: boolean } {
-  const state = { unsaved, inert: false }
+interface FakeState {
+  unsaved: boolean
+  inert: boolean
+  /** A conflict holds the chart: another window deleted or replaced it. */
+  conflict: boolean
+  /** What storage says when read now. */
+  stored: boolean | 'unreadable'
+}
+
+function editor(
+  saves: boolean,
+  unsaved = true,
+): OpenEditor & { readonly inert: boolean; readonly state: FakeState } {
+  const state: FakeState = { unsaved, inert: false, conflict: false, stored: true }
   return {
+    state,
     get inert() {
       return state.inert
     },
@@ -35,8 +48,12 @@ function editor(saves: boolean, unsaved = true): OpenEditor & { inert: boolean }
       if (saves) state.unsaved = false
       return Promise.resolve(saves)
     },
-    hasUnsaved: () => state.unsaved,
-    risk: () => (state.unsaved ? 'changes' : null),
+    hasUnsaved: () => state.unsaved || state.conflict,
+    risk: () => (state.unsaved ? 'changes' : state.conflict ? 'conflict' : null),
+    stored: () =>
+      state.stored === 'unreadable'
+        ? Promise.reject(new Error('unreadable'))
+        : Promise.resolve(state.stored),
     title: () => 'Luz',
     exportCopy: () => Promise.resolve(),
     setInert: (inert) => {
@@ -61,10 +78,43 @@ describe('open editors', () => {
     registerEditor(open)
     const hold = beginConfirmedSwitch()
     expect(open.inert).toBe(true)
-    expect(isDiscarding()).toBe(true)
+    expect(lettingGo(open)).toBe(true)
     hold.release()
     expect(open.inert).toBe(false)
-    expect(isDiscarding()).toBe(false)
+    expect(lettingGo(open)).toBe(false)
+  })
+
+  it('lets go of each chart only as the warning showed it (Sol R7)', async () => {
+    const typed = editor(false)
+    const clean = editor(true, false)
+    registerEditor(typed)
+    registerEditor(clean)
+    const hold = beginConfirmedSwitch()
+    expect(await hold.stillAsShown()).toBe(true)
+    expect(lettingGo(typed)).toBe(true)
+    expect(lettingGo(clean)).toBe(true)
+    // Deleted elsewhere before this window heard: only storage knows yet.
+    clean.state.stored = false
+    expect(await hold.stillAsShown()).toBe(false)
+    clean.state.stored = 'unreadable'
+    expect(await hold.stillAsShown()).toBe(false)
+    // Heard now: a conflict the warning never showed is kept, the typed text it showed isn't.
+    clean.state.conflict = true
+    expect(await hold.stillAsShown()).toBe(false)
+    expect(lettingGo(clean)).toBe(false)
+    expect(lettingGo(typed)).toBe(true)
+    hold.release()
+    // A chart opened while the switch waits was never shown: fine only with nothing at risk.
+    clean.state.conflict = false
+    clean.state.stored = true
+    const again = beginConfirmedSwitch()
+    const late = editor(true, false)
+    registerEditor(late)
+    expect(await again.stillAsShown()).toBe(true)
+    late.state.conflict = true
+    expect(await again.stillAsShown()).toBe(false)
+    expect(lettingGo(late)).toBe(false)
+    again.release()
   })
 
   it('makes a chart opened during the switch read-only too (Sol R2)', () => {
@@ -80,13 +130,15 @@ describe('open editors', () => {
   })
 
   it('makes the incoming account’s editors writable once the switch is done (Sol R3)', () => {
+    const outgoing = editor(false)
+    registerEditor(outgoing)
     beginConfirmedSwitch()
     const incoming = editor(false)
     registerEditor(incoming)
     expect(incoming.inert).toBe(true)
     endConfirmedSwitch()
     expect(incoming.inert).toBe(false)
-    expect(isDiscarding()).toBe(false)
+    expect(lettingGo(outgoing)).toBe(false)
   })
 })
 
@@ -94,6 +146,7 @@ describe('recovery after a switch in another window', () => {
   const recovery = {
     owner: ALICE,
     songId: 's1',
+    title: 'Luz',
     arrangementId: 'a1',
     baseRev: 3,
     baseText: 'base',

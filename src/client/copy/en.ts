@@ -214,7 +214,7 @@ export const proposed = {
   'confirm.leave.body':
     'Your changes haven’t been saved yet. If you leave now, they won’t be kept.',
   'confirm.leave.conflictBody':
-    'The chart on screen isn’t stored anywhere now. To keep it, stay and export a copy.',
+    'The chart on screen is no longer the saved version. To keep it, stay and export a copy.',
   'song.actionFailed': 'That change wasn’t saved. Try again in a moment.',
   'song.changedElsewhere':
     'This song changed in another window, so that change wasn’t saved. Check it and try again.',
@@ -466,11 +466,13 @@ export const proposed = {
   'action.saveAsArrangement': 'Save as New Arrangement',
   'editor.savedAsArrangement': 'Saved as the new arrangement “{name}”.',
   'editor.recovery': 'Unsaved changes from before the account switch are still in this window.',
+  'editor.recoveryDeleted':
+    'The chart for “{title}” from before the account switch is still in this window. The song was deleted, so export a copy to keep it.',
   'action.restoreThem': 'Restore Them',
   'action.discard': 'Discard',
   'switch.checking': 'Checking for unsaved changes…',
   'switch.conflictChart':
-    'The chart for “{title}” on screen isn’t stored anywhere now. Export a copy before switching to keep it.',
+    'The chart for “{title}” on screen is no longer the saved version. Export a copy before switching to keep it.',
   'switch.unsavedChart':
     'Changes to the chart for “{title}” haven’t been saved. Export a copy before switching to keep them.',
 

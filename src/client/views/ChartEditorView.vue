@@ -38,7 +38,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { documentTitle, documentTitleFor, format, t, type CopyKey } from '@/copy/en'
 import type { LibrarySession } from '@/db/library/access'
 import { addArrangementFrom, saveChart, type ChartTarget } from '@/db/library/operations'
-import { readArrangement } from '@/db/library/live'
+import { readArrangement, readSong } from '@/db/library/live'
 import { localRevOf } from '@/db/library/records'
 import { Autosave, type AutosaveState } from '@/editor/autosave'
 import { chordsInSong, keyAt, paletteLists } from '@/editor/chords'
@@ -49,11 +49,13 @@ import type { SourceContext } from '@/editor/source/context'
 import { chartProblems } from '@/editor/source/lint'
 import {
   forget,
-  isDiscarding,
   keep,
+  lettingGo,
+  recoveriesOf,
   recoveryToOffer,
   registerEditor,
   restoreOutcome,
+  type OpenEditor,
   type Recovery,
 } from '@/editor/unsaved'
 import type { VisualContext } from '@/editor/visual/commands'
@@ -140,6 +142,8 @@ interface Binding {
   readonly owner: LibrarySession
   readonly session: EditorSession
   readonly autosave: Autosave
+  /** This session as the unsaved registry knows it, once registered. */
+  entry: OpenEditor | null
   dispose(): void
 }
 
@@ -154,6 +158,8 @@ const notice = ref<CopyKey | null>(null)
 const polite = ref<string | null>(null)
 const assertive = ref<string | null>(null)
 const recovery = ref<Recovery | null>(null)
+/** Kept text for a song deleted since: the missing-song screen still offers it (Sol R7). */
+const orphan = ref<Recovery | null>(null)
 const inert = ref(false)
 /**
  * The sessions whose copy is being saved: a second press makes no second copy (Neon R2), and only
@@ -312,6 +318,7 @@ function bind(): void {
       },
       { target, savedText: arrangement?.source ?? null, cleanText: initial },
     ),
+    entry: null,
     dispose: () => undefined,
   }
   const stopChange = editorSession.onChange((next) => {
@@ -321,7 +328,7 @@ function bind(): void {
     bound.autosave.edit(next)
     scheduleParse(next)
   })
-  const unregister = registerEditor({
+  const entry: OpenEditor = {
     flush: () => bound.autosave.flush(),
     hasUnsaved: () => atRisk(bound),
     risk: () => riskOf(bound),
@@ -332,7 +339,25 @@ function bind(): void {
       editorSession.locked = value
     },
     generation: () => generation.value,
-  })
+    stored: async () => {
+      const saved = bound.autosave.target
+      // A song's first chart isn't stored yet: nothing typed means nothing elsewhere to lose.
+      if (saved.kind !== 'arrangement') return true
+      const db = handle()?.db ?? null
+      if (db === null) return false
+      const [song, record] = await Promise.all([readSong(db, id), readArrangement(db, saved.id)])
+      // A clean chart replaced elsewhere just takes the newer one; only a deletion puts it at risk.
+      if (song !== null && record !== null) return true
+      // What the live view will say once it hears, said now so the warning can name it.
+      if (binding.value === bound && conflict.value === null) {
+        conflict.value = song === null ? 'songDeleted' : 'arrangementDeleted'
+        bound.autosave.pause()
+      }
+      return false
+    },
+  }
+  bound.entry = entry
+  const unregister = registerEditor(entry)
   bound.dispose = () => {
     stopChange()
     unregister()
@@ -373,6 +398,7 @@ watch(
   () => {
     if (binding.value === null) {
       if (detail.value?.song) bind()
+      else findOrphan()
       return
     }
     checkLive()
@@ -588,6 +614,21 @@ function restoreRecovery(): void {
 function discardRecovery(): void {
   if (recovery.value !== null) forget(recovery.value)
   recovery.value = null
+}
+
+/** The song is gone: its kept text can still be exported, never brought back as the song. */
+function findOrphan(): void {
+  const session = library.session
+  const gone = detail.value !== undefined && detail.value.song === null
+  orphan.value = !gone || session === null ? null : (recoveriesOf(session, songId.value)[0] ?? null)
+}
+function exportOrphan(): void {
+  const kept = orphan.value
+  if (kept !== null) saveFile(chartCopy(kept.title, kept.text))
+}
+function discardOrphan(): void {
+  if (orphan.value !== null) forget(orphan.value)
+  findOrphan()
 }
 
 // Modes ----------------------------------------------------------------------------------------
@@ -882,12 +923,20 @@ onBeforeUnmount(() => {
   const bound = binding.value
   if (parseTimer !== null) clearTimeout(parseTimer)
   // A switch made in another window: keep the text for this owner only (§9.5, §18 AM1).
-  // Whatever leaving would lose, a conflict's chart included (Sol R6).
-  if (bound !== null && atRisk(bound) && !isDiscarding() && owner.deps() === null) {
+  // Whatever leaving would lose, a conflict's chart included (Sol R6), unless a confirmed switch
+  // lets go of exactly what its warning showed (Sol R7).
+  const shown = bound?.entry ?? null
+  if (
+    bound !== null &&
+    atRisk(bound) &&
+    !(shown !== null && lettingGo(shown)) &&
+    owner.deps() === null
+  ) {
     const saved = bound.autosave.target
     keep({
       owner: bound.owner,
       songId: bound.songId,
+      title: bound.title,
       arrangementId: bound.arrangementId,
       baseRev: saved.kind === 'arrangement' ? saved.rev : null,
       baseText: bound.autosave.savedText,
@@ -935,6 +984,19 @@ async function chooseArrangement(id: string): Promise<void> {
           >
             {{ t('song.notFound') }}
           </h1>
+          <Alert v-if="orphan !== null" data-testid="editor-orphan">
+            <div class="col-start-2 flex flex-col gap-2">
+              <span>{{ format('editor.recoveryDeleted', { title: orphan.title }) }}</span>
+              <span class="flex flex-wrap gap-2">
+                <Button data-testid="export-orphan" @click="exportOrphan">{{
+                  t('action.exportCopy')
+                }}</Button>
+                <Button variant="outline" data-testid="discard-orphan" @click="discardOrphan">{{
+                  t('action.discard')
+                }}</Button>
+              </span>
+            </div>
+          </Alert>
           <RouterLink :to="{ name: 'library' }" :class="buttonVariants({ variant: 'outline' })">
             {{ t('song.backToLibrary') }}
           </RouterLink>

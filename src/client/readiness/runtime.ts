@@ -215,8 +215,8 @@ export function startReadiness(
     signIn: () => {
       account.signIn()
     },
-    switchAccount: (targetUserId, shownOutbox, shownFrom, shownLibrary) =>
-      account.switchAccount(targetUserId, shownOutbox, shownFrom, shownLibrary),
+    switchAccount: (targetUserId, shownOutbox, shownFrom, shownLibrary, stillAsShown) =>
+      account.switchAccount(targetUserId, shownOutbox, shownFrom, shownLibrary, stillAsShown),
   })
 
   void registry.open()

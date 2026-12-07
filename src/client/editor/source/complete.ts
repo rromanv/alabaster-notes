@@ -19,7 +19,11 @@ export interface CompletionLists {
   readonly songChords: readonly string[]
 }
 
-/** Where an unclosed `[` starts its chord in `before` (the line up to the cursor), or null. */
+/**
+ * Where the chord being typed starts in `before` (the line up to the cursor), or null: a `[` the
+ * lexer reads as opening a chord on the cursor's source line (Sol R7), never an escaped `\[` or
+ * one inside a comment, a directive or another bracket.
+ */
 export function openChordAt(before: string): { start: number; prefix: string } | null {
   const segmentStart = Math.max(before.lastIndexOf('\n'), before.lastIndexOf('\r')) + 1
   const segment = before.slice(segmentStart)
@@ -27,27 +31,23 @@ export function openChordAt(before: string): { start: number; prefix: string } |
   if (open === -1 || segment.includes(']', open)) return null
   const prefix = segment.slice(open + 1)
   if (prefix.startsWith('*') || /[\s{}]/.test(prefix)) return null
-  return { start: segmentStart + open + 1, prefix }
+  // Read as if the chord closed at the cursor: only then does the lexer say what that `[` is.
+  const opens = lexLine(`${segment}]`)?.some(
+    (token) => token.kind === 'chord' && token.start === open,
+  )
+  return opens === true ? { start: segmentStart + open + 1, prefix } : null
 }
 
 /**
- * How far past `cursor` the chord the cursor is inside closes, as the lexer reads the source
- * line (spaces and all, Sol R5–R6), or `null` when it isn't one closed chord: a `[` still being
- * typed before another chord reads as one long bracket, so that stays a new chord.
+ * How far past `cursor` the chord being completed closes: the next `]`, as the lexer pairs them,
+ * unless a `[` or a line break comes first (Opus R7), so a `[` typed before another chord stays a
+ * new chord. Spaces are part of the chord (Sol R6), and text after its `]` doesn't matter (Sol R7).
  */
 export function closingBracket(line: string, cursor: number): number | null {
-  const before = line.slice(0, cursor)
-  const start = Math.max(before.lastIndexOf('\n'), before.lastIndexOf('\r')) + 1
-  const breakAfter = line.slice(cursor).search(/[\r\n]/)
-  const end = breakAfter === -1 ? line.length : cursor + breakAfter
-  const at = cursor - start
-  const segment = line.slice(start, end)
-  const chord = lexLine(segment)?.find(
-    (token) => token.kind === 'chord' && token.start < at && at < token.end,
-  )
-  if (chord === undefined || segment.slice(chord.start + 1, chord.end - 1).includes('['))
-    return null
-  return chord.end - 1 - at
+  const after = line.slice(cursor)
+  const close = after.indexOf(']')
+  if (close === -1 || /[[\r\n]/.test(after.slice(0, close))) return null
+  return close
 }
 
 export function candidates(lists: CompletionLists): string[] {

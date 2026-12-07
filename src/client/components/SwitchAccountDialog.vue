@@ -71,8 +71,11 @@ function capture(readable = countIsCurrent(), count: number = account.outbox): v
   }
 }
 
-/** Open editors whose text couldn't be saved, as the dialog last checked them. */
-const unsaved = ref<OpenEditor[]>([])
+/**
+ * Open editors whose text couldn't be saved, and why, as the dialog last checked them: the line
+ * stays what was checked until the next check (Opus R7).
+ */
+const unsaved = ref<{ readonly editor: OpenEditor; readonly conflict: boolean }[]>([])
 const checking = ref(false)
 let checked = ''
 
@@ -89,7 +92,10 @@ async function prepare(): Promise<void> {
     } else {
       capture()
     }
-    unsaved.value = unsavedEditors()
+    unsaved.value = unsavedEditors().map((editor) => ({
+      editor,
+      conflict: editor.risk() === 'conflict',
+    }))
     checked = checkpoint()
   } finally {
     checking.value = false
@@ -144,7 +150,9 @@ async function confirm(): Promise<void> {
   open.value = false
   const hold = beginConfirmedSwitch()
   // The person confirmed with the warning they saw; if it changed meanwhile, ask again (AM5).
-  const outcome = await account.switchAccount(userId, outbox, from, outgoing)
+  const outcome = await account.switchAccount(userId, outbox, from, outgoing, () =>
+    hold.stillAsShown(),
+  )
   if (outcome === 'switched') {
     // Every editor has been replaced by the next render; only then is the hold let go.
     await nextTick()
@@ -160,6 +168,8 @@ async function confirm(): Promise<void> {
     // The open watcher has run by the next tick; the flag never outlives this reopen.
     await nextTick()
     keepShown = false
+    // An open chart may be why it asks again (Sol R7): name what's at risk now.
+    if (outcome === 'ask-again' && generations().length > 0) await prepare()
   }
 }
 
@@ -208,9 +218,9 @@ async function tryAgain(): Promise<void> {
             format('account.switch.unsynced', { owner })
           }}</span>
           <span v-if="checking" data-testid="switch-checking">{{ t('switch.checking') }}</span>
-          <span v-for="(editor, index) in checking ? [] : unsaved" :key="`unsaved-${index}`">{{
-            format(editor.risk() === 'conflict' ? 'switch.conflictChart' : 'switch.unsavedChart', {
-              title: editor.title(),
+          <span v-for="(entry, index) in checking ? [] : unsaved" :key="`unsaved-${index}`">{{
+            format(entry.conflict ? 'switch.conflictChart' : 'switch.unsavedChart', {
+              title: entry.editor.title(),
             })
           }}</span>
         </AlertDialogDescription>
@@ -223,11 +233,11 @@ async function tryAgain(): Promise<void> {
       />
       <div v-if="!checking && unsaved.length > 0" class="flex flex-wrap gap-2">
         <Button
-          v-for="(editor, index) in unsaved"
+          v-for="(entry, index) in unsaved"
           :key="`export-${index}`"
           variant="outline"
           data-testid="switch-export-chart"
-          @click="editor.exportCopy()"
+          @click="entry.editor.exportCopy()"
         >
           {{ t('action.exportCopy') }}
         </Button>
