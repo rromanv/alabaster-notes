@@ -6,6 +6,7 @@ import {
   nextTick,
   onBeforeUnmount,
   ref,
+  shallowReactive,
   shallowRef,
   useTemplateRef,
   watch,
@@ -154,8 +155,12 @@ const polite = ref<string | null>(null)
 const assertive = ref<string | null>(null)
 const recovery = ref<Recovery | null>(null)
 const inert = ref(false)
-/** Set while a copy is being saved: a second press makes no second copy (Neon R2). */
-const savingCopy = ref(false)
+/**
+ * The sessions whose copy is being saved: a second press makes no second copy (Neon R2), and only
+ * that session's live updates wait as conflicts meanwhile (Sol R5).
+ */
+const copying = shallowReactive(new Set<Binding>())
+const savingCopy = computed(() => binding.value !== null && copying.has(binding.value))
 /** Where each editor's cursor is, as it last said (the palette's target). */
 const visualContext = ref<VisualContext>({ kind: 'none' })
 const sourceContext = ref<SourceContext | null>(null)
@@ -318,7 +323,7 @@ function bind(): void {
   })
   const unregister = registerEditor({
     flush: () => bound.autosave.flush(),
-    hasUnsaved: () => bound.autosave.pending,
+    hasUnsaved: () => atRisk(bound),
     title: () => bound.title,
     exportCopy,
     setInert: (value) => {
@@ -415,7 +420,7 @@ function checkLive(): void {
   // A copy being written holds the text it copies: another window's change waits as a conflict
   // instead of replacing it (Sol, Opus R4).
   const clean =
-    !savingCopy.value &&
+    !copying.has(bound) &&
     !bound.autosave.hasUnsaved &&
     ['idle', 'saved'].includes(bound.autosave.state.kind)
   if (bound.arrangementId === null) {
@@ -498,19 +503,18 @@ const currentName = computed(() => {
 })
 
 async function saveAsArrangement(): Promise<void> {
-  if (savingCopy.value) return
-  savingCopy.value = true
+  const bound = binding.value
+  if (bound === null || copying.has(bound)) return
+  copying.add(bound)
   try {
-    await saveCopy()
+    await saveCopy(bound)
   } finally {
-    savingCopy.value = false
+    copying.delete(bound)
   }
 }
 
-async function saveCopy(): Promise<void> {
-  const bound = binding.value
+async function saveCopy(bound: Binding): Promise<void> {
   const deps = owner.deps()
-  if (bound === null) return
   if (deps === null) {
     bound.autosave.switched()
     return
@@ -811,13 +815,26 @@ function leaveAnyway(): void {
  * Saves first; leaves without asking only once the latest text is committed (§9.3), counting a
  * write still in flight (Sol R1).
  */
+/**
+ * Text that leaving would lose: unsaved, still on its way to storage, or held by a conflict, where
+ * what's on screen may be the only copy left (Sol R5).
+ */
+function atRisk(bound: Binding): boolean {
+  return bound.autosave.pending || (binding.value === bound && conflict.value !== null)
+}
+
 async function mayLeave(): Promise<boolean> {
   const bound = binding.value
-  if (leaving || bound === null || !bound.autosave.pending) return true
+  if (leaving || bound === null || !atRisk(bound)) return true
   navigating = true
   let leave = true
   try {
-    if (bound.autosave.state.kind === 'switched' || !(await bound.autosave.flush())) {
+    // A conflict asks first even with nothing typed: saving can't keep what it holds (Sol R5).
+    const asks =
+      conflict.value !== null ||
+      bound.autosave.state.kind === 'switched' ||
+      !(await bound.autosave.flush())
+    if (asks) {
       leave = await confirmLeave()
       if (leave) leaving = true
     }
@@ -847,7 +864,7 @@ useEventListener(document, 'visibilitychange', () => {
   if (document.visibilityState === 'hidden') void binding.value?.autosave.flush()
 })
 useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
-  if (!leaving && binding.value?.autosave.pending === true) event.preventDefault()
+  if (!leaving && binding.value !== null && atRisk(binding.value)) event.preventDefault()
 })
 
 onBeforeUnmount(() => {
@@ -1206,7 +1223,9 @@ async function chooseArrangement(id: string): Promise<void> {
           <ConfirmDialog
             v-model:open="leaveOpen"
             :title="t('confirm.leave.title')"
-            :body="t('confirm.leave.body')"
+            :body="
+              t(binding.autosave.hasUnsaved ? 'confirm.leave.body' : 'confirm.leave.conflictBody')
+            "
             :confirm="t('action.leave')"
             :cancel="t('action.keepEditing')"
             @confirm="leaveAnyway"

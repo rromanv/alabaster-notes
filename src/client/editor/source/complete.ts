@@ -28,6 +28,15 @@ export function openChordAt(before: string): { start: number; prefix: string } |
   return { start: segmentStart + open + 1, prefix }
 }
 
+/**
+ * Where the chord being typed closes in `after` (the rest of the line from the cursor): the
+ * index of its `]`, or `null` when another `[`, a stray line break or a space comes first.
+ */
+export function closingBracket(after: string): number | null {
+  const match = /^[^\][\s{}]*\]/.exec(after)
+  return match === null ? null : match[0].length - 1
+}
+
 export function candidates(lists: CompletionLists): string[] {
   const seen = new Set<string>()
   for (const name of [...lists.suggestions, ...lists.songChords]) {
@@ -49,11 +58,14 @@ export function chordCompletions(lists: () => CompletionLists): CompletionSource
         label,
         type: 'chord',
         apply(view: EditorView, _completion: unknown, start: number, end: number) {
-          const closed = view.state.sliceDoc(end, end + 1) === ']'
-          const insert = closed ? label : `${label}]`
+          // Inside a chord already closed (`[G|7]`), the whole name is replaced and its `]` kept,
+          // so nothing of the old chord is left in the lyrics (Sol R5).
+          const close = closingBracket(view.state.sliceDoc(end, view.state.doc.lineAt(end).to))
+          const to = close === null ? end : end + close
+          const insert = close === null ? `${label}]` : label
           view.dispatch({
-            changes: { from: start, to: end, insert },
-            selection: { anchor: start + insert.length + (closed ? 1 : 0) },
+            changes: { from: start, to, insert },
+            selection: { anchor: start + insert.length + (close === null ? 0 : 1) },
             userEvent: 'input.complete',
           })
         },

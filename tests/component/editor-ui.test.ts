@@ -1314,6 +1314,131 @@ describe('the chart editor, round 4 regressions', () => {
   })
 })
 
+describe('the chart editor, round 5 regressions', () => {
+  it('asks before leaving a chart deleted elsewhere, even with nothing typed (Sol R5)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    const original = docText(editor.state.doc)
+    const row = await tables().arrangements.get(ARRANGEMENT)
+    if (row === undefined) throw new Error('no chart')
+    await tables().arrangements.put({
+      ...row,
+      localRev: localRevOf(row) + 1,
+      deletedAt: Date.now(),
+    })
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+    })
+    expect(docText(editor.state.doc)).toBe(original)
+    document.querySelector<HTMLAnchorElement>('[data-testid="editor-done"]')?.click()
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="confirm-dialog"]')?.textContent).toContain(
+        t('confirm.leave.conflictBody'),
+      )
+    })
+    expect(app.router.currentRoute.value.name).toBe('song-chart')
+  })
+
+  it('a copy that fails after a change elsewhere still asks before leaving (Sol R5)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    await visualEditor()
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(operations, 'addArrangementFrom').mockImplementationOnce(async () => {
+      await gate
+      return { kind: 'failed' }
+    })
+    document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+    await app.settle()
+    const row = await tables().arrangements.get(ARRANGEMENT)
+    if (row === undefined) throw new Error('no chart')
+    await tables().arrangements.put({ ...row, localRev: localRevOf(row) + 1, source: '[F]Theirs' })
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+    })
+    release()
+    await app.settle()
+    const picker = document.querySelector<HTMLSelectElement>('[data-testid="editor-arrangement"]')
+    if (picker === null) throw new Error('no arrangement picker')
+    picker.value = SECOND
+    picker.dispatchEvent(new Event('change'))
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain(t('confirm.leave.title'))
+    })
+    expect(app.router.currentRoute.value.query.arrangement).toBe(ARRANGEMENT)
+  })
+
+  it('a clean second chart still takes live updates while the first one’s copy is written (Sol R5)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const first = await visualEditor()
+    const copy = holdNext('addArrangementFrom')
+    try {
+      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalledOnce()
+      })
+      await app.router.replace({ query: { arrangement: SECOND } })
+      const next = await newVisualEditor(first)
+      expect(
+        document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.disabled,
+      ).toBe(false)
+      const row = await tables().arrangements.get(SECOND)
+      if (row === undefined) throw new Error('no chart')
+      await tables().arrangements.put({
+        ...row,
+        localRev: localRevOf(row) + 1,
+        source: '[F]Their second take',
+      })
+      await app.settle()
+      copy.release()
+      await vi.waitFor(async () => {
+        expect(await tables().arrangements.count()).toBe(3)
+      })
+      await app.settle()
+      expect(document.querySelector('[data-testid="editor-conflict"]')).toBeNull()
+      expect(docText(next.state.doc)).toBe('[F]Their second take')
+    } finally {
+      copy.release()
+    }
+  })
+
+  it('Sections lets go of a refusal once a dragged move goes in (Opus R5)', async () => {
+    const source = '{sov: Verse 1}\n[G]a\n{eov}\n{soc}\n[C]b\n{eoc}'
+    const wrapper = mount(SectionsPanel, {
+      global: { plugins: [createPinia()] },
+      props: { text: source, parsed: parseChart(source), cursorLine: null },
+      attachTo: document.body,
+    })
+    // A refusal first: the chart changed while the delete dialog was open.
+    await wrapper
+      .get(`[aria-label="${format('action.deleteSection', { name: 'Verse 1' })}"]`)
+      .trigger('click')
+    await nextTick()
+    const changed = `{c: new}\n${source}`
+    await wrapper.setProps({ text: changed, parsed: parseChart(changed) })
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]')
+    if (dialog === null) throw new Error('no dialog')
+    buttonNamed(t('action.delete'), dialog).click()
+    await nextTick()
+    expect(wrapper.text()).toContain(t('sections.changedMeanwhile'))
+    const rows = wrapper.findAll('[data-testid="section-row"]')
+    await rows[0]?.trigger('dragstart')
+    await rows[1]?.trigger('drop')
+    await nextTick()
+    expect(wrapper.emitted('change')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain(t('sections.changedMeanwhile'))
+    wrapper.unmount()
+  })
+})
+
 describe('Song screen', () => {
   it('offers Edit Chart, and says how to add a chart when there is none', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(3)}`)

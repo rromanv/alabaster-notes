@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
-import { CompletionContext } from '@codemirror/autocomplete'
+import {
+  acceptCompletion,
+  CompletionContext,
+  currentCompletions,
+  startCompletion,
+} from '@codemirror/autocomplete'
 import { deleteCharBackward, insertNewline } from '@codemirror/commands'
 import { EditorSelection } from '@codemirror/state'
 import { runScopeHandlers } from '@codemirror/view'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { candidates, chordCompletions, openChordAt } from '@/editor/source/complete'
+import { candidates, chordCompletions, closingBracket, openChordAt } from '@/editor/source/complete'
 import { sourceContextAt } from '@/editor/source/context'
 import {
   cursorOffset,
@@ -317,6 +322,35 @@ describe('Source editor', () => {
     if (typeof g?.apply !== 'function') throw new Error('no apply')
     g.apply(closed.editor.view, g, next.from, at)
     expect(closed.text()).toBe('[G]Hola [G]la')
+  })
+
+  it('a completion inside a closed chord replaces its whole name and keeps its bracket (Sol R5)', async () => {
+    const harness = open('[Am]Hola')
+    harness.at(2)
+    const source = chordCompletions(() => ({ suggestions: ['A7'], songChords: [] }))
+    const result = source(new CompletionContext(harness.editor.view.state, 2, true))
+    if (result === null || result instanceof Promise) throw new Error('no completion')
+    const pick = result.options[0]
+    if (pick === undefined || typeof pick.apply !== 'function') throw new Error('no completion')
+    pick.apply(harness.editor.view, pick, result.from, 2)
+    expect(harness.text()).toBe('[A7]Hola')
+    expect(cursorOffset(harness.editor)).toBe('[A7]'.length)
+    // Through the real popup and Enter, as Sol found it.
+    Object.assign(Range.prototype, { getClientRects: () => [] })
+    const popup = open('[G7]Hola')
+    popup.editor.view.focus()
+    popup.at(2)
+    expect(startCompletion(popup.editor.view)).toBe(true)
+    await vi.waitFor(() => {
+      expect(currentCompletions(popup.editor.view.state).map((item) => item.label)).toContain('G')
+    })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(acceptCompletion(popup.editor.view)).toBe(true)
+    expect(popup.text()).toBe('[G]Hola')
+    expect(closingBracket('7]Hola')).toBe(1)
+    expect(closingBracket(' Hola]')).toBeNull()
+    expect(closingBracket('7 [C]')).toBeNull()
+    expect(closingBracket('7\rx]')).toBeNull()
   })
 
   it('lint marks the issue’s own text in a mixed-ending chart (§18 AM10)', () => {

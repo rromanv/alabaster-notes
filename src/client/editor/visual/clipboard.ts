@@ -88,9 +88,9 @@ export function pasteText(editor: Editor, text: string): ClipboardRefusal | null
   const start = offsetAt(doc, from)
   const end = offsetAt(doc, to)
   const eol = String(doc.attrs.eol)
-  // A BOM belongs only at the very start of a chart: a pasted one after the start is dropped, so a
-  // whole chart pasted over itself keeps one (Sol R4).
-  const plain = start > 0 && text.startsWith(BOM) ? text.slice(1) : text
+  // A BOM belongs to the chart alone (§3.2): a pasted one is dropped, so a chart keeps its own,
+  // with or without one, whatever it's pasted from (Sol R4, R5).
+  const plain = text.startsWith(BOM) ? text.slice(1) : text
   const insert = onOwnLines(source, start, end, plain.replace(/\r\n|\r|\n/g, eol), eol)
   const next = source.slice(0, start) + insert + source.slice(end)
   if (next.length > MAX_CHART_CHARS) return 'tooLong'

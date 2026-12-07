@@ -122,17 +122,8 @@ export interface ReplaceOptions {
 export function replaceWith(editor: Editor, projection: Projection, options: ReplaceOptions): void {
   const { state } = editor
   const doc = state.doc
-  // What each block shows, so a locked line whose heading changed (a renamed section's end) is
-  // drawn again even when its text didn't change (Sol R4).
-  const was = canonicalOfDoc(doc)
-    .slice(1)
-    .map((entry, index) => entry + headingOf(doc.child(index).attrs))
-  const now = canonicalOfProjection(projection)
-    .slice(1)
-    .map((entry, index) => {
-      const block = projection.blocks[index]
-      return entry + (block?.type === 'kept' ? headingOf(block) : headingOf({}))
-    })
+  const was = canonicalOfDoc(doc).slice(1)
+  const now = canonicalOfProjection(projection).slice(1)
   let from = 0
   while (from < was.length && from < now.length && was[from] === now[from]) from += 1
   let tail = 0
@@ -148,6 +139,16 @@ export function replaceWith(editor: Editor, projection: Projection, options: Rep
   if (doc.attrs.eol !== projection.eol) tr.setDocAttribute('eol', projection.eol)
   const oldEnd = was.length - tail
   const newEnd = now.length - tail
+  // A locked line outside the change whose heading comes from another line (a renamed section's
+  // end) is updated in place: same line, same key (§18 AM6; Sol R4, R5). Sizes don't change, so
+  // the positions used below still hold.
+  doc.forEach((node, offset, index) => {
+    const target = index < from ? index : index >= oldEnd ? index - oldEnd + newEnd : -1
+    const block = target === -1 ? undefined : projection.blocks[target]
+    if (node.type.name !== 'kept' || block?.type !== 'kept') return
+    if (headingOf(node.attrs) === headingOf(block)) return
+    tr.setNodeMarkup(offset, undefined, { ...node.attrs, label: block.label, kind: block.kind })
+  })
   if (from < oldEnd || from < newEnd) {
     const { start, end } = blockSpan(doc, from, oldEnd)
     const nodes = projection.blocks

@@ -213,6 +213,8 @@ export const proposed = {
   'confirm.leave.title': 'Leave without saving?',
   'confirm.leave.body':
     'Your changes haven’t been saved yet. If you leave now, they won’t be kept.',
+  'confirm.leave.conflictBody':
+    'The chart on screen isn’t stored anywhere now. To keep it, stay and export a copy.',
   'song.actionFailed': 'That change wasn’t saved. Try again in a moment.',
   'song.changedElsewhere':
     'This song changed in another window, so that change wasn’t saved. Check it and try again.',

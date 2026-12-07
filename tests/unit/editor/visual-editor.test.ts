@@ -356,6 +356,30 @@ describe('visual editor', () => {
     expect(harness.text()).toBe('\uFEFF[D]Replacement')
   })
 
+  it('keeps each chart’s own BOM, whichever chart a paste comes from (Neon, Sol, Opus R5)', () => {
+    const plain = open('[G]Verse\n[C]Chorus')
+    plain.editor.view.dispatch(
+      plain.editor.state.tr.setSelection(new AllSelection(plain.editor.state.doc)),
+    )
+    expect(pasteText(plain.editor, '\uFEFF[D]Replacement')).toBeNull()
+    expect(plain.text()).toBe('[D]Replacement')
+    const empty = open('')
+    expect(pasteText(empty.editor, '\uFEFF[D]New')).toBeNull()
+    expect(empty.text()).toBe('[D]New')
+  })
+
+  it('updates a section end’s heading in place, keeping its key (§18 AM6, Sol R5)', () => {
+    const harness = open('Verse lyrics\n{eov}')
+    const key: unknown = harness.editor.state.doc.lastChild?.attrs.key
+    harness.at(0)
+    expect(pasteText(harness.editor, '{sov: Verse 1}\n')).toBeNull()
+    expect(harness.text()).toBe('{sov: Verse 1}\nVerse lyrics\n{eov}')
+    expect(harness.editor.state.doc.lastChild?.attrs.key).toBe(key)
+    expect(
+      harness.editor.view.dom.querySelector('.ce-kept-sectionEnd .ce-kept-title')?.textContent,
+    ).toBe('End of Verse 1')
+  })
+
   it('draws a renamed section’s end heading again (Sol R4)', () => {
     const chart = '{title: Song}\n{start_of_verse: Old name}\nVerse lyrics\n{end_of_verse}'
     const harness = open(chart)
