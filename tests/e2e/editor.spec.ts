@@ -569,18 +569,21 @@ for (const device of [
     await page.getByTestId('mode-preview').tap()
     await expect(page.getByTestId('editor-preview')).toContainText('Amazing')
 
-    // Every toolbar control is at least 44 by 44, and nothing scrolls sideways at 320 px.
-    for (const box of await page
+    // Every toolbar control is at least 44 by 44, fits on a single row at 390 px+, and never
+    // overflows sideways at 320 px.
+    const toolbarBoxes = await page
       .getByRole('toolbar')
       .locator('button:visible')
       .evaluateAll((buttons) =>
         buttons.map((button) => {
           const rect = button.getBoundingClientRect()
-          return { width: rect.width, height: rect.height }
+          return { width: rect.width, height: rect.height, top: rect.top }
         }),
-      )) {
+      )
+    for (const box of toolbarBoxes) {
       expect(box.width).toBeGreaterThanOrEqual(44)
       expect(box.height).toBeGreaterThanOrEqual(44)
+      expect(Math.abs(box.top - (toolbarBoxes[0]?.top ?? box.top))).toBeLessThanOrEqual(2)
     }
     await page.setViewportSize({ width: 320, height: 700 })
     for (const mode of ['mode-visual', 'mode-source', 'mode-preview']) {

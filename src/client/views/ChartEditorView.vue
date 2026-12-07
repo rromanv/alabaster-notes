@@ -1203,15 +1203,24 @@ async function chooseArrangement(id: string): Promise<void> {
         <div v-else-if="binding !== null" class="flex flex-col gap-3" data-testid="chart-editor">
           <header class="flex flex-col gap-2">
             <div class="flex items-center justify-between gap-2">
-              <h1
-                id="editor-heading"
-                ref="headingElement"
-                tabindex="-1"
-                class="min-w-0 truncate text-lg font-semibold tracking-tight sm:text-2xl"
-                :aria-label="format('editor.titleOf', { title: binding.title })"
-              >
-                {{ binding.title }}
-              </h1>
+              <div class="min-w-0 flex-1">
+                <h1
+                  id="editor-heading"
+                  ref="headingElement"
+                  tabindex="-1"
+                  class="truncate text-lg font-semibold tracking-tight sm:text-2xl"
+                  :aria-label="format('editor.titleOf', { title: binding.title })"
+                >
+                  {{ binding.title }}
+                </h1>
+                <SaveStatus
+                  :state="saveState"
+                  :online="online"
+                  class="text-xs sm:text-sm"
+                  @retry="binding.autosave.retry()"
+                  @export-copy="exportCopy"
+                />
+              </div>
               <div class="flex shrink-0 items-center gap-1.5">
                 <DropdownMenu>
                   <DropdownMenuTrigger as-child>
@@ -1282,30 +1291,39 @@ async function chooseArrangement(id: string): Promise<void> {
             ref="toolbar"
             role="toolbar"
             :aria-label="t('editor.toolbar')"
-            class="sticky top-0 z-10 flex flex-wrap items-center gap-1.5 border-b bg-background py-1.5 sm:gap-2 sm:py-2"
+            class="sticky top-0 z-10 flex flex-wrap items-center gap-1 border-b bg-background py-1.5 sm:gap-2 sm:py-2"
           >
             <ToggleGroup
               type="single"
               variant="filter"
-              :spacing="1"
+              :spacing="0"
               :aria-label="t('editor.mode.label')"
               :disabled="inert"
               :model-value="mode"
               @update:model-value="(value) => typeof value === 'string' && setMode(value as Mode)"
             >
-              <ToggleGroupItem value="visual" data-testid="mode-visual">{{
-                t('editor.mode.visual')
-              }}</ToggleGroupItem>
-              <ToggleGroupItem value="source" data-testid="mode-source">{{
-                t('editor.mode.source')
-              }}</ToggleGroupItem>
-              <ToggleGroupItem value="preview" data-testid="mode-preview">{{
-                t('editor.mode.preview')
-              }}</ToggleGroupItem>
+              <ToggleGroupItem
+                value="visual"
+                class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
+                data-testid="mode-visual"
+                >{{ t('editor.mode.visual') }}</ToggleGroupItem
+              >
+              <ToggleGroupItem
+                value="source"
+                class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
+                data-testid="mode-source"
+                >{{ t('editor.mode.source') }}</ToggleGroupItem
+              >
+              <ToggleGroupItem
+                value="preview"
+                class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
+                data-testid="mode-preview"
+                >{{ t('editor.mode.preview') }}</ToggleGroupItem
+              >
             </ToggleGroup>
             <Button
               variant="outline"
-              class="min-h-11 min-w-11 px-2.5 sm:px-3"
+              class="size-11 px-0 sm:w-auto sm:px-3"
               :disabled="inert || !canUndo"
               :aria-label="t('action.undo')"
               data-testid="editor-undo"
@@ -1316,7 +1334,7 @@ async function chooseArrangement(id: string): Promise<void> {
             </Button>
             <Button
               variant="outline"
-              class="min-h-11 min-w-11 px-2.5 sm:px-3"
+              class="size-11 px-0 sm:w-auto sm:px-3"
               :disabled="inert || !canRedo"
               :aria-label="t('action.redo')"
               data-testid="editor-redo"
@@ -1327,7 +1345,7 @@ async function chooseArrangement(id: string): Promise<void> {
             </Button>
             <Toggle
               variant="filter"
-              class="min-h-11 min-w-11 px-2.5 sm:px-3 lg:hidden"
+              class="size-11 px-0 sm:w-auto sm:px-3 lg:hidden"
               :model-value="showChords"
               :aria-label="t('palette.heading')"
               data-testid="toggle-chords"
@@ -1338,7 +1356,7 @@ async function chooseArrangement(id: string): Promise<void> {
             </Toggle>
             <Toggle
               variant="filter"
-              class="min-h-11 min-w-11 px-2.5 sm:px-3 lg:hidden"
+              class="size-11 px-0 sm:w-auto sm:px-3 lg:hidden"
               :model-value="showSections"
               :aria-label="t('sections.heading')"
               data-testid="toggle-sections"
@@ -1355,13 +1373,6 @@ async function chooseArrangement(id: string): Promise<void> {
             >
               {{ t('editor.sideBySide') }}
             </Toggle>
-            <SaveStatus
-              class="ml-auto"
-              :state="saveState"
-              :online="online"
-              @retry="binding.autosave.retry()"
-              @export-copy="exportCopy"
-            />
           </div>
 
           <LiveRegion :text="polite" />
