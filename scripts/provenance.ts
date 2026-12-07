@@ -61,8 +61,18 @@ const MIT: Review = { license: 'MIT', embeds: [] }
 
 /** Every package whose modules ship in the client or service-worker chunks, by `name@version`. */
 export const PACKAGES: Readonly<Record<string, Review>> = {
+  '@codemirror/autocomplete@6.20.4': MIT,
+  '@codemirror/commands@6.11.2': MIT,
+  '@codemirror/language@6.13.1': MIT,
+  '@codemirror/lint@6.9.8': MIT,
+  '@codemirror/state@6.7.6': MIT,
+  '@codemirror/view@6.44.2': MIT,
+  '@lezer/common@1.5.7': MIT,
+  '@lezer/highlight@1.2.5': MIT,
   // Its LICENSE also carries the MIT text for the icons derived from Feather.
   '@lucide/vue@1.85.0': { license: 'ISC', embeds: [] },
+  '@marijn/find-cluster-break@1.0.4': MIT,
+  '@tiptap/core@3.35.1': MIT,
   '@tonaljs/chord@6.8.1': MIT,
   '@tonaljs/chord-type@5.4.3': MIT,
   '@tonaljs/interval@5.2.1': MIT,
@@ -83,6 +93,7 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
   'aria-hidden@1.2.6': MIT,
   'class-variance-authority@0.7.1': { license: 'Apache-2.0', embeds: [] },
   'clsx@2.1.1': MIT,
+  'crelt@1.0.7': MIT,
   'dexie@4.4.7': {
     license: 'Apache-2.0',
     embeds: [
@@ -169,6 +180,7 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
   'minisearch@7.2.0': MIT,
   // Reka's toggle-group value comparison; no dependencies or embedded code (MR, 2026-12-05).
   'ohash@2.0.12': MIT,
+  'orderedmap@2.1.1': MIT,
   'pinia@4.1.0': {
     license: 'MIT',
     embeds: [
@@ -182,6 +194,14 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
       },
     ],
   },
+  'prosemirror-commands@1.7.2': MIT,
+  'prosemirror-history@1.5.3': MIT,
+  'prosemirror-keymap@1.2.3': MIT,
+  'prosemirror-model@1.25.13': MIT,
+  'prosemirror-schema-list@1.6.1': MIT,
+  'prosemirror-state@1.4.4': MIT,
+  'prosemirror-transform@1.12.8': MIT,
+  'prosemirror-view@1.44.1': MIT,
   'reka-ui@2.12.0': {
     license: 'MIT',
     embeds: [
@@ -209,6 +229,8 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
       },
     ],
   },
+  'rope-sequence@1.3.4': MIT,
+  'style-mod@4.1.5': MIT,
   'tailwind-merge@3.7.3': {
     license: 'MIT',
     embeds: [
@@ -223,6 +245,7 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
     ],
   },
   'vue-router@5.6.0': MIT,
+  'w3c-keyname@2.2.8': MIT,
   'workbox-core@7.4.1': MIT,
   'workbox-precaching@7.4.1': MIT,
   'workbox-routing@7.4.1': MIT,
@@ -331,6 +354,12 @@ export const BUILD_OUTPUTS: Readonly<Record<string, string>> = {
  * comment's start; the value says where its notice is, or why none is needed.
  */
 export const REVIEWED_CREDITS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  '@tiptap/core@3.35.1': {
+    'Copying over the attributes from the current node if the selection is pointing to a node of the same':
+      'a comment in toggleNode() about node attributes, not a credit',
+    'source: https://stackoverflow.com/a/6969486':
+      'escapeForRegEx(), a one-line regular-expression escape; nothing in Tiptap calls it and the app doesn’t, so it is tree-shaken out and doesn’t ship (B3 PLAN.md §2.3)',
+  },
   '@tonaljs/key@4.14.1': {
     '"chromatic" or borrowed from a mode': 'music term ("borrowed chords"), not a credit',
     '(secondary dominants, borrowed from the parallel': 'music term, not a credit',
