@@ -94,6 +94,50 @@ function locksUnselected(
   return (before && literal.has(lineOf(start - 1))) || (after && literal.has(lineOf(kept)))
 }
 
+/** The source line holding `offset`. */
+function lineAt(source: string, offset: number): { start: number; text: string } | undefined {
+  return splitLines(source).find(
+    (line) => offset >= line.start && offset <= line.start + line.text.length,
+  )
+}
+/** What the lexer reads in `[from, to)` of `line` besides plain text, placed from `from`. */
+function marksIn(line: string, from: number, to: number): string[] | null {
+  const tokens = lexLine(line)
+  if (tokens === null) return null
+  return tokens
+    .filter((token) => token.kind !== 'text' && token.end > from && token.start < to)
+    .map((token) => `${token.kind}@${token.start - from}:${line.slice(token.start, token.end)}`)
+}
+/**
+ * Whether the text left alone on the lines a paste touched reads as it did: the same chords,
+ * annotations, directives and comments, so an escape is never split or added there (Sol R11).
+ */
+function keepsBoundaries(
+  source: string,
+  start: number,
+  end: number,
+  next: string,
+  kept: number,
+): boolean {
+  const first = lineAt(source, start)
+  const nextFirst = lineAt(next, Math.max(start - 1, 0))
+  const before = first === undefined ? 0 : start - first.start
+  if (first !== undefined && nextFirst !== undefined && before > 0) {
+    const was = marksIn(first.text, 0, before)
+    const now = marksIn(nextFirst.text, 0, before)
+    if (JSON.stringify(was) !== JSON.stringify(now)) return false
+  }
+  const last = lineAt(source, end)
+  const nextLast = lineAt(next, kept)
+  if (last !== undefined && nextLast !== undefined && end < last.start + last.text.length) {
+    const from = end - last.start
+    const was = marksIn(last.text, from, last.text.length)
+    const now = marksIn(nextLast.text, kept - nextLast.start, nextLast.text.length)
+    if (JSON.stringify(was) !== JSON.stringify(now)) return false
+  }
+  return true
+}
+
 /**
  * Inserts `text` over the selection when the result reads back the same everywhere outside the
  * lines it touched, and leaves what it didn't select on those lines as it was; otherwise nothing
@@ -131,8 +175,11 @@ export function pasteText(editor: Editor, text: string): ClipboardRefusal | null
     prefix.every((entry, index) => after[index] === entry) &&
     suffix.every((entry, index) => after[after.length - suffix.length + index] === entry)
   if (!same) return 'syntax'
-  // Nor does the unselected rest of the lines it touches turn into a literal block (Sol R10).
-  if (locksUnselected(source, start, end, next, start + insert.length)) return 'syntax'
+  // Nor does the unselected rest of the lines it touches turn into a literal block (Sol R10), or
+  // read differently: an escape or a chord there stays as it was (Sol R11).
+  const kept = start + insert.length
+  if (locksUnselected(source, start, end, next, kept)) return 'syntax'
+  if (!keepsBoundaries(source, start, end, next, kept)) return 'syntax'
   replaceWith(editor, projection, {
     cursor: start + insert.length,
     fromSession: false,

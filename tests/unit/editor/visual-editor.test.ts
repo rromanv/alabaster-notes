@@ -100,6 +100,24 @@ function stable(harness: Harness): void {
 }
 
 describe('visual editor', () => {
+  it('refuses a paste that changes how the unselected text of its line reads (Sol R11)', () => {
+    // A chord pasted between a `\\` and the `[` it escapes.
+    const escaped = 'Vamos \\[juntos\\]'
+    const first = open(escaped)
+    first.at('Vamos \\'.length)
+    expect(pasteText(first.editor, '[G]')).toBe('syntax')
+    expect(first.text()).toBe(escaped)
+    // A `\\` pasted right before a chord, which would turn it into lyric text.
+    const chorded = 'Sing [G]together'
+    const second = open(chorded)
+    second.at('Sing '.length)
+    expect(pasteText(second.editor, '\\')).toBe('syntax')
+    expect(second.text()).toBe(chorded)
+    // Plain words pasted between them still go in.
+    expect(pasteText(second.editor, 'all ')).toBeNull()
+    expect(second.text()).toBe('Sing all [G]together')
+  })
+
   it('refuses a paste that would lock the unselected rest of its line (Sol R10)', () => {
     const source = '[G]Sing together'
     const harness = open(source)

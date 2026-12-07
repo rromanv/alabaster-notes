@@ -167,6 +167,11 @@ const inert = ref(false)
  */
 const copying = shallowReactive(new Set<Binding>())
 const savingCopy = computed(() => binding.value !== null && copying.has(binding.value))
+/**
+ * Bumped when the session moves to another arrangement without a new session (a finished copy):
+ * the Sections panel starts afresh, so nothing opened on the original acts on the copy (Sol R11).
+ */
+const panelVersion = ref(0)
 /** Where each editor's cursor is, as it last said (the palette's target). */
 const visualContext = ref<VisualContext>({ kind: 'none' })
 const sourceContext = ref<SourceContext | null>(null)
@@ -579,6 +584,7 @@ async function saveCopy(bound: Binding): Promise<void> {
     return
   }
   bound.arrangementId = result.value.arrangementId
+  panelVersion.value += 1
   bound.session.history.barrier()
   refreshHistory()
   bound.autosave.rebase(
@@ -1237,7 +1243,7 @@ async function chooseArrangement(id: string): Promise<void> {
               </div>
               <div v-if="!wide && showSections" class="rounded-lg border p-3">
                 <SectionsPanel
-                  :key="binding.key"
+                  :key="`${binding.key}-${panelVersion}`"
                   :text="text"
                   :parsed="parsed"
                   :cursor-line="target.line"
@@ -1313,7 +1319,7 @@ async function chooseArrangement(id: string): Promise<void> {
               />
               <SectionsPanel
                 v-if="wide"
-                :key="binding.key"
+                :key="`${binding.key}-${panelVersion}`"
                 :text="text"
                 :parsed="parsed"
                 :cursor-line="target.line"

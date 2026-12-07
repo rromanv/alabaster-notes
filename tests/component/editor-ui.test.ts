@@ -1881,6 +1881,44 @@ describe('the chart editor, round 10 regressions', () => {
   })
 })
 
+describe('the chart editor, round 11 regressions', () => {
+  it('a Sections dialog opened before a copy finishes doesn’t act on the copy (Sol R11)', async () => {
+    const source = '{sov: Verse 1}\n[G]First line\n{eov}\n\n{soc}\n[C]Chorus\n{eoc}'
+    app = await libraryApp(
+      [song(1), chart(1, 1, source)],
+      `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`,
+      { shell: true },
+    )
+    await visualEditor()
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-sections"]')?.click()
+    await nextTick()
+    const copy = holdNext('addArrangementFrom')
+    try {
+      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalledOnce()
+      })
+      const label = format('action.deleteSection', { name: 'Verse 1' })
+      document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click()
+      await nextTick()
+      expect(document.querySelector('[data-testid="confirm-dialog"]')).not.toBeNull()
+      copy.release()
+      await vi.waitFor(async () => {
+        expect(await tables().arrangements.count()).toBe(2)
+      })
+      await app.settle()
+      // The copy is open now: the dialog asked about the original, so it's gone.
+      const stillOpen = document.querySelector('[data-testid="confirm-dialog"]')
+      if (stillOpen !== null) buttonNamed(t('action.delete'), stillOpen).click()
+      await new Promise((resolve) => setTimeout(resolve, 1200))
+      const all = await tables().arrangements.toArray()
+      expect(all.map((entry) => entry.source)).toEqual([source, source])
+    } finally {
+      copy.release()
+    }
+  })
+})
+
 describe('Song screen', () => {
   it('offers Edit Chart, and says how to add a chart when there is none', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(3)}`)
@@ -1981,7 +2019,7 @@ describe('editor parts', () => {
     expect(noKey.text()).toContain(t('palette.placeCursor'))
   })
 
-  it('SectionsPanel never changes text that no longer reads as the rows it shows (Sol R9, R10)', async () => {
+  it('SectionsPanel never changes text that no longer reads as the rows it shows (Sol R9, R10, R11)', async () => {
     const left = '{sov: First verse}\n[G]Yo te canto\n{eov}'
     const shown = '{soc}\n[D]Coro nuevo\n{eoc}\n[D]Al final'
     // The parse it's given is behind the text, as for 150 ms after an edit.
@@ -1990,15 +2028,17 @@ describe('editor parts', () => {
       props: { text: shown, parsed: parseChart(left), cursorLine: null },
       attachTo: document.body,
     })
+    // A two-step change doesn't even start on rows that aren't the text's own.
     const verse = format('action.deleteSection', { name: 'First verse' })
     await wrapper.get(`[aria-label="${verse}"]`).trigger('click')
     await nextTick()
-    const dialog = document.querySelector('[data-testid="confirm-dialog"]')
-    if (dialog === null) throw new Error('no dialog')
-    buttonNamed(t('action.delete'), dialog).click()
-    await nextTick()
-    expect(wrapper.emitted('change')).toBeUndefined()
+    expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull()
     expect(wrapper.text()).toContain(t('sections.changedMeanwhile'))
+    await wrapper
+      .get(`[aria-label="${format('action.renameSection', { name: 'First verse' })}"]`)
+      .trigger('click')
+    await nextTick()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
     await wrapper
       .get(`[aria-label="${format('action.duplicateSection', { name: 'First verse' })}"]`)
       .trigger('click')
@@ -2015,6 +2055,71 @@ describe('editor parts', () => {
     const changed = wrapper.emitted('change')?.[0]?.[0]
     expect(changed).toContain('[D]Al final')
     expect(changed).not.toContain('Coro nuevo')
+    wrapper.unmount()
+  })
+
+  it('a Sections dialog acts on the section it names when the parse catches up while it’s open (Sol, Neon, Opus R11)', async () => {
+    const before = '{soc}\n[C]Coro\n{eoc}\n{sov: Verse 1}\n[G]a\n{eov}'
+    // Typed inside the chorus: the same sections, a parse behind.
+    const typed = '{soc}\n[C]Coro nuevo\n{eoc}\n{sov: Verse 1}\n[G]a\n{eov}'
+    const wrapper = mount(SectionsPanel, {
+      ...withPinia(),
+      props: { text: typed, parsed: parseChart(before), cursorLine: null },
+      attachTo: document.body,
+    })
+    await wrapper
+      .get(`[aria-label="${format('action.deleteSection', { name: 'Verse 1' })}"]`)
+      .trigger('click')
+    await nextTick()
+    await wrapper.setProps({ parsed: parseChart(typed) })
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]')
+    if (dialog === null) throw new Error('no dialog')
+    buttonNamed(t('action.delete'), dialog).click()
+    await nextTick()
+    expect(wrapper.emitted('change')?.[0]?.[0]).toBe('{soc}\n[C]Coro nuevo\n{eoc}')
+    // A section added while the dialog is open: the dialog lets go rather than act on the wrong one.
+    const added = `{sob}\n[D]x\n{eob}\n${typed}`
+    await wrapper.setProps({ text: typed, parsed: parseChart(typed) })
+    await wrapper
+      .get(`[aria-label="${format('action.deleteSection', { name: 'Verse 1' })}"]`)
+      .trigger('click')
+    await nextTick()
+    await wrapper.setProps({ text: added, parsed: parseChart(added) })
+    const second = document.querySelector('[data-testid="confirm-dialog"]')
+    if (second === null) throw new Error('no dialog')
+    buttonNamed(t('action.delete'), second).click()
+    await nextTick()
+    expect(wrapper.emitted('change')).toHaveLength(1)
+    expect(wrapper.text()).toContain(t('sections.changedMeanwhile'))
+    wrapper.unmount()
+  })
+
+  it('a Sections drag starts only on settled rows, and moves only the text it started on (Sol, Neon R11)', async () => {
+    const shown = '{soc}\n[C]b\n{eoc}\n{sob}\n[D]x\n{eob}\n{sov: Verse 1}\n[G]a\n{eov}'
+    const old = '{soc}\n[C]b\n{eoc}\n{sov: Verse 1}\n[G]a\n{eov}'
+    const wrapper = mount(SectionsPanel, {
+      ...withPinia(),
+      props: { text: shown, parsed: parseChart(old), cursorLine: null },
+      attachTo: document.body,
+    })
+    const rows = () => wrapper.findAll('[data-testid="section-row"]')
+    await rows()[1]?.trigger('dragstart')
+    await rows()[0]?.trigger('drop')
+    expect(wrapper.emitted('change')).toBeUndefined()
+    expect(wrapper.text()).toContain(t('sections.changedMeanwhile'))
+    // Settled, then the text changes mid-drag: nothing moves.
+    await wrapper.setProps({ parsed: parseChart(shown) })
+    await rows()[2]?.trigger('dragstart')
+    const edited = shown.replace('[C]b', '[C]bb')
+    await wrapper.setProps({ text: edited, parsed: parseChart(edited) })
+    await rows()[0]?.trigger('drop')
+    expect(wrapper.emitted('change')).toBeUndefined()
+    // Settled and unchanged: it moves.
+    await rows()[2]?.trigger('dragstart')
+    await rows()[0]?.trigger('drop')
+    expect(wrapper.emitted('change')?.[0]?.[0]).toBe(
+      '{sov: Verse 1}\n[G]a\n{eov}\n{soc}\n[C]bb\n{eoc}\n{sob}\n[D]x\n{eob}',
+    )
     wrapper.unmount()
   })
 

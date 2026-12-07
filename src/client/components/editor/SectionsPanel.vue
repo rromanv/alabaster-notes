@@ -133,10 +133,19 @@ function sameChart(): boolean {
 
 const renaming = ref<SectionRow | null>(null)
 const renameOpen = ref(false)
-function startRename(row: SectionRow): void {
-  renaming.value = row
+/**
+ * A two-step change starts only on rows that are the text's own (Sol, Neon, Opus R11): the row it
+ * remembers then stays right for as long as the text it was opened on is the text.
+ */
+function begin(): boolean {
+  if (!settled()) return false
   openedOn.value = props.text
   notice.value = null
+  return true
+}
+function startRename(row: SectionRow): void {
+  if (!begin()) return
+  renaming.value = row
   renameOpen.value = true
 }
 function rename(name: string): void {
@@ -157,9 +166,8 @@ const RENAME = {
 const deleting = ref<SectionRow | null>(null)
 const deleteOpen = ref(false)
 function askDelete(row: SectionRow): void {
+  if (!begin()) return
   deleting.value = row
-  openedOn.value = props.text
-  notice.value = null
   deleteOpen.value = true
 }
 function confirmDelete(): void {
@@ -172,10 +180,26 @@ function confirmDelete(): void {
 // Drag and drop (pointer only; the buttons are the alternative) ---------------------------------
 
 const dragging = ref<number | null>(null)
+/** The text a drag started on: it moves rows only if that's still the text. */
+let draggedOn: string | null = null
+function startDrag(event: DragEvent, index: number): void {
+  if (!settled()) {
+    event.preventDefault()
+    return
+  }
+  dragging.value = index
+  draggedOn = props.text
+}
 function drop(to: number): void {
   const from = dragging.value
+  const startedOn = draggedOn
   dragging.value = null
-  if (from === null || from === to || !settled()) return
+  draggedOn = null
+  if (from === null || from === to) return
+  if (startedOn !== props.text) {
+    notice.value = t('sections.changedMeanwhile')
+    return
+  }
   let source = props.text
   let at = from
   let cursorLine = 0
@@ -216,7 +240,7 @@ function drop(to: number): void {
         class="flex flex-col gap-2 rounded-md border p-2"
         :draggable="!list.malformed && row.whole && !disabled"
         data-testid="section-row"
-        @dragstart="dragging = row.index"
+        @dragstart="startDrag($event, row.index)"
         @dragend="dragging = null"
         @dragover.prevent
         @drop.prevent="drop(row.index)"
