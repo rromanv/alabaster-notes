@@ -98,7 +98,10 @@ defineExpose({
     editor === null || props.inert ? false : replaceChord(editor, pos, inner, expected),
   removeChord: (pos: number, expected?: string) =>
     editor === null || props.inert ? false : removeChord(editor, pos, expected),
-  focus: () => editor?.commands.focus(),
+  focus: () => {
+    editor?.commands.focus()
+    editor?.commands.scrollIntoView()
+  },
 })
 </script>
 

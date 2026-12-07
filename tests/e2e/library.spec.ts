@@ -73,6 +73,23 @@ async function outboxCount(page: Page): Promise<number | undefined> {
   return (await readDatabase(page, `alabaster-library-${ALICE_LIBRARY}`))?.counts.outbox
 }
 
+async function chooseSongAction(page: Page, label: string): Promise<void> {
+  await page.getByTestId('song-more').click()
+  await page.getByTestId('song-menu').getByRole('menuitem', { name: label }).click()
+}
+
+async function downloadFromSong(
+  page: Page,
+  label: string,
+): Promise<{ name: string; bytes: Buffer }> {
+  await chooseSongAction(page, label)
+  const panel = page.getByTestId('export-panel')
+  const save = panel.getByRole('button', { name: t('export.save') })
+  const [file] = await Promise.all([page.waitForEvent('download'), save.click()])
+  const path = await file.path()
+  return { name: file.suggestedFilename(), bytes: await readFile(path) }
+}
+
 async function download(page: Page, label: string): Promise<{ name: string; bytes: Buffer }> {
   // The panel's button text changes once the file is ready; its label attribute doesn't.
   const panel = page.locator(`[data-testid="export-panel"][data-label="${label}"]`).first()
@@ -142,23 +159,23 @@ test('B2-1. offline: create, import, search, export, archive and delete, all sav
   // Export it: the ChordPro file is the original bytes, BOM and CRLF included.
   await page.getByTestId('song-row').first().getByRole('link').first().click()
   await expect(page.getByRole('heading', { level: 1, name: 'Ñandutí del Alba' })).toBeVisible()
-  const chordpro = await download(page, t('export.chordpro'))
+  const chordpro = await downloadFromSong(page, t('export.chordpro'))
   expect(chordpro.name).toBe('Ñandutí del Alba.chordpro')
   expect(chordpro.bytes.equals(BOM_CHART)).toBe(true)
-  const text = await download(page, t('export.plainText'))
+  const text = await downloadFromSong(page, t('export.plainText'))
   // `co[C]razón`: the C sits over the r, column 12.
   expect(text.bytes.toString('utf8')).toContain(`G${' '.repeat(11)}C\nTe doy mi corazón ñandutí`)
 
   // Archive, restore, delete — each confirmed where it should be.
-  await page.getByRole('button', { name: t('action.archive') }).click()
+  await chooseSongAction(page, t('action.archive'))
   await page
     .getByTestId('confirm-dialog')
     .getByRole('button', { name: t('action.archive') })
     .click()
   await expect(page.getByTestId('song-status')).toHaveText(t('song.archived'))
-  await page.getByRole('button', { name: t('action.restore') }).click()
+  await chooseSongAction(page, t('action.restore'))
   await expect(page.getByTestId('song-status')).toHaveText(t('song.finished'))
-  await page.getByRole('button', { name: t('action.deleteSong') }).click()
+  await chooseSongAction(page, t('action.deleteSong'))
   await page
     .getByTestId('confirm-dialog')
     .getByRole('button', { name: t('action.deleteSong') })
@@ -219,7 +236,7 @@ test('B2-3. a cold relaunch offline: import, edit, search and a first ZIP, all f
   await expect(page.getByTestId('import-done')).toContainText(t('import.done.one'))
 
   await page.getByTestId('import-done').getByRole('link', { name: 'Relaunch Song' }).click()
-  await page.getByRole('link', { name: t('action.editDetails') }).click()
+  await chooseSongAction(page, t('action.editDetails'))
   await page.locator('input[name="tempo"]').fill('88')
   await page.getByRole('button', { name: t('action.save') }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Relaunch Song' })).toBeVisible()
@@ -245,13 +262,13 @@ test('B2-4. two tabs: a song deleted in one keeps the other tab’s edits, with 
   await page.getByTestId('song-row').first().getByRole('link').first().click()
   await expect(page).toHaveURL(/\/songs\/[^/]+$/)
   const songUrl = page.url()
-  await page.getByRole('link', { name: t('action.editDetails') }).click()
+  await chooseSongAction(page, t('action.editDetails'))
   await page.locator('input[name="alternateTitle"]').fill('Kept in this tab')
 
   const other = await session?.context.newPage()
   if (other === undefined) throw new Error('no second tab')
   await other.goto(songUrl)
-  await other.getByRole('button', { name: t('action.deleteSong') }).click()
+  await chooseSongAction(other, t('action.deleteSong'))
   await other
     .getByTestId('confirm-dialog')
     .getByRole('button', { name: t('action.deleteSong') })

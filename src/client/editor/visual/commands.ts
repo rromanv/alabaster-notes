@@ -59,7 +59,7 @@ export function insertChord(editor: Editor, inner: string): boolean {
     return false
   const at = selection.to
   const tr = state.tr.insert(at, chordNode(state, inner)).setMeta(COMMAND, true)
-  tr.setSelection(TextSelection.create(tr.doc, at + 1))
+  tr.setSelection(TextSelection.create(tr.doc, at + 1)).scrollIntoView()
   editor.view.dispatch(tr)
   return editor.state.doc !== state.doc
 }
@@ -80,7 +80,7 @@ export function replaceChord(
   const { state } = editor
   if (!chordAt(editor, pos, expected)) return false
   const tr = state.tr.setNodeMarkup(pos, undefined, { inner }).setMeta(COMMAND, true)
-  tr.setSelection(NodeSelection.create(tr.doc, pos))
+  tr.setSelection(NodeSelection.create(tr.doc, pos)).scrollIntoView()
   editor.view.dispatch(tr)
   return editor.state.doc !== state.doc
 }
@@ -89,7 +89,7 @@ export function removeChord(editor: Editor, pos: number, expected?: string): boo
   const { state } = editor
   if (!chordAt(editor, pos, expected)) return false
   const tr = state.tr.delete(pos, pos + 1).setMeta(COMMAND, true)
-  tr.setSelection(TextSelection.create(tr.doc, pos))
+  tr.setSelection(TextSelection.create(tr.doc, pos)).scrollIntoView()
   editor.view.dispatch(tr)
   return editor.state.doc !== state.doc
 }

@@ -189,7 +189,10 @@ export function createSourceEditor(options: SourceOptions): SourceEditor {
         changes: { from: span.from, to: span.to, insert },
         userEvent: insert === '' ? 'delete.chord' : 'input.chord',
       })
-      view.dispatch({ selection: { anchor: toPos(view.state.doc, cursorAt, eol) } })
+      view.dispatch({
+        selection: { anchor: toPos(view.state.doc, cursorAt, eol) },
+        scrollIntoView: true,
+      })
       view.focus()
     },
     setReadOnly(value) {

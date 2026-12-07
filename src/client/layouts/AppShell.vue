@@ -14,6 +14,8 @@ const account = useAccountStore()
 const songbookKey = computed(() =>
   account.profile === null ? 'none' : `${account.profile.userId}:${account.profile.libraryId}`,
 )
+/** Focused editing hides the mobile bottom tab bar so it never floats above the iOS keyboard. */
+const hideTabBar = computed(() => route.name === 'song-chart')
 </script>
 
 <template>
@@ -55,7 +57,12 @@ const songbookKey = computed(() =>
     <main
       id="main"
       tabindex="-1"
-      class="min-w-0 flex-1 pt-[max(1.5rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pb-[calc(5.5rem+env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] md:pr-[max(2rem,env(safe-area-inset-right))] md:pb-10 md:pl-8"
+      :class="[
+        'min-w-0 flex-1 pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))] md:pt-[max(1.5rem,env(safe-area-inset-top))] md:pr-[max(2rem,env(safe-area-inset-right))] md:pb-10 md:pl-8',
+        hideTabBar
+          ? 'pb-[max(1.5rem,env(safe-area-inset-bottom))]'
+          : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]',
+      ]"
     >
       <RecoveryNotice
         v-if="readiness.recovery === 'chunk-failed'"
@@ -70,6 +77,7 @@ const songbookKey = computed(() =>
     </main>
 
     <nav
+      v-if="!hideTabBar"
       :aria-label="t('nav.landmark')"
       data-testid="tab-bar"
       class="fixed inset-x-0 bottom-0 z-10 flex border-t bg-background pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] md:hidden"

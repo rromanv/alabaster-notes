@@ -33,6 +33,17 @@ async function type(selector: string, value: string): Promise<void> {
   await app?.settle()
 }
 
+async function chooseSongAction(label: string): Promise<void> {
+  document.querySelector<HTMLButtonElement>('[data-testid="song-more"]')?.click()
+  await app?.settle()
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (entry) => entry.textContent.trim() === label,
+  )
+  if (item === undefined) throw new Error(`no menu item ${label}`)
+  item.click()
+  await app?.settle()
+}
+
 const LIBRARY = [
   song(1, { title: 'Corazón Abierto', language: 'es' }),
   chart(1, 1, '{title: Corazón Abierto}\n{artist: Ana Ruiz}\n{key: G}\n[G]Te doy mi co[C]razón'),
@@ -113,11 +124,7 @@ describe('Song screen', () => {
 
   it('confirms before deleting, then leaves a tombstone and goes back to Library', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(1)}`)
-    const remove = app.wrapper
-      .findAll('button')
-      .find((button) => button.text() === t('action.deleteSong'))
-    await remove?.trigger('click')
-    await app.settle()
+    await chooseSongAction(t('action.deleteSong'))
     const dialog = document.querySelector('[data-testid="confirm-dialog"]')
     expect(dialog?.textContent).toContain(
       format('confirm.deleteSong.title', { title: 'Corazón Abierto' }),
@@ -391,8 +398,7 @@ describe('Song form, when the song changes or a field is too long', () => {
 describe('Song screen, when another window changes the chart', () => {
   it('checks a rename against the chart as it was when the dialog opened', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(1)}`)
-    await button(t('action.renameArrangement'))?.trigger('click')
-    await app.settle()
+    await chooseSongAction(t('action.renameArrangement'))
     const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')
     if (input === null) throw new Error('no dialog')
     // Another window changes the chart while the dialog is open.
@@ -565,8 +571,7 @@ describe('edits and dialogs stay with the chart they were opened for', () => {
 
   it('deletes only the arrangement the dialog was opened for', async () => {
     app = await libraryApp(TWO_CHARTS, `/songs/${songId(7)}?arrangement=${chartId(72)}`)
-    await button(t('action.deleteArrangement'))?.trigger('click')
-    await app.settle()
+    await chooseSongAction(t('action.deleteArrangement'))
     expect(document.querySelector('[data-testid="confirm-dialog"]')).not.toBeNull()
     // Another window deletes it first; the open dialog has nothing left to confirm.
     const doomed = await tables().arrangements.get(chartId(72))

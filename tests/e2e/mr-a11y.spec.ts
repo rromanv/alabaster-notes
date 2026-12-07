@@ -70,6 +70,11 @@ async function enrolled(options: Parameters<typeof launch>[1] = {}): Promise<Pag
 
 const focusedText = (page: Page) => page.evaluate(() => document.activeElement?.textContent.trim())
 
+async function chooseSongAction(page: Page, label: string): Promise<void> {
+  await page.getByTestId('song-more').click()
+  await page.getByTestId('song-menu').getByRole('menuitem', { name: label }).click()
+}
+
 test('MR-1. route focus reaches headings that render after their song is read (F9)', async () => {
   const page = await enrolled()
   const first = page.getByTestId('song-row').first().getByRole('link').first()
@@ -77,7 +82,7 @@ test('MR-1. route focus reaches headings that render after their song is read (F
   await first.click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(title)
   await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
-  await page.getByRole('link', { name: t('action.editDetails') }).click()
+  await chooseSongAction(page, t('action.editDetails'))
   await expect(page.getByRole('heading', { level: 1, name: t('form.editTitle') })).toBeFocused()
   // A query change on the same screen never moves focus.
   await page.goto(`${proxy.origin}/library`)
@@ -92,11 +97,17 @@ test('MR-2. the song screens pass axe in light and dark (F10, F16–F21)', async
     await page.getByTestId('song-row').first().getByRole('link').first().click()
     await expect(page.getByTestId('song-view')).toBeVisible()
     expect(await seriousAxeViolations(page, `song ${colorScheme}`)).toEqual([])
-    await page.getByRole('button', { name: t('action.deleteSong') }).click()
+    await page.getByTestId('song-more').click()
+    await expect(page.getByTestId('song-menu')).toBeVisible()
+    expect(await seriousAxeViolations(page, `song menu ${colorScheme}`)).toEqual([])
+    await page
+      .getByTestId('song-menu')
+      .getByRole('menuitem', { name: t('action.deleteSong') })
+      .click()
     await expect(page.getByTestId('confirm-dialog')).toBeVisible()
     expect(await seriousAxeViolations(page, `delete ${colorScheme}`)).toEqual([])
     await page.keyboard.press('Escape')
-    await page.getByRole('link', { name: t('action.editDetails') }).click()
+    await chooseSongAction(page, t('action.editDetails'))
     await expect(page.getByTestId('song-form')).toBeVisible()
     expect(await seriousAxeViolations(page, `edit ${colorScheme}`)).toEqual([])
     await session?.close()
@@ -122,9 +133,7 @@ test('MR-3. an invalid save names the error and moves focus to it (F10)', async 
 test('MR-4. Export keeps focus while it prepares, then hands it to Save (F11)', async () => {
   const page = await enrolled()
   await page.getByTestId('song-row').first().getByRole('link').first().click()
-  const prepare = page.getByRole('button', { name: t('export.chordpro') })
-  await prepare.focus()
-  await page.keyboard.press('Enter')
+  await chooseSongAction(page, t('export.chordpro'))
   await expect(page.getByRole('button', { name: t('export.save') })).toBeFocused()
   await expect(page.getByRole('status').filter({ hasText: '.chordpro' })).toBeVisible()
 })
@@ -169,7 +178,7 @@ test('MR-6. with Reduce Motion, dialogs fade without zooming or sliding, and the
     await release()
 
     await page.getByTestId('song-row').first().getByRole('link').first().click()
-    await page.getByRole('button', { name: t('action.deleteSong') }).click()
+    await chooseSongAction(page, t('action.deleteSong'))
     await expect(page.getByTestId('confirm-dialog')).toBeVisible()
     const [scale, x, y] = await motionOf(page)
     expect(scale).toBe(reducedMotion === 'reduce' ? '1' : '.95')
@@ -240,7 +249,7 @@ test('MR-8. focus waits for a heading held back by storage, and yields to the mu
 test('MR-9. a held save or import freezes what it took, so nothing typed meanwhile is lost (F11)', async () => {
   const page = await enrolled()
   await page.getByTestId('song-row').first().getByRole('link').first().click()
-  await page.getByRole('link', { name: t('action.editDetails') }).click()
+  await chooseSongAction(page, t('action.editDetails'))
   const title = page.locator('input[name="title"]')
   await title.fill('Held title')
   let release = await holdDatabase(page, ALICE_DB)
@@ -282,10 +291,12 @@ test('MR-10. a 60-character tag with no spaces wraps on a phone, clipped nowhere
   const longTag = 'Adoración'.repeat(7).slice(0, LIMITS.tag)
   expect(longTag).toHaveLength(LIMITS.tag)
   await page.getByTestId('song-row').first().getByRole('link').first().click()
-  await page.getByRole('link', { name: t('action.editDetails') }).click()
+  await chooseSongAction(page, t('action.editDetails'))
   await page.locator('input[name="newTags"]').fill(longTag)
   await page.getByRole('button', { name: t('action.save') }).click()
   await expect(page.getByTestId('song-view')).toBeVisible()
+  await page.getByTestId('toggle-details').click()
+  await expect(page.getByTestId('song-details-panel')).toBeVisible()
 
   /**
    * Every element showing the tag keeps its text inside its own box, with nothing scrolled away,
@@ -323,7 +334,7 @@ test('MR-10. a 60-character tag with no spaces wraps on a phone, clipped nowhere
   }
 
   await expectFits('song screen badge')
-  await page.getByRole('link', { name: t('action.editDetails') }).click()
+  await chooseSongAction(page, t('action.editDetails'))
   await expect(page.getByTestId('song-form')).toBeVisible()
   await expectFits('edit form tag chip')
   await page.getByRole('link', { name: t('nav.library') }).click()
@@ -335,7 +346,7 @@ test('MR-10. a 60-character tag with no spaces wraps on a phone, clipped nowhere
 test('MR-11. an invalid Rename keeps the dialog open and moves focus to the name (F10)', async () => {
   const page = await enrolled()
   await page.getByTestId('song-row').first().getByRole('link').first().click()
-  await page.getByRole('button', { name: t('action.renameArrangement') }).click()
+  await chooseSongAction(page, t('action.renameArrangement'))
   const dialog = page.getByTestId('rename-dialog')
   const name = dialog.locator('#rename-name')
   await name.fill('   ')

@@ -67,6 +67,10 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
   '@codemirror/lint@6.9.8': MIT,
   '@codemirror/state@6.7.6': MIT,
   '@codemirror/view@6.44.2': MIT,
+  '@floating-ui/core@1.8.0': MIT,
+  '@floating-ui/dom@1.8.0': MIT,
+  '@floating-ui/utils@0.2.12': MIT,
+  '@floating-ui/vue@2.0.1': MIT,
   '@lezer/common@1.5.7': MIT,
   '@lezer/highlight@1.2.5': MIT,
   // Its LICENSE also carries the MIT text for the icons derived from Feather.

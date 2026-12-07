@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Ellipsis, ListOrdered, Music, Redo2, Undo2 } from '@lucide/vue'
 import { useEventListener, useMediaQuery, useOnline, useTitle } from '@vueuse/core'
 import {
   computed,
@@ -33,6 +34,12 @@ import SourceIssues from '@/components/editor/SourceIssues.vue'
 import ChartView from '@/components/music/ChartView.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button, buttonVariants } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Toggle } from '@/components/ui/toggle'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -186,6 +193,15 @@ const sourceContext = ref<SourceContext | null>(null)
 const sideBySide = ref(true)
 const showChords = ref(false)
 const showSections = ref(false)
+/** Mobile panels are mutually exclusive so Chords and Sections never stack above the chart. */
+function toggleChords(open: boolean): void {
+  showChords.value = open
+  if (open) showSections.value = false
+}
+function toggleSections(open: boolean): void {
+  showSections.value = open
+  if (open) showChords.value = false
+}
 /** Key override chosen in the chord palette for this editing session only (Astra R13). */
 const chosenPaletteKey = ref('')
 const customConfirmed = ref(false)
@@ -767,10 +783,19 @@ const target = computed<PaletteTarget>(() => {
   return { kind: 'blocked', line: null }
 })
 
+async function returnToEditor(): Promise<void> {
+  if (!wide.value && showChords.value) {
+    showChords.value = false
+    await nextTick()
+  }
+  if (mode.value === 'visual') visualRef.value?.focus()
+  else sourceRef.value?.focus()
+}
+
 function insertChord(inner: string): void {
   if (mode.value === 'visual') {
     visualRef.value?.insertChord(inner)
-    visualRef.value?.focus()
+    void returnToEditor()
   } else if (sourceContext.value?.kind === 'cursor') {
     // A leading BOM belongs to the document alone (§3.2): a chord at the very start goes after it
     // (Sol R9). Typing in Source itself stays unrestricted.
@@ -780,6 +805,7 @@ function insertChord(inner: string): void {
     const at =
       offset === 0 && text.startsWith(BOM) ? 1 : offset - (escapesNext(text, offset) ? 1 : 0)
     sourceRef.value?.edit(at, at, `[${inner}]`, at + inner.length + 2)
+    if (!wide.value && showChords.value) void returnToEditor()
   }
 }
 /** Whether the character at `offset` is escaped: an odd run of `\` ends just before it. */
@@ -797,9 +823,10 @@ function replaceChord(inner: string): void {
   if (context?.kind !== 'chord') return
   if (mode.value === 'visual' && 'pos' in context) {
     visualRef.value?.replaceChord(context.pos, inner, context.inner)
-    visualRef.value?.focus()
+    void returnToEditor()
   } else if ('from' in context && chordStillAt(context.from, context.to, context.inner)) {
     sourceRef.value?.edit(context.from, context.to, `[${inner}]`, context.from + inner.length + 2)
+    if (!wide.value && showChords.value) void returnToEditor()
   }
 }
 function removeChord(): void {
@@ -807,18 +834,18 @@ function removeChord(): void {
   if (context?.kind !== 'chord') return
   if (mode.value === 'visual' && 'pos' in context) {
     visualRef.value?.removeChord(context.pos, context.inner)
-    visualRef.value?.focus()
+    void returnToEditor()
   } else if ('from' in context && chordStillAt(context.from, context.to, context.inner)) {
     sourceRef.value?.edit(context.from, context.to, '', context.from)
+    if (!wide.value && showChords.value) void returnToEditor()
   }
 }
 function backToEditor(): void {
-  if (mode.value === 'visual') visualRef.value?.focus()
-  else sourceRef.value?.focus()
+  void returnToEditor()
 }
 async function openChordEntry(): Promise<void> {
-  // Narrow screens open the Chords panel; wide ones always show the palette beside the chart.
-  if (!wide.value) showChords.value = true
+  // Narrow screens open the Chords panel (closing Sections); wide ones always show the palette.
+  if (!wide.value) toggleChords(true)
   await nextTick()
   await paletteRef.value?.focusEntry()
 }
@@ -1162,66 +1189,93 @@ async function chooseArrangement(id: string): Promise<void> {
             {{ t('song.backToLibrary') }}
           </RouterLink>
         </div>
-        <div v-else-if="binding !== null" class="flex flex-col gap-4" data-testid="chart-editor">
-          <header class="flex flex-wrap items-start justify-between gap-3">
-            <div class="min-w-0">
+        <div v-else-if="binding !== null" class="flex flex-col gap-3" data-testid="chart-editor">
+          <header class="flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
               <h1
                 id="editor-heading"
                 ref="headingElement"
                 tabindex="-1"
-                class="text-2xl font-semibold tracking-tight break-words"
+                class="min-w-0 truncate text-lg font-semibold tracking-tight sm:text-2xl"
+                :aria-label="format('editor.titleOf', { title: binding.title })"
               >
-                {{ format('editor.titleOf', { title: binding.title }) }}
+                {{ binding.title }}
               </h1>
-              <label v-if="arrangements.length > 1" class="mt-2 flex max-w-sm flex-col gap-1">
-                <span class="text-sm font-medium">{{ t('song.arrangement') }}</span>
-                <NativeSelect
-                  :key="selectVersion"
-                  :model-value="binding.arrangementId ?? undefined"
-                  data-testid="editor-arrangement"
-                  :disabled="inert"
-                  @update:model-value="(id) => id !== undefined && chooseArrangement(id)"
+              <div class="flex shrink-0 items-center gap-1.5">
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      :aria-label="t('editor.moreActions')"
+                      data-testid="editor-more"
+                    >
+                      <Ellipsis aria-hidden="true" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" data-testid="editor-menu">
+                    <DropdownMenuItem
+                      @select="
+                        void router.push({
+                          name: 'song-edit',
+                          params: { songId },
+                          query: binding.arrangementId
+                            ? { arrangement: binding.arrangementId }
+                            : {},
+                        })
+                      "
+                    >
+                      {{ t('action.editDetails') }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      v-if="binding.arrangementId !== null || conflict !== null"
+                      :disabled="inert || savingCopy || conflict === 'songDeleted'"
+                      data-testid="save-as-arrangement"
+                      @select="saveAsArrangement"
+                    >
+                      {{ t('action.saveAsArrangement') }}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <RouterLink
+                  :to="{
+                    name: 'song',
+                    params: { songId },
+                    query: binding.arrangementId ? { arrangement: binding.arrangementId } : {},
+                  }"
+                  :class="buttonVariants()"
+                  data-testid="editor-done"
                 >
-                  <option v-for="entry in arrangements" :key="entry.id" :value="entry.id">
-                    {{ entry.name }}
-                  </option>
-                </NativeSelect>
-              </label>
+                  {{ t('action.done') }}
+                </RouterLink>
+              </div>
             </div>
-            <div class="flex flex-wrap gap-2">
-              <RouterLink
-                :to="{
-                  name: 'song-edit',
-                  params: { songId },
-                  query: binding.arrangementId ? { arrangement: binding.arrangementId } : {},
-                }"
-                :class="buttonVariants({ variant: 'outline' })"
+            <label v-if="arrangements.length > 1" class="flex items-center gap-2 sm:max-w-sm">
+              <span class="sr-only">{{ t('song.arrangement') }}</span>
+              <NativeSelect
+                :key="selectVersion"
+                :model-value="binding.arrangementId ?? undefined"
+                :aria-label="t('song.arrangement')"
+                data-testid="editor-arrangement"
+                :disabled="inert"
+                @update:model-value="(id) => id !== undefined && chooseArrangement(id)"
               >
-                {{ t('action.editDetails') }}
-              </RouterLink>
-              <RouterLink
-                :to="{
-                  name: 'song',
-                  params: { songId },
-                  query: binding.arrangementId ? { arrangement: binding.arrangementId } : {},
-                }"
-                :class="buttonVariants()"
-                data-testid="editor-done"
-              >
-                {{ t('action.done') }}
-              </RouterLink>
-            </div>
+                <option v-for="entry in arrangements" :key="entry.id" :value="entry.id">
+                  {{ entry.name }}
+                </option>
+              </NativeSelect>
+            </label>
           </header>
 
           <div
             role="toolbar"
             :aria-label="t('editor.toolbar')"
-            class="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b bg-background py-2"
+            class="sticky top-0 z-10 flex flex-wrap items-center gap-1.5 border-b bg-background py-1.5 sm:gap-2 sm:py-2"
           >
             <ToggleGroup
               type="single"
               variant="filter"
-              :spacing="2"
+              :spacing="1"
               :aria-label="t('editor.mode.label')"
               :disabled="inert"
               :model-value="mode"
@@ -1239,37 +1293,47 @@ async function chooseArrangement(id: string): Promise<void> {
             </ToggleGroup>
             <Button
               variant="outline"
+              class="min-h-11 min-w-11 px-2.5 sm:px-3"
               :disabled="inert || !canUndo"
+              :aria-label="t('action.undo')"
               data-testid="editor-undo"
               @click="undo"
             >
-              {{ t('action.undo') }}
+              <Undo2 class="size-4" aria-hidden="true" />
+              <span class="hidden sm:inline">{{ t('action.undo') }}</span>
             </Button>
             <Button
               variant="outline"
+              class="min-h-11 min-w-11 px-2.5 sm:px-3"
               :disabled="inert || !canRedo"
+              :aria-label="t('action.redo')"
               data-testid="editor-redo"
               @click="redo"
             >
-              {{ t('action.redo') }}
+              <Redo2 class="size-4" aria-hidden="true" />
+              <span class="hidden sm:inline">{{ t('action.redo') }}</span>
             </Button>
             <Toggle
               variant="filter"
-              class="lg:hidden"
+              class="min-h-11 min-w-11 px-2.5 sm:px-3 lg:hidden"
               :model-value="showChords"
+              :aria-label="t('palette.heading')"
               data-testid="toggle-chords"
-              @update:model-value="(value) => (showChords = value)"
+              @update:model-value="toggleChords"
             >
-              {{ t('palette.heading') }}
+              <Music class="size-4" aria-hidden="true" />
+              <span class="hidden sm:inline">{{ t('palette.heading') }}</span>
             </Toggle>
             <Toggle
               variant="filter"
-              class="lg:hidden"
+              class="min-h-11 min-w-11 px-2.5 sm:px-3 lg:hidden"
               :model-value="showSections"
+              :aria-label="t('sections.heading')"
               data-testid="toggle-sections"
-              @update:model-value="(value) => (showSections = value)"
+              @update:model-value="toggleSections"
             >
-              {{ t('sections.heading') }}
+              <ListOrdered class="size-4" aria-hidden="true" />
+              <span class="hidden sm:inline">{{ t('sections.heading') }}</span>
             </Toggle>
             <Toggle
               variant="filter"
@@ -1279,15 +1343,6 @@ async function chooseArrangement(id: string): Promise<void> {
             >
               {{ t('editor.sideBySide') }}
             </Toggle>
-            <Button
-              v-if="binding.arrangementId !== null || conflict !== null"
-              variant="outline"
-              :disabled="inert || savingCopy || conflict === 'songDeleted'"
-              data-testid="save-as-arrangement"
-              @click="saveAsArrangement"
-            >
-              {{ t('action.saveAsArrangement') }}
-            </Button>
             <SaveStatus
               class="ml-auto"
               :state="saveState"

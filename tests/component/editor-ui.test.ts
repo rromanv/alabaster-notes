@@ -155,6 +155,24 @@ async function newVisualEditor(previous: Editor): Promise<Editor> {
   return found
 }
 
+async function openEditorMenu(): Promise<HTMLElement> {
+  if (document.querySelector('[data-testid="editor-menu"]') === null) {
+    document.querySelector<HTMLButtonElement>('[data-testid="editor-more"]')?.click()
+    await nextTick()
+  }
+  const menu = document.querySelector<HTMLElement>('[data-testid="editor-menu"]')
+  if (menu === null) throw new Error('no editor menu')
+  return menu
+}
+
+async function saveAsNew(): Promise<void> {
+  const menu = await openEditorMenu()
+  const item = menu.querySelector<HTMLElement>('[data-testid="save-as-arrangement"]')
+  if (item === null) throw new Error('no save-as-arrangement item')
+  item.click()
+  await nextTick()
+}
+
 function buttonNamed(name: string, within: ParentNode = document): HTMLButtonElement {
   const found = [...within.querySelectorAll<HTMLButtonElement>('button')].find(
     (entry) => entry.textContent.trim() === name,
@@ -431,13 +449,16 @@ describe('the chart editor, round 1 regressions', () => {
     const copy = holdNext('addArrangementFrom')
     try {
       typeAt(editor, LYRIC, 'copy ')
-      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await saveAsNew()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalled()
       })
       // A second press while the copy is written makes no second copy (Neon R2).
+      const busyMenu = await openEditorMenu()
       expect(
-        document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.disabled,
+        busyMenu
+          .querySelector<HTMLElement>('[data-testid="save-as-arrangement"]')
+          ?.hasAttribute('data-disabled'),
       ).toBe(true)
       typeAt(editor, LYRIC, 'latest ')
       await new Promise((resolve) => setTimeout(resolve, 1200))
@@ -455,10 +476,12 @@ describe('the chart editor, round 1 regressions', () => {
       )
       expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(FIRST_SOURCE)
       // Once the copy is done, Save as New can be pressed again (Opus R6).
-      await vi.waitFor(() => {
+      await vi.waitFor(async () => {
+        const doneMenu = await openEditorMenu()
         expect(
-          document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')
-            ?.disabled,
+          doneMenu
+            .querySelector<HTMLElement>('[data-testid="save-as-arrangement"]')
+            ?.hasAttribute('data-disabled'),
         ).toBe(false)
       })
     } finally {
@@ -952,12 +975,11 @@ describe('the chart editor, round 3 regressions', () => {
     await visualEditor()
     const copy = holdNext('addArrangementFrom')
     try {
-      const button = document.querySelector<HTMLButtonElement>(
-        '[data-testid="save-as-arrangement"]',
-      )
-      if (button === null) throw new Error('no copy button')
-      button.click()
-      button.click()
+      const menu = await openEditorMenu()
+      const item = menu.querySelector<HTMLElement>('[data-testid="save-as-arrangement"]')
+      if (item === null) throw new Error('no copy item')
+      item.click()
+      item.click()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalled()
       })
@@ -990,7 +1012,7 @@ describe('the chart editor, round 3 regressions', () => {
     })
     const copy = holdNext('addArrangementFrom')
     try {
-      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await saveAsNew()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalledOnce()
       })
@@ -1019,7 +1041,7 @@ describe('the chart editor, round 3 regressions', () => {
     const first = await visualEditor()
     const copy = holdNext('addArrangementFrom')
     try {
-      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await saveAsNew()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalledOnce()
       })
@@ -1149,7 +1171,7 @@ describe('the chart editor, round 4 regressions', () => {
     const original = docText(editor.state.doc)
     const copy = holdNext('addArrangementFrom')
     try {
-      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await saveAsNew()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalledOnce()
       })
@@ -1192,7 +1214,7 @@ describe('the chart editor, round 4 regressions', () => {
       await gate
       return { kind: 'failed' }
     })
-    document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+    await saveAsNew()
     await app.settle()
     const row = await tables().arrangements.get(ARRANGEMENT)
     if (row === undefined) throw new Error('no chart')
@@ -1219,7 +1241,7 @@ describe('the chart editor, round 4 regressions', () => {
     await saved()
     const copy = holdNext('addArrangementFrom')
     try {
-      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await saveAsNew()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalledOnce()
       })
@@ -1242,7 +1264,7 @@ describe('the chart editor, round 4 regressions', () => {
     typeAt(editor, LYRIC, 'My take ')
     const copy = holdNext('addArrangementFrom')
     try {
-      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await saveAsNew()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalledOnce()
       })
@@ -1275,7 +1297,7 @@ describe('the chart editor, round 4 regressions', () => {
     typeAt(editor, LYRIC, 'My take ')
     const copy = holdNext('addArrangementFrom')
     try {
-      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await saveAsNew()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalledOnce()
       })
@@ -1313,7 +1335,7 @@ describe('the chart editor, round 4 regressions', () => {
       throw new Error('not now')
     }
     try {
-      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await saveAsNew()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalledOnce()
       })
@@ -1361,7 +1383,7 @@ describe('the chart editor, round 4 regressions', () => {
       await gate
       return { kind: 'failed' }
     })
-    document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+    await saveAsNew()
     await app.settle()
     await app.router.replace({ query: { arrangement: SECOND } })
     await newVisualEditor(first)
@@ -1439,7 +1461,7 @@ describe('the chart editor, round 5 regressions', () => {
       await gate
       return { kind: 'failed' }
     })
-    document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+    await saveAsNew()
     await app.settle()
     const row = await tables().arrangements.get(ARRANGEMENT)
     if (row === undefined) throw new Error('no chart')
@@ -1466,14 +1488,17 @@ describe('the chart editor, round 5 regressions', () => {
     const first = await visualEditor()
     const copy = holdNext('addArrangementFrom')
     try {
-      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await saveAsNew()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalledOnce()
       })
       await app.router.replace({ query: { arrangement: SECOND } })
       const next = await newVisualEditor(first)
+      const secondMenu = await openEditorMenu()
       expect(
-        document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.disabled,
+        secondMenu
+          .querySelector<HTMLElement>('[data-testid="save-as-arrangement"]')
+          ?.hasAttribute('data-disabled'),
       ).toBe(false)
       const row = await tables().arrangements.get(SECOND)
       if (row === undefined) throw new Error('no chart')
@@ -1895,7 +1920,7 @@ describe('the chart editor, round 11 regressions', () => {
     await nextTick()
     const copy = holdNext('addArrangementFrom')
     try {
-      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await saveAsNew()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalledOnce()
       })
@@ -2281,7 +2306,7 @@ describe('the chart editor, round 12 regressions', () => {
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
       })
-      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await saveAsNew()
       await vi.waitFor(() => {
         expect(copy.spy).toHaveBeenCalledOnce()
       })
@@ -2408,6 +2433,84 @@ describe('Song screen', () => {
     const link = app.wrapper.get('[data-testid="edit-chart"]')
     expect(link.text()).toBe(t('action.editChart'))
     expect(link.attributes('href')).toBe(`/songs/${songId(3)}/chart`)
+  })
+
+  it('keeps Song actions in a grouped menu and tucks full metadata into collapsible Details', async () => {
+    const detailed = [
+      song(1, { title: 'Vamos A Cantar', notes: 'Slow down on the bridge.' }),
+      chart(
+        1,
+        1,
+        '{title: Vamos A Cantar}\n{artist: Chris Tomlin}\n{key: D#}\n{tempo: 145}\n{time: 4/4}\n{copyright: 2008 Rising Springs Music}\n[D#]Amamos todo de ti',
+      ),
+    ]
+    app = await libraryApp(detailed, `/songs/${songId(1)}`, { shell: true })
+    // Concise summary shows inline while full details panel stays collapsed until toggled.
+    expect(app.wrapper.text()).toContain('Chris Tomlin · D# · 145 · 4/4')
+    expect(document.querySelector('[data-testid="song-details-panel"]')).toBeNull()
+    expect(document.querySelector('[data-testid="tab-bar"]')).not.toBeNull()
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-details"]')?.click()
+    await nextTick()
+    const detailsPanel = document.querySelector('[data-testid="song-details-panel"]')
+    expect(detailsPanel?.textContent).toContain('2008 Rising Springs Music')
+    expect(detailsPanel?.textContent).toContain('Slow down on the bridge.')
+    // Grouped dropdown menu exposes Song, Arrangement, and Export sections.
+    document.querySelector<HTMLButtonElement>('[data-testid="song-more"]')?.click()
+    await nextTick()
+    const menu = document.querySelector('[data-testid="song-menu"]')
+    expect(menu?.textContent).toContain(t('song.group.song'))
+    expect(menu?.textContent).toContain(t('song.group.arrangement'))
+    expect(menu?.textContent).toContain(t('song.group.export'))
+    expect(menu?.textContent).toContain(t('action.editDetails'))
+    expect(menu?.textContent).toContain(t('export.chordpro'))
+  })
+})
+
+describe('mobile editor layout and panel behavior', () => {
+  it('hides the bottom tab bar on the chart editor route and restores it on other routes', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}`, { shell: true })
+    expect(document.querySelector('[data-testid="tab-bar"]')).not.toBeNull()
+    await app.router.push(`/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`)
+    await app.settle()
+    expect(document.querySelector('[data-testid="tab-bar"]')).toBeNull()
+    await app.router.push('/library')
+    await app.settle()
+    expect(document.querySelector('[data-testid="tab-bar"]')).not.toBeNull()
+  })
+
+  it('keeps mobile Chords and Sections mutually exclusive and closes Chords after inserting a chord', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'a')
+    // Opening Chords then Sections closes Chords; opening Chords again closes Sections.
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    expect(document.querySelector('[data-testid="chord-palette"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="sections-panel"]')).toBeNull()
+
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-sections"]')?.click()
+    await nextTick()
+    expect(document.querySelector('[data-testid="sections-panel"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="chord-palette"]')).toBeNull()
+
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    expect(document.querySelector('[data-testid="chord-palette"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="sections-panel"]')).toBeNull()
+
+    // Picking and inserting a chord auto-closes the mobile Chords panel.
+    const chordButton = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-testid="palette-chord"]'),
+    ].find((entry) => entry.textContent.trim() === 'Em')
+    if (chordButton === undefined) throw new Error('no Em chord')
+    chordButton.click()
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('[data-testid="palette-insert"]')?.click()
+    await nextTick()
+    expect(document.querySelector('[data-testid="chord-palette"]')).toBeNull()
+    expect(docText(editor.state.doc)).toContain('[Em]')
   })
 })
 

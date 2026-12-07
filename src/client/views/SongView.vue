@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Star } from '@lucide/vue'
+import { ChevronDown, Ellipsis, Pencil, Star } from '@lucide/vue'
 import { useTitle } from '@vueuse/core'
 import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -12,6 +12,15 @@ import RenameDialog from '@/components/library/RenameDialog.vue'
 import ChartView from '@/components/music/ChartView.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Toggle } from '@/components/ui/toggle'
 import { documentTitle, documentTitleFor, format, t } from '@/copy/en'
@@ -90,6 +99,34 @@ const details = computed(() => {
   if (s?.sourceReference) rows.push({ label: t('form.sourceReference'), value: s.sourceReference })
   return rows
 })
+
+const detailsOpen = ref(false)
+const activeExport = ref<ExportKind>('chordpro')
+const exportPanel = useTemplateRef<InstanceType<typeof ExportPanel>>('exportPanel')
+watch(selectedId, () => {
+  exportPanel.value?.reset()
+})
+function startExport(kind: ExportKind): void {
+  activeExport.value = kind
+  exportPanel.value?.start(() => prepare(kind))
+}
+
+const summaryLine = computed(() => {
+  const parts: string[] = []
+  const h = header.value
+  if (h !== null) {
+    if (h.artists.length > 0) parts.push(h.artists.join(', '))
+    if (h.key !== null) parts.push(h.key)
+    if (h.tempo !== null) parts.push(h.tempo)
+    if (h.time !== null) parts.push(h.time)
+  }
+  return parts.join(' · ')
+})
+
+const hasExtraDetails = computed(
+  () =>
+    details.value.length > 0 || (detail.value?.tags.length ?? 0) > 0 || Boolean(song.value?.notes),
+)
 
 // The chart, through the lazily loaded engine.
 const layout = shallowRef<ChartLayout | null>(null)
@@ -321,6 +358,10 @@ async function prepare(kind: ExportKind) {
   const base = sanitizeFilename(arrangementBase(title, current.name, several), t('name.untitled'))
   return textFile(`${base}${EXTENSIONS[kind]}`, text)
 }
+
+function prepareActive() {
+  return prepare(activeExport.value)
+}
 </script>
 
 <template>
@@ -340,51 +381,171 @@ async function prepare(kind: ExportKind) {
             {{ t('song.backToLibrary') }}
           </RouterLink>
         </div>
-        <article v-else class="flex flex-col gap-6" data-testid="song-view">
-          <header class="flex items-start justify-between gap-3">
-            <div class="min-w-0">
-              <h1
-                id="song-heading"
-                ref="headingElement"
-                tabindex="-1"
-                class="text-2xl font-semibold tracking-tight break-words"
+        <article v-else class="flex flex-col gap-4" data-testid="song-view">
+          <header class="flex flex-col gap-2">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <h1
+                  id="song-heading"
+                  ref="headingElement"
+                  tabindex="-1"
+                  class="text-xl font-semibold tracking-tight break-words sm:text-2xl"
+                >
+                  {{ song.title }}
+                </h1>
+                <p v-if="song.alternateTitle" class="text-sm text-muted-foreground">
+                  {{ song.alternateTitle }}
+                </p>
+              </div>
+              <div
+                class="flex shrink-0 items-center gap-1.5"
+                role="group"
+                :aria-label="t('song.actions')"
               >
-                {{ song.title }}
-              </h1>
-              <p v-if="song.alternateTitle" class="text-muted-foreground">
-                {{ song.alternateTitle }}
-              </p>
-              <p class="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                <Badge variant="outline" data-testid="song-status">{{
-                  song.isArchived === 1
-                    ? t('song.archived')
-                    : song.isDraft === 1
-                      ? t('song.draft')
-                      : t('song.finished')
-                }}</Badge>
-                <span>{{ lastEdited }}</span>
-              </p>
+                <RouterLink
+                  :to="{
+                    name: 'song-chart',
+                    params: { songId: song.id },
+                    query: selectedId ? { arrangement: selectedId } : {},
+                  }"
+                  :class="cn(buttonVariants(), 'px-3')"
+                  :aria-label="t('action.editChart')"
+                  data-testid="edit-chart"
+                >
+                  <Pencil class="size-4" aria-hidden="true" />
+                  <span class="hidden sm:inline">{{ t('action.editChart') }}</span>
+                </RouterLink>
+                <Toggle
+                  size="icon"
+                  :model-value="song.isFavorite === 1"
+                  :aria-label="format('song.favorite', { title: song.title })"
+                  @update:model-value="(value) => toggle('isFavorite', value)"
+                >
+                  <Star :class="cn(song.isFavorite === 1 && 'fill-current')" aria-hidden="true" />
+                </Toggle>
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      :aria-label="t('song.moreActions')"
+                      data-testid="song-more"
+                    >
+                      <Ellipsis aria-hidden="true" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" data-testid="song-menu">
+                    <DropdownMenuGroup>
+                      <DropdownMenuLabel>{{ t('song.group.song') }}</DropdownMenuLabel>
+                      <DropdownMenuItem
+                        @select="
+                          void router.push({
+                            name: 'song-edit',
+                            params: { songId: song.id },
+                            query: selectedId ? { arrangement: selectedId } : {},
+                          })
+                        "
+                      >
+                        {{ t('action.editDetails') }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem @select="toggle('isDraft', song.isDraft !== 1)">
+                        {{ song.isDraft === 1 ? t('action.markFinished') : t('action.markDraft') }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem @select="duplicate">
+                        {{ t('action.duplicateSong') }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        v-if="song.isArchived === 1"
+                        @select="toggle('isArchived', false)"
+                      >
+                        {{ t('action.restore') }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem v-else @select="ask('archive')">
+                        {{ t('action.archive') }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem variant="destructive" @select="ask('song')">
+                        {{ t('action.deleteSong') }}
+                      </DropdownMenuItem>
+                    </DropdownMenuGroup>
+
+                    <template v-if="arrangement !== null">
+                      <DropdownMenuSeparator />
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel>{{ t('song.group.arrangement') }}</DropdownMenuLabel>
+                        <DropdownMenuItem @select="addOne">
+                          {{ t('action.addArrangement') }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem @select="startRename">
+                          {{ t('action.renameArrangement') }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          v-if="arrangements.length > 1"
+                          variant="destructive"
+                          @select="ask('arrangement')"
+                        >
+                          {{ t('action.deleteArrangement') }}
+                        </DropdownMenuItem>
+                      </DropdownMenuGroup>
+
+                      <DropdownMenuSeparator />
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel>{{ t('song.group.export') }}</DropdownMenuLabel>
+                        <DropdownMenuItem @select="startExport('chordpro')">
+                          {{ t('export.chordpro') }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem @select="startExport('text')">
+                          {{ t('export.plainText') }}
+                        </DropdownMenuItem>
+                      </DropdownMenuGroup>
+                    </template>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
             </div>
-            <Toggle
-              size="icon"
-              :model-value="song.isFavorite === 1"
-              :aria-label="format('song.favorite', { title: song.title })"
-              @update:model-value="(value) => toggle('isFavorite', value)"
-            >
-              <Star :class="cn(song.isFavorite === 1 && 'fill-current')" aria-hidden="true" />
-            </Toggle>
+
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+              <Badge variant="outline" data-testid="song-status">{{
+                song.isArchived === 1
+                  ? t('song.archived')
+                  : song.isDraft === 1
+                    ? t('song.draft')
+                    : t('song.finished')
+              }}</Badge>
+              <span v-if="summaryLine" class="min-w-0 break-words">{{ summaryLine }}</span>
+              <span v-else>{{ lastEdited }}</span>
+              <button
+                v-if="hasExtraDetails"
+                type="button"
+                class="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                :aria-expanded="detailsOpen ? 'true' : 'false'"
+                aria-controls="song-details-panel"
+                data-testid="toggle-details"
+                @click="detailsOpen = !detailsOpen"
+              >
+                <span>{{ t('song.details') }}</span>
+                <ChevronDown
+                  :class="cn('size-4 transition-transform', detailsOpen && 'rotate-180')"
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
           </header>
 
-          <LiveRegion role="alert" :text="message" class="text-destructive" />
-
-          <section aria-labelledby="song-details-heading">
-            <h2 id="song-details-heading" class="text-lg font-semibold">{{ t('song.details') }}</h2>
-            <dl v-if="details.length > 0" class="mt-2 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1">
+          <section
+            v-if="detailsOpen && hasExtraDetails"
+            id="song-details-panel"
+            aria-labelledby="song-details-heading"
+            class="rounded-lg border bg-card p-3 text-sm"
+            data-testid="song-details-panel"
+          >
+            <h2 id="song-details-heading" class="sr-only">{{ t('song.details') }}</h2>
+            <dl v-if="details.length > 0" class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1">
               <template v-for="row in details" :key="row.label">
                 <dt class="text-muted-foreground">{{ row.label }}</dt>
                 <dd class="break-words">{{ row.value }}</dd>
               </template>
             </dl>
+            <p class="mt-2 text-xs text-muted-foreground">{{ lastEdited }}</p>
             <p v-if="detail.tags.length > 0" class="mt-3 flex flex-wrap gap-2">
               <span class="sr-only">{{ t('song.tags') }}</span>
               <Badge v-for="tag in detail.tags" :key="tag.id" variant="secondary">
@@ -397,59 +558,25 @@ async function prepare(kind: ExportKind) {
             </div>
           </section>
 
-          <div class="flex flex-wrap gap-2" role="group" :aria-label="t('song.actions')">
-            <RouterLink
-              :to="{
-                name: 'song-chart',
-                params: { songId: song.id },
-                query: selectedId ? { arrangement: selectedId } : {},
-              }"
-              :class="buttonVariants()"
-              data-testid="edit-chart"
-            >
-              {{ t('action.editChart') }}
-            </RouterLink>
-            <RouterLink
-              :to="{
-                name: 'song-edit',
-                params: { songId: song.id },
-                query: selectedId ? { arrangement: selectedId } : {},
-              }"
-              :class="buttonVariants({ variant: 'outline' })"
-            >
-              {{ t('action.editDetails') }}
-            </RouterLink>
-            <Button variant="outline" @click="toggle('isDraft', song.isDraft !== 1)">
-              {{ song.isDraft === 1 ? t('action.markFinished') : t('action.markDraft') }}
-            </Button>
-            <Button variant="outline" @click="duplicate">{{ t('action.duplicateSong') }}</Button>
-            <Button
-              v-if="song.isArchived === 1"
-              variant="outline"
-              @click="toggle('isArchived', false)"
-            >
-              {{ t('action.restore') }}
-            </Button>
-            <Button v-else variant="outline" @click="ask('archive')">{{
-              t('action.archive')
-            }}</Button>
-            <!-- Set apart: the one action here that can't be undone (MR F24). -->
-            <Button
-              variant="outline"
-              class="text-destructive hover:text-destructive sm:ml-auto"
-              @click="ask('song')"
-              >{{ t('action.deleteSong') }}</Button
-            >
-          </div>
+          <LiveRegion role="alert" :text="message" class="text-destructive" />
+
+          <ExportPanel
+            v-if="arrangement !== null"
+            ref="exportPanel"
+            :label="activeExport === 'chordpro' ? t('export.chordpro') : t('export.plainText')"
+            :prepare="prepareActive"
+            triggered
+          />
 
           <section aria-labelledby="song-chart-heading" class="flex flex-col gap-3">
-            <h2 id="song-chart-heading" class="text-lg font-semibold">{{ t('song.chart') }}</h2>
+            <h2 id="song-chart-heading" class="sr-only">{{ t('song.chart') }}</h2>
             <p v-if="arrangement === null">{{ t('song.noChart') }}</p>
             <template v-else>
-              <label v-if="arrangements.length > 1" class="flex flex-col gap-1">
-                <span class="text-sm font-medium">{{ t('song.arrangement') }}</span>
+              <label v-if="arrangements.length > 1" class="flex items-center gap-2 sm:max-w-sm">
+                <span class="sr-only">{{ t('song.arrangement') }}</span>
                 <NativeSelect
                   :model-value="selectedId ?? undefined"
+                  :aria-label="t('song.arrangement')"
                   @update:model-value="(id) => id !== undefined && chooseArrangement(id)"
                 >
                   <option v-for="entry in arrangements" :key="entry.id" :value="entry.id">
@@ -457,31 +584,6 @@ async function prepare(kind: ExportKind) {
                   </option>
                 </NativeSelect>
               </label>
-              <div class="flex flex-wrap gap-2">
-                <Button variant="outline" @click="addOne">{{ t('action.addArrangement') }}</Button>
-                <Button variant="outline" @click="startRename">{{
-                  t('action.renameArrangement')
-                }}</Button>
-                <Button
-                  v-if="arrangements.length > 1"
-                  variant="outline"
-                  @click="ask('arrangement')"
-                >
-                  {{ t('action.deleteArrangement') }}
-                </Button>
-              </div>
-              <div class="flex flex-wrap gap-x-2 gap-y-3">
-                <ExportPanel
-                  :key="`c-${selectedId}`"
-                  :label="t('export.chordpro')"
-                  :prepare="() => prepare('chordpro')"
-                />
-                <ExportPanel
-                  :key="`t-${selectedId}`"
-                  :label="t('export.plainText')"
-                  :prepare="() => prepare('text')"
-                />
-              </div>
               <ChartView v-if="layout" :layout="layout" />
               <RenameDialog v-model:open="renaming" :name="arrangement.name" @rename="rename" />
             </template>

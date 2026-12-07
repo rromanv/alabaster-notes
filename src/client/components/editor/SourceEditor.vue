@@ -84,7 +84,11 @@ defineExpose({
     if (!props.inert) editor?.edit(from, to, insert, cursorAt)
   },
   focusOffset: (offset: number) => editor?.focusOffset(offset),
-  focus: () => editor?.view.focus(),
+  focus: () => {
+    if (editor === null) return
+    editor.view.dispatch({ scrollIntoView: true })
+    editor.view.focus()
+  },
 })
 </script>
 

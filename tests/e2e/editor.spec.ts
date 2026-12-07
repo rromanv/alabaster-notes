@@ -503,6 +503,7 @@ test('B3-6. leaving saves first; switching arrangements never moves edits betwee
   })
 
   // A second arrangement, then typing in the first and choosing the second at once.
+  await page.getByTestId('editor-more').click()
   await page.getByTestId('save-as-arrangement').click()
   await expect(
     page
@@ -536,20 +537,29 @@ for (const device of [
   test(`B3-7. ${device.name} smoke: touch editing, the palette, modes, Undo, Sections and Lines to check @webkit`, async () => {
     const page = await enrolledOffline({ viewport: device.viewport, touch: true })
     await openEditor(page, 7)
+    // Mobile bottom tab bar is hidden in the focused chart editor so it never covers the keyboard.
+    await expect(page.getByTestId('tab-bar')).toHaveCount(0)
     await visual(page).locator('.ce-lyric').first().tap()
     await page.keyboard.press('End')
     await page.keyboard.type(' toque')
-    if (await page.getByTestId('toggle-chords').isVisible())
-      await page.getByTestId('toggle-chords').tap()
+    const isNarrow = await page.getByTestId('toggle-chords').isVisible()
+    if (isNarrow) await page.getByTestId('toggle-chords').tap()
     await chooseChord(page, 'Am')
     await palette(page).getByTestId('palette-insert').tap()
+    // On narrow screens, inserting a chord closes the palette so typing resumes immediately.
+    if (isNarrow) await expect(page.getByTestId('chord-palette')).toHaveCount(0)
     await savedState(page)
     expect(await storedSource(page, arrangementOf(7))).toBe(`${seeded(7)} toque[Am]`)
     await page.getByTestId('editor-undo').tap()
     await savedState(page)
     expect(await storedSource(page, arrangementOf(7))).toBe(`${seeded(7)} toque`)
-    if (await page.getByTestId('toggle-sections').isVisible())
+    if (isNarrow) {
+      // Chords and Sections are mutually exclusive on mobile.
+      await page.getByTestId('toggle-chords').tap()
+      await expect(page.getByTestId('chord-palette')).toBeVisible()
       await page.getByTestId('toggle-sections').tap()
+      await expect(page.getByTestId('chord-palette')).toHaveCount(0)
+    }
     await expect(page.getByTestId('sections-panel').locator('visible=true').first()).toBeVisible()
     await page.getByTestId('mode-source').tap()
     await sourceContent(page).tap()
@@ -633,6 +643,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await openEditor(page, 9)
     await expect(visual(page)).toBeVisible()
     expect(await seriousAxeViolations(page, `visual ${colorScheme}`)).toEqual([])
+    await page.getByTestId('editor-more').click()
+    await expect(page.getByTestId('editor-menu')).toBeVisible()
+    expect(await seriousAxeViolations(page, `editor menu ${colorScheme}`)).toEqual([])
+    await page.keyboard.press('Escape')
     await page.getByTestId('mode-source').click()
     await sourceContent(page).click()
     await page.keyboard.press('ControlOrMeta+End')
