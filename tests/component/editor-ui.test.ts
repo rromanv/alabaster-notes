@@ -1,9 +1,10 @@
 // Dexie looks for a global indexedDB when it loads; it must be in place before any app module.
 import 'fake-indexeddb/auto'
 
+import { deleteCharBackward } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
 import type { Editor } from '@tiptap/core'
-import { TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { mount } from '@vue/test-utils'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -45,6 +46,8 @@ afterEach(() => {
   app?.close()
   app = null
   resetUnsaved()
+  // Spies on shared modules (operations, live reads, the account store) never carry over.
+  vi.restoreAllMocks()
   vi.useRealTimers()
   document.body.innerHTML = ''
 })
@@ -900,6 +903,200 @@ describe('the chart editor, round 2 regressions', () => {
     })
     expect(document.querySelector('#editor-heading')?.textContent).toContain('Corazón Abierto')
     expect(document.title).toContain('Corazón Abierto')
+  })
+})
+
+describe('the chart editor, round 3 regressions', () => {
+  it('two quick Save as New presses make one copy (Sol R3)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`)
+    await visualEditor()
+    const copy = holdNext('addArrangementFrom')
+    try {
+      const button = document.querySelector<HTMLButtonElement>(
+        '[data-testid="save-as-arrangement"]',
+      )
+      if (button === null) throw new Error('no copy button')
+      button.click()
+      button.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalled()
+      })
+      copy.release()
+      await vi.waitFor(async () => {
+        expect(await tables().arrangements.count()).toBe(2)
+      })
+      await app.settle()
+      expect(copy.spy).toHaveBeenCalledOnce()
+    } finally {
+      copy.release()
+    }
+  })
+
+  it('Load Latest waits while a copy is written, so both versions are kept (Sol R3)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'my draft ')
+    const mine = docText(editor.state.doc)
+    const current = await tables().arrangements.get(ARRANGEMENT)
+    if (current === undefined) throw new Error('no chart')
+    const theirs = 'The other window’s chart'
+    await tables().arrangements.put({
+      ...current,
+      source: theirs,
+      localRev: localRevOf(current) + 1,
+    })
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+    })
+    const copy = holdNext('addArrangementFrom')
+    try {
+      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalledOnce()
+      })
+      const loadLatest = document.querySelector<HTMLButtonElement>('[data-testid="load-latest"]')
+      expect(loadLatest?.disabled).toBe(true)
+      loadLatest?.click()
+      await nextTick()
+      expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull()
+      copy.release()
+      await vi.waitFor(async () => {
+        expect(await tables().arrangements.count()).toBe(2)
+      })
+      await app.settle()
+      const rows = await tables().arrangements.toArray()
+      expect(rows.map((row) => row.source).sort()).toEqual([mine, theirs].sort())
+      expect(docText(editor.state.doc)).toBe(mine)
+    } finally {
+      copy.release()
+    }
+  })
+
+  it('a copy that finishes after a switch of arrangement doesn’t steer the new editor (Sol R3)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const first = await visualEditor()
+    const copy = holdNext('addArrangementFrom')
+    try {
+      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalledOnce()
+      })
+      await app.router.replace({ query: { arrangement: SECOND } })
+      const second = await newVisualEditor(first)
+      expect(docText(second.state.doc)).toBe(SECOND_SOURCE)
+      copy.release()
+      await vi.waitFor(async () => {
+        expect(await tables().arrangements.count()).toBe(3)
+      })
+      await app.settle()
+      expect(app.router.currentRoute.value.query.arrangement).toBe(SECOND)
+      expect(docText(second.state.doc)).toBe(SECOND_SOURCE)
+    } finally {
+      copy.release()
+    }
+  })
+
+  it('a chart opened in the incoming songbook during the switch is writable once it’s done (Sol R3)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
+    const first = await visualEditor()
+    app.account.mismatch = { email: BOB.email, userId: BOB.id }
+    await app.settle()
+    const notice = document.querySelector('[data-testid="editor-account-notice"]')
+    if (notice === null) throw new Error('no notice')
+    buttonNamed(format('account.switchAction', { current: BOB.email }), notice).click()
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.disabled,
+      ).toBe(false)
+    })
+    let finish: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const instance = app
+    vi.spyOn(app.account, 'switchAccount').mockImplementation(async () => {
+      await instance.switchTo(BOB, [song(3, { title: 'Bob’s Song' })])
+      await gate
+      return 'switched'
+    })
+    try {
+      document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.click()
+      await vi.waitFor(() => {
+        expect(app?.account.profile?.userId).toBe(BOB.id)
+      })
+      await app.router.push(`/songs/${songId(3)}/chart`)
+      const incoming = await newVisualEditor(first)
+      expect(incoming.isEditable).toBe(false)
+      finish()
+      await app.settle()
+      expect(incoming.isEditable).toBe(true)
+    } finally {
+      finish()
+      await app.settle()
+    }
+  })
+
+  it('Source says why it refused to join two line breaks (Opus, Neon R3)', async () => {
+    const source = '{title: Luz}\ntop\nabc\rD\ndef'
+    app = await libraryApp(
+      [song(1, { title: 'Luz' }), chart(1, 1, source)],
+      `/songs/${songId(1)}/chart`,
+    )
+    document.querySelector<HTMLButtonElement>('[data-testid="mode-source"]')?.click()
+    let view: EditorView | undefined
+    await vi.waitFor(() => {
+      view = sourceView()
+    })
+    if (view === undefined) throw new Error('no Source view')
+    view.dispatch({ selection: { anchor: '{title: Luz}\ntop\nabc\rD'.length } })
+    deleteCharBackward(view)
+    await nextTick()
+    expect(view.state.sliceDoc()).toBe(source)
+    expect(document.body.textContent).toContain(t('editor.hint.sourceLineEnding'))
+  })
+
+  it('Sections says why it refused to join two line breaks (Sol R3)', async () => {
+    const source = 'Intro\r{start_of_verse}\nVerse\n{end_of_verse}\n\nChorus'
+    const wrapper = mount(SectionsPanel, {
+      global: { plugins: [createPinia()] },
+      props: { text: source, parsed: parseChart(source), cursorLine: null },
+      attachTo: document.body,
+    })
+    await wrapper
+      .get(`[aria-label="${format('action.deleteSection', { name: t('section.verse') })}"]`)
+      .trigger('click')
+    await nextTick()
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]')
+    if (dialog === null) throw new Error('no dialog')
+    buttonNamed(t('action.delete'), dialog).click()
+    await nextTick()
+    expect(wrapper.emitted('change')).toBeUndefined()
+    expect(wrapper.text()).toContain(t('sections.lineEnding'))
+    wrapper.unmount()
+  })
+
+  it('a mode change leaves the palette waiting for the new editor’s cursor (Opus R3)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`)
+    const editor = await visualEditor()
+    const chordAt = positionAt(editor.state.doc, FIRST_SOURCE.indexOf('[C]'))
+    editor.view.dispatch(
+      editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, chordAt)),
+    )
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    const remove = () =>
+      document.querySelector<HTMLButtonElement>('[data-testid="palette-remove"]')?.disabled
+    expect(remove()).toBe(false)
+    document.querySelector<HTMLButtonElement>('[data-testid="mode-source"]')?.click()
+    await vi.waitFor(() => {
+      sourceView()
+    })
+    document.querySelector<HTMLButtonElement>('[data-testid="mode-visual"]')?.click()
+    await newVisualEditor(editor)
+    await nextTick()
+    expect(remove()).not.toBe(false)
   })
 })
 

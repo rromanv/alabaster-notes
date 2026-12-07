@@ -67,9 +67,13 @@ export function isDiscarding(): boolean {
   return discarding
 }
 
-/** The switch finished and every editor was replaced. */
+/**
+ * The switch finished and the outgoing editors are gone: any editor still open is the incoming
+ * account's, opened while the switch ran, and becomes writable (Sol R3).
+ */
 export function endConfirmedSwitch(): void {
   discarding = false
+  for (const editor of editors) editor.setInert(false)
 }
 
 // Recovery after a switch in another window ----------------------------------------------------

@@ -56,6 +56,11 @@ const nameOf = (row: SectionRow): string => sectionName(row.label, row.kind)
 
 function apply(result: SectionResult): void {
   if (result.ok) emit('change', result.source, result.cursorLine)
+  else refused(result)
+}
+/** A change that would join two line breaks into one is refused out loud (Sol R3). */
+function refused(result: SectionResult): void {
+  if (!result.ok && result.reason === 'lineEnding') notice.value = t('sections.lineEnding')
 }
 
 // Add ------------------------------------------------------------------------------------------
@@ -152,7 +157,10 @@ function drop(to: number): void {
   while (at !== to) {
     const direction = to > at ? 1 : -1
     const result = moveSection(source, at, direction)
-    if (!result.ok) return
+    if (!result.ok) {
+      refused(result)
+      return
+    }
     source = result.source
     cursorLine = result.cursorLine
     at += direction

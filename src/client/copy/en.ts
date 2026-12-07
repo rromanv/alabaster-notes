@@ -424,6 +424,9 @@ export const proposed = {
   'editor.hint.syntax': 'That’s part of ChordPro formatting. Use Source mode to add it.',
   'editor.hint.plainOnly': 'Only plain text can be pasted here.',
   'editor.hint.lineEnding': 'This line ending can’t be changed here. Edit it in Source mode.',
+  'editor.hint.sourceLineEnding':
+    'That would join two line breaks into one, so nothing changed. To remove a line, select its line break too.',
+  'editor.hint.tooLong': 'This chart is as long as a chart can be, so nothing more can be added.',
   'editor.locked.details': 'Change it with Edit Details or in Source mode.',
   'editor.locked.source': 'Change it in Source mode.',
   'editor.locked.section': 'Change it with Sections or in Source mode.',
@@ -502,6 +505,8 @@ export const proposed = {
   'sections.emptyName': 'Give the section a name.',
   'sections.renameTitle': 'Rename section',
   'sections.renameDescription': 'The new name shows as this section’s heading.',
+  'sections.lineEnding':
+    'That would join two line breaks into one, so nothing changed. Edit these lines in Source mode.',
   'sections.changedMeanwhile':
     'The chart changed while this was open, so nothing was changed. Try again.',
   'action.addSection': 'Add Section',

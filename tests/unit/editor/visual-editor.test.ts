@@ -184,6 +184,38 @@ describe('visual editor', () => {
     expect(harness.changes.every((change) => change.kind === 'command')).toBe(true)
   })
 
+  it('replaces or removes only the chord the palette expects there (Opus R3)', () => {
+    const harness = open('[G]Hola [C]mundo')
+    const at = positionAt(harness.editor.state.doc, '[G]Hola '.length)
+    expect(replaceChord(harness.editor, at, 'Am', 'G')).toBe(false)
+    expect(removeChord(harness.editor, at, 'G')).toBe(false)
+    expect(harness.text()).toBe('[G]Hola [C]mundo')
+    expect(replaceChord(harness.editor, at, 'Am', 'C')).toBe(true)
+    expect(harness.text()).toBe('[G]Hola [Am]mundo')
+  })
+
+  it('refuses a paste that would join a stray LF to a pasted break (Sol R3)', () => {
+    const harness = open('top\rverse\nchorus')
+    harness.at('top\rverse'.length)
+    expect(pasteText(harness.editor, 'Bridge\n')).toBe('lineEnding')
+    expect(harness.text()).toBe('top\rverse\nchorus')
+  })
+
+  it('refuses growing a chart past the length limit, where Visual can’t follow (Sol R3)', () => {
+    const head = '{title: Long chart}\n'
+    const source = head + 'a'.repeat(60_000 - head.length)
+    const harness = open(source)
+    harness.at(source.length)
+    harness.type('!')
+    expect(harness.text()).toBe(source)
+    expect(harness.refusals).toContain('tooLong')
+    expect(pasteText(harness.editor, 'more')).toBe('tooLong')
+    // Shortening it still goes through the guard.
+    const end = harness.editor.state.selection.from
+    harness.editor.view.dispatch(harness.editor.state.tr.delete(end - 1, end))
+    expect(harness.text()).toBe(source.slice(0, -1))
+  })
+
   it('refuses {, # and a backslash before a chord before they reach the screen', () => {
     const harness = open('[G]a [C]b')
     harness.at(4)

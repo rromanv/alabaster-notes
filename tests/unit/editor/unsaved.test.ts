@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   beginConfirmedSwitch,
+  endConfirmedSwitch,
   flushAll,
   forget,
   generations,
@@ -75,6 +76,16 @@ describe('open editors', () => {
     const after = editor(false)
     registerEditor(after)
     expect(after.inert).toBe(false)
+  })
+
+  it('makes the incoming account’s editors writable once the switch is done (Sol R3)', () => {
+    beginConfirmedSwitch()
+    const incoming = editor(false)
+    registerEditor(incoming)
+    expect(incoming.inert).toBe(true)
+    endConfirmedSwitch()
+    expect(incoming.inert).toBe(false)
+    expect(isDiscarding()).toBe(false)
   })
 })
 

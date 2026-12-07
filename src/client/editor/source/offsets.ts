@@ -44,7 +44,7 @@ function charAt(doc: Text, pos: number, eol: string): string {
  * the pair; and a deletion that would take half of a `\r\n` pair takes all of it. Nothing else
  * about the change is touched.
  */
-export function lineEndingFilter(eol: string) {
+export function lineEndingFilter(eol: string, onRefuse: () => void = () => undefined) {
   return EditorState.transactionFilter.of((tr) => {
     if (!tr.docChanged || tr.annotation(sessionChange) === true) return tr
     const userEvent = tr.annotation(Transaction.userEvent)
@@ -76,31 +76,46 @@ export function lineEndingFilter(eol: string) {
           changed.adjusted = true
         }
       }
-      // No edit joins a stray `\r` and a `\n` across its edges into one `\r\n` (Sol R1, R2). In an
-      // LF chart a new break goes before a stray `\r`, which then ends the empty line it makes; in
-      // a CR chart one goes after a stray `\n` the same way. A deletion that would leave the two
-      // side by side is refused: the lines it would merge stay as they are.
+      // No edit joins a stray `\r` and a `\n` across its edges into one `\r\n` (Sol R1–R3). In an
+      // LF chart, new breaks go before the stray `\r`s they follow, which then end the empty lines
+      // they make; a `\r` left at the end of the new text goes after the `\n`s it would meet, the
+      // same way (a CR chart's own breaks before a stray `\n` too). What can't be kept apart, as a
+      // deletion that would leave the two side by side, is refused with a hint.
       if (insert.startsWith('\n') && charBefore(doc, from, eol) === '\r') {
-        from -= 1
-        insert = `\n\r${insert.slice(1)}`
+        let strays = ''
+        while (charBefore(doc, from, eol) === '\r') {
+          from -= 1
+          strays += '\r'
+        }
+        const breaks = /^\n+/.exec(insert)?.[0] ?? ''
+        insert = breaks + strays + insert.slice(breaks.length)
         changed.adjusted = true
       }
       if (insert.endsWith('\r') && charAt(doc, to, eol) === '\n') {
-        to += 1
-        insert = `${insert.slice(0, -1)}\n\r`
+        let feeds = ''
+        while (charAt(doc, to, eol) === '\n') {
+          to += 1
+          feeds += '\n'
+        }
+        const returns = /\r+$/.exec(insert)?.[0] ?? ''
+        insert = insert.slice(0, insert.length - returns.length) + feeds + returns
         changed.adjusted = true
       }
+      const first = insert === '' ? charAt(doc, to, eol) : insert.charAt(0)
+      const last = insert === '' ? charBefore(doc, from, eol) : insert.charAt(insert.length - 1)
       if (
-        insert === '' &&
-        from !== to &&
-        charBefore(doc, from, eol) === '\r' &&
-        charAt(doc, to, eol) === '\n'
+        (from !== to || insert !== '') &&
+        ((charBefore(doc, from, eol) === '\r' && first === '\n') ||
+          (last === '\r' && charAt(doc, to, eol) === '\n'))
       ) {
         changed.refused = true
       }
       specs.push({ from, to, insert })
     })
-    if (changed.refused) return []
+    if (changed.refused) {
+      onRefuse()
+      return []
+    }
     if (!changed.adjusted) return tr
     const changes = tr.startState.changes(specs)
     const last = specs[specs.length - 1]

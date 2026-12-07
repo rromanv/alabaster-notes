@@ -49,7 +49,10 @@ export interface SectionList {
 
 export type SectionResult =
   | { readonly ok: true; readonly source: string; readonly cursorLine: number }
-  | { readonly ok: false; readonly reason: 'malformed' | 'boundary' | 'name' | 'attribute' }
+  | {
+      readonly ok: false
+      readonly reason: 'malformed' | 'boundary' | 'name' | 'attribute' | 'lineEnding'
+    }
 
 interface Line {
   readonly text: string
@@ -67,6 +70,20 @@ function linesOf(source: string): { bom: boolean; lines: Line[]; eol: string } {
   const eol = lines.find((line) => line.terminator !== '')?.terminator ?? '\n'
   return { bom, lines, eol }
 }
+
+/**
+ * Joins lines again, when the text reads back as exactly those lines (Sol R3): a line ending in a
+ * stray `\r` put before an empty line ending in `\n` would read as one `\r\n` break, losing a line.
+ */
+function joinExactly(bom: boolean, lines: readonly Line[], eol: string): string | null {
+  const text = join(bom, lines, eol)
+  const read = splitLines(bom ? text.slice(1) : text)
+  const same =
+    read.length === lines.length && read.every((line, index) => line.text === lines[index]?.text)
+  return same ? text : null
+}
+
+const SPLIT: SectionResult = { ok: false, reason: 'lineEnding' }
 
 /** Joins lines again: every line but the last ends with its own terminator (or the chart's). */
 function join(bom: boolean, lines: readonly Line[], eol: string): string {
@@ -195,7 +212,8 @@ export function addSection(
   if (next !== undefined && next.text.trim() !== '') block.push({ text: '', terminator: eol })
   const changed = [...lines.slice(0, at), ...block, ...lines.slice(at)]
   // The line that was last now has text after it.
-  const result = join(bom, changed, eol)
+  const result = joinExactly(bom, changed, eol)
+  if (result === null) return SPLIT
   const position = after === undefined ? list.rows.length : after.index + 1
   return checked(
     parsed,
@@ -258,9 +276,11 @@ export function duplicateSection(source: string, index: number): SectionResult {
     ...copy,
     ...lines.slice(at),
   ]
+  const result = joinExactly(bom, changed, eol)
+  if (result === null) return SPLIT
   return checked(
     parsed,
-    join(bom, changed, eol),
+    result,
     (current) => [...current.slice(0, index + 1), ...current.slice(index)],
     at + 1,
   )
@@ -286,9 +306,11 @@ export function moveSection(source: string, index: number, direction: -1 | 1): S
     ...lines.slice(second.endLine + 1),
   ]
   const movedTo = direction === -1 ? first.startLine : first.startLine + b.length + between.length
+  const result = joinExactly(bom, changed, eol)
+  if (result === null) return SPLIT
   return checked(
     parsed,
-    join(bom, changed, eol),
+    result,
     (current) => {
       const next = [...current]
       const left = next[first.index]
@@ -310,9 +332,11 @@ export function deleteSection(source: string, index: number): SectionResult {
   const { bom, lines, eol } = linesOf(source)
   const changed = [...lines.slice(0, row.startLine), ...lines.slice(row.endLine + 1)]
   const kept = changed.length === 0 ? [{ text: '', terminator: '' }] : changed
+  const result = joinExactly(bom, kept, eol)
+  if (result === null) return SPLIT
   return checked(
     parsed,
-    join(bom, kept, eol),
+    result,
     (current) => current.filter((_entry, position) => position !== index),
     Math.max(0, Math.min(row.startLine, kept.length - 1)),
   )

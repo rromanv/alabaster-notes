@@ -42,6 +42,7 @@ function open(text: string) {
   const parent = document.createElement('div')
   root.append(parent)
   const changes: string[] = []
+  const refusals: number[] = []
   const editor = createSourceEditor({
     parent,
     root,
@@ -54,6 +55,7 @@ function open(text: string) {
       onUndo: () => undefined,
       onRedo: () => undefined,
       onSave: () => undefined,
+      onRefuse: () => refusals.push(1),
       completions: () => ({ suggestions: ['G', 'C', 'D'], songChords: ['Em'] }),
     },
   })
@@ -62,6 +64,7 @@ function open(text: string) {
   return {
     editor,
     changes,
+    refusals,
     text: () => view.state.sliceDoc(),
     at(offset: number) {
       view.dispatch({
@@ -228,6 +231,58 @@ describe('Source editor', () => {
       'xyz',
       'end',
     ])
+  })
+
+  it('moves every pasted break past a stray CR, and every stray LF past an inserted CR (Sol, Neon R3)', () => {
+    // Two leading breaks after a stray `\r` in an LF chart (Sol's case).
+    const paste = open('top\nverse\rchorus\nend')
+    paste.at('top\nverse\r'.length)
+    const event = new Event('paste', { cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => '\n\nBridge' } })
+    paste.editor.view.contentDOM.dispatchEvent(event)
+    expect(parseChart(paste.text()).lines.map((line) => [line.text, line.terminator])).toEqual([
+      ['top', '\n'],
+      ['verse', '\n'],
+      ['', '\n'],
+      ['', '\r'],
+      ['Bridgechorus', '\n'],
+      ['end', ''],
+    ])
+    // A break replacing the text between a stray `\r` and a blank line (Neon's case).
+    const blank = open('top\nabc\rD\n\ndef')
+    blank.editor.view.dispatch({
+      selection: EditorSelection.range('top\nabc\r'.length, 'top\nabc\rD'.length),
+    })
+    expect(blank.press('Enter')).toBe(true)
+    expect(parseChart(blank.text()).lines.map((line) => line.text)).toEqual([
+      'top',
+      'abc',
+      '',
+      '',
+      '',
+      'def',
+    ])
+    // A CR chart's Enter before two stray LFs.
+    const cr = open('top\rabc\n\ndef\rend')
+    cr.at('top\rabc'.length)
+    cr.press('Enter')
+    expect(parseChart(cr.text()).lines.map((line) => line.text)).toEqual([
+      'top',
+      'abc',
+      '',
+      '',
+      'def',
+      'end',
+    ])
+    expect([paste, blank, cr].every((harness) => harness.refusals.length === 0)).toBe(true)
+  })
+
+  it('says why when it refuses an edit that would join two breaks (Opus, Neon R3)', () => {
+    const harness = open('top\nabc\rD\ndef')
+    harness.at('top\nabc\rD'.length)
+    harness.backspace()
+    expect(harness.text()).toBe('top\nabc\rD\ndef')
+    expect(harness.refusals).toHaveLength(1)
   })
 
   it('a session change that completes a CRLF pair shows as a line break', () => {

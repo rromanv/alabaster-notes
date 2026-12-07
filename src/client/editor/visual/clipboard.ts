@@ -2,7 +2,7 @@ import type { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 
-import { lexLine } from '@/music'
+import { lexLine, MAX_CHART_CHARS } from '@/music'
 
 import { replaceWith } from './commands'
 import { BOM, project } from './project'
@@ -14,7 +14,7 @@ import { canonicalOfDoc, canonicalOfProjection } from './structure'
  * these handlers take the DOM events first: only `text/plain` is read, pasted text is read as a
  * chart reads it, and copying gives the selection's ChordPro text.
  */
-export type ClipboardRefusal = 'plainOnly' | 'syntax' | 'locked'
+export type ClipboardRefusal = 'plainOnly' | 'syntax' | 'locked' | 'lineEnding' | 'tooLong'
 
 export interface ClipboardOptions {
   editor(): Editor | null
@@ -40,6 +40,16 @@ function isLyric(line: string): boolean {
 }
 
 const isBreak = (char: string | undefined): boolean => char === '\n' || char === '\r'
+
+/** Whether `insert` between `before` and `after` makes a `\r` and a `\n` meet as one break. */
+export function joinsBreaks(
+  before: string | undefined,
+  insert: string,
+  after: string | undefined,
+): boolean {
+  if (insert === '') return false
+  return (before === '\r' && insert.startsWith('\n')) || (insert.endsWith('\r') && after === '\n')
+}
 
 /**
  * Text with line breaks, directives or comments splits the line at the cursor and goes in as its
@@ -80,6 +90,9 @@ export function pasteText(editor: Editor, text: string): ClipboardRefusal | null
   const eol = String(doc.attrs.eol)
   const insert = onOwnLines(source, start, end, text.replace(/\r\n|\r|\n/g, eol), eol)
   const next = source.slice(0, start) + insert + source.slice(end)
+  if (next.length > MAX_CHART_CHARS) return 'tooLong'
+  // Pasted breaks never join a stray `\r` and a `\n` beside them into one (Sol R3).
+  if (joinsBreaks(source[start - 1], insert, source[end])) return 'lineEnding'
   const projection = project(next)
   if (projection === null) return 'syntax'
   const before = canonicalOfDoc(doc)

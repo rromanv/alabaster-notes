@@ -105,6 +105,15 @@ describe('sections', () => {
     expect(ok(deleteSection(CHART, 1))).toBe(CHART.split('\n').slice(0, 5).join('\n'))
   })
 
+  it('refuses a change that would join a stray CR to a blank line’s LF (Sol R3)', () => {
+    const text = 'Intro\r{start_of_verse}\nVerse\n{end_of_verse}\n\nChorus'
+    expect(deleteSection(text, 0)).toEqual({ ok: false, reason: 'lineEnding' })
+    // Without the stray CR it deletes as usual.
+    const plain = 'Intro\n{start_of_verse}\nVerse\n{end_of_verse}\n\nChorus'
+    const deleted = deleteSection(plain, 0)
+    expect(deleted.ok && deleted.source).toBe('Intro\n\nChorus')
+  })
+
   it('keeps CRLF, the last-line rule and a BOM at offset 0', () => {
     const crlf = '\uFEFF{sov: A}\r\n[G]a\r\n{eov}\r\n{soc: B}\r\n[C]b\r\n{eoc}'
     const moved = ok(moveSection(crlf, 0, 1))

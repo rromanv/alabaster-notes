@@ -473,12 +473,15 @@ function adoptLatest(bound: Binding, id: string): void {
 
 // Choices after another window's change ----------------------------------------------------
 
+/** Set while a copy is being saved: a second press makes no second copy (Neon R2). */
+const savingCopy = ref(false)
 const loadLatestOpen = ref(false)
 function loadLatest(): void {
   const bound = binding.value
   const id = bound?.arrangementId ?? arrangements.value[0]?.id
   loadLatestOpen.value = false
-  if (bound === null || id === undefined) return
+  // One way out of a conflict at a time: a copy being written keeps the musician's text (Sol R3).
+  if (bound === null || id === undefined || savingCopy.value) return
   bound.arrangementId = id
   adoptLatest(bound, id)
 }
@@ -488,8 +491,6 @@ const currentName = computed(() => {
   return arrangements.value.find((entry) => entry.id === id)?.name ?? t('name.original')
 })
 
-/** Set while a copy is being saved: a second press makes no second copy (Neon R2). */
-const savingCopy = ref(false)
 async function saveAsArrangement(): Promise<void> {
   if (savingCopy.value) return
   savingCopy.value = true
@@ -515,6 +516,11 @@ async function saveCopy(): Promise<void> {
   if (binding.value !== bound) return
   const source = bound.session.text
   const result = await addArrangementFrom(deps, { songId: bound.songId, name, source })
+  // The musician moved to another chart while the copy was written: it's saved, and that's all.
+  if (binding.value !== bound) {
+    if (result.kind === 'ok') polite.value = format('editor.savedAsArrangement', { name })
+    return
+  }
   if (result.kind !== 'ok') {
     assertive.value =
       result.kind === 'stale' && result.reason === 'switched'
@@ -696,11 +702,16 @@ const HINTS: Readonly<Record<Exclude<VisualRefusal, 'locked'>, CopyKey>> = {
   syntax: 'editor.hint.syntax',
   plainOnly: 'editor.hint.plainOnly',
   lineEnding: 'editor.hint.lineEnding',
+  tooLong: 'editor.hint.tooLong',
 }
 /** A refusal's hint stays until the next change that goes in (Neon R1). */
 let hinting = false
 function onRefused(reason: VisualRefusal, role: string | null): void {
   polite.value = reason === 'locked' ? lockedDescription(role ?? 'custom') : t(HINTS[reason])
+  hinting = true
+}
+function onSourceRefused(): void {
+  polite.value = t('editor.hint.sourceLineEnding')
   hinting = true
 }
 function clearHint(): void {
@@ -1051,7 +1062,7 @@ async function chooseArrangement(id: string): Promise<void> {
                 <Button
                   v-if="conflict === 'changed'"
                   variant="outline"
-                  :disabled="inert"
+                  :disabled="inert || savingCopy"
                   data-testid="load-latest"
                   @click="loadLatestOpen = true"
                 >
@@ -1128,6 +1139,7 @@ async function chooseArrangement(id: string): Promise<void> {
                   :completions="completions"
                   @context="(context: SourceContext) => (sourceContext = context)"
                   @save="saveNow"
+                  @refused="onSourceRefused"
                 />
                 <SourceIssues :problems="problems" @go-to="goToOffset" />
               </template>

@@ -18,7 +18,7 @@ const props = defineProps<{
   completions: () => CompletionLists
   inert?: boolean
 }>()
-const emit = defineEmits<{ context: [context: SourceContext]; save: [] }>()
+const emit = defineEmits<{ context: [context: SourceContext]; save: []; refused: [] }>()
 
 const host = useTemplateRef<HTMLElement>('host')
 let editor: SourceEditor | null = null
@@ -51,6 +51,9 @@ onMounted(() => {
       onRedo: () => props.session.redo(),
       onSave: () => {
         emit('save')
+      },
+      onRefuse: () => {
+        emit('refused')
       },
       completions: () => props.completions(),
     },

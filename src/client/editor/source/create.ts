@@ -33,6 +33,8 @@ export interface SourceHandlers {
   onUndo(): unknown
   onRedo(): unknown
   onSave(): void
+  /** An edit was refused because it would join two line breaks into one (§18 AM3). */
+  onRefuse?(): void
   completions(): CompletionLists
 }
 
@@ -81,7 +83,7 @@ export function createSourceEditor(options: SourceOptions): SourceEditor {
   const diagnostics = linter((view) => diagnosticsOf(view.state, eol), { delay: 300 })
   const extensions: Extension[] = [
     EditorState.lineSeparator.of(eol),
-    lineEndingFilter(eol),
+    lineEndingFilter(eol, () => handlers.onRefuse?.()),
     Prec.high(
       keymap.of([
         // A plain newline: CodeMirror's default Enter also deletes whitespace after the cursor,

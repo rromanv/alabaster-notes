@@ -2,10 +2,10 @@ import { Extension } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
 
-import { lexLine, parseChart, splitLines } from '@/music'
+import { lexLine, MAX_CHART_CHARS, parseChart, splitLines } from '@/music'
 
 import { APP, PASTE } from './meta'
-import { blockText, effectiveEol, lyricText } from './serialize'
+import { blockText, docText, effectiveEol, lyricText } from './serialize'
 
 /**
  * What typing can't do (B3 PLAN.md §3.4, §18 AM4, AM6). Every user transaction must leave each
@@ -13,7 +13,7 @@ import { blockText, effectiveEol, lyricText } from './serialize'
  * there still there (same key, text and order), and the line breaks around the change reading
  * back as the same lines. Anything else is refused, and the reason is reported for a hint.
  */
-export type Refusal = 'syntax' | 'locked' | 'lineEnding'
+export type Refusal = 'syntax' | 'locked' | 'lineEnding' | 'tooLong'
 
 type Run = readonly [kind: 't' | 'c' | 'a', value: string]
 
@@ -125,6 +125,9 @@ function linesReadBack(doc: PMNode, from: number, to: number): boolean {
 export function checkTransaction(tr: Transaction): Refusal | null {
   const before = tr.before
   const after = tr.doc
+  // Past the chart limit the text has no Visual form any more (Sol R3): growing past it is refused.
+  const length = docText(after).length
+  if (length > MAX_CHART_CHARS && length > docText(before).length) return 'tooLong'
   const { from, oldEnd, newEnd } = touchedRange(before, after)
   // Locked lines (§18 AM6): every one that was there is still there, in order, unchanged.
   const was = keptIn(before, from, oldEnd)
