@@ -165,8 +165,13 @@ export class Autosave {
       if (this.#paused) return false
       this.#cancelTimers()
       if (!this.#deps.isOpen()) {
+        // Arm the reopen listener and closed-storage notice independently of this caller's 5 s
+        // wait, so a timed-out flush still saves once storage recovers (Astra R13).
+        this.#waitClosed()
         const opened = await this.#waitForOpen(FLUSH_WAIT_MS)
         if (!opened) return false
+        // Re-check state after awaiting reopen: the open listener may already have started saving.
+        continue
       }
       await this.#runNow()
       if (!this.#lastOk) return false
@@ -204,6 +209,7 @@ export class Autosave {
   retry(): void {
     if (this.#disposed || this.#paused || !this.#dirty()) return
     this.#retries = 0
+    this.#cancelRetry()
     void this.#runNow()
   }
 
@@ -434,9 +440,11 @@ export class Autosave {
         return
       case 'storage-full':
       case 'invalid':
+        this.#cancelRetry()
         this.#set({ kind: 'failed', reason: result.kind })
         return
       case 'failed':
+        this.#cancelRetry()
         this.#set({ kind: 'failed', reason: 'failed' })
         this.#scheduleRetry()
         return

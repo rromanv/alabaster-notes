@@ -116,6 +116,40 @@ describe('Source editor', () => {
     }
   })
 
+  it('Alt-Up and Alt-Down keep existing mixed CRLF and CR line endings intact (Astra R13)', () => {
+    const crlf = open('Intro\nVerse\r\nChorus\nEnd')
+    crlf.at(crlf.text().indexOf('Chorus'))
+    expect(
+      runScopeHandlers(
+        crlf.editor.view,
+        new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true }),
+        'editor',
+      ),
+    ).toBe(true)
+    expect(crlf.text()).toBe('Intro\nChorus\nVerse\r\nEnd')
+
+    const cr = open('Intro\nVerse\rBridge\nChorus\nEnd')
+    cr.at(cr.text().indexOf('Chorus'))
+    expect(
+      runScopeHandlers(
+        cr.editor.view,
+        new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true }),
+        'editor',
+      ),
+    ).toBe(true)
+    expect(cr.text()).toBe('Intro\nChorus\nVerse\rBridge\nEnd')
+
+    // Moving a CRLF line onto EOF would strip its `\n` into a trailing `\r`: refused instead.
+    const eof = open('Intro\nVerse\r\nChorus')
+    eof.at(eof.text().indexOf('Chorus'))
+    runScopeHandlers(
+      eof.editor.view,
+      new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true }),
+      'editor',
+    )
+    expect(eof.text()).toBe('Intro\nVerse\r\nChorus')
+  })
+
   it('Enter inserts a plain line break and never eats an existing one (§18 AM3)', () => {
     const harness = open('A\r\nB\nC')
     harness.at(4)

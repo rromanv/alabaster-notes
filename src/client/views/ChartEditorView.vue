@@ -186,6 +186,8 @@ const sourceContext = ref<SourceContext | null>(null)
 const sideBySide = ref(true)
 const showChords = ref(false)
 const showSections = ref(false)
+/** Key override chosen in the chord palette for this editing session only (Astra R13). */
+const chosenPaletteKey = ref('')
 const customConfirmed = ref(false)
 let leaving = false
 /** A navigation away is being checked: the address isn't rewritten meanwhile (Sol R1). */
@@ -401,6 +403,7 @@ function bind(): void {
   parsed.value = parseChart(initial)
   saveState.value = { kind: 'idle' }
   conflict.value = null
+  chosenPaletteKey.value = ''
   customConfirmed.value = false
   modeChosen.value = false
   chooseStartMode(initial)
@@ -409,6 +412,14 @@ function bind(): void {
   recovery.value = recoveryToOffer(session, id, {
     bound: bound.arrangementId,
     existing: current.arrangements.map((entry) => entry.id),
+  })
+}
+
+/** Refreshes the recovery banner to show any other kept draft for this session (Astra R13). */
+function nextRecovery(bound: Binding): Recovery | null {
+  return recoveryToOffer(bound.owner, bound.songId, {
+    bound: bound.arrangementId,
+    existing: arrangements.value.map((entry) => entry.id),
   })
 }
 
@@ -424,6 +435,7 @@ function arrangementFor(query: unknown): string | null {
 function unbind(): void {
   cancelParse()
   heldFor = null
+  deferredCopy = null
   binding.value?.dispose()
   binding.value = null
 }
@@ -497,7 +509,9 @@ function checkLive(): void {
     if (clean) {
       bound.arrangementId = first.id
       adoptLatest(bound, first.id)
-      void router.replace({ query: { ...route.query, arrangement: first.id } })
+      // Never rewrite the address while a leave is being checked or finishing (Astra, Opus R13).
+      if (navigating || heldFor !== null) deferredCopy = first.id
+      else void router.replace({ query: { ...route.query, arrangement: first.id } })
     } else {
       conflict.value = 'changed'
       bound.autosave.pause()
@@ -630,7 +644,7 @@ function restoreRecovery(): void {
   const bound = binding.value
   if (kept === null || bound === null) return
   forget(kept)
-  recovery.value = null
+  recovery.value = nextRecovery(bound)
   // Checked against the chart the text was kept for, which may not be the one open now.
   const record = arrangements.value.find((entry) => entry.id === kept.arrangementId)
   const outcome = restoreOutcome(
@@ -654,7 +668,8 @@ function restoreRecovery(): void {
 
 function discardRecovery(): void {
   if (recovery.value !== null) forget(recovery.value)
-  recovery.value = null
+  const bound = binding.value
+  recovery.value = bound === null ? null : nextRecovery(bound)
 }
 
 /** The song is gone: its kept text can still be exported, never brought back as the song. */
@@ -965,10 +980,12 @@ async function mayLeave(): Promise<boolean> {
     return leave
   } finally {
     navigating = false
-    const copy = deferredCopy
-    deferredCopy = null
-    if (copy !== null && !leave) {
-      void nextTick(() => router.replace({ query: { ...route.query, arrangement: copy } }))
+    if (!leave) {
+      const copy = deferredCopy
+      deferredCopy = null
+      if (copy !== null) {
+        void nextTick(() => router.replace({ query: { ...route.query, arrangement: copy } }))
+      }
     }
   }
 }
@@ -1312,6 +1329,7 @@ async function chooseArrangement(id: string): Promise<void> {
               <div v-if="!wide && showChords" class="rounded-lg border p-3">
                 <ChordPalette
                   ref="palette"
+                  v-model:chosen-key="chosenPaletteKey"
                   :parsed="parsed"
                   :target="target"
                   :instrument="instrument.value.value"
@@ -1389,6 +1407,7 @@ async function chooseArrangement(id: string): Promise<void> {
               <ChordPalette
                 v-if="wide"
                 ref="palette"
+                v-model:chosen-key="chosenPaletteKey"
                 :parsed="parsed"
                 :target="target"
                 :instrument="instrument.value.value"

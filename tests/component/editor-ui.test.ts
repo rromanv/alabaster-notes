@@ -24,7 +24,7 @@ import { localRevOf } from '@/db/library/records'
 import { libraryTables } from '@/db/records'
 import { chartProblems } from '@/editor/source/lint'
 import { failureKey } from '@/library/messages'
-import { recoveryFor, resetUnsaved } from '@/editor/unsaved'
+import { recoveriesOf, recoveryFor, resetUnsaved } from '@/editor/unsaved'
 import { docText, positionAt } from '@/editor/visual/serialize'
 import type { SwitchOutcome } from '@/bootstrap/runner'
 import { parseChart } from '@/music'
@@ -2099,6 +2099,217 @@ describe('the chart editor, round 12 regressions', () => {
     await new Promise((resolve) => setTimeout(resolve, 1000))
     expect(sourceView().state.sliceDoc()).toBe(FIRST_SOURCE)
     expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(FIRST_SOURCE)
+  })
+
+  it('a leave cancelled by a newer navigation releases the hold so editing works again (Opus R13)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    const settings = holdSettings(app)
+    try {
+      const going = app.router.push('/settings')
+      await vi.waitFor(() => {
+        expect(settings.loader).toHaveBeenCalledOnce()
+      })
+      // A newer navigation back to the current route cancels the in-flight leave through afterEach.
+      await app.router.push(app.router.currentRoute.value.fullPath)
+      settings.release()
+      await going
+      await app.settle()
+      expect(app.router.currentRoute.value.name).toBe('song-chart')
+      typeAt(editor, LYRIC, 'back to editing ')
+      await nextTick()
+      expect(docText(editor.state.doc)).toContain('back to editing ')
+      await saved()
+      expect((await tables().arrangements.get(ARRANGEMENT))?.source).toContain('back to editing ')
+    } finally {
+      settings.release()
+    }
+  })
+
+  it('leaving Restore or Discard undecided does not erase an earlier kept draft on a second switch (Astra R13)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const first = await visualEditor()
+    typeAt(first, LYRIC, 'first verse ')
+    const firstDraft = docText(first.state.doc)
+    vi.spyOn(operations, 'saveChart').mockResolvedValue({ kind: 'storage-full' })
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('[data-testid="save-status"]')?.getAttribute('data-state'),
+        ).toBe('failed')
+      },
+      { timeout: 2500 },
+    )
+    await app.switchTo(BOB)
+    await app.switchBack()
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="restore-recovery"]')).not.toBeNull()
+    })
+    // Leave Restore/Discard undecided and write a second draft that also fails to save.
+    const second = await visualEditor()
+    typeAt(second, LYRIC, 'second verse ')
+    const secondDraft = docText(second.state.doc)
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('[data-testid="save-status"]')?.getAttribute('data-state'),
+        ).toBe('failed')
+      },
+      { timeout: 2500 },
+    )
+    await app.switchTo(CAROL)
+    await app.switchBack()
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="restore-recovery"]')).not.toBeNull()
+    })
+    const available = recoveriesOf({ userId: ALICE.id, libraryId: ALICE.library }, songId(1)).map(
+      (entry) => entry.text,
+    )
+    expect(available).toEqual([secondDraft, firstDraft])
+    // Discarding the newer draft reveals the earlier one so the musician can still restore it.
+    const discard = buttonNamed(
+      t('action.discard'),
+      document.querySelector('[data-testid="editor-recovery"]') ?? document,
+    )
+    discard.click()
+    await nextTick()
+    expect(document.querySelector('[data-testid="restore-recovery"]')).not.toBeNull()
+    document.querySelector<HTMLButtonElement>('[data-testid="restore-recovery"]')?.click()
+    await nextTick()
+    expect(docText((await visualEditor()).state.doc)).toBe(firstDraft)
+  }, 15000)
+
+  it('a timed-out manual save during a storage reconnect still saves once storage reopens (Astra R13)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    const handle = app.library.access()?.library() ?? null
+    if (handle === null) throw new Error('no handle')
+    handle.markUnavailable()
+    typeAt(editor, LYRIC, 'keep on reconnect ')
+    const expected = docText(editor.state.doc)
+    editor.commands.keyboardShortcut('Mod-s')
+    await new Promise((resolve) => setTimeout(resolve, 5200))
+    await handle.open()
+    await vi.waitFor(() => {
+      expect(handle.state).toBe('open')
+    })
+    await saved()
+    expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(expected)
+  }, 15000)
+
+  it('another window creating a song’s first chart does not cancel an approved leave (Astra, Opus R13)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(3)}/chart`, { shell: true })
+    await visualEditor()
+    const settings = holdSettings(app)
+    try {
+      const going = app.router.push('/settings')
+      await vi.waitFor(() => {
+        expect(settings.loader).toHaveBeenCalledOnce()
+      })
+      const deps = app.library.writeDepsFor(app.library.session)
+      if (deps === null) throw new Error('no owner')
+      const created = await operations.saveChart(deps, {
+        songId: songId(3),
+        target: { kind: 'first', name: 'Original' },
+        source: '[D]Other window',
+      })
+      expect(created.kind).toBe('ok')
+      await app.settle()
+      settings.release()
+      await going
+      expect(app.router.currentRoute.value.name).toBe('settings')
+    } finally {
+      settings.release()
+    }
+  })
+
+  it('a chosen palette key survives closing and reopening the mobile Chords panel, and resets on a new chart (Astra R13)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    await visualEditor()
+    const toggle = () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    }
+    toggle()
+    await nextTick()
+    const select = document.querySelector<HTMLSelectElement>('[data-testid="palette-key"]')
+    if (select === null) throw new Error('no palette key select')
+    select.value = 'D'
+    select.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(document.querySelector('[data-testid="palette-based-on"]')?.textContent).toContain(
+      format('palette.basedOnKey', { key: 'D' }),
+    )
+    toggle()
+    await nextTick()
+    toggle()
+    await nextTick()
+    expect(document.querySelector('[data-testid="palette-based-on"]')?.textContent).toContain(
+      format('palette.basedOnKey', { key: 'D' }),
+    )
+    // Switching to another arrangement starts a fresh session with its own key (D).
+    await app.router.replace({ query: { arrangement: SECOND } })
+    await app.settle()
+    const nextSelect = document.querySelector<HTMLSelectElement>('[data-testid="palette-key"]')
+    expect(nextSelect?.value).toBe('')
+  })
+
+  it('a copy finishing during the leave dialog still updates the address if the approved leave later fails (Neon R13)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    const copy = holdNext('addArrangementFrom')
+    const settings = holdSettings(app)
+    try {
+      typeAt(editor, LYRIC, 'copy while leaving ')
+      // Put the session into conflict so the leave dialog opens while the copy is still in flight.
+      const current = await tables().arrangements.get(ARRANGEMENT)
+      if (current === undefined) throw new Error('missing arrangement')
+      await tables().arrangements.put({
+        ...current,
+        source: '[E]Other window',
+        localRev: localRevOf(current) + 1,
+      })
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+      })
+      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalledOnce()
+      })
+      const going = app.router.push('/settings').catch(() => undefined)
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="confirm-dialog"]')).not.toBeNull()
+      })
+      // The copy finishes while the leave dialog is open: it retires the dialog and approves the leave.
+      copy.release()
+      await vi.waitFor(() => {
+        expect(settings.loader).toHaveBeenCalledOnce()
+      })
+      // The destination screen fails to load: staying updates the address to the copy.
+      settings.fail()
+      await going
+      await app.settle()
+      const copies = (await tables().arrangements.toArray()).filter(
+        (entry) => entry.id !== ARRANGEMENT && entry.id !== SECOND,
+      )
+      expect(copies).toHaveLength(1)
+      const currentApp = app
+      await vi.waitFor(() => {
+        expect(currentApp.router.currentRoute.value.query.arrangement).toBe(copies[0]?.id)
+      })
+    } finally {
+      copy.release()
+      settings.release()
+    }
   })
 })
 

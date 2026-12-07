@@ -469,4 +469,49 @@ describe('Autosave', () => {
     expect(other.autosave.state.kind).toBe('unsaved')
     expect(other.saves).toHaveLength(1)
   })
+
+  it('timed-out flush still saves on reconnect and shows failure after 15 s (Astra R13)', async () => {
+    const { autosave, open, saves, reopen } = harness()
+    autosave.edit('my verse')
+    open.value = false
+    const flushed = autosave.flush()
+    await vi.advanceTimersByTimeAsync(FLUSH_WAIT_MS)
+    expect(await flushed).toBe(false)
+    // Still unsaved while storage stays closed; after 15 s total it tells the musician.
+    await vi.advanceTimersByTimeAsync(CLOSED_NOTICE_MS - FLUSH_WAIT_MS)
+    expect(autosave.state).toEqual({ kind: 'failed', reason: 'failed' })
+    reopen()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(saves.map((entry) => entry.text)).toEqual(['my verse'])
+    expect(autosave.state.kind).toBe('saved')
+  })
+
+  it('manual retry cancels any earlier retry timer, including after storage-full (Astra R13)', async () => {
+    const { autosave, results, saves, hold } = harness()
+    results.push({ kind: 'failed' }, { kind: 'storage-full' })
+    autosave.edit('my verse')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(autosave.state).toEqual({ kind: 'failed', reason: 'failed' })
+    // Hold the manual retry past the 2 s timer from the previous failure: if retry() did not
+    // cancel it, that timer would queue a third write behind the manual attempt.
+    const release = hold()
+    autosave.retry()
+    await vi.advanceTimersByTimeAsync(5000)
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(autosave.state).toEqual({ kind: 'failed', reason: 'storage-full' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(saves).toHaveLength(2)
+
+    // Editing while a retry timer is pending and hitting storage-full also cancels that timer.
+    const edited = harness()
+    edited.results.push({ kind: 'failed' }, { kind: 'storage-full' })
+    edited.autosave.edit('first')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    edited.autosave.edit('second')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(edited.autosave.state).toEqual({ kind: 'failed', reason: 'storage-full' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(edited.saves).toHaveLength(2)
+  })
 })

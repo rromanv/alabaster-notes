@@ -8,6 +8,7 @@ import {
   generations,
   keep,
   lettingGo,
+  recoveriesOf,
   recoveryFor,
   recoveryToOffer,
   registerEditor,
@@ -222,5 +223,24 @@ describe('recovery after a switch in another window', () => {
     const first = { ...recovery, arrangementId: null, baseRev: null, baseText: null }
     expect(restoreOutcome(first, null, null, 0)).toBe('unchanged')
     expect(restoreOutcome(first, 'a2', null, 1)).toBe('changed')
+  })
+
+  it('keeps competing drafts for the same chart until each is resolved or discarded (Astra R13)', () => {
+    const first = { ...recovery, text: 'first draft' }
+    const second = { ...recovery, text: 'second draft' }
+    keep(first)
+    keep(second)
+    expect(recoveriesOf(ALICE, 's1').map((entry) => entry.text)).toEqual([
+      'second draft',
+      'first draft',
+    ])
+    expect(recoveryFor(ALICE, 's1', 'a1')).toEqual(second)
+    expect(recoveryToOffer(ALICE, 's1', { bound: 'a1', existing: ['a1'] })).toEqual(second)
+    forget(second)
+    expect(recoveryFor(ALICE, 's1', 'a1')).toEqual(first)
+    expect(recoveryToOffer(ALICE, 's1', { bound: 'a1', existing: ['a1'] })).toEqual(first)
+    forget(first)
+    expect(recoveryFor(ALICE, 's1', 'a1')).toBeUndefined()
+    expect(recoveriesOf(ALICE, 's1')).toEqual([])
   })
 })

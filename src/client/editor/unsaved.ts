@@ -144,24 +144,41 @@ export interface Recovery {
   readonly text: string
 }
 
-const recoveries = new Map<string, Recovery>()
+const recoveries = new Map<string, Recovery[]>()
 
 function keyOf(owner: LibrarySession, songId: string, arrangementId: string | null): string {
   return JSON.stringify([owner.userId, owner.libraryId, songId, arrangementId ?? 'first'])
 }
 
+/**
+ * Keeps unsaved text for this owner's chart without discarding an earlier undecided recovery
+ * (Astra R13): newer drafts are offered first, and resolving or discarding one reveals the next.
+ */
 export function keep(recovery: Recovery): void {
-  recoveries.set(keyOf(recovery.owner, recovery.songId, recovery.arrangementId), recovery)
+  const key = keyOf(recovery.owner, recovery.songId, recovery.arrangementId)
+  const list = recoveries.get(key) ?? []
+  const next = list.filter(
+    (entry) =>
+      !(
+        entry.text === recovery.text &&
+        entry.baseRev === recovery.baseRev &&
+        entry.baseText === recovery.baseText
+      ),
+  )
+  next.unshift(recovery)
+  recoveries.set(key, next)
 }
 
 /** Every text kept for this owner's song, whichever chart it was for. */
 export function recoveriesOf(owner: LibrarySession, songId: string): Recovery[] {
-  return [...recoveries.values()].filter(
-    (found) =>
-      found.songId === songId &&
-      found.owner.userId === owner.userId &&
-      found.owner.libraryId === owner.libraryId,
-  )
+  return [...recoveries.values()]
+    .flat()
+    .filter(
+      (found) =>
+        found.songId === songId &&
+        found.owner.userId === owner.userId &&
+        found.owner.libraryId === owner.libraryId,
+    )
 }
 
 /**
@@ -210,7 +227,7 @@ export function recoveryFor(
   songId: string,
   arrangementId: string | null,
 ): Recovery | undefined {
-  const found = recoveries.get(keyOf(owner, songId, arrangementId))
+  const found = recoveries.get(keyOf(owner, songId, arrangementId))?.[0]
   if (found === undefined) return undefined
   return found.owner.userId === owner.userId && found.owner.libraryId === owner.libraryId
     ? found
@@ -218,7 +235,23 @@ export function recoveryFor(
 }
 
 export function forget(recovery: Recovery): void {
-  recoveries.delete(keyOf(recovery.owner, recovery.songId, recovery.arrangementId))
+  const key = keyOf(recovery.owner, recovery.songId, recovery.arrangementId)
+  const list = recoveries.get(key)
+  if (list === undefined) return
+  const index = list.indexOf(recovery)
+  const next =
+    index >= 0
+      ? [...list.slice(0, index), ...list.slice(index + 1)]
+      : list.filter(
+          (entry) =>
+            !(
+              entry.text === recovery.text &&
+              entry.baseRev === recovery.baseRev &&
+              entry.baseText === recovery.baseText
+            ),
+        )
+  if (next.length === 0) recoveries.delete(key)
+  else recoveries.set(key, next)
 }
 
 /** Test support: a clean slate. */

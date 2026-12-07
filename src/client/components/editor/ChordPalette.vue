@@ -28,6 +28,8 @@ const props = defineProps<{
   parsed: ParsedChart | null
   target: PaletteTarget
   instrument: 'guitar' | 'piano'
+  /** Optional session-level key override (preserved when the mobile panel closes, Astra R13). */
+  chosenKey?: string
   disabled?: boolean
   /** Why there is no place to add a chord (the cursor, or Preview having none). */
   blockedNote?: CopyKey
@@ -37,11 +39,19 @@ const emit = defineEmits<{
   replace: [inner: string]
   remove: []
   instrument: [value: 'guitar' | 'piano']
+  'update:chosenKey': [value: string]
   /** Escape in the chord field: back to the editor. */
   done: []
 }>()
 
-const chosenKey = ref('')
+const localKey = ref('')
+const chosenKey = computed({
+  get: () => props.chosenKey ?? localKey.value,
+  set: (value: string) => {
+    localKey.value = value
+    emit('update:chosenKey', value)
+  },
+})
 const candidate = ref<string | null>(null)
 const typed = ref('')
 const typedTouched = ref(false)

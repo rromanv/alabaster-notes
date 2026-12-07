@@ -1,5 +1,7 @@
 import { Annotation, EditorState, Transaction, type Text } from '@codemirror/state'
 
+import { splitLines } from '@/music'
+
 /**
  * Source mode's positions and line endings (B3 PLAN.md §4.2, §18 AM3). CodeMirror's separator is
  * the chart's own line ending and counts as one position; every other terminator in a mixed chart
@@ -38,6 +40,13 @@ function charAt(doc: Text, pos: number, eol: string): string {
   return doc.sliceString(pos, pos + 1, eol).charAt(0)
 }
 
+function sameMultiset(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false
+  const a = [...left].sort()
+  const b = [...right].sort()
+  return a.every((entry, index) => entry === b[index])
+}
+
 /**
  * The typing rules (§18 AM3): typed and pasted line breaks take the chart's ending; an insertion
  * between a stray `\r` and a `\n` separator (or a `\r` separator and a stray `\n`) moves out of
@@ -50,6 +59,55 @@ export function lineEndingFilter(eol: string, onRefuse: () => void = () => undef
     const userEvent = tr.annotation(Transaction.userEvent)
     if (userEvent === undefined) return tr
     const doc = tr.startState.doc
+    // Commands that relocate or duplicate existing slices (Alt-Up/Down, Shift-Alt-Up/Down,
+    // Ctrl-T) already carry the chart's own terminators: never normalize them as pasted text, and
+    // refuse only if the move would change any line ending (Astra R13).
+    if (userEvent === 'move.line') {
+      const before = splitLines(doc.sliceString(0, doc.length, eol))
+      const after = splitLines(tr.newDoc.sliceString(0, tr.newDoc.length, eol))
+      const ok =
+        sameMultiset(
+          before.map((line) => line.text),
+          after.map((line) => line.text),
+        ) &&
+        sameMultiset(
+          before.map((line) => line.terminator),
+          after.map((line) => line.terminator),
+        )
+      if (ok) return tr
+      onRefuse()
+      return []
+    }
+    if (userEvent === 'input.copyline' || userEvent === 'move.character') {
+      const check = { refused: false }
+      const splitAt = (pos: number): boolean =>
+        charBefore(doc, pos, eol) === '\r' && charAt(doc, pos, eol) === '\n'
+      tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+        const raw = inserted.sliceString(0, inserted.length, eol)
+        if (userEvent === 'move.character') {
+          const existing = doc.sliceString(from, to, eol)
+          if (/[\r\n]/.test(existing) || /[\r\n]/.test(raw) || splitAt(from) || splitAt(to)) {
+            check.refused = true
+          }
+          return
+        }
+        const before = charBefore(doc, from, eol)
+        const after = charAt(doc, to, eol)
+        const keepsPair =
+          before === '\r' && after === '\n' && raw.startsWith('\n') && raw.endsWith('\r')
+        if (
+          !keepsPair &&
+          (splitAt(from) ||
+            (before === '\r' && raw.startsWith('\n')) ||
+            (raw.endsWith('\r') && after === '\n'))
+        ) {
+          check.refused = true
+        }
+      })
+      if (!check.refused) return tr
+      onRefuse()
+      return []
+    }
     const specs: { from: number; to: number; insert: string }[] = []
     const changed = { adjusted: false, refused: false }
     tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
