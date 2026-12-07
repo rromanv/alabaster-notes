@@ -182,6 +182,8 @@ export interface LiteralBlocks {
   readonly brokenEnds: ReadonlyMap<number, string>
   /** Whether a block is still open at the end of the chart. */
   readonly unclosed: boolean
+  /** Each block, from its opening line to its end line (`null` while still open at the end). */
+  readonly ranges: readonly { readonly start: number; readonly end: number | null }[]
 }
 
 /**
@@ -193,6 +195,7 @@ export interface LiteralBlocks {
 export function literalLines(lines: readonly string[]): LiteralBlocks {
   const inside = new Set<number>()
   const brokenEnds = new Map<number, string>()
+  const ranges: { start: number; end: number | null }[] = []
   let open: string | null = null
   for (const [index, line] of lines.entries()) {
     if (open !== null) {
@@ -200,13 +203,18 @@ export function literalLines(lines: readonly string[]): LiteralBlocks {
       if (end !== null && kindOf(end) === open) {
         if (!isBalanced(line)) brokenEnds.set(index, `{end_of_${open}}`)
         open = null
+        const last = ranges.at(-1)
+        if (last !== undefined) last.end = index
       } else {
         inside.add(index)
       }
       continue
     }
     const start = LITERAL_START.exec(line)
-    if (start !== null && isBalanced(line)) open = kindOf(start)
+    if (start !== null && isBalanced(line)) {
+      open = kindOf(start)
+      ranges.push({ start: index, end: null })
+    }
   }
-  return { lines: inside, brokenEnds, unclosed: open !== null }
+  return { lines: inside, brokenEnds, unclosed: open !== null, ranges }
 }
