@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 
-import type { Mismatch } from '@/bootstrap/runner'
+import type { Mismatch, SwitchOutcome } from '@/bootstrap/runner'
 
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import {
@@ -152,13 +152,19 @@ async function confirm(): Promise<void> {
   const hold = beginConfirmedSwitch()
   if (hold === null) return
   open.value = false
-  // The person confirmed with the warning they saw; if it changed meanwhile, ask again (AM5).
-  const outcome = await account.switchAccount(userId, outbox, from, outgoing, () =>
-    hold.stillAsShown(),
-  )
-  // After a switch, every editor has been replaced by the next render; only then is it let go.
-  if (outcome === 'switched') await nextTick()
-  hold.release()
+  let outcome: SwitchOutcome = 'not-switched'
+  try {
+    // The person confirmed with the warning they saw; if it changed meanwhile, ask again (AM5).
+    outcome = await account.switchAccount(userId, outbox, from, outgoing, () => hold.stillAsShown())
+    // After a switch, every editor has been replaced by the next render; only then is it let go.
+    if (outcome === 'switched') await nextTick()
+  } catch {
+    // A switch that failed to run didn't happen: the notice still offers it (Opus, Neon R9).
+    outcome = 'not-switched'
+  } finally {
+    // Whatever happened, the charts and every Switch are free again.
+    hold.release()
+  }
   if (outcome === 'ask-again' || outcome === 'unreadable') {
     // The runner just counted (or failed to): show that, not a count from before.
     capture(outcome === 'ask-again')

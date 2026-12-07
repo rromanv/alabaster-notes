@@ -49,10 +49,12 @@ describe('visual projection', () => {
     },
   )
 
-  it('gives back every one-character mutation of every fixture, or offers no projection', () => {
-    let checked = 0
-    let projected = 0
-    for (const { source } of FIXTURES) {
+  // One test per fixture (Sol R9): the whole corpus in one test outran the 5 s limit on CI.
+  it.each(FIXTURES.map((entry) => [entry.name, entry.source] as const))(
+    'gives back every one-character mutation of %s, or offers no projection',
+    (_name, source) => {
+      let checked = 0
+      let projected = 0
       for (const text of mutations(source)) {
         checked += 1
         const projection = project(text)
@@ -65,9 +67,13 @@ describe('visual projection', () => {
           throw new Error(`Round trip changed ${JSON.stringify(text.slice(0, 120))}`)
         }
       }
-    }
-    expect(checked).toBeGreaterThan(40_000)
-    expect(projected).toBeGreaterThan(checked * 0.9)
+      expect(projected).toBeGreaterThan(checked * 0.9)
+    },
+  )
+
+  it('keeps the mutation corpus above 40,000 texts', () => {
+    const total = FIXTURES.reduce((sum, { source }) => sum + mutations(source).length, 0)
+    expect(total).toBeGreaterThan(40_000)
   })
 
   it('keeps line endings and a BOM exactly', () => {

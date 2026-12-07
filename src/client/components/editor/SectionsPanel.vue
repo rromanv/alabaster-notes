@@ -23,7 +23,7 @@ import {
   type SectionRow,
 } from '@/editor/sections'
 import { sectionName } from '@/editor/visual/views'
-import type { ParsedChart } from '@/music'
+import { parseChart, type ParsedChart } from '@/music'
 
 import { LIMITS } from '../../../shared/limits'
 
@@ -40,7 +40,16 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ change: [source: string, cursorLine: number] }>()
 
-const list = computed(() => readSections(props.text, props.parsed))
+/**
+ * The sections of the text it acts on, read from that text (Sol R9): a parse still on its way, or
+ * one of another chart, never names a row or steers a change.
+ */
+const list = computed(() =>
+  readSections(
+    props.text,
+    props.parsed.source === props.text ? props.parsed : parseChart(props.text),
+  ),
+)
 
 const KIND_COPY: Readonly<Record<SectionKind, CopyKey>> = {
   intro: 'section.intro',

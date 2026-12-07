@@ -1740,6 +1740,81 @@ describe('the chart editor, round 8 regressions', () => {
   }, 20_000)
 })
 
+describe('the chart editor, round 9 regressions', () => {
+  it('a chart left mid-parse never shows its key or sections on the next one (Sol R9)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const first = await visualEditor()
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    // Typed in G, then straight to the D arrangement, inside the 150 ms the parse waits.
+    typeAt(first, LYRIC, 'x')
+    await app.router.replace({ query: { arrangement: SECOND } })
+    await newVisualEditor(first)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(document.querySelector('[data-testid="palette-based-on"]')?.textContent).toContain(
+      format('palette.basedOnKey', { key: 'D' }),
+    )
+  })
+
+  it('a switch that fails to run frees the chart and every Switch (Opus, Neon R9)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    app.account.mismatch = { email: BOB.email, userId: BOB.id }
+    const dialog = await openSwitchDialog()
+    const switching = vi
+      .spyOn(app.account, 'switchAccount')
+      .mockRejectedValueOnce(new Error('lock lost'))
+    document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.click()
+    await app.settle()
+    expect(switching).toHaveBeenCalledOnce()
+    expect(editor.isEditable).toBe(true)
+    await dialog.setProps({ open: false })
+    await dialog.setProps({ open: true })
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.disabled,
+        ).toBe(false)
+      },
+      { timeout: 8000 },
+    )
+    dialog.unmount()
+  }, 20_000)
+
+  it('a palette chord at the very start of a Source chart goes after its BOM (Sol R9)', async () => {
+    const withBom = '\uFEFF[G]Hola'
+    app = await libraryApp(
+      [song(1, { title: 'Luz', language: 'es' }), chart(1, 1, withBom)],
+      `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`,
+      { shell: true },
+    )
+    await visualEditor()
+    document.querySelector<HTMLButtonElement>('[data-testid="mode-source"]')?.click()
+    let view: EditorView | undefined
+    await vi.waitFor(() => {
+      view = sourceView()
+    })
+    if (view === undefined) throw new Error('no Source view')
+    view.dispatch({ selection: { anchor: 0 } })
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    const chord = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-testid="palette-chord"]'),
+    ].find((button) => button.textContent.trim() === 'G')
+    if (chord === undefined) throw new Error('no G in the palette')
+    chord.click()
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('[data-testid="palette-insert"]')?.click()
+    await app.settle()
+    expect(view.state.sliceDoc()).toBe('\uFEFF[G][G]Hola')
+    expect(view.state.selection.main.head).toBe('\uFEFF[G]'.length)
+  })
+})
+
 describe('Song screen', () => {
   it('offers Edit Chart, and says how to add a chart when there is none', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(3)}`)
@@ -1838,6 +1913,30 @@ describe('editor parts', () => {
     })
     expect(noKey.text()).toContain(t('palette.noKey'))
     expect(noKey.text()).toContain(t('palette.placeCursor'))
+  })
+
+  it('SectionsPanel reads its rows from the text it acts on, never another chart’s parse (Sol R9)', async () => {
+    const left = '{sov: First verse}\n[G]Yo te canto\n{eov}'
+    const shown = '{soc}\n[D]Coro nuevo\n{eoc}\n[D]Al final'
+    const wrapper = mount(SectionsPanel, {
+      ...withPinia(),
+      props: { text: shown, parsed: parseChart(left), cursorLine: null },
+      attachTo: document.body,
+    })
+    expect(wrapper.findAll('[data-testid="section-row"]')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('First verse')
+    const chorus = format('action.deleteSection', { name: t('section.chorus') })
+    await wrapper.get(`[aria-label="${chorus}"]`).trigger('click')
+    await nextTick()
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]')
+    if (dialog === null) throw new Error('no dialog')
+    expect(dialog.textContent).not.toContain('First verse')
+    buttonNamed(t('action.delete'), dialog).click()
+    await nextTick()
+    const changed = wrapper.emitted('change')?.[0]?.[0]
+    expect(changed).toContain('[D]Al final')
+    expect(changed).not.toContain('Coro nuevo')
+    wrapper.unmount()
   })
 
   it('SectionsPanel acts only on the chart its dialog opened on (Sol R1)', async () => {

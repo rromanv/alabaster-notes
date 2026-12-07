@@ -74,10 +74,11 @@ export function inLiteral(state: EditorState, pos: number): boolean {
 
 /** The chord being typed at `pos`: where its name starts, or null (outside one, or literal). */
 function chordStart(state: EditorState, pos: number): number | null {
-  if (inLiteral(state, pos)) return null
   const line = state.doc.lineAt(pos)
   const open = openChordAt(line.text.slice(0, pos - line.from))
-  return open === null ? null : line.from + open.start
+  // The whole chart is read only once a chord is being typed, not on every keystroke (Neon R9).
+  if (open === null || inLiteral(state, pos)) return null
+  return line.from + open.start
 }
 
 export function candidates(lists: CompletionLists): string[] {

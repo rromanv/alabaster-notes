@@ -60,7 +60,7 @@ import {
 } from '@/editor/unsaved'
 import type { VisualContext } from '@/editor/visual/commands'
 import type { VisualRefusal } from '@/editor/visual/create'
-import { project } from '@/editor/visual/project'
+import { BOM, project } from '@/editor/visual/project'
 import { accountNotice } from '@/readiness/copy-map'
 import { useSongbookNotices } from '@/readiness/use-songbook-notices'
 import { lockedDescription } from '@/editor/visual/views'
@@ -184,11 +184,19 @@ let sessions = 0
 const parsed = shallowRef<ParsedChart>(parseChart(''))
 let parseTimer: ReturnType<typeof setTimeout> | null = null
 function scheduleParse(next: string): void {
-  if (parseTimer !== null) clearTimeout(parseTimer)
+  cancelParse()
+  const bound = binding.value
   parseTimer = setTimeout(() => {
     parseTimer = null
-    parsed.value = parseChart(next)
+    // Only for the session that asked, still showing that text (Sol R9): never another chart's.
+    if (bound !== null && binding.value === bound && bound.session.text === next) {
+      parsed.value = parseChart(next)
+    }
   }, 150)
+}
+function cancelParse(): void {
+  if (parseTimer !== null) clearTimeout(parseTimer)
+  parseTimer = null
 }
 const layout = computed(() => layoutChart(parsed.value, {}))
 const problems = computed(() => chartProblems(parsed.value))
@@ -365,6 +373,7 @@ function bind(): void {
   }
   binding.value = bound
   text.value = initial
+  cancelParse()
   parsed.value = parseChart(initial)
   saveState.value = { kind: 'idle' }
   conflict.value = null
@@ -389,6 +398,7 @@ function arrangementFor(query: unknown): string | null {
 }
 
 function unbind(): void {
+  cancelParse()
   binding.value?.dispose()
   binding.value = null
 }
@@ -697,7 +707,10 @@ function insertChord(inner: string): void {
     visualRef.value?.insertChord(inner)
     visualRef.value?.focus()
   } else if (sourceContext.value?.kind === 'cursor') {
-    const at = sourceContext.value.offset
+    // A leading BOM belongs to the document alone (§3.2): a chord at the very start goes after it
+    // (Sol R9). Typing in Source itself stays unrestricted.
+    const offset = sourceContext.value.offset
+    const at = offset === 0 && binding.value?.session.text.startsWith(BOM) === true ? 1 : offset
     sourceRef.value?.edit(at, at, `[${inner}]`, at + inner.length + 2)
   }
 }
@@ -921,7 +934,7 @@ useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
 
 onBeforeUnmount(() => {
   const bound = binding.value
-  if (parseTimer !== null) clearTimeout(parseTimer)
+  cancelParse()
   // A switch made in another window: keep the text for this owner only (§9.5, §18 AM1).
   // Whatever leaving would lose, a conflict's chart included (Sol R6), unless a confirmed switch
   // lets go of exactly what its warning showed (Sol R7).

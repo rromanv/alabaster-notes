@@ -710,6 +710,8 @@ export class AccountRuntime {
     shownOutbox = 0,
     shownFrom: string | null = this.#state.profile?.userId ?? null,
     shownLibrary: string | null = this.#state.profile?.libraryId ?? null,
+    // Only the switch dialog confirms a switch, and it always passes its check: the store and its
+    // services require it (B3 Opus R8). The default is for callers with no open chart to check.
     stillAsShown: () => Promise<boolean> = () => Promise.resolve(true),
   ): Promise<SwitchOutcome> {
     if (this.#disposed || !this.#deps.online()) return 'not-switched'

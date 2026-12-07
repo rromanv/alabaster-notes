@@ -105,9 +105,12 @@ describe('EditorSession', () => {
     expect(session.undo()).toBe(false)
     session.apply('abc')
     expect(session.text).toBe('ab')
-    // An edit a view let through goes nothing further (Sol R8).
+    // An edit a view let through goes nothing further, and the view shows the text again (Sol R8).
+    const shown: (string | null)[] = []
+    session.attach({ replace: (text) => shown.push(text) })
     session.edit('abX', 'typing')
     expect(session.text).toBe('ab')
+    expect(shown).toEqual(['ab'])
     session.locked = false
     expect(session.undo()).toBe(true)
     expect(session.text).toBe('a')
