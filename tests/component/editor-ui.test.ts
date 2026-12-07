@@ -1612,7 +1612,7 @@ describe('the chart editor, round 7 regressions', () => {
           localRev: localRevOf(row) + 1,
           deletedAt: Date.now(),
         })
-        return (await stillAsShown?.()) === false ? 'ask-again' : 'switched'
+        return (await stillAsShown()) ? 'switched' : 'ask-again'
       })
     document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.click()
     await vi.waitFor(
@@ -1692,6 +1692,51 @@ describe('the chart editor, round 7 regressions', () => {
     ).toBeUndefined()
     // Nothing brings the song back.
     expect((await tables().songs.get(songId(1)))?.deletedAt).not.toBeNull()
+  }, 20_000)
+})
+
+describe('the chart editor, round 8 regressions', () => {
+  it('a second Switch while one runs starts nothing, and the chart stays read-only until it ends (Sol R8)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    app.account.mismatch = { email: BOB.email, userId: BOB.id }
+    const dialog = await openSwitchDialog()
+    let finish: (outcome: SwitchOutcome) => void = () => undefined
+    const switching = vi.spyOn(app.account, 'switchAccount').mockReturnValue(
+      new Promise<SwitchOutcome>((resolve) => {
+        finish = resolve
+      }),
+    )
+    document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.click()
+    await app.settle()
+    expect(switching).toHaveBeenCalledOnce()
+    expect(editor.isEditable).toBe(false)
+    // Opened again while it runs: its Switch waits for the one already running.
+    await dialog.setProps({ open: false })
+    await dialog.setProps({ open: true })
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('[data-testid="switch-checking"]')).toBeNull()
+        expect(
+          document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.disabled,
+        ).toBe(true)
+      },
+      { timeout: 8000 },
+    )
+    document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.click()
+    await app.settle()
+    expect(switching).toHaveBeenCalledOnce()
+    expect(editor.isEditable).toBe(false)
+    // The first one ends without switching: now the chart is writable, and Switch is offered again.
+    finish('not-switched')
+    await app.settle()
+    expect(editor.isEditable).toBe(true)
+    expect(
+      document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.disabled,
+    ).toBe(false)
+    dialog.unmount()
   }, 20_000)
 })
 

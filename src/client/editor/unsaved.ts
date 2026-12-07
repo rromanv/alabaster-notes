@@ -1,3 +1,5 @@
+import { shallowRef } from 'vue'
+
 import type { LibrarySession } from '@/db/library/access'
 
 /**
@@ -31,6 +33,8 @@ export interface OpenEditor {
 const editors = new Set<OpenEditor>()
 /** What a confirmed switch may let go of: each open editor as the warning showed it (Sol R7). */
 let consent: ReadonlyMap<OpenEditor, string> | null = null
+/** Whether a confirmed switch is running, for every switch dialog to wait on (Sol R8). */
+const running = shallowRef(false)
 
 function stateOf(editor: OpenEditor): string {
   return JSON.stringify([editor.generation(), editor.risk()])
@@ -67,20 +71,39 @@ export function checkpoint(): string {
   return JSON.stringify([...editors].map(stateOf))
 }
 
+export interface ConfirmedSwitch {
+  /** Whether every open chart is still as the warning showed it. */
+  stillAsShown(): Promise<boolean>
+  /**
+   * The switch is over, whether it happened or not: the editors still open become writable.
+   * After a switch they're the incoming account's, opened while it ran (Sol R3).
+   */
+  release(): void
+}
+
+/** Whether a confirmed switch is running: no other can be confirmed until it ends (Sol R8). */
+export function confirmedSwitchRunning(): boolean {
+  return running.value
+}
+
 /**
  * The musician confirmed a switch after the warning: editors are read-only until it's done, and
  * what the warning showed is let go rather than kept (it was offered for export). Consent covers
  * that and nothing else (Sol R7): `stillAsShown` says whether it still describes every chart,
- * for the switch to check just before it happens, and `release` undoes it all when the switch
- * didn't happen.
+ * for the switch to check just before it happens. One switch at a time: `null` while another
+ * runs, and only the switch that locked the editors unlocks them (Sol R8).
  */
-export function beginConfirmedSwitch(): { release(): void; stillAsShown(): Promise<boolean> } {
+export function beginConfirmedSwitch(): ConfirmedSwitch | null {
+  if (consent !== null) return null
   const shown = new Map([...editors].map((editor) => [editor, stateOf(editor)]))
   consent = shown
+  running.value = true
   for (const editor of editors) editor.setInert(true)
   return {
     release() {
-      if (consent === shown) consent = null
+      if (consent !== shown) return
+      consent = null
+      running.value = false
       for (const editor of editors) editor.setInert(false)
     },
     async stillAsShown() {
@@ -104,15 +127,6 @@ export function beginConfirmedSwitch(): { release(): void; stillAsShown(): Promi
  */
 export function lettingGo(editor: OpenEditor): boolean {
   return consent !== null && consent.get(editor) === stateOf(editor)
-}
-
-/**
- * The switch finished and the outgoing editors are gone: any editor still open is the incoming
- * account's, opened while the switch ran, and becomes writable (Sol R3).
- */
-export function endConfirmedSwitch(): void {
-  consent = null
-  for (const editor of editors) editor.setInert(false)
 }
 
 // Recovery after a switch in another window ----------------------------------------------------
@@ -212,4 +226,5 @@ export function resetUnsaved(): void {
   editors.clear()
   recoveries.clear()
   consent = null
+  running.value = false
 }

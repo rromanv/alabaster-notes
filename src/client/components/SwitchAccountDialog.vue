@@ -19,7 +19,7 @@ import { format, t } from '@/copy/en'
 import { readOutboxCount } from '@/db/library/live'
 import {
   beginConfirmedSwitch,
-  endConfirmedSwitch,
+  confirmedSwitchRunning,
   flushAll,
   checkpoint,
   generations,
@@ -137,7 +137,7 @@ async function exportSongs() {
 async function confirm(): Promise<void> {
   const { target, from, library: outgoing, outbox } = shown.value
   const userId = target?.userId
-  if (userId === undefined || outbox === null || checking.value) return
+  if (userId === undefined || outbox === null || checking.value || confirmedSwitchRunning()) return
   // A chart that changed after the check: check again rather than switch on an old warning.
   if (checkpoint() !== checked) {
     keepShown = true
@@ -147,19 +147,18 @@ async function confirm(): Promise<void> {
     await prepare()
     return
   }
-  open.value = false
+  // One switch at a time, from any dialog (Sol R8): a second would cancel the first, whose end
+  // would then unlock the editors while the second still ran.
   const hold = beginConfirmedSwitch()
+  if (hold === null) return
+  open.value = false
   // The person confirmed with the warning they saw; if it changed meanwhile, ask again (AM5).
   const outcome = await account.switchAccount(userId, outbox, from, outgoing, () =>
     hold.stillAsShown(),
   )
-  if (outcome === 'switched') {
-    // Every editor has been replaced by the next render; only then is the hold let go.
-    await nextTick()
-    endConfirmedSwitch()
-  } else {
-    hold.release()
-  }
+  // After a switch, every editor has been replaced by the next render; only then is it let go.
+  if (outcome === 'switched') await nextTick()
+  hold.release()
   if (outcome === 'ask-again' || outcome === 'unreadable') {
     // The runner just counted (or failed to): show that, not a count from before.
     capture(outcome === 'ask-again')
@@ -255,7 +254,7 @@ async function tryAgain(): Promise<void> {
         <AlertDialogAction
           v-else
           ref="switchAction"
-          :disabled="checking"
+          :disabled="checking || confirmedSwitchRunning()"
           data-testid="switch-confirm"
           @click="confirm"
         >

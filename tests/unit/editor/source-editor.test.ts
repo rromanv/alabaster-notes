@@ -10,7 +10,13 @@ import { EditorSelection } from '@codemirror/state'
 import { runScopeHandlers } from '@codemirror/view'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { candidates, chordCompletions, closingBracket, openChordAt } from '@/editor/source/complete'
+import {
+  candidates,
+  chordCompletions,
+  closingBracket,
+  inLiteral,
+  openChordAt,
+} from '@/editor/source/complete'
 import { sourceContextAt } from '@/editor/source/context'
 import {
   cursorOffset,
@@ -359,6 +365,69 @@ describe('Source editor', () => {
     expect(closingBracket('[G7]Hola [C', 2)).toBe(1)
     expect(closingBracket('[G7] Hola {c: x', 2)).toBe(1)
     expect(closingBracket('[C Hola [G7]la', 10)).toBe(1)
+  })
+
+  it('read-only takes no edit from the musician, Enter and Shift+Enter included (Sol R8)', () => {
+    const harness = open('[G]Hola')
+    harness.editor.setReadOnly(true)
+    harness.at(7)
+    expect(harness.press('Enter')).toBe(true)
+    expect(harness.press('Enter', true)).toBe(true)
+    harness.enter()
+    harness.type('x')
+    harness.backspace()
+    expect(harness.text()).toBe('[G]Hola')
+    expect(harness.changes).toEqual([])
+    // The session's own changes still show.
+    harness.editor.replace('[G]Hola amigo', null)
+    expect(harness.text()).toBe('[G]Hola amigo')
+    expect(harness.changes).toEqual([])
+    harness.editor.setReadOnly(false)
+    harness.at(13)
+    harness.enter()
+    expect(harness.text()).toBe('[G]Hola amigo\n')
+    expect(harness.changes).toEqual(['[G]Hola amigo\n'])
+  })
+
+  it('offers no chord inside a literal block, read over the whole chart (Sol R8)', async () => {
+    const chart = '{key: G}\n{start_of_textblock}\n[Guitar solo]\n{end_of_textblock}\n[G]Hola'
+    const popup = open(chart)
+    const view = popup.editor.view
+    const literal = chart.indexOf('[Guitar') + 2
+    expect(inLiteral(view.state, literal)).toBe(true)
+    expect(inLiteral(view.state, chart.indexOf('[G]Hola') + 1)).toBe(false)
+    // A literal line after a stray break, as highlighting reads it.
+    const mixed = open('{start_of_tab}\rx [G\n{end_of_tab}')
+    expect(inLiteral(mixed.editor.view.state, '{start_of_tab}\rx [G'.length)).toBe(true)
+    popup.editor.view.focus()
+    popup.at(literal)
+    startCompletion(view)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(currentCompletions(view.state)).toEqual([])
+    expect(popup.text()).toBe(chart)
+  })
+
+  it('a suggestion whose place stopped being a chord applies nothing (Sol R8)', async () => {
+    const popup = open('[G')
+    const view = popup.editor.view
+    view.focus()
+    popup.at(2)
+    expect(startCompletion(view)).toBe(true)
+    await vi.waitFor(() => {
+      expect(currentCompletions(view.state).map((item) => item.label)).toContain('G')
+    })
+    const option = currentCompletions(view.state).find((item) => item.label === 'G')
+    if (option === undefined || typeof option.apply !== 'function') throw new Error('no option')
+    // The line is now inside a text block, as another change made it.
+    const literal = '{start_of_textblock}\n[G\n{end_of_textblock}'
+    popup.editor.replace(literal, null)
+    const start = '{start_of_textblock}\n['.length
+    option.apply(view, option, start, start + 1)
+    expect(popup.text()).toBe(literal)
+    // Where it still is a chord being typed, it applies.
+    popup.editor.replace('[G', null)
+    option.apply(view, option, 1, 2)
+    expect(popup.text()).toBe('[G]')
   })
 
   it('accepting inside a padded chord replaces all of it, and a new chord still closes (Sol R6)', async () => {

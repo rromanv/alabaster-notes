@@ -1,6 +1,7 @@
 import { IDBKeyRange } from 'fake-indexeddb'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { AccountRuntime } from '@/bootstrap/runner'
 import { startReadiness, type ReadinessRuntime } from '@/readiness/runtime'
 
 import { fakeApi } from '../support/fake-api'
@@ -44,6 +45,23 @@ function start(indexedDB: IDBFactory): ReturnType<typeof freshStore> {
 }
 
 describe('startReadiness', () => {
+  it('hands a confirmed switch’s recheck of the open charts on to the runner (B3 Opus R8)', async () => {
+    const switching = vi
+      .spyOn(AccountRuntime.prototype, 'switchAccount')
+      .mockResolvedValue('ask-again')
+    try {
+      const fresh = start(freshIndexedDb().deps.indexedDB)
+      const stillAsShown = () => Promise.resolve(false)
+      const account = useAccountStore(fresh.pinia)
+      expect(await account.switchAccount('u-bob', 2, 'u-alice', 'l-alice', stillAsShown)).toBe(
+        'ask-again',
+      )
+      expect(switching).toHaveBeenCalledWith('u-bob', 2, 'u-alice', 'l-alice', stillAsShown)
+    } finally {
+      switching.mockRestore()
+    }
+  })
+
   it('starts without IndexedDB and reports a storage error with Try Again', async () => {
     let store: ReturnType<typeof freshStore>['store'] | undefined
     expect(() => {

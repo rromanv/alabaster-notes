@@ -105,6 +105,9 @@ describe('EditorSession', () => {
     expect(session.undo()).toBe(false)
     session.apply('abc')
     expect(session.text).toBe('ab')
+    // An edit a view let through goes nothing further (Sol R8).
+    session.edit('abX', 'typing')
+    expect(session.text).toBe('ab')
     session.locked = false
     expect(session.undo()).toBe(true)
     expect(session.text).toBe('a')

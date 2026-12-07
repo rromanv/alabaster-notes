@@ -3,11 +3,14 @@ import type {
   CompletionResult,
   CompletionSource,
 } from '@codemirror/autocomplete'
+import type { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 
-import { lexLine } from '@/music'
+import { lexLine, literalLines } from '@/music'
 
 import { readChordEntry } from '../chords'
+
+import { segmentsOf } from './highlight'
 
 /**
  * Chord autocomplete (B3 PLAN.md §4.3): after an unclosed `[` on the cursor's source line, the
@@ -50,6 +53,33 @@ export function closingBracket(line: string, cursor: number): number | null {
   return close
 }
 
+/**
+ * Whether `pos` is on a line inside a literal block (a tab or text block), read over the whole
+ * chart as highlighting reads it (Sol R8): its brackets are text, never chords.
+ */
+export function inLiteral(state: EditorState, pos: number): boolean {
+  const texts: string[] = []
+  let at = -1
+  for (let number = 1; number <= state.doc.lines; number += 1) {
+    const line = state.doc.line(number)
+    const segments = segmentsOf(line.text)
+    if (pos >= line.from && pos <= line.to) {
+      const column = pos - line.from
+      at = texts.length + segments.filter((segment) => segment.start <= column).length - 1
+    }
+    for (const segment of segments) texts.push(segment.text)
+  }
+  return literalLines(texts).lines.has(at)
+}
+
+/** The chord being typed at `pos`: where its name starts, or null (outside one, or literal). */
+function chordStart(state: EditorState, pos: number): number | null {
+  if (inLiteral(state, pos)) return null
+  const line = state.doc.lineAt(pos)
+  const open = openChordAt(line.text.slice(0, pos - line.from))
+  return open === null ? null : line.from + open.start
+}
+
 export function candidates(lists: CompletionLists): string[] {
   const seen = new Set<string>()
   for (const name of [...lists.suggestions, ...lists.songChords]) {
@@ -60,10 +90,8 @@ export function candidates(lists: CompletionLists): string[] {
 
 export function chordCompletions(lists: () => CompletionLists): CompletionSource {
   return (context: CompletionContext): CompletionResult | null => {
-    const line = context.state.doc.lineAt(context.pos)
-    const open = openChordAt(line.text.slice(0, context.pos - line.from))
-    if (open === null) return null
-    const from = line.from + open.start
+    const from = chordStart(context.state, context.pos)
+    if (from === null) return null
     return {
       from,
       validFor: /^[^\]\s{}[]*$/,
@@ -71,6 +99,8 @@ export function chordCompletions(lists: () => CompletionLists): CompletionSource
         label,
         type: 'chord',
         apply(view: EditorView, _completion: unknown, start: number, end: number) {
+          // Still a chord being typed where it started: the chart may have changed meanwhile.
+          if (chordStart(view.state, end) !== start) return
           // Inside a chord already closed (`[G|7]`), the whole name is replaced and its `]` kept,
           // so nothing of the old chord is left in the lyrics (Sol R5).
           const line = view.state.doc.lineAt(end)

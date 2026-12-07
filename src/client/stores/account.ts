@@ -25,7 +25,7 @@ export interface AccountServices {
     shownOutbox: number,
     shownFrom: string | null,
     shownLibrary: string | null,
-    stillAsShown?: () => Promise<boolean>,
+    stillAsShown: () => Promise<boolean>,
   ): Promise<SwitchOutcome>
 }
 
@@ -57,7 +57,7 @@ export const useAccountStore = defineStore('account', () => {
     shownOutbox: number,
     shownFrom: string | null,
     shownLibrary: string | null,
-    stillAsShown?: () => Promise<boolean>,
+    stillAsShown: () => Promise<boolean>,
   ): Promise<SwitchOutcome> {
     return (
       (await services?.switchAccount(

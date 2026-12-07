@@ -51,6 +51,11 @@ export class EditorSession {
   /** What the musician did in the active view; the view already shows it. */
   edit(next: string, kind: StepKind = 'typing'): void {
     if (next === this.#text) return
+    if (this.locked) {
+      // Nothing goes in while a switch holds the chart (Sol R8): the view shows the text again.
+      this.#view?.replace(this.#text, null)
+      return
+    }
     this.history.record(this.#text, next, kind, this.#now())
     this.#set(next)
   }

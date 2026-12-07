@@ -83,6 +83,11 @@ export function createSourceEditor(options: SourceOptions): SourceEditor {
   const diagnostics = linter((view) => diagnosticsOf(view.state, eol), { delay: 300 })
   const extensions: Extension[] = [
     EditorState.lineSeparator.of(eol),
+    // Read-only means no edit from the musician at all (Sol R8): CodeMirror's own commands, Enter
+    // and Shift+Enter among them, don't all check. The session's own changes still go through.
+    EditorState.transactionFilter.of((tr) =>
+      tr.docChanged && tr.startState.readOnly && tr.annotation(sessionChange) !== true ? [] : tr,
+    ),
     lineEndingFilter(eol, () => handlers.onRefuse?.()),
     Prec.high(
       keymap.of([

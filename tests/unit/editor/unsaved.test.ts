@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   beginConfirmedSwitch,
-  endConfirmedSwitch,
+  confirmedSwitchRunning,
   flushAll,
   forget,
   generations,
@@ -14,8 +14,15 @@ import {
   resetUnsaved,
   restoreOutcome,
   unsavedEditors,
+  type ConfirmedSwitch,
   type OpenEditor,
 } from '@/editor/unsaved'
+
+function begin(): ConfirmedSwitch {
+  const hold = beginConfirmedSwitch()
+  if (hold === null) throw new Error('a switch is already running')
+  return hold
+}
 
 /** Unsaved chart text across account switches (B3 PLAN.md §9.5, §18 AM1–AM2). */
 const ALICE = { userId: 'u-alice', libraryId: 'l-alice' }
@@ -76,7 +83,7 @@ describe('open editors', () => {
   it('makes every editor read-only during a confirmed switch, and lets go if it didn’t happen', () => {
     const open = editor(false)
     registerEditor(open)
-    const hold = beginConfirmedSwitch()
+    const hold = begin()
     expect(open.inert).toBe(true)
     expect(lettingGo(open)).toBe(true)
     hold.release()
@@ -89,7 +96,7 @@ describe('open editors', () => {
     const clean = editor(true, false)
     registerEditor(typed)
     registerEditor(clean)
-    const hold = beginConfirmedSwitch()
+    const hold = begin()
     expect(await hold.stillAsShown()).toBe(true)
     expect(lettingGo(typed)).toBe(true)
     expect(lettingGo(clean)).toBe(true)
@@ -107,7 +114,7 @@ describe('open editors', () => {
     // A chart opened while the switch waits was never shown: fine only with nothing at risk.
     clean.state.conflict = false
     clean.state.stored = true
-    const again = beginConfirmedSwitch()
+    const again = begin()
     const late = editor(true, false)
     registerEditor(late)
     expect(await again.stillAsShown()).toBe(true)
@@ -118,7 +125,7 @@ describe('open editors', () => {
   })
 
   it('makes a chart opened during the switch read-only too (Sol R2)', () => {
-    const hold = beginConfirmedSwitch()
+    const hold = begin()
     const late = editor(false)
     registerEditor(late)
     expect(late.inert).toBe(true)
@@ -132,13 +139,33 @@ describe('open editors', () => {
   it('makes the incoming account’s editors writable once the switch is done (Sol R3)', () => {
     const outgoing = editor(false)
     registerEditor(outgoing)
-    beginConfirmedSwitch()
+    const hold = begin()
     const incoming = editor(false)
     registerEditor(incoming)
     expect(incoming.inert).toBe(true)
-    endConfirmedSwitch()
+    hold.release()
     expect(incoming.inert).toBe(false)
     expect(lettingGo(outgoing)).toBe(false)
+  })
+
+  it('runs one confirmed switch at a time; only it unlocks the editors (Sol R8)', () => {
+    const open = editor(false)
+    registerEditor(open)
+    const first = begin()
+    expect(confirmedSwitchRunning()).toBe(true)
+    // A second confirmation while the first runs starts nothing and holds nothing.
+    expect(beginConfirmedSwitch()).toBeNull()
+    expect(open.inert).toBe(true)
+    first.release()
+    expect(open.inert).toBe(false)
+    expect(confirmedSwitchRunning()).toBe(false)
+    // A hold already let go can't unlock the next switch's editors.
+    const second = begin()
+    first.release()
+    expect(open.inert).toBe(true)
+    expect(confirmedSwitchRunning()).toBe(true)
+    second.release()
+    expect(open.inert).toBe(false)
   })
 })
 

@@ -725,3 +725,51 @@ for (const size of [
     )
   })
 }
+
+test('B3-12. while a confirmed switch waits on the network, the chart takes nothing and a second Switch waits', async () => {
+  session = await launch(profile)
+  const { page } = session
+  await enrollAlice(page, proxy.origin)
+  proxy.mode = signedIn('bob')
+  await openEditor(page, 1)
+  const notice = page.getByTestId('editor-account-notice')
+  // The switch waits for /api/me; nothing goes into the outgoing songbook meanwhile (Sol R8).
+  let release = (): void => undefined
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/api/me', async (request) => {
+    await pending
+    await request.continue().catch(() => undefined)
+  })
+  try {
+    await page.getByTestId('mode-source').click()
+    const content = sourceContent(page)
+    await notice.getByRole('button').click()
+    await page.getByTestId('switch-confirm').click()
+    await expect(page.getByTestId('switch-dialog')).toBeHidden()
+    // Back in Source: Enter, Shift+Enter and typing change nothing, on screen or stored.
+    await content.click()
+    await page.keyboard.press('Control+End')
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Shift+Enter')
+    await page.keyboard.type('x')
+    await page.waitForTimeout(1500)
+    expect(await storedSource(page, arrangementOf(1))).toBe(seeded(1))
+    expect(await content.evaluate((element) => element.textContent)).toBe(
+      seeded(1).replaceAll('\n', ''),
+    )
+    // Switch again while the first waits: it can't be confirmed, so nothing unlocks the chart.
+    await notice.getByRole('button').click()
+    await expect(page.getByTestId('switch-confirm')).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('switch-dialog')).toBeHidden()
+    await content.click()
+    await page.keyboard.press('Control+End')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(1500)
+    expect(await storedSource(page, arrangementOf(1))).toBe(seeded(1))
+  } finally {
+    release()
+  }
+})
