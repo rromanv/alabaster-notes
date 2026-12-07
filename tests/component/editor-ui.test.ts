@@ -13,6 +13,7 @@ import { nextTick } from 'vue'
 import ChordPalette from '@/components/editor/ChordPalette.vue'
 import SaveStatus from '@/components/editor/SaveStatus.vue'
 import SectionsPanel from '@/components/editor/SectionsPanel.vue'
+import SourceEditor from '@/components/editor/SourceEditor.vue'
 import SourceIssues from '@/components/editor/SourceIssues.vue'
 import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import { format, t } from '@/copy/en'
@@ -28,7 +29,7 @@ import { docText, positionAt } from '@/editor/visual/serialize'
 import type { SwitchOutcome } from '@/bootstrap/runner'
 import { parseChart } from '@/music'
 
-import { ALICE, BOB } from '../support/fake-api'
+import { ALICE, BOB, CAROL } from '../support/fake-api'
 import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
 
 /** The chart editor's screens and parts (B3 PLAN.md §13.2), on a real enrolled library. */
@@ -1919,6 +1920,188 @@ describe('the chart editor, round 11 regressions', () => {
   })
 })
 
+describe('the chart editor, round 12 regressions', () => {
+  /** Holds the Settings screen's code until the returned release runs, or fails it. */
+  function holdSettings(on: LibraryApp) {
+    const route = on.router.getRoutes().find((entry) => entry.name === 'settings')
+    const components = route?.components
+    if (components?.default === undefined) throw new Error('no settings route')
+    const load = components.default as () => Promise<unknown>
+    let release: () => void = () => undefined
+    let fail: () => void = () => undefined
+    const gate = new Promise<void>((resolve, reject) => {
+      release = resolve
+      fail = () => {
+        reject(new Error('offline'))
+      }
+    })
+    const loader = vi.fn(async () => {
+      await gate
+      return load()
+    })
+    components.default = loader as never
+    return {
+      loader,
+      release: () => {
+        release()
+      },
+      fail: () => {
+        fail()
+      },
+    }
+  }
+
+  it('an approved leave holds the chart until it’s gone, so nothing typed while the next screen loads is lost (Astra R12)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'early words ')
+    const mine = docText(editor.state.doc)
+    const settings = holdSettings(app)
+    try {
+      const going = app.router.push('/settings')
+      await vi.waitFor(() => {
+        expect(settings.loader).toHaveBeenCalledOnce()
+      })
+      expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(mine)
+      typeAt(editor, LYRIC, 'late words ')
+      await nextTick()
+      // Refused: the chart shows what was saved, and nothing waits to be lost.
+      expect(docText(editor.state.doc)).toBe(mine)
+      expect(
+        document.querySelector('[data-testid="save-status"]')?.getAttribute('data-state'),
+      ).not.toBe('unsaved')
+      settings.release()
+      await going
+      expect(app.router.currentRoute.value.name).toBe('settings')
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(mine)
+    } finally {
+      settings.release()
+    }
+  })
+
+  it('a leave that fails gives the chart back to edit (Astra R12)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    const settings = holdSettings(app)
+    const going = app.router.push('/settings').catch(() => undefined)
+    await vi.waitFor(() => {
+      expect(settings.loader).toHaveBeenCalledOnce()
+    })
+    settings.fail()
+    await going
+    await app.settle()
+    expect(app.router.currentRoute.value.name).toBe('song-chart')
+    typeAt(editor, LYRIC, 'still mine ')
+    await nextTick()
+    expect(docText(editor.state.doc)).toContain('still mine ')
+    await saved()
+    expect((await tables().arrangements.get(ARRANGEMENT))?.source).toContain('still mine ')
+  })
+
+  it('restoring a conflict twice, with a switch between, never autosaves over the newer chart (Astra R12)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'my unsaved lyric ')
+    const mine = docText(editor.state.doc)
+    const alice = tables()
+    const current = await alice.arrangements.get(ARRANGEMENT)
+    if (current === undefined) throw new Error('missing arrangement')
+    await alice.arrangements.put({
+      ...current,
+      source: '[E]Another window',
+      localRev: localRevOf(current) + 1,
+    })
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+    })
+    for (const other of [BOB, CAROL]) {
+      await app.switchTo(other)
+      await app.switchBack()
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="restore-recovery"]')).not.toBeNull()
+      })
+      document.querySelector<HTMLButtonElement>('[data-testid="restore-recovery"]')?.click()
+      await app.settle()
+      expect(docText((await visualEditor()).state.doc)).toBe(mine)
+      // Still a conflict, every time: the musician chooses what happens to the other version.
+      expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+    expect((await alice.arrangements.get(ARRANGEMENT))?.source).toBe('[E]Another window')
+  }, 15000)
+
+  it('a recovered save’s Saved goes once the next write is under way (Astra R12)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    const savedShown = () =>
+      [...document.querySelectorAll('[role="status"]')].some(
+        (entry) => entry.textContent.trim() === t('save.saved'),
+      )
+    vi.spyOn(operations, 'saveChart').mockResolvedValueOnce({ kind: 'failed' })
+    typeAt(editor, LYRIC, 'one')
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('[data-testid="save-status"]')?.getAttribute('data-state'),
+        ).toBe('failed')
+      },
+      { timeout: 2500 },
+    )
+    buttonNamed(t('save.failed')).click()
+    await saved()
+    expect(savedShown()).toBe(true)
+    vi.mocked(operations.saveChart).mockResolvedValueOnce({ kind: 'storage-full' })
+    typeAt(editor, LYRIC, 'two')
+    await nextTick()
+    expect(savedShown()).toBe(false)
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('[data-testid="save-status"]')?.getAttribute('data-state'),
+        ).toBe('failed')
+      },
+      { timeout: 2500 },
+    )
+    expect(savedShown()).toBe(false)
+  })
+
+  it('the palette never removes text where Source’s last word on a chord is out of date (Opus R12)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    await visualEditor()
+    document.querySelector<HTMLButtonElement>('[data-testid="mode-source"]')?.click()
+    await vi.waitFor(() => sourceView())
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    // A chord context whose span no longer holds that chord, as if it arrived late.
+    const at = FIRST_SOURCE.indexOf('Te doy')
+    app.wrapper.findComponent(SourceEditor).vm.$emit('context', {
+      kind: 'chord',
+      line: 2,
+      inner: 'C',
+      from: at,
+      to: at + 3,
+    })
+    await nextTick()
+    const remove = document.querySelector<HTMLButtonElement>('[data-testid="palette-remove"]')
+    expect(remove?.disabled).toBe(false)
+    remove?.click()
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    expect(sourceView().state.sliceDoc()).toBe(FIRST_SOURCE)
+    expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(FIRST_SOURCE)
+  })
+})
+
 describe('Song screen', () => {
   it('offers Edit Chart, and says how to add a chart when there is none', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(3)}`)
@@ -2120,6 +2303,25 @@ describe('editor parts', () => {
     expect(wrapper.emitted('change')?.[0]?.[0]).toBe(
       '{sov: Verse 1}\n[G]a\n{eov}\n{soc}\n[C]bb\n{eoc}\n{sob}\n[D]x\n{eob}',
     )
+    wrapper.unmount()
+  })
+
+  it('a Sections drag moves nothing if the rows changed and the text changed back meanwhile (Opus R12)', async () => {
+    const three = '{soc}\n[C]b\n{eoc}\n{sob}\n[D]x\n{eob}\n{sov: Verse 1}\n[G]a\n{eov}'
+    const two = '{soc}\n[C]b\n{eoc}\n{sov: Verse 1}\n[G]a\n{eov}'
+    const wrapper = mount(SectionsPanel, {
+      ...withPinia(),
+      props: { text: three, parsed: parseChart(three), cursorLine: null },
+      attachTo: document.body,
+    })
+    const rows = () => wrapper.findAll('[data-testid="section-row"]')
+    await rows()[2]?.trigger('dragstart')
+    await wrapper.setProps({ text: two, parsed: parseChart(two) })
+    // Back to the text it started on, with the rows still those of the other text.
+    await wrapper.setProps({ text: three })
+    await rows()[0]?.trigger('drop')
+    expect(wrapper.emitted('change')).toBeUndefined()
+    expect(wrapper.text()).toContain(t('sections.changedMeanwhile'))
     wrapper.unmount()
   })
 

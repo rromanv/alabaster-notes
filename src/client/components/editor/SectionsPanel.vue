@@ -180,15 +180,18 @@ function confirmDelete(): void {
 // Drag and drop (pointer only; the buttons are the alternative) ---------------------------------
 
 const dragging = ref<number | null>(null)
-/** The text a drag started on: it moves rows only if that's still the text. */
-let draggedOn: string | null = null
+/**
+ * The text and rows a drag started on: it moves rows only if both are still what's shown, so a
+ * text that changed and changed back mid-drag can't move a different row (Opus R12).
+ */
+let draggedOn: { text: string; rows: string } | null = null
 function startDrag(event: DragEvent, index: number): void {
   if (!settled()) {
     event.preventDefault()
     return
   }
   dragging.value = index
-  draggedOn = props.text
+  draggedOn = { text: props.text, rows: signature(list.value.rows) }
 }
 function drop(to: number): void {
   const from = dragging.value
@@ -196,7 +199,7 @@ function drop(to: number): void {
   dragging.value = null
   draggedOn = null
   if (from === null || from === to) return
-  if (startedOn !== props.text) {
+  if (startedOn?.text !== props.text || startedOn.rows !== signature(list.value.rows)) {
     notice.value = t('sections.changedMeanwhile')
     return
   }

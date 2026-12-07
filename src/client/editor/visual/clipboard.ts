@@ -2,7 +2,7 @@ import type { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 
-import { lexLine, literalLines, MAX_CHART_CHARS, splitLines } from '@/music'
+import { lexLine, MAX_CHART_CHARS, splitLines } from '@/music'
 
 import { replaceWith } from './commands'
 import { BOM, project } from './project'
@@ -72,26 +72,6 @@ export function onOwnLines(
   const before = ownLines && !lineStart && first !== '' ? eol : ''
   const after = ownLines && !lineEnd && last !== '' ? eol : ''
   return before + insert + after
-}
-
-/**
- * Whether text the paste left alone on the lines it touched (before `start`, after `end`) reads as
- * part of a literal block in `next`, where the kept text after it starts at `kept`.
- */
-function locksUnselected(
-  source: string,
-  start: number,
-  end: number,
-  next: string,
-  kept: number,
-): boolean {
-  const lines = splitLines(next)
-  const literal = literalLines(lines.map((line) => line.text)).lines
-  const lineOf = (offset: number): number =>
-    lines.findIndex((line) => offset >= line.start && offset < line.start + line.text.length)
-  const before = start > 0 && !isBreak(source[start - 1]) && source[start - 1] !== BOM
-  const after = end < source.length && !isBreak(source[end])
-  return (before && literal.has(lineOf(start - 1))) || (after && literal.has(lineOf(kept)))
 }
 
 /** The source line holding `offset`. */
@@ -175,11 +155,23 @@ export function pasteText(editor: Editor, text: string): ClipboardRefusal | null
     prefix.every((entry, index) => after[index] === entry) &&
     suffix.every((entry, index) => after[after.length - suffix.length + index] === entry)
   if (!same) return 'syntax'
-  // Nor does the unselected rest of the lines it touches turn into a literal block (Sol R10), or
-  // read differently: an escape or a chord there stays as it was (Sol R11).
+  // Nor does the unselected rest of the lines it touches read differently: an escape or a chord
+  // there stays as it was (Sol R11).
   const kept = start + insert.length
-  if (locksUnselected(source, start, end, next, kept)) return 'syntax'
   if (!keepsBoundaries(source, start, end, next, kept)) return 'syntax'
+  // Nor does a lyric line keeping unselected words come back locked: as a literal block (Sol R10)
+  // or a custom line, as after `[]` (Astra R12). A paste into a locked block was refused above.
+  const $from = doc.resolve(from)
+  const $to = doc.resolve(to)
+  const tail = doc.childCount - 1 - lastBlock
+  const firstAfter = projection.blocks[firstBlock]
+  const lastAfter = projection.blocks[projection.blocks.length - 1 - tail]
+  if (
+    ($from.parent.type.name === 'lyric' && from > $from.start() && firstAfter?.type !== 'lyric') ||
+    ($to.parent.type.name === 'lyric' && to < $to.end() && lastAfter?.type !== 'lyric')
+  ) {
+    return 'syntax'
+  }
   replaceWith(editor, projection, {
     cursor: start + insert.length,
     fromSession: false,

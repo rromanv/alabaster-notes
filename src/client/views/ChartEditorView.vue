@@ -18,6 +18,7 @@ import {
   RouterLink,
   useRoute,
   useRouter,
+  type RouteLocationNormalized,
 } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -144,6 +145,13 @@ interface Binding {
   readonly autosave: Autosave
   /** This session as the unsaved registry knows it, once registered. */
   entry: OpenEditor | null
+  /**
+   * Restored text still waiting on a conflict keeps the chart and version it was written against:
+   * a later switch keeps it on those, never on the newer chart it was shown beside (Astra R12).
+   */
+  restoredBase: Pick<Recovery, 'arrangementId' | 'baseRev' | 'baseText'> | null
+  /** Read-only while a confirmed switch runs (§18 AM2), and from an approved leave to unmount. */
+  holds: { switching: boolean; leaving: boolean }
   dispose(): void
 }
 
@@ -271,6 +279,13 @@ function exportCopy(): Promise<void> {
   return Promise.resolve()
 }
 
+/** The session takes changes only while nothing holds it. */
+function applyHolds(bound: Binding): void {
+  const held = bound.holds.switching || bound.holds.leaving
+  bound.session.locked = held
+  if (binding.value === bound) inert.value = held
+}
+
 function bind(): void {
   const current = detail.value
   const session = library.session
@@ -323,7 +338,7 @@ function bind(): void {
             // The song's first chart now exists; the address names it (no new session), unless
             // the musician is leaving, which a rewrite would cancel.
             bound.arrangementId = saved.arrangementId
-            if (!navigating) {
+            if (!navigating && heldFor === null) {
               void router.replace({ query: { ...route.query, arrangement: saved.arrangementId } })
             }
           }
@@ -332,6 +347,8 @@ function bind(): void {
       { target, savedText: arrangement?.source ?? null, cleanText: initial },
     ),
     entry: null,
+    restoredBase: null,
+    holds: { switching: false, leaving: false },
     dispose: () => undefined,
   }
   const stopChange = editorSession.onChange((next) => {
@@ -348,8 +365,8 @@ function bind(): void {
     title: () => bound.title,
     exportCopy,
     setInert: (value) => {
-      inert.value = value
-      editorSession.locked = value
+      bound.holds.switching = value
+      applyHolds(bound)
     },
     generation: () => generation.value,
     stored: async () => {
@@ -377,6 +394,8 @@ function bind(): void {
     bound.autosave.dispose()
   }
   binding.value = bound
+  // Registering may already have held it (a chart opened while a confirmed switch runs, Sol R2).
+  applyHolds(bound)
   text.value = initial
   cancelParse()
   parsed.value = parseChart(initial)
@@ -404,6 +423,7 @@ function arrangementFor(query: unknown): string | null {
 
 function unbind(): void {
   cancelParse()
+  heldFor = null
   binding.value?.dispose()
   binding.value = null
 }
@@ -597,9 +617,9 @@ async function saveCopy(bound: Binding): Promise<void> {
   )
   conflict.value = null
   polite.value = format('editor.savedAsArrangement', { name })
-  // While the musician answers the leave dialog, the address is theirs: it names the copy only if
-  // they stay (Sol R4).
-  if (navigating) deferredCopy = result.value.arrangementId
+  // While the musician answers the leave dialog or a leave is finishing, the address is theirs:
+  // it names the copy only if they stay (Sol R4, Astra R12).
+  if (navigating || heldFor !== null) deferredCopy = result.value.arrangementId
   else void router.replace({ query: { ...route.query, arrangement: result.value.arrangementId } })
 }
 
@@ -623,6 +643,11 @@ function restoreRecovery(): void {
   if (outcome !== 'unchanged') {
     conflict.value = outcome === 'deleted' ? 'arrangementDeleted' : 'changed'
     bound.autosave.pause()
+    bound.restoredBase = {
+      arrangementId: kept.arrangementId,
+      baseRev: kept.baseRev,
+      baseText: kept.baseText,
+    }
   }
   bound.session.apply(kept.text)
 }
@@ -834,6 +859,8 @@ function saveNow(): void {
 
 /** Set by a failure; the next committed save is announced (§9.2), then it clears. */
 let recovering = false
+/** The recovery's "Saved", while it's still the latest word on that save. */
+let announcedSave: string | null = null
 watch(saveState, (state) => {
   // Paused by a change elsewhere: what changed decides between carrying on and asking.
   if (state.kind === 'changed' && conflict.value === null) checkLive()
@@ -852,10 +879,21 @@ watch(saveState, (state) => {
     recovering = false
     assertive.value = null
     polite.value = t(online.value ? 'save.saved' : 'save.savedOnDevice')
+    announcedSave = polite.value
+    return
   }
+  // A "Saved" said for one write goes with the next change of state (Astra R12).
+  if (announcedSave !== null && polite.value === announcedSave) polite.value = null
+  announcedSave = null
+})
+watch(binding, () => {
+  if (announcedSave !== null && polite.value === announcedSave) polite.value = null
+  announcedSave = null
 })
 watch(conflict, (value) => {
   if (value !== null) assertive.value = t(conflictKey(value))
+  // Resolved (Load Latest, Save as New): the text now has a base of its own.
+  else if (binding.value !== null) binding.value.restoredBase = null
 })
 function conflictKey(value: Conflict): CopyKey {
   return value === 'changed'
@@ -934,14 +972,53 @@ async function mayLeave(): Promise<boolean> {
     }
   }
 }
-onBeforeRouteLeave(() => mayLeave())
+/**
+ * An approved leave holds the outgoing session read-only until it's gone (Astra R12): anything typed
+ * while the next screen loads would otherwise be lost when the editor closes. A navigation that
+ * fails or is cancelled gives it back.
+ */
+let heldFor: RouteLocationNormalized | null = null
+function holdForLeave(to: RouteLocationNormalized): void {
+  const bound = binding.value
+  if (bound === null) return
+  heldFor = to
+  bound.holds.leaving = true
+  applyHolds(bound)
+}
+function releaseLeave(): void {
+  heldFor = null
+  leaving = false
+  const bound = binding.value
+  if (bound === null || !bound.holds.leaving) return
+  bound.holds.leaving = false
+  applyHolds(bound)
+  const copy = deferredCopy
+  deferredCopy = null
+  if (copy !== null) {
+    void nextTick(() => router.replace({ query: { ...route.query, arrangement: copy } }))
+  }
+}
+const stopAfterEach = router.afterEach((to, _from, failure) => {
+  if (to === heldFor && failure !== undefined) releaseLeave()
+})
+const stopOnError = router.onError((_error, to) => {
+  if (to === heldFor) releaseLeave()
+})
+onBeforeRouteLeave(async (to) => {
+  const leave = await mayLeave()
+  if (leave) holdForLeave(to)
+  return leave
+})
 onBeforeRouteUpdate(async (to) => {
   const bound = binding.value
   const sameSong = String(to.params.songId ?? '') === songId.value
   // An address without an arrangement opens the song's first one (Sol R1).
   if (sameSong && arrangementFor(to.query.arrangement) === bound?.arrangementId) return true
   const leave = await mayLeave()
-  if (leave) leaving = false
+  if (leave) {
+    leaving = false
+    holdForLeave(to)
+  }
   return leave
 })
 
@@ -956,6 +1033,8 @@ useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
 onBeforeUnmount(() => {
   const bound = binding.value
   cancelParse()
+  stopAfterEach()
+  stopOnError()
   // A switch made in another window: keep the text for this owner only (§9.5, §18 AM1).
   // Whatever leaving would lose, a conflict's chart included (Sol R6), unless a confirmed switch
   // lets go of exactly what its warning showed (Sol R7).
@@ -967,13 +1046,17 @@ onBeforeUnmount(() => {
     owner.deps() === null
   ) {
     const saved = bound.autosave.target
+    // Restored text whose conflict is still open is kept against what it was written on.
+    const base = (conflict.value !== null ? bound.restoredBase : null) ?? {
+      arrangementId: bound.arrangementId,
+      baseRev: saved.kind === 'arrangement' ? saved.rev : null,
+      baseText: bound.autosave.savedText,
+    }
     keep({
       owner: bound.owner,
       songId: bound.songId,
       title: bound.title,
-      arrangementId: bound.arrangementId,
-      baseRev: saved.kind === 'arrangement' ? saved.rev : null,
-      baseText: bound.autosave.savedText,
+      ...base,
       text: bound.session.text,
     })
   }

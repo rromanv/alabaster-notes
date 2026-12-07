@@ -118,6 +118,17 @@ describe('visual editor', () => {
     expect(second.text()).toBe('Sing all [G]together')
   })
 
+  it('refuses a paste that would lock the lyric line it goes into (Astra R12)', () => {
+    const chorded = 'Sing [G]together'
+    const opened = open(chorded)
+    opened.at('Sing '.length)
+    expect(pasteText(opened.editor, '[]')).toBe('syntax')
+    expect(opened.text()).toBe(chorded)
+    // A chord goes in, and the line stays lyrics.
+    expect(pasteText(opened.editor, '[D]')).toBeNull()
+    expect(opened.text()).toBe('Sing [D][G]together')
+  })
+
   it('refuses a paste that would lock the unselected rest of its line (Sol R10)', () => {
     const source = '[G]Sing together'
     const harness = open(source)
