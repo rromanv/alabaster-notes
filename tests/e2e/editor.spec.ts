@@ -733,9 +733,11 @@ for (const size of [
     await expect(entry).toBeFocused()
     await page.keyboard.type('Am')
     await page.keyboard.press('Enter')
+    // Typing immediately after inserting a chord continues right after the chord, never at the top.
+    await page.keyboard.type('!')
     await savedState(page)
     expect(await storedSource(page, arrangementOf(5))).toBe(
-      seeded(5).replace('Amazing', 'Amaz[Am]ing'),
+      seeded(5).replace('Amazing', 'Amaz[Am]!ing'),
     )
   })
 }

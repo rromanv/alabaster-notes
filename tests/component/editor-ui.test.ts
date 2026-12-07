@@ -2555,6 +2555,70 @@ describe('mobile editor layout and panel behavior', () => {
     editor.view.dispatch(editor.state.tr.insertText('!', from, to))
     expect(docText(editor.state.doc)).toContain('[Em]!razón')
   })
+
+  it('inserting a chord at the end of a long song keeps the caret there even if focus resets selection to the top', async () => {
+    const longSource = [
+      '{title: Vamos A Cantar}',
+      '{key: D#}',
+      ...Array.from({ length: 12 }, (_, i) => `[D#]Line ${String(i + 1)} of the song`),
+      'Nue',
+    ].join('\n')
+    app = await libraryApp(
+      [song(1, { title: 'Vamos A Cantar' }), chart(1, 1, longSource)],
+      `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`,
+      { shell: true },
+    )
+    const editor = await visualEditor()
+    // Place the caret at the end of "Nue" on the last line.
+    const endPos = positionAt(editor.state.doc, longSource.length)
+    editor.view.dispatch(
+      editor.state.tr.setSelection(TextSelection.near(editor.state.doc.resolve(endPos))),
+    )
+    await nextTick()
+    // Simulate iOS Safari resetting selection to the top of the song when `.ce-visual` regains focus.
+    const topPos = positionAt(editor.state.doc, '{title: Vamos A Cantar}\n{key: D#}\n'.length)
+    const resetToTop = () => {
+      editor.view.dispatch(
+        editor.state.tr.setSelection(TextSelection.near(editor.state.doc.resolve(topPos))),
+      )
+    }
+    editor.view.dom.addEventListener('focus', resetToTop, { once: true })
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    const dSharp = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-testid="palette-chord"]'),
+    ].find((entry) => entry.textContent.trim() === 'D#')
+    if (dSharp === undefined) throw new Error('no D# chord')
+    dSharp.click()
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('[data-testid="palette-insert"]')?.click()
+    await nextTick()
+    // Subsequent typing must land right after Nue[D#] at the end, never at the top of the song.
+    const { from, to } = editor.state.selection
+    editor.view.dispatch(editor.state.tr.insertText('vo', from, to))
+    expect(docText(editor.state.doc).endsWith('\nNue[D#]vo')).toBe(true)
+    expect(docText(editor.state.doc)).not.toContain('vo[D#]Line 1')
+  })
+
+  it('Escape on mobile Chords in Preview mode returns focus to the Chords toggle', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    await visualEditor()
+    document.querySelector<HTMLButtonElement>('[data-testid="mode-preview"]')?.click()
+    await nextTick()
+    const toggle = document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')
+    if (toggle === null) throw new Error('no toggle-chords')
+    toggle.click()
+    await nextTick()
+    const suggestion = document.querySelector<HTMLButtonElement>('[data-testid="palette-chord"]')
+    if (suggestion === null) throw new Error('no chord suggestion')
+    suggestion.focus()
+    suggestion.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(document.querySelector('[data-testid="chord-palette"]')).toBeNull()
+    expect(document.activeElement).toBe(toggle)
+  })
 })
 
 describe('editor parts', () => {

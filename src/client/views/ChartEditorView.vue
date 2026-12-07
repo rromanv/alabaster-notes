@@ -245,7 +245,7 @@ const visualRef = useTemplateRef<{
   insertChord(inner: string): boolean
   replaceChord(pos: number, inner: string, expected?: string, caretAfter?: boolean): boolean
   removeChord(pos: number, expected?: string): boolean
-  focus(): void
+  focus(pinAcrossLayout?: boolean): void
 }>('visual')
 const sourceRef = useTemplateRef<{
   edit(from: number, to: number, insert: string, cursorAt: number): void
@@ -253,6 +253,7 @@ const sourceRef = useTemplateRef<{
   focus(): void
 }>('source')
 const paletteRef = useTemplateRef<{ focusEntry(): Promise<void> }>('palette')
+const toolbarRef = useTemplateRef<HTMLElement>('toolbar')
 
 // Binding --------------------------------------------------------------------------------------
 
@@ -783,19 +784,27 @@ const target = computed<PaletteTarget>(() => {
   return { kind: 'blocked', line: null }
 })
 
-async function returnToEditor(): Promise<void> {
-  if (!wide.value && showChords.value) {
-    showChords.value = false
-    await nextTick()
+function returnToEditor(): void {
+  const closedMobile = !wide.value && showChords.value
+  if (closedMobile) showChords.value = false
+  if (mode.value === 'visual') {
+    visualRef.value?.focus(closedMobile)
+  } else if (mode.value === 'source') {
+    sourceRef.value?.focus()
+    if (closedMobile) {
+      void nextTick(() => {
+        sourceRef.value?.focus()
+      })
+    }
+  } else {
+    toolbarRef.value?.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.focus()
   }
-  if (mode.value === 'visual') visualRef.value?.focus()
-  else sourceRef.value?.focus()
 }
 
 function insertChord(inner: string): void {
   if (mode.value === 'visual') {
     visualRef.value?.insertChord(inner)
-    void returnToEditor()
+    returnToEditor()
   } else if (sourceContext.value?.kind === 'cursor') {
     // A leading BOM belongs to the document alone (§3.2): a chord at the very start goes after it
     // (Sol R9). Typing in Source itself stays unrestricted.
@@ -805,7 +814,7 @@ function insertChord(inner: string): void {
     const at =
       offset === 0 && text.startsWith(BOM) ? 1 : offset - (escapesNext(text, offset) ? 1 : 0)
     sourceRef.value?.edit(at, at, `[${inner}]`, at + inner.length + 2)
-    if (!wide.value && showChords.value) void returnToEditor()
+    if (!wide.value && showChords.value) returnToEditor()
   }
 }
 /** Whether the character at `offset` is escaped: an odd run of `\` ends just before it. */
@@ -825,10 +834,10 @@ function replaceChord(inner: string): void {
     // On narrow viewports closing Chords returns straight to typing, so place a text caret right
     // after the replaced chord instead of keeping the chord node selected (Sol device-UX R1).
     visualRef.value?.replaceChord(context.pos, inner, context.inner, !wide.value)
-    void returnToEditor()
+    returnToEditor()
   } else if ('from' in context && chordStillAt(context.from, context.to, context.inner)) {
     sourceRef.value?.edit(context.from, context.to, `[${inner}]`, context.from + inner.length + 2)
-    if (!wide.value && showChords.value) void returnToEditor()
+    if (!wide.value && showChords.value) returnToEditor()
   }
 }
 function removeChord(): void {
@@ -836,14 +845,14 @@ function removeChord(): void {
   if (context?.kind !== 'chord') return
   if (mode.value === 'visual' && 'pos' in context) {
     visualRef.value?.removeChord(context.pos, context.inner)
-    void returnToEditor()
+    returnToEditor()
   } else if ('from' in context && chordStillAt(context.from, context.to, context.inner)) {
     sourceRef.value?.edit(context.from, context.to, '', context.from)
-    if (!wide.value && showChords.value) void returnToEditor()
+    if (!wide.value && showChords.value) returnToEditor()
   }
 }
 function backToEditor(): void {
-  void returnToEditor()
+  returnToEditor()
 }
 async function openChordEntry(): Promise<void> {
   // Narrow screens open the Chords panel (closing Sections); wide ones always show the palette.
@@ -1270,6 +1279,7 @@ async function chooseArrangement(id: string): Promise<void> {
           </header>
 
           <div
+            ref="toolbar"
             role="toolbar"
             :aria-label="t('editor.toolbar')"
             class="sticky top-0 z-10 flex flex-wrap items-center gap-1.5 border-b bg-background py-1.5 sm:gap-2 sm:py-2"
