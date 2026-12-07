@@ -1815,6 +1815,72 @@ describe('the chart editor, round 9 regressions', () => {
   })
 })
 
+describe('the chart editor, round 10 regressions', () => {
+  it('a Delete Section opened on one arrangement can’t be confirmed on an identical one (Sol R10)', async () => {
+    const source = '{sov: Verse 1}\n[G]First line\n{eov}\n\n{soc}\n[C]Chorus\n{eoc}'
+    app = await libraryApp(
+      [song(1), chart(1, 1, source), chart(2, 1, source, 'Copy')],
+      `/songs/${songId(1)}/chart?arrangement=${SECOND}`,
+      { shell: true },
+    )
+    await visualEditor()
+    await app.router.push({ query: { arrangement: ARRANGEMENT } })
+    const first = await visualEditor()
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-sections"]')?.click()
+    await nextTick()
+    const label = format('action.deleteSection', { name: 'Verse 1' })
+    document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click()
+    await nextTick()
+    expect(document.querySelector('[data-testid="confirm-dialog"]')).not.toBeNull()
+    // Back to the identical copy, with the dialog still asking about the first one.
+    app.router.back()
+    await vi.waitFor(() => {
+      expect(app?.router.currentRoute.value.query.arrangement).toBe(SECOND)
+    })
+    await newVisualEditor(first)
+    const stillOpen = document.querySelector('[data-testid="confirm-dialog"]')
+    if (stillOpen !== null) buttonNamed(t('action.delete'), stillOpen).click()
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(source)
+    expect((await tables().arrangements.get(SECOND))?.source).toBe(source)
+  })
+
+  it('a palette chord never splits an escaped bracket in Source (Sol R10)', async () => {
+    const source = '{key: G}\nVamos \\[juntos\\]'
+    app = await libraryApp(
+      [song(1, { title: 'Luz' }), chart(1, 1, source)],
+      `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`,
+      { shell: true },
+    )
+    await visualEditor()
+    document.querySelector<HTMLButtonElement>('[data-testid="mode-source"]')?.click()
+    let view: EditorView | undefined
+    await vi.waitFor(() => {
+      view = sourceView()
+    })
+    if (view === undefined) throw new Error('no Source view')
+    // Between the `\\` and the `[` it escapes.
+    view.dispatch({ selection: { anchor: source.indexOf('[') } })
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    const chord = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-testid="palette-chord"]'),
+    ].find((button) => button.textContent.trim() === 'G')
+    if (chord === undefined) throw new Error('no G in the palette')
+    chord.click()
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('[data-testid="palette-insert"]')?.click()
+    await saved()
+    const stored = (await tables().arrangements.get(ARRANGEMENT))?.source ?? ''
+    expect(stored).toBe('{key: G}\nVamos [G]\\[juntos\\]')
+    const line = parseChart(stored).chartLines[1]
+    expect(
+      line?.kind === 'lyrics' &&
+        line.tokens.filter((token) => token.kind === 'chord').map((token) => token.chord.raw),
+    ).toEqual(['G'])
+  })
+})
+
 describe('Song screen', () => {
   it('offers Edit Chart, and says how to add a chart when there is none', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(3)}`)
@@ -1915,27 +1981,57 @@ describe('editor parts', () => {
     expect(noKey.text()).toContain(t('palette.placeCursor'))
   })
 
-  it('SectionsPanel reads its rows from the text it acts on, never another chart’s parse (Sol R9)', async () => {
+  it('SectionsPanel never changes text that no longer reads as the rows it shows (Sol R9, R10)', async () => {
     const left = '{sov: First verse}\n[G]Yo te canto\n{eov}'
     const shown = '{soc}\n[D]Coro nuevo\n{eoc}\n[D]Al final'
+    // The parse it's given is behind the text, as for 150 ms after an edit.
     const wrapper = mount(SectionsPanel, {
       ...withPinia(),
       props: { text: shown, parsed: parseChart(left), cursorLine: null },
       attachTo: document.body,
     })
-    expect(wrapper.findAll('[data-testid="section-row"]')).toHaveLength(1)
-    expect(wrapper.text()).not.toContain('First verse')
-    const chorus = format('action.deleteSection', { name: t('section.chorus') })
-    await wrapper.get(`[aria-label="${chorus}"]`).trigger('click')
+    const verse = format('action.deleteSection', { name: 'First verse' })
+    await wrapper.get(`[aria-label="${verse}"]`).trigger('click')
     await nextTick()
     const dialog = document.querySelector('[data-testid="confirm-dialog"]')
     if (dialog === null) throw new Error('no dialog')
-    expect(dialog.textContent).not.toContain('First verse')
     buttonNamed(t('action.delete'), dialog).click()
+    await nextTick()
+    expect(wrapper.emitted('change')).toBeUndefined()
+    expect(wrapper.text()).toContain(t('sections.changedMeanwhile'))
+    await wrapper
+      .get(`[aria-label="${format('action.duplicateSection', { name: 'First verse' })}"]`)
+      .trigger('click')
+    expect(wrapper.emitted('change')).toBeUndefined()
+    // Once the parse has caught up, the rows are the text's own and act on it.
+    await wrapper.setProps({ parsed: parseChart(shown) })
+    const chorus = format('action.deleteSection', { name: t('section.chorus') })
+    await wrapper.get(`[aria-label="${chorus}"]`).trigger('click')
+    await nextTick()
+    const again = document.querySelector('[data-testid="confirm-dialog"]')
+    if (again === null) throw new Error('no dialog')
+    buttonNamed(t('action.delete'), again).click()
     await nextTick()
     const changed = wrapper.emitted('change')?.[0]?.[0]
     expect(changed).toContain('[D]Al final')
     expect(changed).not.toContain('Coro nuevo')
+    wrapper.unmount()
+  })
+
+  it('SectionsPanel acts on lagging rows when the text still has those sections (Opus R10)', async () => {
+    const before = '{soc}\n[D]Coro\n{eoc}\n{sov: Verse 1}\n[G]a\n{eov}'
+    const typed = '{soc}\n[D]Coro nuevo\n{eoc}\n{sov: Verse 1}\n[G]a\n{eov}'
+    const wrapper = mount(SectionsPanel, {
+      ...withPinia(),
+      props: { text: typed, parsed: parseChart(before), cursorLine: null },
+      attachTo: document.body,
+    })
+    await wrapper
+      .get(`[aria-label="${format('action.moveDown', { name: t('section.chorus') })}"]`)
+      .trigger('click')
+    expect(wrapper.emitted('change')?.[0]?.[0]).toBe(
+      '{sov: Verse 1}\n[G]a\n{eov}\n{soc}\n[D]Coro nuevo\n{eoc}',
+    )
     wrapper.unmount()
   })
 

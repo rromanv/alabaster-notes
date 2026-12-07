@@ -41,15 +41,27 @@ const props = defineProps<{
 const emit = defineEmits<{ change: [source: string, cursorLine: number] }>()
 
 /**
- * The sections of the text it acts on, read from that text (Sol R9): a parse still on its way, or
- * one of another chart, never names a row or steers a change.
+ * The rows as last read, from the editor's debounced parse: nothing is parsed per keystroke
+ * (Opus, Neon R10). Each panel belongs to one session (keyed in the view, Sol R10), and every
+ * action first checks that the text it changes still reads as these rows (Sol R9).
  */
-const list = computed(() =>
-  readSections(
-    props.text,
-    props.parsed.source === props.text ? props.parsed : parseChart(props.text),
-  ),
-)
+const list = computed(() => readSections(props.parsed.source, props.parsed))
+
+const signature = (rows: readonly SectionRow[]): string =>
+  JSON.stringify(rows.map((row) => [row.kind, row.label, row.whole, row.renamable]))
+/** Whether the text acted on still has the sections shown; otherwise says so, and changes nothing. */
+function settled(): boolean {
+  if (props.parsed.source === props.text) return true
+  const now = readSections(props.text, parseChart(props.text))
+  const same =
+    now.malformed === list.value.malformed && signature(now.rows) === signature(list.value.rows)
+  if (!same) notice.value = t('sections.changedMeanwhile')
+  return same
+}
+/** A row's change, made on the text as it is now, once it still has that section. */
+function act(change: () => SectionResult): void {
+  if (settled()) apply(change())
+}
 
 const KIND_COPY: Readonly<Record<SectionKind, CopyKey>> = {
   intro: 'section.intro',
@@ -98,6 +110,7 @@ function add(): void {
     if (!validName(customName.value)) return
   }
   const label = kind.value === 'custom' ? customName.value.trim() : defaultLabel(kind.value)
+  if (!settled()) return
   const result = addSection(props.text, kind.value, label, props.cursorLine)
   apply(result)
   if (result.ok) {
@@ -128,7 +141,7 @@ function startRename(row: SectionRow): void {
 }
 function rename(name: string): void {
   const row = renaming.value
-  if (row !== null && sameChart()) apply(renameSection(props.text, row.index, name))
+  if (row !== null && sameChart() && settled()) apply(renameSection(props.text, row.index, name))
 }
 const renameCheck = (name: string): CopyKey | null =>
   validName(name) ? null : 'sections.nameError'
@@ -153,7 +166,7 @@ function confirmDelete(): void {
   const row = deleting.value
   deleteOpen.value = false
   deleting.value = null
-  if (row !== null && sameChart()) apply(deleteSection(props.text, row.index))
+  if (row !== null && sameChart() && settled()) apply(deleteSection(props.text, row.index))
 }
 
 // Drag and drop (pointer only; the buttons are the alternative) ---------------------------------
@@ -162,7 +175,7 @@ const dragging = ref<number | null>(null)
 function drop(to: number): void {
   const from = dragging.value
   dragging.value = null
-  if (from === null || from === to) return
+  if (from === null || from === to || !settled()) return
   let source = props.text
   let at = from
   let cursorLine = 0
@@ -231,7 +244,7 @@ function drop(to: number): void {
             class="min-h-11"
             :disabled="disabled || !row.whole"
             :aria-label="format('action.duplicateSection', { name: nameOf(row) })"
-            @click="apply(duplicateSection(text, row.index))"
+            @click="act(() => duplicateSection(text, row.index))"
           >
             {{ t('action.duplicate') }}
           </Button>
@@ -242,7 +255,7 @@ function drop(to: number): void {
               disabled || !row.whole || position === 0 || list.rows[position - 1]?.whole !== true
             "
             :aria-label="format('action.moveUp', { name: nameOf(row) })"
-            @click="apply(moveSection(text, row.index, -1))"
+            @click="act(() => moveSection(text, row.index, -1))"
           >
             <ArrowUp aria-hidden="true" />
           </Button>
@@ -256,7 +269,7 @@ function drop(to: number): void {
               list.rows[position + 1]?.whole !== true
             "
             :aria-label="format('action.moveDown', { name: nameOf(row) })"
-            @click="apply(moveSection(text, row.index, 1))"
+            @click="act(() => moveSection(text, row.index, 1))"
           >
             <ArrowDown aria-hidden="true" />
           </Button>

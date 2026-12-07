@@ -710,9 +710,18 @@ function insertChord(inner: string): void {
     // A leading BOM belongs to the document alone (§3.2): a chord at the very start goes after it
     // (Sol R9). Typing in Source itself stays unrestricted.
     const offset = sourceContext.value.offset
-    const at = offset === 0 && binding.value?.session.text.startsWith(BOM) === true ? 1 : offset
+    const text = binding.value?.session.text ?? ''
+    // Never between a `\` and the character it escapes (Sol R10): the chord goes before the pair.
+    const at =
+      offset === 0 && text.startsWith(BOM) ? 1 : offset - (escapesNext(text, offset) ? 1 : 0)
     sourceRef.value?.edit(at, at, `[${inner}]`, at + inner.length + 2)
   }
+}
+/** Whether the character at `offset` is escaped: an odd run of `\` ends just before it. */
+function escapesNext(text: string, offset: number): boolean {
+  let run = 0
+  while (offset - run - 1 >= 0 && text[offset - run - 1] === '\\') run += 1
+  return run % 2 === 1
 }
 /** Whether the text still holds the palette's chord where Source last said it was (Sol R2). */
 function chordStillAt(from: number, to: number, inner: string): boolean {
@@ -759,9 +768,15 @@ const completions = (): CompletionLists => {
 }
 
 function applySections(source: string, cursorLine: number): void {
+  const bound = binding.value
+  if (bound === null) return
   const offset = splitLines(source)[cursorLine]?.start ?? null
-  binding.value?.session.apply(source, offset)
-  parsed.value = parseChart(source)
+  bound.session.apply(source, offset)
+  // Read once, and only once it went in: the change's own debounced parse is this one (Opus R10).
+  if (bound.session.text === source) {
+    cancelParse()
+    parsed.value = parseChart(source)
+  }
 }
 
 function goToOffset(offset: number): void {
@@ -1222,6 +1237,7 @@ async function chooseArrangement(id: string): Promise<void> {
               </div>
               <div v-if="!wide && showSections" class="rounded-lg border p-3">
                 <SectionsPanel
+                  :key="binding.key"
                   :text="text"
                   :parsed="parsed"
                   :cursor-line="target.line"
@@ -1297,6 +1313,7 @@ async function chooseArrangement(id: string): Promise<void> {
               />
               <SectionsPanel
                 v-if="wide"
+                :key="binding.key"
                 :text="text"
                 :parsed="parsed"
                 :cursor-line="target.line"

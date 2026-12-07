@@ -100,6 +100,19 @@ function stable(harness: Harness): void {
 }
 
 describe('visual editor', () => {
+  it('refuses a paste that would lock the unselected rest of its line (Sol R10)', () => {
+    const source = '[G]Sing together'
+    const harness = open(source)
+    harness.at('[G]Sing '.length)
+    expect(pasteText(harness.editor, '{sot}')).toBe('syntax')
+    expect(harness.text()).toBe(source)
+    expect(harness.editor.state.doc.lastChild?.type.name).toBe('lyric')
+    // A whole tab block in the middle of a line still goes in, with the line's words left as lyrics.
+    expect(pasteText(harness.editor, '{sot}\ne|---|\n{eot}')).toBeNull()
+    expect(harness.text()).toBe('[G]Sing \n{sot}\ne|---|\n{eot}\ntogether')
+    expect(harness.editor.state.doc.lastChild?.type.name).toBe('lyric')
+  })
+
   it('shows a chart and gives it back unchanged', () => {
     const source = '{title: Luz}\r\n{sov: Verse 1}\r\n[G]Write your [C]lyrics here\r\n{eov}\r\n'
     const harness = open(source)
