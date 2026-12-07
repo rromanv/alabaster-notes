@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ChevronDown, Ellipsis, Pencil, Star } from '@lucide/vue'
 import { useTitle } from '@vueuse/core'
-import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -103,12 +103,19 @@ const details = computed(() => {
 const detailsOpen = ref(false)
 const activeExport = ref<ExportKind>('chordpro')
 const exportPanel = useTemplateRef<InstanceType<typeof ExportPanel>>('exportPanel')
+const songMoreButton = useTemplateRef<{ $el: HTMLElement }>('songMoreButton')
+const moreTrigger = (): HTMLElement | null => songMoreButton.value?.$el ?? null
 watch(selectedId, () => {
   exportPanel.value?.reset()
 })
 function startExport(kind: ExportKind): void {
   activeExport.value = kind
   exportPanel.value?.start(() => prepare(kind))
+}
+function onExportDismiss(): void {
+  void nextTick(() => {
+    moreTrigger()?.focus()
+  })
 }
 
 const summaryLine = computed(() => {
@@ -389,11 +396,11 @@ function prepareActive() {
                   id="song-heading"
                   ref="headingElement"
                   tabindex="-1"
-                  class="text-xl font-semibold tracking-tight break-words sm:text-2xl"
+                  class="text-xl font-semibold tracking-tight wrap-anywhere sm:text-2xl"
                 >
                   {{ song.title }}
                 </h1>
-                <p v-if="song.alternateTitle" class="text-sm text-muted-foreground">
+                <p v-if="song.alternateTitle" class="text-sm text-muted-foreground wrap-anywhere">
                   {{ song.alternateTitle }}
                 </p>
               </div>
@@ -426,6 +433,7 @@ function prepareActive() {
                 <DropdownMenu>
                   <DropdownMenuTrigger as-child>
                     <Button
+                      ref="songMoreButton"
                       variant="outline"
                       size="icon"
                       :aria-label="t('song.moreActions')"
@@ -566,6 +574,7 @@ function prepareActive() {
             :label="activeExport === 'chordpro' ? t('export.chordpro') : t('export.plainText')"
             :prepare="prepareActive"
             triggered
+            @dismiss="onExportDismiss"
           />
 
           <section aria-labelledby="song-chart-heading" class="flex flex-col gap-3">
@@ -585,7 +594,12 @@ function prepareActive() {
                 </NativeSelect>
               </label>
               <ChartView v-if="layout" :layout="layout" />
-              <RenameDialog v-model:open="renaming" :name="arrangement.name" @rename="rename" />
+              <RenameDialog
+                v-model:open="renaming"
+                :name="arrangement.name"
+                :return-focus="moreTrigger"
+                @rename="rename"
+              />
             </template>
           </section>
 
@@ -595,6 +609,7 @@ function prepareActive() {
             :body="confirmCopy.body"
             :confirm="confirmCopy.confirm"
             :destructive="confirmCopy.destructive"
+            :return-focus="moreTrigger"
             @confirm="onConfirm"
           />
         </article>

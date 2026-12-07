@@ -23,6 +23,7 @@ const props = defineProps<{
   /** Hide controls while idle (triggered from a menu); live regions remain mounted. */
   triggered?: boolean
 }>()
+const emit = defineEmits<{ dismiss: [] }>()
 
 type State =
   | { kind: 'idle' }
@@ -71,6 +72,11 @@ async function onPrepare(focusReady = false, runPrepare = props.prepare): Promis
 function reset(): void {
   run += 1
   state.value = { kind: 'idle' }
+}
+
+function onDismiss(): void {
+  reset()
+  emit('dismiss')
 }
 
 defineExpose({
@@ -149,7 +155,7 @@ const status = computed(() => {
         size="icon"
         class="ml-auto"
         :aria-label="t('action.done')"
-        @click="reset"
+        @click="onDismiss"
       >
         <X aria-hidden="true" />
       </Button>

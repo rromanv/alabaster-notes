@@ -94,8 +94,8 @@ onBeforeUnmount(() => {
 defineExpose({
   insertChord: (inner: string) =>
     editor === null || props.inert ? false : insertChord(editor, inner),
-  replaceChord: (pos: number, inner: string, expected?: string) =>
-    editor === null || props.inert ? false : replaceChord(editor, pos, inner, expected),
+  replaceChord: (pos: number, inner: string, expected?: string, caretAfter = false) =>
+    editor === null || props.inert ? false : replaceChord(editor, pos, inner, expected, caretAfter),
   removeChord: (pos: number, expected?: string) =>
     editor === null || props.inert ? false : removeChord(editor, pos, expected),
   focus: () => {

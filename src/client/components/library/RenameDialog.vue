@@ -32,6 +32,8 @@ const props = withDefaults(
     empty?: CopyKey
     /** An extra check: the error to show for a name that can't be used, or null. */
     check?: (name: string) => CopyKey | null
+    /** Optional element to focus when closed (e.g. a dropdown trigger whose menu item unmounted). */
+    returnFocus?: () => HTMLElement | null
   }>(),
   {
     title: 'rename.title',
@@ -40,9 +42,17 @@ const props = withDefaults(
     max: LIMITS.arrangementName,
     empty: 'rename.error.empty',
     check: () => null,
+    returnFocus: undefined,
   },
 )
 const emit = defineEmits<{ rename: [name: string] }>()
+
+function onCloseAutoFocus(event: Event): void {
+  const target = props.returnFocus?.() ?? null
+  if (target === null) return
+  event.preventDefault()
+  target.focus()
+}
 
 const value = ref(props.name)
 const attempted = ref(false)
@@ -73,7 +83,7 @@ async function submit(): Promise<void> {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent data-testid="rename-dialog">
+    <DialogContent data-testid="rename-dialog" @close-auto-focus="onCloseAutoFocus">
       <DialogHeader>
         <DialogTitle>{{ t(props.title) }}</DialogTitle>
         <DialogDescription>{{ t(props.description) }}</DialogDescription>

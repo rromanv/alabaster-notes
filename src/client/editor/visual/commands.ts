@@ -76,11 +76,15 @@ export function replaceChord(
   pos: number,
   inner: string,
   expected?: string,
+  caretAfter = false,
 ): boolean {
   const { state } = editor
   if (!chordAt(editor, pos, expected)) return false
   const tr = state.tr.setNodeMarkup(pos, undefined, { inner }).setMeta(COMMAND, true)
-  tr.setSelection(NodeSelection.create(tr.doc, pos)).scrollIntoView()
+  const selection = caretAfter
+    ? TextSelection.create(tr.doc, pos + 1)
+    : NodeSelection.create(tr.doc, pos)
+  tr.setSelection(selection).scrollIntoView()
   editor.view.dispatch(tr)
   return editor.state.doc !== state.doc
 }

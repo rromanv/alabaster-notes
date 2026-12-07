@@ -243,7 +243,7 @@ const chartIssue = computed(
 
 const visualRef = useTemplateRef<{
   insertChord(inner: string): boolean
-  replaceChord(pos: number, inner: string, expected?: string): boolean
+  replaceChord(pos: number, inner: string, expected?: string, caretAfter?: boolean): boolean
   removeChord(pos: number, expected?: string): boolean
   focus(): void
 }>('visual')
@@ -822,7 +822,9 @@ function replaceChord(inner: string): void {
   const context = mode.value === 'visual' ? visualContext.value : sourceContext.value
   if (context?.kind !== 'chord') return
   if (mode.value === 'visual' && 'pos' in context) {
-    visualRef.value?.replaceChord(context.pos, inner, context.inner)
+    // On narrow viewports closing Chords returns straight to typing, so place a text caret right
+    // after the replaced chord instead of keeping the chord node selected (Sol device-UX R1).
+    visualRef.value?.replaceChord(context.pos, inner, context.inner, !wide.value)
     void returnToEditor()
   } else if ('from' in context && chordStillAt(context.from, context.to, context.inner)) {
     sourceRef.value?.edit(context.from, context.to, `[${inner}]`, context.from + inner.length + 2)
@@ -1408,7 +1410,11 @@ async function chooseArrangement(id: string): Promise<void> {
 
           <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
             <div class="flex min-w-0 flex-col gap-4">
-              <div v-if="!wide && showChords" class="rounded-lg border p-3">
+              <div
+                v-if="!wide && showChords"
+                class="rounded-lg border p-3"
+                @keydown.escape.prevent="backToEditor"
+              >
                 <ChordPalette
                   ref="palette"
                   v-model:chosen-key="chosenPaletteKey"

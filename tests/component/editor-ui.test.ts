@@ -2511,6 +2511,49 @@ describe('mobile editor layout and panel behavior', () => {
     await nextTick()
     expect(document.querySelector('[data-testid="chord-palette"]')).toBeNull()
     expect(docText(editor.state.doc)).toContain('[Em]')
+
+    // Pressing Escape on a suggestion button inside mobile Chords dismisses the panel.
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    const suggestion = document.querySelector<HTMLButtonElement>('[data-testid="palette-chord"]')
+    if (suggestion === null) throw new Error('no chord suggestion')
+    suggestion.focus()
+    suggestion.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(document.querySelector('[data-testid="chord-palette"]')).toBeNull()
+  })
+
+  it('typing after replacing a chord in mobile Visual keeps the replacement chord', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    // Select the existing [C] chord node, open Chords, and replace it with [Em].
+    let chordPos = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'chord' && node.attrs.inner === 'C') chordPos = pos
+    })
+    if (chordPos < 0) throw new Error('no [C] chord')
+    editor.view.dispatch(
+      editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, chordPos)),
+    )
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    const em = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-testid="palette-chord"]'),
+    ].find((entry) => entry.textContent.trim() === 'Em')
+    if (em === undefined) throw new Error('no Em chord')
+    em.click()
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('[data-testid="palette-replace"]')?.click()
+    await nextTick()
+    expect(document.querySelector('[data-testid="chord-palette"]')).toBeNull()
+    // Selection collapsed to a text caret right after [Em], so typing inserts after it.
+    expect(editor.state.selection instanceof TextSelection).toBe(true)
+    const { from, to } = editor.state.selection
+    editor.view.dispatch(editor.state.tr.insertText('!', from, to))
+    expect(docText(editor.state.doc)).toContain('[Em]!razón')
   })
 })
 
