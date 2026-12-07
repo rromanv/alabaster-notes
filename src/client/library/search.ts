@@ -30,7 +30,7 @@ const LANGUAGE_TERMS: Readonly<Record<string, string>> = {
 }
 
 /** NFC, then folded (marks removed, lower-cased), with musical accidentals as ASCII. */
-export function normalise(text: string): string {
+function normalise(text: string): string {
   return foldKey(text.normalize('NFC')).replace(/♯/g, '#').replace(/♭/g, 'b')
 }
 

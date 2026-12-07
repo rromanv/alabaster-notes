@@ -1,20 +1,20 @@
 <script setup lang="ts">
-import {
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogOverlay,
-  AlertDialogPortal,
-  AlertDialogRoot,
-  AlertDialogTitle,
-} from 'reka-ui'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 
 import type { Mismatch } from '@/bootstrap/runner'
 
 import ExportPanel from '@/components/library/ExportPanel.vue'
-import { buttonVariants } from '@/components/ui/button'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
 import { format, t } from '@/copy/en'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
@@ -22,8 +22,11 @@ import { useReadinessStore } from '@/stores/readiness'
 
 /**
  * Confirms an account switch (A3 PLAN.md §4.6): what stays safe, and how to switch back. Focus is
- * trapped, Escape cancels, and Cancel takes initial focus. The account is captured when the dialog
- * opens, and confirming switches to that account only (PR #5 review).
+ * trapped, Escape cancels, and Cancel takes initial focus. What the person sees is captured when
+ * the dialog opens: the account, the songbook being left and its unsynced count, and confirming
+ * switches on exactly that (PR #5 review, B2 §17 AM5, MR A1). A count that can't be read offers
+ * Try Again instead of the switch, and nothing else: a songbook that is reconnecting or reported
+ * a storage error has no count yet, and only a fresh count or a confirmed absence clears that.
  */
 const open = defineModel<boolean>('open', { required: true })
 
@@ -31,17 +34,41 @@ const account = useAccountStore()
 const readiness = useReadinessStore()
 const library = useLibraryStore()
 
-const target = ref<Mismatch | null>(null)
+interface Shown {
+  readonly target: Mismatch | null
+  readonly from: string | null
+  readonly library: string | null
+  /** Null: the songbook being left can't be read, so its unsynced edits can't be counted. */
+  readonly outbox: number | null
+}
+const shown = ref<Shown>({ target: null, from: null, library: null, outbox: 0 })
+
+/** The runner's count is current only once it has read the songbook or found it absent. */
+function countIsCurrent(): boolean {
+  if (account.profile === null) return true
+  return readiness.libraryStorage === null && readiness.library !== 'unknown'
+}
+function capture(readable = countIsCurrent()): void {
+  shown.value = {
+    target: account.mismatch,
+    from: account.profile?.userId ?? null,
+    library: account.profile?.libraryId ?? null,
+    outbox: readable ? account.outbox : null,
+  }
+}
+/** Set when the dialog reopens with an outcome it already captured, so opening keeps it. */
+let keepShown = false
 watch(
   open,
   (isOpen) => {
-    if (isOpen) target.value = account.mismatch
+    if (isOpen && !keepShown) capture()
+    keepShown = false
   },
   { immediate: true },
 )
 
 const owner = computed(() => account.profile?.email ?? '')
-const current = computed(() => target.value?.email ?? '')
+const current = computed(() => shown.value.target?.email ?? '')
 const complete = computed(() => readiness.library === 'complete')
 
 /** Every song's charts as ChordPro files (B2 PLAN.md §4.1): not a full backup, and it says so. */
@@ -57,46 +84,87 @@ async function exportSongs() {
 }
 
 async function confirm(): Promise<void> {
+  const { target, from, library: outgoing, outbox } = shown.value
+  const userId = target?.userId
+  if (userId === undefined || outbox === null) return
   open.value = false
-  const userId = target.value?.userId
-  if (userId === undefined) return
   // The person confirmed with the warning they saw; if it changed meanwhile, ask again (AM5).
-  const outcome = await account.switchAccount(userId, account.outbox)
-  if (outcome === 'ask-again') open.value = true
+  const outcome = await account.switchAccount(userId, outbox, from, outgoing)
+  if (outcome === 'ask-again' || outcome === 'unreadable') {
+    // The runner just counted (or failed to): show that, not a count from before.
+    capture(outcome === 'ask-again')
+    keepShown = true
+    open.value = true
+    // The open watcher has run by the next tick; the flag never outlives this reopen.
+    await nextTick()
+    keepShown = false
+  }
+}
+
+const retrying = ref(false)
+const switchAction = useTemplateRef<{ $el: HTMLElement }>('switchAction')
+const retryButton = useTemplateRef<{ $el: HTMLElement }>('retryButton')
+
+/**
+ * Storage Try Again, once at a time. When it recovers, the Switch it revealed takes focus, but only
+ * if Try Again still had it: someone who moved on to Cancel stays there.
+ */
+async function tryAgain(): Promise<void> {
+  if (retrying.value) return
+  retrying.value = true
+  const hadFocus = () => document.activeElement === retryButton.value?.$el
+  let keepFocus = false
+  try {
+    await readiness.retryStorage()
+    keepFocus = hadFocus()
+    capture()
+  } finally {
+    retrying.value = false
+  }
+  if (shown.value.outbox === null || !keepFocus || !open.value) return
+  await nextTick()
+  switchAction.value?.$el.focus()
 }
 </script>
 
 <template>
-  <AlertDialogRoot v-model:open="open">
-    <AlertDialogPortal>
-      <AlertDialogOverlay class="fixed inset-0 z-40 bg-black/50" />
-      <AlertDialogContent
-        data-testid="switch-dialog"
-        class="fixed top-1/2 left-1/2 z-50 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-background p-6 shadow-lg"
-      >
-        <AlertDialogTitle class="text-lg font-semibold">
-          {{ format('account.switch.title', { current }) }}
-        </AlertDialogTitle>
-        <AlertDialogDescription class="flex flex-col gap-2 text-muted-foreground">
-          <span v-if="complete">{{ format('account.switch.body', { owner }) }}</span>
-          <span v-else>{{ format('account.switch.bodyIncomplete', { owner }) }}</span>
-          <span v-if="account.outbox > 0">{{ format('account.switch.unsynced', { owner }) }}</span>
+  <AlertDialog v-model:open="open">
+    <AlertDialogContent data-testid="switch-dialog">
+      <AlertDialogHeader>
+        <AlertDialogTitle>{{ format('account.switch.title', { current }) }}</AlertDialogTitle>
+        <AlertDialogDescription class="flex flex-col gap-2">
+          <span v-if="shown.outbox === null">{{
+            format('account.switch.unsyncedUnknown', { owner })
+          }}</span>
+          <template v-else>
+            <span v-if="complete">{{ format('account.switch.body', { owner }) }}</span>
+            <span v-else>{{ format('account.switch.bodyIncomplete', { owner }) }}</span>
+          </template>
+          <span v-if="shown.outbox !== null && shown.outbox > 0">{{
+            format('account.switch.unsynced', { owner })
+          }}</span>
         </AlertDialogDescription>
-        <ExportPanel
-          v-if="account.outbox > 0 && library.session !== null"
-          :label="t('export.songsFirst')"
-          :prepare="exportSongs"
-          :note="t('export.notBackup')"
-        />
-        <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <AlertDialogCancel :class="buttonVariants({ variant: 'outline' })">
-            {{ t('action.cancel') }}
-          </AlertDialogCancel>
-          <AlertDialogAction :class="buttonVariants()" @click="confirm">
-            {{ t('account.switch.confirm') }}
-          </AlertDialogAction>
-        </div>
-      </AlertDialogContent>
-    </AlertDialogPortal>
-  </AlertDialogRoot>
+      </AlertDialogHeader>
+      <ExportPanel
+        v-if="shown.outbox !== null && shown.outbox > 0 && library.session !== null"
+        :label="t('export.songsFirst')"
+        :prepare="exportSongs"
+        :note="t('export.notBackup')"
+      />
+      <AlertDialogFooter>
+        <AlertDialogCancel>{{ t('action.cancel') }}</AlertDialogCancel>
+        <Button
+          v-if="shown.outbox === null"
+          ref="retryButton"
+          :aria-disabled="retrying ? 'true' : undefined"
+          :aria-busy="retrying ? 'true' : undefined"
+          @click="tryAgain"
+          >{{ t('action.tryAgain') }}</Button
+        >
+        <AlertDialogAction v-else ref="switchAction" @click="confirm">
+          {{ t('account.switch.confirm') }}
+        </AlertDialogAction>
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>
 </template>

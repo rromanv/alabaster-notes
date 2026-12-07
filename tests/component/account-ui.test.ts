@@ -114,8 +114,17 @@ describe('AccountSection', () => {
     expect(wrapper.find('[data-testid="account-notice"]').exists()).toBe(false)
   })
 
-  it('mismatch: Switch opens the dialog; Cancel changes nothing; confirm switches', async () => {
-    const { wrapper, calls } = await mountWith(AccountSection, 'complete', (a) => {
+  it('mismatch: Switch asks Settings for its dialog (MR F31)', async () => {
+    const { wrapper } = await mountWith(AccountSection, 'complete', (a) => {
+      a.mismatch = { email: 'bob@example.test', userId: BOB_ID }
+    })
+    await wrapper.get('[data-testid="account-notice"]').get('button').trigger('click')
+    expect(wrapper.emitted('switch')).toHaveLength(1)
+    expect(document.querySelector('[data-testid="switch-dialog"]')).toBeNull()
+  })
+
+  it('mismatch in Settings: Switch opens the dialog; Cancel changes nothing; confirm switches', async () => {
+    const { wrapper, calls } = await mountWith(SettingsView, 'complete', (a) => {
       a.mismatch = { email: 'bob@example.test', userId: BOB_ID }
     })
     const notice = wrapper.get('[data-testid="account-notice"]')

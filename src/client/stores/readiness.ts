@@ -68,6 +68,16 @@ export const useReadinessStore = defineStore('readiness', () => {
     services?.reload()
   }
 
+  /**
+   * A missing app file: show Reload, and re-check the app line rather than trust it (PLAN.md §8).
+   * Reported once while the notice stands, however many imports fail.
+   */
+  function reportChunkFailure(): void {
+    if (recovery.value === 'chunk-failed') return
+    recovery.value = 'chunk-failed'
+    void recheckShell()
+  }
+
   return {
     shell,
     database,
@@ -84,6 +94,7 @@ export const useReadinessStore = defineStore('readiness', () => {
     recheckShell,
     retryStorage,
     reload,
+    reportChunkFailure,
   }
 })
 

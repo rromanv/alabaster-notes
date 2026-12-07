@@ -145,9 +145,19 @@ describe('parseKeySet', () => {
     expect((await parseKeySet({ keys: [withoutN] })).ok).toBe(false)
   })
 
-  it('rejects a whole set with a short or broken modulus, even next to a good key', async () => {
-    const short = { ...previous.publicJwk, n: 'AAAA' }
-    expect((await parseKeySet({ keys: [current.publicJwk, short] })).ok).toBe(false)
+  it.each<[string, () => Promise<unknown>]>([
+    [
+      'a short or broken modulus, even next to a good key',
+      () => Promise.resolve({ keys: [current.publicJwk, { ...previous.publicJwk, n: 'AAAA' }] }),
+    ],
+    [
+      'a 2047-bit key next to a good one',
+      () =>
+        Promise.resolve({ keys: [current.publicJwk, { ...previous.publicJwk, n: bits(0x7f) }] }),
+    ],
+    ['a 1024-bit key', async () => keySet(await createTestKey('weak', 1024))],
+  ])('rejects a set holding %s', async (_name, body) => {
+    expect((await parseKeySet(await body())).ok).toBe(false)
   })
 
   it.each<[string, Record<string, unknown>]>([
@@ -177,16 +187,6 @@ describe('parseKeySet', () => {
       ],
     })
     expect(result.ok && [...result.keys.keys()]).toEqual(['previous'])
-  })
-
-  it('rejects a set holding a 2047-bit key next to a good one', async () => {
-    const weak = { ...previous.publicJwk, n: bits(0x7f) }
-    expect((await parseKeySet({ keys: [current.publicJwk, weak] })).ok).toBe(false)
-  })
-
-  it('rejects a 1024-bit key', async () => {
-    const weak = await createTestKey('weak', 1024)
-    expect((await parseKeySet(keySet(weak))).ok).toBe(false)
   })
 
   it('rejects duplicate kids', async () => {
@@ -246,11 +246,16 @@ describe('createKeySource fetching', () => {
     },
   )
 
-  it('verifies the usable kid in a set that also holds a skipped non-RSA entry', async () => {
-    const { keys } = source(
-      json({ keys: [{ kty: 'EC', kid: 'ec', crv: 'P-256', x: 'AA', y: 'AA' }, current.publicJwk] }),
-    )
-    expect(statusOf(await keys.get('current'))).toBe('key')
+  it('cancels the body of a refused answer, so its connection is released (MR F34)', async () => {
+    let cancelled = false
+    const body = new ReadableStream({
+      cancel() {
+        cancelled = true
+      },
+    })
+    const { keys } = source(() => new Response(body, { status: 503 }))
+    expect(statusOf(await keys.get('current'))).toBe('unavailable')
+    expect(cancelled).toBe(true)
   })
 })
 

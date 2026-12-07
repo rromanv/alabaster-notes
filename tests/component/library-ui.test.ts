@@ -1,5 +1,5 @@
 import { flushPromises } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { format, t } from '@/copy/en'
 import { libraryTables } from '@/db/records'
@@ -50,18 +50,18 @@ describe('Library', () => {
     expect(app.wrapper.findAll('[data-testid="song-row"]')).toHaveLength(3)
     expect(text()).toContain('Ana Ruiz · G')
     await type('[data-testid="library-search"]', 'corazon doy')
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    await app.settle()
-    const rows = app.wrapper.findAll('[data-testid="song-row"]')
-    expect(rows.map((row) => row.attributes('data-song'))).toEqual([songId(1)])
+    await vi.waitFor(() => {
+      const rows = app?.wrapper.findAll('[data-testid="song-row"]') ?? []
+      expect(rows.map((row) => row.attributes('data-song'))).toEqual([songId(1)])
+    })
   })
 
   it('shows the approved search empty state, and Clear Search brings the list back', async () => {
     app = await libraryApp(LIBRARY)
     await type('[data-testid="library-search"]', 'zzzz')
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    await app.settle()
-    expect(text()).toContain(format('empty.search.headline', { query: 'zzzz' }))
+    await vi.waitFor(() => {
+      expect(text()).toContain(format('empty.search.headline', { query: 'zzzz' }))
+    })
     expect(text()).toContain(t('empty.search.body'))
     const clear = app.wrapper
       .findAll('button')
@@ -328,7 +328,7 @@ function value(selector: string): string {
   return (app?.wrapper.get(selector).element as HTMLInputElement).value
 }
 
-describe('one account’s typing never lands in another’s songbook (AUTH-10, Round 1)', () => {
+describe('one account’s typing never lands in another’s songbook (AUTH-10)', () => {
   it('refuses a save from a form opened before the switch, and writes nothing to either', async () => {
     app = await libraryApp(LIBRARY, '/songs/new')
     await type('input[name="title"]', 'Typed for Alice')
@@ -353,7 +353,7 @@ describe('one account’s typing never lands in another’s songbook (AUTH-10, R
   })
 })
 
-describe('Song form, Round 1', () => {
+describe('Song form, when the song changes or a field is too long', () => {
   it('keeps the form and offers Export a Copy when the song is deleted elsewhere', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(1)}/edit`)
     await type('input[name="alternateTitle"]', 'Still mine')
@@ -388,7 +388,7 @@ describe('Song form, Round 1', () => {
   })
 })
 
-describe('Song screen, Round 1', () => {
+describe('Song screen, when another window changes the chart', () => {
   it('checks a rename against the chart as it was when the dialog opened', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(1)}`)
     await button(t('action.renameArrangement'))?.trigger('click')
@@ -416,7 +416,7 @@ async function paste(chart: string): Promise<void> {
   await app?.settle()
 }
 
-describe('Import, Round 1', () => {
+describe('Import review: language, held cards and targets', () => {
   it('shows a Spanish import under the Spanish filter (AM2)', async () => {
     app = await libraryApp(LIBRARY, '/import')
     await paste('{title: Luz del Alba}\n{meta: language es}\n[G]Luz del alba')
@@ -436,7 +436,9 @@ describe('Import, Round 1', () => {
     await app.wrapper.get('[data-testid="import-key"]').setValue('G}')
     await app.settle()
     expect(text()).toContain(t('import.flag.invalidEdit'))
-    expect(app.wrapper.get('[data-testid="import-commit"]').attributes('disabled')).toBeDefined()
+    expect(app.wrapper.get('[data-testid="import-commit"]').attributes('aria-disabled')).toBe(
+      'true',
+    )
   })
 
   it('offers every song as a target, and marks a target deleted meanwhile', async () => {
@@ -457,11 +459,13 @@ describe('Import, Round 1', () => {
     await tables().songs.put({ ...target, deletedAt: 9000 })
     await app.settle()
     expect(app.wrapper.find('[data-testid="target-gone"]').exists()).toBe(true)
-    expect(app.wrapper.get('[data-testid="import-commit"]').attributes('disabled')).toBeDefined()
+    expect(app.wrapper.get('[data-testid="import-commit"]').attributes('aria-disabled')).toBe(
+      'true',
+    )
   })
 })
 
-describe('a real storage close and reopen (AM8, Round 1)', () => {
+describe('a real storage close and reopen (AM8)', () => {
   async function reopen(): Promise<void> {
     const handle = app?.library.access()?.library()
     if (handle === null || handle === undefined) throw new Error('closed')
@@ -492,15 +496,16 @@ describe('a real storage close and reopen (AM8, Round 1)', () => {
   })
 })
 
-describe('Library, Round 1', () => {
+describe('Library search focus and a switch mid-build', () => {
   it('keeps focus in the search box while the query reaches the URL', async () => {
     app = await libraryApp(LIBRARY, '/library', { shell: true })
     const input = app.wrapper.get('[data-testid="library-search"]')
     ;(input.element as HTMLInputElement).focus()
     await input.setValue('luz')
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    await vi.waitFor(() => {
+      expect(app?.router.currentRoute.value.query.q).toBe('luz')
+    })
     await app.settle()
-    expect(app.router.currentRoute.value.query.q).toBe('luz')
     expect(document.activeElement).toBe(input.element)
   })
 
@@ -525,7 +530,7 @@ describe('Library, Round 1', () => {
   )
 })
 
-describe('Round 2', () => {
+describe('edits and dialogs stay with the chart they were opened for', () => {
   const TWO_CHARTS = [
     song(7, { title: 'Two Charts' }),
     chart(71, 7, '{title: Two Charts}\n{artist: First}\n[G]One', 'Original'),
@@ -637,7 +642,7 @@ describe('the switch dialog after a B2 write (PLAN §11, AM16)', () => {
   })
 })
 
-describe('Round 2 (Neon, Opus)', () => {
+describe('notices and edited text after a later change', () => {
   it('shows only the deletion notice when a failed save is followed by a deletion', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(1)}/edit`)
     await type('input[name="alternateTitle"]', 'Mine')
@@ -671,8 +676,12 @@ describe('Round 2 (Neon, Opus)', () => {
     await app.settle()
     const card = app.wrapper.get('[data-testid="import-card"]')
     await card.get('textarea').setValue('{title: Luz}\n[G]Luz del [C]alba')
-    await new Promise((resolve) => setTimeout(resolve, 350))
-    await app.settle()
+    // The pause has passed once the card reads its title from the new text.
+    await vi.waitFor(() => {
+      expect((card.get('[data-testid="import-title"]').element as HTMLInputElement).value).toBe(
+        'Luz',
+      )
+    })
     expect(card.get('select').attributes('disabled')).toBeDefined()
     expect(text()).toContain(t('import.editedNote'))
     await button(t('action.resetChartText'))?.trigger('click')
@@ -681,37 +690,46 @@ describe('Round 2 (Neon, Opus)', () => {
   })
 })
 
-describe('batch export, Round 2', () => {
+describe('batch export', () => {
   it('drops the “left out” line when the selection changes', async () => {
     app = await libraryApp(LIBRARY, '/library')
     await button(t('library.select'))?.trigger('click')
     await app.settle()
     const rows = app.wrapper.findAll('[data-testid="song-row"]')
     const chartless = rows.find((row) => row.text().includes('Bob’s Song'))
-    await chartless?.get('input[type="checkbox"]').setValue(true)
+    await chartless?.get('[role="checkbox"]').trigger('click')
     const other = rows.find((row) => row.text().includes('Morning Light'))
-    await other?.get('input[type="checkbox"]').setValue(true)
+    await other?.get('[role="checkbox"]').trigger('click')
     await app.settle()
     app.wrapper.get('[data-testid="export-panel"]').get('button').element.click()
     await app.settle()
     expect(text()).toContain(format('export.leftOut', { titles: 'Bob’s Song' }))
-    await chartless?.get('input[type="checkbox"]').setValue(false)
+    await chartless?.get('[role="checkbox"]').trigger('click')
     await app.settle()
     expect(text()).not.toContain(format('export.leftOut', { titles: 'Bob’s Song' }))
   })
 })
 
-describe('Round 3 (Sol)', () => {
+describe('changes made while an earlier one is pending', () => {
   it('saves a key typed while edited chart text is still waiting for its pause', async () => {
     app = await libraryApp([], '/import')
     await paste('{title: Luz}\n{key: G}\n[G]Original')
+    await button(t('action.showChart'))?.trigger('click')
     await button(t('action.editChartText'))?.trigger('click')
     await app.settle()
     const card = app.wrapper.get('[data-testid="import-card"]')
+    const preview = () => card.get('[data-testid="chart"]').text()
     await card.get('textarea').setValue('{title: Luz}\n{key: G}\n[G]Corrected')
+    // An ordering step, not a wait for an outcome: the Key edit lands inside the text's 300 ms
+    // pause, while the card still shows the chart as it was.
     await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(preview()).toContain('Original')
     await card.get('[data-testid="import-key"]').setValue('A')
-    await new Promise((resolve) => setTimeout(resolve, 350))
+    await vi.waitFor(() => {
+      expect(preview()).toContain('Corrected')
+    })
+    // Waits out the rest of the text's pause: a late commit of the text must not undo the Key.
+    await new Promise((resolve) => setTimeout(resolve, 200))
     await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
     await app.settle()
     expect((await tables().arrangements.toArray())[0]?.source).toBe(
@@ -746,13 +764,13 @@ describe('Round 3 (Sol)', () => {
       app?.wrapper
         .findAll('[data-testid="song-row"]')
         .find((row) => row.text().includes(title))
-        ?.get('input[type="checkbox"]')
-    await box('Has chart')?.setValue(true)
-    await box('No chart')?.setValue(true)
+        ?.get('[role="checkbox"]')
+    await box('Has chart')?.trigger('click')
+    await box('No chart')?.trigger('click')
     await app.settle()
     app.wrapper.get('[data-testid="export-panel"]').get('button').element.click()
     await reading
-    await box('No chart')?.setValue(false)
+    await box('No chart')?.trigger('click')
     await app.settle()
     release()
     await app.settle()

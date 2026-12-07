@@ -745,6 +745,25 @@ export function findChordSheetJS(
     .map(({ name }) => `${name} mentions ChordSheetJS.`)
 }
 
+/**
+ * One installed version of each package ships (MR PLAN-MIDREVIEW.md F23): a second copy of a
+ * dependency, such as `@vueuse/core` resolved at two versions, fails the build instead of
+ * doubling the bundle. Takes the bundled packages' `name@version` ids; code a package carries
+ * inside its own files (an embed, like tailwind-merge's copy of clsx 1.2.1) isn't a second install.
+ */
+export function checkSingleVersions(ids: Iterable<string>): string[] {
+  const versions = new Map<string, Set<string>>()
+  for (const id of ids) {
+    const name = nameOf(id)
+    versions.set(name, (versions.get(name) ?? new Set()).add(id.slice(name.length + 1)))
+  }
+  return [...versions]
+    .filter(([, found]) => found.size > 1)
+    .map(
+      ([name, found]) => `${name} ships at more than one version: ${[...found].sort().join(', ')}.`,
+    )
+}
+
 export function noticesOf(entries: readonly Entry[]): Notice[] {
   return entries.map(({ id, name, version, license, texts }) => ({
     id,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { applyQuery, DEFAULT_QUERY, readQuery, writeQuery, type ListSong } from '@/library/filters'
-import { normalise, titleMatches, tokenize } from '@/library/search'
+import { titleMatches, tokenize } from '@/library/search'
 import { SongIndex } from '@/library/song-index'
 
 /** Search and list filtering (B2 PLAN.md §5, §6.1, §17 AM4). */
@@ -33,7 +33,7 @@ function indexOf(
   return index
 }
 
-describe('normalise and tokenize', () => {
+describe('tokenize', () => {
   it('folds case and accents, composed or decomposed, and keeps the stored text', () => {
     const composed = 'Corazón'
     const decomposed = 'Corazo\u0301n'
@@ -44,7 +44,7 @@ describe('normalise and tokenize', () => {
 
   it('reads musical accidentals as ASCII', () => {
     expect(tokenize('F♯ B♭m')).toEqual(['f#', 'bbm'])
-    expect(normalise('Ñandú')).toBe('nandu')
+    expect(tokenize('Ñandú')).toEqual(['nandu'])
   })
 })
 

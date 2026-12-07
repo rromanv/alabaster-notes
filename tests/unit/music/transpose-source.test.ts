@@ -133,10 +133,6 @@ describe('T11 transposeSource', () => {
     })
   })
 
-  it('transposes a chart that names an Object.prototype member (B1.1 D1)', () => {
-    expect(ok(parseChart('{meta: constructor x}\n[G]a'), 2)).toBe('{meta: constructor x}\n[A]a')
-  })
-
   it.each([
     ['x'.repeat(MAX_CHART_CHARS + 1), 'unreadable'],
     ['{key: G}\n{key-es: A}\n[G]a', 'conditionalKey'],

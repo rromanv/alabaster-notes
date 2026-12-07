@@ -102,7 +102,7 @@ function serialized<T>(factory: IDBFactory, name: string, run: () => Promise<T>)
  *   `SchemaMismatch`, `CreationForbidden`, quota, unknown, aborted and blocked-then-
  *   failed opens.
  */
-export function classifyOpenFailure(
+function classifyOpenFailure(
   errors: ReadonlySet<string>,
   probe: Awaited<ReturnType<typeof probeDatabase>>,
   nativeVersion: number,

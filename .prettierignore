@@ -12,3 +12,4 @@ drizzle/meta
 **/.check-deploy-*.json
 src/client/legal/notices.generated.ts
 build
+src/server/worker-configuration.d.ts

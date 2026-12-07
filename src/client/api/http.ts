@@ -73,7 +73,7 @@ function envelopeCode(body: unknown): ErrorCode | null {
 }
 
 /** Rules 4–15 of A3 PLAN.md §4.1, in order. Status always wins over body shape. */
-export async function classifyResponse<T>(
+async function classifyResponse<T>(
   response: Response,
   schema: z.ZodType<T>,
   now: number,
@@ -115,7 +115,7 @@ export async function classifyResponse<T>(
 }
 
 /** Rules 1–3: a request that produced no response. */
-export function classifyFailure(aborted: boolean, online: boolean): ApiFailure {
+function classifyFailure(aborted: boolean, online: boolean): ApiFailure {
   if (aborted) return { kind: 'aborted' }
   return online ? { kind: 'retry', retryAfterMs: null } : { kind: 'offline' }
 }

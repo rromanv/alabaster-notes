@@ -226,6 +226,7 @@ async function verifyNotices(dist: string, files: string[]): Promise<void> {
     )),
   ]
   for (const failure of notices.findChordSheetJS(texts)) fail(failure)
+  for (const failure of notices.checkSingleVersions(facts.packages.keys())) fail(failure)
 
   const committed = await readFile(notices.NOTICES_FILE, 'utf8')
   if (committed !== notices.renderNotices(notices.noticesOf(collected.entries))) {

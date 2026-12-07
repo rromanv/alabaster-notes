@@ -1,3 +1,5 @@
+import { LIMITS } from '../../shared/limits'
+
 /**
  * Reading import files (B2 PLAN.md §7.1, IMP-01). Nothing here runs or renders what it reads.
  * A file is decoded as strict UTF-8 with any BOM kept, so an untouched ChordPro file is stored
@@ -16,7 +18,7 @@ export type ImportExtension = (typeof IMPORT_EXTENSIONS)[number]
 
 export const MAX_IMPORT_FILES = 100
 export const MAX_FILE_BYTES = 256 * 1024
-export const MAX_CHART_CHARS = 60_000
+export const MAX_CHART_CHARS = LIMITS.chartSource
 /** The synced body limit, less room for the arrangement's other fields. */
 export const MAX_SOURCE_BYTES = 65_536 - 1_024
 
@@ -91,7 +93,12 @@ export async function readFiles(files: readonly FileLike[]): Promise<ReadResult[
       results.push({ kind: 'rejected', name: file.name, reason: 'tooLarge' })
       continue
     }
-    const text = decodeText(new Uint8Array(await file.arrayBuffer()))
+    // One file the browser can't read is that file's problem, not the whole selection's (MR F4).
+    const bytes = await file.arrayBuffer().then(
+      (buffer) => new Uint8Array(buffer),
+      () => null,
+    )
+    const text = bytes === null ? null : decodeText(bytes)
     if (text === null) {
       results.push({ kind: 'rejected', name: file.name, reason: 'unreadable' })
     } else if (isEmptyChart(text)) {

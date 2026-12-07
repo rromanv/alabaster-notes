@@ -32,7 +32,12 @@ async function targetsAtLeast44(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const small: string[] = []
     for (const element of document.querySelectorAll<HTMLElement>('a[href], button')) {
-      const box = element.getBoundingClientRect()
+      // A checkbox is a small box; its target is the 44×44 label around it (MR F13).
+      const target =
+        element.getAttribute('role') === 'checkbox'
+          ? (element.closest('label') ?? element)
+          : element
+      const box = target.getBoundingClientRect()
       const style = getComputedStyle(element)
       // Skip hidden targets: the inactive navigation and the unfocused skip link.
       if (style.display === 'none' || box.width <= 1 || box.height <= 1) continue

@@ -35,7 +35,7 @@ function same(entry: CopyEntry): CopyVariants {
   return { online: entry, offline: entry }
 }
 
-export const overallCopy = {
+const overallCopy = {
   checking: same({ body: 'readiness.checking' }),
   'ready-offline': same({
     title: 'readiness.readyOffline.title',
@@ -43,13 +43,13 @@ export const overallCopy = {
   }),
 } satisfies Record<'checking' | 'ready-offline', CopyVariants>
 
-export const storageErrorCopy = {
+const storageErrorCopy = {
   blocked: same({ body: 'storage.blocked' }),
   'reload-required': same({ body: 'storage.reloadRequired', action: 'reload' }),
   unavailable: same({ body: 'storage.unavailable', action: 'try-again' }),
 } satisfies Record<StorageErrorReason, CopyVariants>
 
-export const songbookLineCopy = {
+const songbookLineCopy = {
   absent: same({ body: 'readiness.notOnDevice' }),
   incomplete: {
     online: { body: 'readiness.notOnDevice' },
@@ -63,7 +63,7 @@ export const songbookLineCopy = {
  * is the app's own sentence (COPY.md's Incomplete Setup names the songbook, so it
  * stays on the songbook line).
  */
-export const appLineCopy = {
+const appLineCopy = {
   verified: same({ body: 'readiness.appSaved' }),
   installing: {
     online: { body: 'readiness.savingApp' },

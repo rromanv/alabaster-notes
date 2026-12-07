@@ -130,9 +130,4 @@ export const guitar: InstrumentAdapter<GuitarDiagram> = {
   },
 }
 
-/** Sounding MIDI notes of a fret pattern above a capo (used by tests and the description). */
-export function soundingMidi(frets: Frets, capo = 0): number[] {
-  return frets.flatMap((fret, i) => (fret < 0 ? [] : [(STANDARD_TUNING[i] ?? 0) + capo + fret]))
-}
-
 export { frettedSpan }

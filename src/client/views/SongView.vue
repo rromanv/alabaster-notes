@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import { Star } from '@lucide/vue'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { useTitle } from '@vueuse/core'
+import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
+import LiveRegion from '@/components/LiveRegion.vue'
 import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import RenameDialog from '@/components/library/RenameDialog.vue'
 import ChartView from '@/components/music/ChartView.vue'
+import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
-import { format, t } from '@/copy/en'
+import { NativeSelect } from '@/components/ui/native-select'
+import { Toggle } from '@/components/ui/toggle'
+import { documentTitle, documentTitleFor, format, t } from '@/copy/en'
 import { localRevOf } from '@/db/library/records'
 import {
   addArrangement,
@@ -26,6 +31,12 @@ import { useSongDetail } from '@/library/use-song'
 import type { ChartLayout } from '@/music'
 import { readHeader } from '@/music/light'
 import { useOwnerSession } from '@/library/use-owner'
+import { useRouteHeading } from '@/library/use-route-heading'
+import { isChunkLoadError } from '@/lib/chunk-error'
+import { cn } from '@/lib/utils'
+import { useReadinessStore } from '@/stores/readiness'
+
+import { fitUtf16, LIMITS } from '../../shared/limits'
 
 /**
  * One song (B2 PLAN.md §6.2): its details, its arrangements, the chart as written, and every
@@ -34,6 +45,7 @@ import { useOwnerSession } from '@/library/use-owner'
 const route = useRoute()
 const router = useRouter()
 const owner = useOwnerSession()
+const readiness = useReadinessStore()
 
 const songId = computed(() => String(route.params.songId ?? ''))
 const detail = useSongDetail(songId)
@@ -86,8 +98,12 @@ watch(
   async (source) => {
     layout.value = null
     if (source === undefined) return
-    const music = await import('@/music')
-    if (arrangement.value?.source === source) {
+    // A missing engine chunk shows Reload; it never touches storage (MR F5).
+    const music = await import('@/music').catch((error: unknown) => {
+      if (isChunkLoadError(error)) readiness.reportChunkFailure()
+      return null
+    })
+    if (music !== null && arrangement.value?.source === source) {
       layout.value = music.layoutChart(music.parseChart(source), {})
     }
   },
@@ -135,7 +151,11 @@ function duplicate(): void {
       const d = deps()
       return d === null
         ? null
-        : duplicateSong(d, songId.value, format('name.copy', { name: title }).slice(0, 300))
+        : duplicateSong(
+            d,
+            songId.value,
+            fitUtf16(format('name.copy', { name: title }), LIMITS.title),
+          )
     },
     (id) => {
       void router.push({ name: 'song', params: { songId: id } })
@@ -151,7 +171,11 @@ function addOne(): void {
       const d = deps()
       return d === null
         ? null
-        : addArrangement(d, from.id, format('name.copy', { name: from.name }).slice(0, 120))
+        : addArrangement(
+            d,
+            from.id,
+            fitUtf16(format('name.copy', { name: from.name }), LIMITS.arrangementName),
+          )
     },
     (id) => {
       chooseArrangement(id)
@@ -212,21 +236,24 @@ const confirmCopy = computed(() => {
         title: format('confirm.deleteSong.title', { title }),
         body: t('confirm.deleteSong.body'),
         confirm: t('action.deleteSong'),
+        destructive: true,
       }
     case 'arrangement':
       return {
         title: format('confirm.deleteArrangement.title', { name: confirmTarget.value?.name ?? '' }),
         body: t('confirm.deleteArrangement.body'),
         confirm: t('action.deleteArrangement'),
+        destructive: true,
       }
     case 'archive':
       return {
         title: format('confirm.archive.title', { title }),
         body: t('confirm.archive.body'),
         confirm: t('action.archive'),
+        destructive: false,
       }
     case null:
-      return { title: '', body: '', confirm: '' }
+      return { title: '', body: '', confirm: '', destructive: false }
   }
 })
 
@@ -263,6 +290,20 @@ function onConfirm(): void {
   }
 }
 
+const headingElement = useTemplateRef<HTMLElement>('headingElement')
+useRouteHeading(headingElement)
+
+// The song's own title once it's read; the screen's title until then, so it's never empty. It
+// reads nothing from the route, so leaving the screen can't overwrite the next one's (MR F27).
+useTitle(
+  computed(() => {
+    if (detail.value?.song) return documentTitleFor(detail.value.song.title)
+    if (detail.value !== undefined) return documentTitle('song.notFound')
+    return documentTitle('nav.library')
+  }),
+  { restoreOnUnmount: false },
+)
+
 async function prepare(kind: ExportKind) {
   const current = arrangement.value
   const title = song.value?.title
@@ -283,11 +324,16 @@ async function prepare(kind: ExportKind) {
 </script>
 
 <template>
-  <section aria-labelledby="song-heading" class="mx-auto max-w-3xl">
+  <section :aria-labelledby="headingElement ? 'song-heading' : undefined" class="mx-auto max-w-3xl">
     <LibraryGate>
       <template v-if="detail !== undefined">
         <div v-if="song === null" class="flex flex-col gap-4">
-          <h1 id="song-heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">
+          <h1
+            id="song-heading"
+            ref="headingElement"
+            tabindex="-1"
+            class="text-2xl font-semibold tracking-tight"
+          >
             {{ t('song.notFound') }}
           </h1>
           <RouterLink :to="{ name: 'library' }" :class="buttonVariants({ variant: 'outline' })">
@@ -299,6 +345,7 @@ async function prepare(kind: ExportKind) {
             <div class="min-w-0">
               <h1
                 id="song-heading"
+                ref="headingElement"
                 tabindex="-1"
                 class="text-2xl font-semibold tracking-tight break-words"
               >
@@ -307,33 +354,28 @@ async function prepare(kind: ExportKind) {
               <p v-if="song.alternateTitle" class="text-muted-foreground">
                 {{ song.alternateTitle }}
               </p>
-              <p class="mt-1 flex flex-wrap gap-2 text-sm text-muted-foreground">
-                <span data-testid="song-status">{{
+              <p class="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                <Badge variant="outline" data-testid="song-status">{{
                   song.isArchived === 1
                     ? t('song.archived')
                     : song.isDraft === 1
                       ? t('song.draft')
                       : t('song.finished')
-                }}</span>
+                }}</Badge>
                 <span>{{ lastEdited }}</span>
               </p>
             </div>
-            <button
-              type="button"
-              :class="buttonVariants({ variant: 'ghost', size: 'icon' })"
-              :aria-pressed="song.isFavorite === 1"
-              :aria-label="
-                format(song.isFavorite === 1 ? 'song.unfavorite' : 'song.favorite', {
-                  title: song.title,
-                })
-              "
-              @click="toggle('isFavorite', song.isFavorite !== 1)"
+            <Toggle
+              size="icon"
+              :model-value="song.isFavorite === 1"
+              :aria-label="format('song.favorite', { title: song.title })"
+              @update:model-value="(value) => toggle('isFavorite', value)"
             >
-              <Star :class="song.isFavorite === 1 ? 'fill-current' : ''" aria-hidden="true" />
-            </button>
+              <Star :class="cn(song.isFavorite === 1 && 'fill-current')" aria-hidden="true" />
+            </Toggle>
           </header>
 
-          <p v-if="message" role="alert" class="text-destructive">{{ message }}</p>
+          <LiveRegion role="alert" :text="message" class="text-destructive" />
 
           <section aria-labelledby="song-details-heading">
             <h2 id="song-details-heading" class="text-lg font-semibold">{{ t('song.details') }}</h2>
@@ -343,15 +385,11 @@ async function prepare(kind: ExportKind) {
                 <dd class="break-words">{{ row.value }}</dd>
               </template>
             </dl>
-            <p v-if="detail.tags.length > 0" class="mt-2 flex flex-wrap gap-2">
+            <p v-if="detail.tags.length > 0" class="mt-3 flex flex-wrap gap-2">
               <span class="sr-only">{{ t('song.tags') }}</span>
-              <span
-                v-for="tag in detail.tags"
-                :key="tag.id"
-                class="rounded bg-muted px-2 py-0.5 text-sm"
-              >
+              <Badge v-for="tag in detail.tags" :key="tag.id" variant="secondary">
                 {{ tag.label }}
-              </span>
+              </Badge>
             </p>
             <div v-if="song.notes" class="mt-3">
               <h3 class="text-sm font-medium">{{ t('song.notes') }}</h3>
@@ -384,7 +422,13 @@ async function prepare(kind: ExportKind) {
             <Button v-else variant="outline" @click="ask('archive')">{{
               t('action.archive')
             }}</Button>
-            <Button variant="outline" @click="ask('song')">{{ t('action.deleteSong') }}</Button>
+            <!-- Set apart: the one action here that can't be undone (MR F24). -->
+            <Button
+              variant="outline"
+              class="text-destructive hover:text-destructive sm:ml-auto"
+              @click="ask('song')"
+              >{{ t('action.deleteSong') }}</Button
+            >
           </div>
 
           <section aria-labelledby="song-chart-heading" class="flex flex-col gap-3">
@@ -393,15 +437,14 @@ async function prepare(kind: ExportKind) {
             <template v-else>
               <label v-if="arrangements.length > 1" class="flex flex-col gap-1">
                 <span class="text-sm font-medium">{{ t('song.arrangement') }}</span>
-                <select
-                  class="min-h-11 rounded-md border bg-background px-2"
-                  :value="selectedId"
-                  @change="chooseArrangement(($event.target as HTMLSelectElement).value)"
+                <NativeSelect
+                  :model-value="selectedId ?? undefined"
+                  @update:model-value="(id) => id !== undefined && chooseArrangement(id)"
                 >
                   <option v-for="entry in arrangements" :key="entry.id" :value="entry.id">
                     {{ entry.name }}
                   </option>
-                </select>
+                </NativeSelect>
               </label>
               <div class="flex flex-wrap gap-2">
                 <Button variant="outline" @click="addOne">{{ t('action.addArrangement') }}</Button>
@@ -416,7 +459,7 @@ async function prepare(kind: ExportKind) {
                   {{ t('action.deleteArrangement') }}
                 </Button>
               </div>
-              <div class="flex flex-wrap gap-4">
+              <div class="flex flex-wrap gap-x-2 gap-y-3">
                 <ExportPanel
                   :key="`c-${selectedId}`"
                   :label="t('export.chordpro')"
@@ -438,6 +481,7 @@ async function prepare(kind: ExportKind) {
             :title="confirmCopy.title"
             :body="confirmCopy.body"
             :confirm="confirmCopy.confirm"
+            :destructive="confirmCopy.destructive"
             @confirm="onConfirm"
           />
         </article>

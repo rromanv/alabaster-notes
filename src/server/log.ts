@@ -8,12 +8,13 @@ export interface LogEvent {
 }
 
 export function logEvent(event: LogEvent): void {
-  console.log(
-    JSON.stringify({
-      code: event.code,
-      status: event.status,
-      method: event.method,
-      route: event.route,
-    }),
-  )
+  const line = JSON.stringify({
+    code: event.code,
+    status: event.status,
+    method: event.method,
+    route: event.route,
+  })
+  // Server faults go to the error stream, so Workers Logs can filter them (MR F35).
+  if (event.status >= 500) console.error(line)
+  else console.log(line)
 }

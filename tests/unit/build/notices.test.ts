@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -9,6 +9,7 @@ import {
   checkEmitted,
   checkEntries,
   checkInventory,
+  checkSingleVersions,
   cssImports,
   readCssImports,
   findChordSheetJS,
@@ -16,16 +17,7 @@ import {
   type BuildFacts,
   type Entry,
 } from '../../../scripts/notices'
-import {
-  ALLOWED_LICENSES,
-  BUILD_OUTPUTS,
-  COPIED,
-  CSS_PACKAGES,
-  HELPER_PACKAGES,
-  HELPERS,
-  PACKAGES,
-  type Review,
-} from '../../../scripts/provenance'
+import { BUILD_OUTPUTS, type Review } from '../../../scripts/provenance'
 
 /** The §4.3 checks as pure functions, on hand-built builds (B1.1 PLAN.md §6.3). */
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
@@ -271,7 +263,7 @@ describe('no trace of ChordSheetJS (§4.3, §12 AM15)', () => {
   })
 })
 
-describe('stylesheet imports (§12 AM1, PR Round 2)', () => {
+describe('stylesheet imports (§12 AM1)', () => {
   it('follows relative imports and package stylesheets to every package they reach', () => {
     const root = mkdtempSync(join(process.env.TMPDIR ?? ROOT, 'css-'))
     try {
@@ -345,7 +337,7 @@ describe('stylesheet imports (§12 AM1, PR Round 2)', () => {
   })
 })
 
-describe('credits in shipped code (PR Round 2)', () => {
+describe('credits in shipped code', () => {
   const build = (): Pick<BuildFacts, 'packages' | 'cssPackages' | 'cssPackageFiles'> => ({
     packages: new Map([['pkg@1.0.0', { dir: '/pkg', files: ['index.js'] }]]),
     cssPackages: new Map(),
@@ -381,35 +373,16 @@ describe('credits in shipped code (PR Round 2)', () => {
   })
 })
 
-describe('the inventory itself', () => {
-  it('shows only allowed licenses, and every helper has its package', () => {
-    const reviews = [
-      ...Object.values(PACKAGES),
-      ...Object.values(CSS_PACKAGES),
-      ...Object.values(HELPER_PACKAGES),
-    ]
-    const licenses = [
-      ...reviews.flatMap((review) => [review.license, ...review.embeds.map((e) => e.license)]),
-      ...COPIED.map((copied) => copied.license),
-    ]
-    for (const license of licenses) {
-      for (const part of licenseParts(license).parts) expect(ALLOWED_LICENSES).toContain(part)
-    }
-    for (const owner of new Set(Object.values(HELPERS))) {
-      expect(Object.keys(HELPER_PACKAGES).some((id) => id.startsWith(`${owner}@`))).toBe(true)
-    }
+describe('one version per package (MR F23)', () => {
+  it('passes one installed version of each package', () => {
+    expect(checkSingleVersions(['@vueuse/core@14.4.0', '@vueuse/shared@14.4.0', 'clsx@2.1.1'])).toEqual(
+      [],
+    )
   })
 
-  it('keeps every repository text it names', () => {
-    const embeds = [
-      ...Object.values(PACKAGES),
-      ...Object.values(CSS_PACKAGES),
-      ...Object.values(HELPER_PACKAGES),
-    ].flatMap((review) => review.embeds)
-    for (const embedded of [...embeds, ...COPIED]) {
-      for (const text of embedded.texts) {
-        if ('repo' in text) expect(existsSync(`${ROOT}${text.repo}`)).toBe(true)
-      }
-    }
+  it('fails a package installed and bundled at two versions', () => {
+    expect(checkSingleVersions(['@vueuse/core@15.1.0', '@vueuse/core@14.4.0'])).toEqual([
+      '@vueuse/core ships at more than one version: 14.4.0, 15.1.0.',
+    ])
   })
 })

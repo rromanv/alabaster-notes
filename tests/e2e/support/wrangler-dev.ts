@@ -12,8 +12,8 @@ const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 const WRANGLER = join(ROOT, 'node_modules', '.bin', 'wrangler')
 const STATE = join(ROOT, '.e2e', 'wrangler')
 
-export const TEST_TEAM_DOMAIN = 'https://alabaster-e2e.cloudflareaccess.com'
-export const TEST_AUD = 'e2'.repeat(32)
+const E2E_TEAM_DOMAIN = 'https://alabaster-e2e.cloudflareaccess.com'
+const E2E_AUD = 'e2'.repeat(32)
 
 export interface WranglerDevOptions {
   readonly name: string
@@ -98,7 +98,7 @@ export async function startWranglerDev(options: WranglerDevOptions): Promise<Wra
   }
 
   const port = await freePort()
-  const vars = { ACCESS_TEAM_DOMAIN: TEST_TEAM_DOMAIN, ACCESS_AUD: TEST_AUD, ...options.vars }
+  const vars = { ACCESS_TEAM_DOMAIN: E2E_TEAM_DOMAIN, ACCESS_AUD: E2E_AUD, ...options.vars }
   const args = [
     'dev',
     '--local',

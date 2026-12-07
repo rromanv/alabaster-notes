@@ -192,75 +192,93 @@ describe.each<Environment>(['production', 'preview'])(
       })
 
       const fresh = () => crypto.randomUUID()
-      it.each<[string, () => { body: string; headers?: Record<string, string> }]>([
-        ['a wrong content type', () => ({ body: '{}', headers: { 'Content-Type': 'text/plain' } })],
-        ['malformed JSON', () => ({ body: '{"deviceId":' })],
-        [
-          'an extra field',
-          () => ({
-            body: JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: fresh(), label: 'x', y: 1 }),
-          }),
-        ],
-        [
-          'a bad UUID',
-          () => ({
-            body: JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: 'ABC', label: 'x' }),
-          }),
-        ],
-        ['a missing library', () => ({ body: JSON.stringify({ deviceId: fresh(), label: 'x' }) })],
-        [
-          'a 61-character label',
-          () => ({
-            body: JSON.stringify({
-              libraryId: JUDY_LIBRARY,
-              deviceId: fresh(),
-              label: 'x'.repeat(61),
+      // Body validation doesn't depend on the environment's bindings, so these run once.
+      if (environment === 'production') {
+        it.each<[string, () => { body: string; headers?: Record<string, string> }]>([
+          [
+            'a wrong content type',
+            () => ({ body: '{}', headers: { 'Content-Type': 'text/plain' } }),
+          ],
+          ['malformed JSON', () => ({ body: '{"deviceId":' })],
+          [
+            'an extra field',
+            () => ({
+              body: JSON.stringify({
+                libraryId: JUDY_LIBRARY,
+                deviceId: fresh(),
+                label: 'x',
+                y: 1,
+              }),
             }),
-          }),
-        ],
-        [
-          'a control character',
-          () => ({
-            body: JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: fresh(), label: 'a\u0007b' }),
-          }),
-        ],
-        [
-          'an empty label',
-          () => ({
-            body: JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: fresh(), label: '' }),
-          }),
-        ],
-        [
-          'a body over 2 KiB',
-          () => ({
-            body: JSON.stringify({
-              libraryId: JUDY_LIBRARY,
-              deviceId: fresh(),
-              label: 'x',
-              pad: 'p'.repeat(3000),
+          ],
+          [
+            'a bad UUID',
+            () => ({
+              body: JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: 'ABC', label: 'x' }),
             }),
-          }),
-        ],
-        [
-          'a chunked body over 2 KiB (no Content-Length)',
-          () => ({
-            body: JSON.stringify({
-              libraryId: JUDY_LIBRARY,
-              deviceId: fresh(),
-              label: 'x',
-              pad: 'p'.repeat(3000),
+          ],
+          [
+            'a missing library',
+            () => ({ body: JSON.stringify({ deviceId: fresh(), label: 'x' }) }),
+          ],
+          [
+            'a 61-character label',
+            () => ({
+              body: JSON.stringify({
+                libraryId: JUDY_LIBRARY,
+                deviceId: fresh(),
+                label: 'x'.repeat(61),
+              }),
             }),
-            headers: { 'Transfer-Encoding': 'chunked' },
-          }),
-        ],
-      ])('D5 %s → 400 and no row', async (_name, make) => {
-        const before = (await deviceRows(JUDY)).length
-        const { body, headers } = make()
-        expect(await errorCode(await postDevice(await forUser('judy'), body, headers))).toBe(
-          'VALIDATION_FAILED',
-        )
-        expect(await deviceRows(JUDY)).toHaveLength(before)
-      })
+          ],
+          [
+            'a control character',
+            () => ({
+              body: JSON.stringify({
+                libraryId: JUDY_LIBRARY,
+                deviceId: fresh(),
+                label: 'a\u0007b',
+              }),
+            }),
+          ],
+          [
+            'an empty label',
+            () => ({
+              body: JSON.stringify({ libraryId: JUDY_LIBRARY, deviceId: fresh(), label: '' }),
+            }),
+          ],
+          [
+            'a body over 2 KiB',
+            () => ({
+              body: JSON.stringify({
+                libraryId: JUDY_LIBRARY,
+                deviceId: fresh(),
+                label: 'x',
+                pad: 'p'.repeat(3000),
+              }),
+            }),
+          ],
+          [
+            'a chunked body over 2 KiB (no Content-Length)',
+            () => ({
+              body: JSON.stringify({
+                libraryId: JUDY_LIBRARY,
+                deviceId: fresh(),
+                label: 'x',
+                pad: 'p'.repeat(3000),
+              }),
+              headers: { 'Transfer-Encoding': 'chunked' },
+            }),
+          ],
+        ])('D5 %s → 400 and no row', async (_name, make) => {
+          const before = (await deviceRows(JUDY)).length
+          const { body, headers } = make()
+          expect(await errorCode(await postDevice(await forUser('judy'), body, headers))).toBe(
+            'VALIDATION_FAILED',
+          )
+          expect(await deviceRows(JUDY)).toHaveLength(before)
+        })
+      }
 
       it.each([
         ['someone else’s library', ALICE_LIBRARY],
@@ -341,8 +359,10 @@ describe.each<Environment>(['production', 'preview'])(
         })
       })
 
-      it('S2 pages a library to completion: every live entity once, ascending, valid bodies', async () => {
+      it('S2, S3 pages a library to completion, at most 100 items a page: every live entity once, ascending, valid bodies', async () => {
         const { pages, items } = await allPages('judy', JUDY_LIBRARY)
+        expect(pages[0]?.items).toHaveLength(100)
+        expect(pages.every((p) => p.items.length <= 100)).toBe(true)
         expect(pages[0]?.totals).toEqual(SEEDED_TOTALS)
         expect(pages.slice(1).every((p) => p.totals === null)).toBe(true)
         expect(new Set(pages.map((p) => p.cursor)).size).toBe(1)
@@ -362,14 +382,8 @@ describe.each<Environment>(['production', 'preview'])(
         expect(JSON.parse(spanish?.data ?? '{}')).toMatchObject({ title: 'Canción de Ñandú 3' })
       })
 
-      it('S3 pages hold at most 100 items', async () => {
-        const { pages } = await allPages('judy', JUDY_LIBRARY)
-        expect(pages[0]?.items).toHaveLength(100)
-        expect(pages.every((p) => p.items.length <= 100)).toBe(true)
-      })
-
-      it('S4 pages large bodies by the 256 KiB UTF-8 byte budget', async () => {
-        const { pages, items } = await allPages('bob', BOB_LIBRARY)
+      it('S4, S6 pages large bodies by the 256 KiB UTF-8 byte budget, each under 600 KiB on the wire', async () => {
+        const { pages, items, sizes } = await allPages('bob', BOB_LIBRARY)
         expect(items).toHaveLength(12)
         const bytes = (list: readonly SnapshotItem[]) =>
           list.reduce((sum, i) => sum + utf8(i.data), 0)
@@ -381,10 +395,6 @@ describe.each<Environment>(['production', 'preview'])(
         expect(pages.map((p) => p.items.length)).toEqual([4, 4, 4])
         const first = items[0]
         expect(first !== undefined && first.data.length * 1.5 < utf8(first.data)).toBe(true)
-      })
-
-      it('S6 the largest page stays under 600 KiB on the wire', async () => {
-        const { sizes } = await allPages('bob', BOB_LIBRARY)
         expect(Math.max(...sizes)).toBeLessThan(600 * 1024)
       })
 

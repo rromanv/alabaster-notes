@@ -4,89 +4,20 @@ import { createDeviceRegistry } from '@/db/device-db'
 import { openExistingLibrary } from '@/db/library-schema'
 import { readActiveProfile, type Profile } from '@/db/profiles'
 import { InvalidLibraryId, libraryDbName } from '@/db/names'
-import {
-  libraryTables,
-  type ArrangementRecord,
-  type ConflictRecord,
-  type MetaRecord,
-  type OutboxEntry,
-  type PreferenceRecord,
-  type SetlistEntryRecord,
-  type SetlistRecord,
-  type SongRecord,
-  type SongTagRecord,
-  type TagRecord,
+import type {
+  ArrangementRecord,
+  ConflictRecord,
+  MetaRecord,
+  OutboxEntry,
+  PreferenceRecord,
+  SetlistEntryRecord,
+  SetlistRecord,
+  SongRecord,
+  SongTagRecord,
+  TagRecord,
 } from '@/db/records'
 
 import { databaseNames, freshIndexedDb } from '../../support/idb'
-import { createLibraryDbForTest } from '../../support/library-db'
-
-function song(id: string): SongRecord {
-  return {
-    id,
-    libraryId: 'lib1',
-    title: 'Be Thou My Vision',
-    titleSort: 'be thou my vision',
-    language: 'en',
-    isFavorite: 0,
-    isDraft: 0,
-    isArchived: 0,
-    revision: null,
-    updatedAt: 1,
-    deletedAt: null,
-  }
-}
-
-function outbox(opId: string, entityId: string): OutboxEntry {
-  return {
-    opId,
-    userId: 'u1',
-    libraryId: 'lib1',
-    entityType: 'song',
-    entityId,
-    baseRevision: null,
-    mutation: { kind: 'upsert' },
-    status: 'pending',
-    attempts: 0,
-    createdAt: 1,
-  }
-}
-
-describe('entities and outbox share one database', () => {
-  it('rolls back the entity when the outbox insert fails', async () => {
-    const idb = freshIndexedDb()
-    const db = await createLibraryDbForTest('lib1', idb.deps)
-    const tables = libraryTables(db)
-    await tables.outbox.add(outbox('op-1', 'song-0'))
-
-    await expect(
-      db.transaction('rw', tables.songs, tables.outbox, async () => {
-        await tables.songs.put(song('song-1'))
-        // A duplicate opId violates the unique index, aborting the whole transaction.
-        await tables.outbox.add(outbox('op-1', 'song-1'))
-      }),
-    ).rejects.toMatchObject({ name: 'ConstraintError' })
-
-    expect(await tables.songs.get('song-1')).toBeUndefined()
-    expect(await tables.outbox.count()).toBe(1)
-    db.close()
-  })
-
-  it('commits both together when the outbox insert succeeds', async () => {
-    const idb = freshIndexedDb()
-    const db = await createLibraryDbForTest('lib1', idb.deps)
-    const tables = libraryTables(db)
-    await db.transaction('rw', tables.songs, tables.outbox, async () => {
-      await tables.songs.put(song('song-1'))
-      await tables.outbox.add(outbox('op-2', 'song-1'))
-    })
-    expect(await tables.songs.get('song-1')).toBeDefined()
-    expect(
-      (await tables.outbox.where('[entityType+entityId]').equals(['song', 'song-1']).first())?.seq,
-    ).toBe(1)
-    db.close()
-  })
-})
 
 describe('library records', () => {
   it('carry libraryId on every record type', () => {

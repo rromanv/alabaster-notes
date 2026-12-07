@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import bootstrap from '../../../src/server/bootstrap/index'
-import { bootstrapResponse, BOOTSTRAP_BODY } from '../../../src/server/bootstrap/response'
 import { buildSql } from '../../../scripts/user-admin'
 import { LibraryResponseSchema } from '../../../src/shared/api/library'
 import { MeResponseSchema } from '../../../src/shared/api/me'
@@ -92,15 +90,5 @@ describe('scripts/user-admin.ts', () => {
     expect(() => buildSql('provision', options({ libraryName: 'x'.repeat(121) }))).toThrow()
     expect(() => buildSql('provision', options({ libraryName: 'a\nb' }))).toThrow()
     expect(() => buildSql('drop', options())).toThrow(/Unknown command/)
-  })
-})
-
-describe('bootstrap Worker response (PLAN.md §4)', () => {
-  it('is a 403 no-store plain-text refusal', async () => {
-    const response = bootstrap.fetch()
-    expect(response.status).toBe(403)
-    expect(response.headers.get('Cache-Control')).toBe('no-store')
-    expect(await response.text()).toBe(BOOTSTRAP_BODY)
-    expect(bootstrapResponse().status).toBe(403)
   })
 })

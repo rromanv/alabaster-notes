@@ -95,7 +95,7 @@ const COMMENT_CLASSES = {
               >
                 <span
                   v-if="hasMarks(line)"
-                  class="min-h-[1.5em] pr-1"
+                  class="min-h-lh pr-1"
                   :class="[
                     segment.mark?.status === 'annotation'
                       ? 'italic text-muted-foreground'

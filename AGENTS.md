@@ -20,10 +20,10 @@ Read the current `PRD.md`, `AGENTS.md`, `COPY.md`, and applicable Council skill 
 
 - **Package Manager:** `pnpm` (single-package layout, pinned package manager version, committed `pnpm-lock.yaml`, `--frozen-lockfile` in CI)
 - **Frontend:** Vue 3 (`<script setup lang="ts">`), strict TypeScript (no implicit or explicit `any`), Vite, Vue Router, Pinia
-- **Styling & UI:** Tailwind CSS, shadcn-vue, Lucide icons
+- **Styling & UI:** Tailwind CSS, shadcn-vue (with `@vueuse/core`, pinned to the version its Reka UI dependency uses), Lucide icons
 - **Offline PWA:** `vite-plugin-pwa` + Workbox (same-origin asset caching only; no CDN runtime dependencies)
 - **Local Storage:** IndexedDB via `Dexie.js` (canonical client store, outbox, migrations)
-- **Music & Editors:** in-house ChordPro lexer and parser (`src/client/music/`), `Tonal.js`, `Tiptap` (core + custom chord/section nodes), `CodeMirror 6`, `MiniSearch`, `JSZip` (used under its MIT option). Do not import `chordsheetjs` anywhere except B1's `src/client/music/parse/parse-chart.ts`: its GPL-2.0-only license can't be combined with the Apache-2.0 packages in the browser bundle (owner decision, December 5, 2026). Slice B1.1 replaces that use (see Dependency Licenses).
+- **Music & Editors:** in-house ChordPro lexer and parser (`src/client/music/`), `Tonal.js`, `Tiptap` (core + custom chord/section nodes), `CodeMirror 6`, `MiniSearch`, `JSZip` (used under its MIT option). Do not import `chordsheetjs` anywhere: its GPL-2.0-only license can't be combined with the Apache-2.0 packages in the browser bundle. Slice B1.1 removed it (owner decision, December 5, 2026).
 - **Backend & Cloud Data:** Cloudflare Workers, `Hono`, Cloudflare D1
 - **ORM & Migrations:** `Drizzle ORM` + `drizzle-kit` (server-side only; forward-only committed SQL migrations applied via Wrangler)
 - **Validation:** `Zod` (shared runtime schemas & inferred types across client forms, backup imports, and Hono API)
@@ -37,7 +37,7 @@ Do not add R2, KV, Durable Objects, paid editor extensions, or external hosted s
 - Any other license, including GPL, LGPL, AGPL, MPL and other copyleft licenses, or a font or asset license such as OFL-1.1, needs owner approval at the Plan Gate, which must confirm it can be combined with the rest of the bundle.
 - Check the licenses of a package and of everything it pulls in before adding it. Server-only Worker packages and development or test tools aren't shipped to browsers, apart from any code they add to the bundle; still avoid AGPL there without owner approval.
 - Every deployed build that includes Slice B2 or later must carry complete in-app license notices (Settings → About) for all third-party code and assets shipped to browsers, including bundled CSS and code a package carries inside its own files.
-- **Temporary exception (owner decision, December 5, 2026):** builds from Slice B2 until Slice B1.1 contain ChordSheetJS (GPL-2.0-only) through B1's `parseChart`, and their notices may have known gaps. They may be merged, run locally and tested in CI, but none may be deployed, to preview or production. Any deployed revision that includes Slice B2 must also include Slice B1.1, which removes ChordSheetJS and makes the notices complete. Deploying a revision without Slice B2 (for example, for the A2 and A3 device checks) is not affected.
+- **History:** revisions from `0418fb4` (Slice B2) up to, but not including, `d54e096` (Slice B1.1) contain ChordSheetJS (GPL-2.0-only) and incomplete notices. Never deploy or roll back to one of them, to preview or production.
 
 ---
 

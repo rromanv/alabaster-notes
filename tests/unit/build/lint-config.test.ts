@@ -170,3 +170,88 @@ describe('eslint.config.ts boundaries at real paths', () => {
     expect(await ruleIds(code, 'src/client/lib/utils.ts')).toEqual([])
   })
 })
+
+// The lists in lint/boundaries.ts, through the real config at real paths (rows that the tests
+// above already cover at the same path are not repeated).
+describe('lint/boundaries.ts lists at real paths', () => {
+  it.each([
+    "import { Hono } from 'hono'",
+    "import { sql } from 'drizzle-orm'",
+    "import { sqliteTable } from 'drizzle-orm/sqlite-core'",
+    "import { ref } from 'vue'",
+    "import Dexie from 'dexie'",
+    "import { env } from 'cloudflare:workers'",
+    "import { x } from '../client/db/records'",
+    "import { x } from '@/db/records'",
+    "import { x } from '../server/env'",
+    "import { cva } from 'class-variance-authority'",
+  ])('src/shared rejects `%s`', async (line) => {
+    expect(await ruleIds(`${line}\n`, 'src/shared/ids.ts')).toContain('no-restricted-imports')
+  })
+
+  it.each(
+    [
+      "import { ref } from 'vue'",
+      "import Dexie from 'dexie'",
+      "import { readFile } from 'node:fs'",
+      "import { x } from '../client/db/records'",
+      "import { Miniflare } from 'miniflare'",
+      "import { unstable_readConfig } from 'wrangler'",
+      "import { defineConfig } from 'drizzle-kit'",
+      "import * as Key from '@tonaljs/key'",
+    ].flatMap((line) => [
+      [line, 'src/server/app.ts'],
+      [line, 'src/server/db/client.ts'],
+    ]),
+  )('src/server rejects `%s` everywhere: %s', async (line, filePath) => {
+    expect(await ruleIds(`${line}\n`, filePath)).toContain('no-restricted-imports')
+  })
+
+  it('drizzle-orm/d1 is refused outside the data layer and allowed in it', async () => {
+    const code = "import { drizzle } from 'drizzle-orm/d1'\nexport const x = drizzle\n"
+    expect(await ruleIds(code, 'src/server/app.ts')).toContain('no-restricted-imports')
+    expect(await ruleIds(code, 'src/server/db/client.ts')).toEqual([])
+  })
+
+  it.each([
+    "import { Hono } from 'hono'",
+    "import { routePath } from 'hono/route'",
+    "import { jwtVerify } from 'jose'",
+    "import { z } from 'zod'",
+    "import { ERRORS } from '../../shared/errors'",
+  ])('src/server allows `%s` outside the data layer', async (line) => {
+    expect(await ruleIds(`${line}\n`, 'src/server/auth/middleware.ts')).not.toContain(
+      'no-restricted-imports',
+    )
+  })
+
+  it.each([
+    "import { ref } from 'vue'",
+    "import Dexie from 'dexie'",
+    "import { defineStore } from 'pinia'",
+    "import { t } from '@/copy/en'",
+    "import { open } from '@/db/open'",
+    "import { jsPDF } from 'jspdf'",
+    "import { get } from '@tonaljs/scale'",
+    "import { z } from 'zod'",
+  ])('src/client/music rejects `%s`', async (line) => {
+    expect(await ruleIds(`${line}\n`, 'src/client/music/theory/keys.ts')).toContain(
+      'no-restricted-imports',
+    )
+  })
+
+  it.each([
+    "import * as Chord from '@tonaljs/chord'",
+    "import { parseKey } from '../theory/keys'",
+    "import type { MusicKey } from './types'",
+  ])('src/client/music allows `%s`', async (line) => {
+    expect(await ruleIds(`${line}\n`, 'src/client/music/theory/keys.ts')).not.toContain(
+      'no-restricted-imports',
+    )
+  })
+
+  it('the rest of src/client allows the engine entry', async () => {
+    const code = "import { parseChart } from '@/music'\nexport const x = parseChart\n"
+    expect(await ruleIds(code, 'src/client/lib/utils.ts')).not.toContain('no-restricted-imports')
+  })
+})

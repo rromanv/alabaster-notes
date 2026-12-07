@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { IdSchema } from './ids'
+import { LIMITS } from './limits'
 
 /**
  * Synced entity types and their bodies (PLAN.md §3.1, §4.4). The server stores each body as JSON
@@ -42,28 +43,30 @@ const Text = (max: number) => z.string().min(1).max(max)
  */
 export const SongBodySchema = z
   .looseObject({
-    title: Text(300),
+    title: Text(LIMITS.title),
     language: z.string().min(1).max(35).nullable(),
     isFavorite: z.boolean(),
     isDraft: z.boolean(),
     isArchived: z.boolean(),
-    alternateTitle: Text(300).nullable().optional(),
-    notes: Text(60_000).nullable().optional(),
-    sourceReference: Text(500).nullable().optional(),
+    alternateTitle: Text(LIMITS.alternateTitle).nullable().optional(),
+    notes: Text(LIMITS.notes).nullable().optional(),
+    sourceReference: Text(LIMITS.sourceReference).nullable().optional(),
   })
   .superRefine(noReservedKeys)
 
 export const ArrangementBodySchema = z
   .looseObject({
     songId: IdSchema,
-    name: Text(120),
-    source: z.string().max(60_000),
+    name: Text(LIMITS.arrangementName),
+    source: z.string().max(LIMITS.chartSource),
     /** Orders a song's arrangements; absent ones follow, by id (B2 PLAN.md §3.1). */
     createdAt: z.number().int().nonnegative().optional(),
   })
   .superRefine(noReservedKeys)
 
-export const SetlistBodySchema = z.looseObject({ name: Text(120) }).superRefine(noReservedKeys)
+export const SetlistBodySchema = z
+  .looseObject({ name: Text(LIMITS.setlistName) })
+  .superRefine(noReservedKeys)
 
 export const SetlistEntryBodySchema = z
   .looseObject({
@@ -75,7 +78,7 @@ export const SetlistEntryBodySchema = z
   })
   .superRefine(noReservedKeys)
 
-export const TagBodySchema = z.looseObject({ label: Text(60) }).superRefine(noReservedKeys)
+export const TagBodySchema = z.looseObject({ label: Text(LIMITS.tag) }).superRefine(noReservedKeys)
 
 export const SongTagBodySchema = z
   .looseObject({ songId: IdSchema, tagId: IdSchema })

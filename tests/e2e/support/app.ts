@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { chromium, expect, type BrowserContext, type Page } from '@playwright/test'
 
-import { t } from '../../../src/client/copy/en.ts'
+import { format, t } from '../../../src/client/copy/en.ts'
 
 /**
  * Persistent Chromium profiles stand in for app relaunches (PLAN.md §12 E2E).
@@ -68,13 +68,13 @@ export async function launch(profile: string, options: LaunchOptions = {}): Prom
   }
 }
 
-export const shell = (page: Page) => page.getByTestId('app-shell')
+const shell = (page: Page) => page.getByTestId('app-shell')
 
 export async function waitForShell(page: Page, state: string): Promise<void> {
   await expect(shell(page)).toHaveAttribute('data-shell', state, { timeout: 30_000 })
 }
 
-export async function waitForDatabase(page: Page): Promise<void> {
+async function waitForDatabase(page: Page): Promise<void> {
   await expect(shell(page)).toHaveAttribute('data-database', 'open')
 }
 
@@ -150,25 +150,80 @@ export async function seedMarker(page: Page, value: string): Promise<void> {
 
 export async function readMarker(page: Page): Promise<unknown> {
   await waitForDatabase(page)
+  const read = await readDatabase(page, 'alabaster-device', {
+    store: 'deviceState',
+    key: 'e2e-marker',
+  })
+  return read?.record
+}
+
+export interface DatabaseRead {
+  /** Every store's record count. */
+  readonly counts: Record<string, number>
+  /** The record asked for, or undefined. */
+  readonly record: unknown
+}
+
+/**
+ * Reads a database through a raw IndexedDB connection (never opened at a new version): every
+ * store's count, and one record when asked. Null when the database doesn't exist.
+ */
+export async function readDatabase(
+  page: Page,
+  name: string,
+  get?: { readonly store: string; readonly key: string },
+): Promise<DatabaseRead | null> {
   return page.evaluate(
-    () =>
-      new Promise<unknown>((resolve, reject) => {
-        const request = indexedDB.open('alabaster-device')
+    async ([database, wanted]) => {
+      const names = (await indexedDB.databases()).map((info) => info.name)
+      if (!names.includes(database)) return null
+      return new Promise<DatabaseRead>((resolve, reject) => {
+        const request = indexedDB.open(database)
         request.onsuccess = () => {
           const db = request.result
-          const get = db.transaction('deviceState').objectStore('deviceState').get('e2e-marker')
-          get.onsuccess = () => {
-            db.close()
-            resolve(get.result)
+          const stores = [...db.objectStoreNames]
+          const tx = db.transaction(stores)
+          const counts: Record<string, number> = {}
+          let record: unknown
+          for (const store of stores) {
+            const count = tx.objectStore(store).count()
+            count.onsuccess = () => {
+              counts[store] = count.result
+            }
           }
-          get.onerror = () => {
-            reject(get.error ?? new Error('read failed'))
+          if (wanted !== null) {
+            const one = tx.objectStore(wanted.store).get(wanted.key)
+            one.onsuccess = () => {
+              record = one.result
+            }
+          }
+          tx.oncomplete = () => {
+            db.close()
+            resolve({ counts, record })
+          }
+          tx.onerror = () => {
+            reject(tx.error ?? new Error('read failed'))
           }
         }
         request.onerror = () => {
           reject(request.error ?? new Error('open failed'))
         }
-      }),
+      })
+    },
+    [name, get ?? null] as const,
+  )
+}
+
+/** alice's songs in tests/fixtures/d1/seed-content.sql. */
+export const ALICE_SONGS = 150
+
+/** Opens Library and waits until alice's whole songbook is enrolled and on screen. */
+export async function enrollAlice(page: Page, origin: string): Promise<void> {
+  await page.goto(`${origin}/library`)
+  await waitForShell(page, 'verified')
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE_SONGS }),
+    { timeout: 30_000 },
   )
 }
 
@@ -189,4 +244,58 @@ export function entryScript(indexHtml: string): string {
   const match = /<script\b[^>]*type="module"[^>]*src="([^"]+)"/.exec(indexHtml)
   if (match?.[1] === undefined) throw new Error('No entry script in index.html')
   return match[1]
+}
+
+/**
+ * Holds a database back the way a slow device would: a second connection keeps a readwrite
+ * transaction over every store busy, so the app's reads and writes queue behind it until
+ * `release` runs. Nothing in the app is changed or stubbed (MR A20).
+ */
+export async function holdDatabase(page: Page, name: string): Promise<() => Promise<void>> {
+  await page.evaluate(
+    (dbName) =>
+      new Promise<void>((resolve, reject) => {
+        const opened = indexedDB.open(dbName)
+        opened.onerror = () => {
+          reject(opened.error ?? new Error('open failed'))
+        }
+        opened.onsuccess = () => {
+          const db = opened.result
+          const stores = [...db.objectStoreNames]
+          const tx = db.transaction(stores, 'readwrite')
+          const first = stores[0]
+          if (first === undefined) {
+            reject(new Error('no stores to hold'))
+            return
+          }
+          const store = tx.objectStore(first)
+          const held = window as unknown as {
+            __holdRelease?: () => void
+            __holdDone?: Promise<void>
+          }
+          let released = false
+          held.__holdRelease = () => {
+            released = true
+          }
+          held.__holdDone = new Promise<void>((done) => {
+            tx.oncomplete = () => {
+              db.close()
+              done()
+            }
+          })
+          const spin = () => {
+            if (!released) store.count().onsuccess = spin
+          }
+          spin()
+          resolve()
+        }
+      }),
+    name,
+  )
+  return () =>
+    page.evaluate(async () => {
+      const held = window as unknown as { __holdRelease?: () => void; __holdDone?: Promise<void> }
+      held.__holdRelease?.()
+      await held.__holdDone
+    })
 }

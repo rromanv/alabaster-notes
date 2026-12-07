@@ -1,61 +1,82 @@
 <script setup lang="ts">
-import {
-  DialogClose,
-  DialogContent,
-  DialogOverlay,
-  DialogPortal,
-  DialogRoot,
-  DialogTitle,
-} from 'reka-ui'
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 
 import { Button, buttonVariants } from '@/components/ui/button'
-import { t } from '@/copy/en'
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { t, type CopyKey } from '@/copy/en'
 
-/** Renames an arrangement (B2 PLAN.md §4.4): 1–120 characters. */
+import { LIMITS } from '../../../shared/limits'
+
+/** Renames an arrangement (B2 PLAN.md §4.4): 1 to `LIMITS.arrangementName` characters. */
 const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{ name: string }>()
 const emit = defineEmits<{ rename: [name: string] }>()
 
 const value = ref(props.name)
+const attempted = ref(false)
 watch(open, (isOpen) => {
-  if (isOpen) value.value = props.name
+  if (!isOpen) return
+  value.value = props.name
+  attempted.value = false
 })
-const valid = (text: string) => text.trim().length > 0 && text.trim().length <= 120
+const errorOf = (text: string): CopyKey | null =>
+  text.trim() === ''
+    ? 'rename.error.empty'
+    : text.trim().length > LIMITS.arrangementName
+      ? 'form.error.tooLong'
+      : null
 
-function submit(): void {
-  if (!valid(value.value)) return
+/** An invalid Rename moves focus to the name, so its error is announced (MR F10). */
+async function submit(): Promise<void> {
+  attempted.value = true
+  if (errorOf(value.value) !== null) {
+    await nextTick()
+    document.getElementById('rename-name')?.focus()
+    return
+  }
   emit('rename', value.value.trim())
   open.value = false
 }
 </script>
 
 <template>
-  <DialogRoot v-model:open="open">
-    <DialogPortal>
-      <DialogOverlay class="fixed inset-0 z-40 bg-black/50" />
-      <DialogContent
-        :aria-describedby="undefined"
-        class="fixed top-1/2 left-1/2 z-50 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-background p-6 shadow-lg"
-      >
-        <DialogTitle class="text-lg font-semibold">{{ t('rename.title') }}</DialogTitle>
-        <form class="flex flex-col gap-4" @submit.prevent="submit">
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('rename.label') }}</span>
-            <input
-              v-model="value"
-              maxlength="120"
-              class="min-h-11 rounded-md border bg-background px-3"
-            />
-          </label>
-          <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <DialogClose :class="buttonVariants({ variant: 'outline' })">
-              {{ t('action.cancel') }}
-            </DialogClose>
-            <Button type="submit" :disabled="!valid(value)">{{ t('action.rename') }}</Button>
-          </div>
-        </form>
-      </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+  <Dialog v-model:open="open">
+    <DialogContent data-testid="rename-dialog">
+      <DialogHeader>
+        <DialogTitle>{{ t('rename.title') }}</DialogTitle>
+        <DialogDescription>{{ t('rename.description') }}</DialogDescription>
+      </DialogHeader>
+      <form class="flex flex-col gap-6" novalidate @submit.prevent="submit">
+        <Field :data-invalid="attempted && errorOf(value) !== null ? 'true' : undefined">
+          <FieldLabel for="rename-name">{{ t('rename.label') }}</FieldLabel>
+          <Input
+            id="rename-name"
+            v-model="value"
+            :maxlength="LIMITS.arrangementName"
+            :aria-invalid="attempted && errorOf(value) !== null ? 'true' : undefined"
+            :aria-describedby="attempted && errorOf(value) !== null ? 'rename-error' : undefined"
+          />
+          <FieldError v-if="attempted && errorOf(value) !== null" id="rename-error">
+            {{ t(errorOf(value) ?? 'rename.error.empty') }}
+          </FieldError>
+        </Field>
+        <DialogFooter>
+          <DialogClose :class="buttonVariants({ variant: 'outline' })">
+            {{ t('action.cancel') }}
+          </DialogClose>
+          <Button type="submit">{{ t('action.rename') }}</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>
 </template>

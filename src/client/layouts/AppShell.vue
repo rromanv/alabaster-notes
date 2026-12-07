@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterLink, RouterView } from 'vue-router'
+import { RouterLink, RouterView, useRoute } from 'vue-router'
 
 import RecoveryNotice from '@/components/RecoveryNotice.vue'
 import { t } from '@/copy/en'
-import { navItems } from '@/nav/items'
+import { currentOf, navItems } from '@/nav/items'
 import { useAccountStore } from '@/stores/account'
 import { useReadinessStore } from '@/stores/readiness'
 
 const readiness = useReadinessStore()
+const route = useRoute()
 const account = useAccountStore()
 const songbookKey = computed(() =>
   account.profile === null ? 'none' : `${account.profile.userId}:${account.profile.libraryId}`,
@@ -43,7 +44,8 @@ const songbookKey = computed(() =>
         v-for="item in navItems"
         :key="item.to"
         :to="item.to"
-        class="flex min-h-11 min-w-11 items-center justify-center gap-3 rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground aria-[current=page]:bg-secondary aria-[current=page]:text-foreground lg:justify-start"
+        :aria-current="currentOf(item, route.path)"
+        class="flex min-h-11 min-w-11 items-center justify-center gap-3 rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground aria-[current=page]:bg-secondary aria-[current=page]:text-foreground aria-[current=true]:bg-secondary aria-[current=true]:text-foreground lg:justify-start"
       >
         <component :is="item.icon" class="size-5 shrink-0" aria-hidden="true" />
         <span class="sr-only lg:not-sr-only">{{ t(item.label) }}</span>
@@ -76,7 +78,8 @@ const songbookKey = computed(() =>
         v-for="item in navItems"
         :key="item.to"
         :to="item.to"
-        class="flex min-h-14 min-w-11 flex-1 flex-col items-center justify-center gap-1 text-xs font-medium text-muted-foreground aria-[current=page]:text-foreground"
+        :aria-current="currentOf(item, route.path)"
+        class="flex min-h-14 min-w-11 flex-1 flex-col items-center justify-center gap-1 text-xs font-medium text-muted-foreground aria-[current=page]:text-foreground aria-[current=true]:text-foreground"
       >
         <component :is="item.icon" class="size-5" aria-hidden="true" />
         <span>{{ t(item.label) }}</span>

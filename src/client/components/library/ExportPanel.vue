@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, nextTick, ref, useTemplateRef } from 'vue'
 
+import LiveRegion from '@/components/LiveRegion.vue'
 import { Button } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
 import { format, t } from '@/copy/en'
 import type { PreparedFile } from '@/export/download'
 
 /**
  * Prepare, then Save or Share (B2 PLAN.md §8.3). Sharing is a separate tap once the file is ready,
  * which iOS requires. The status never says the file was saved: only that it was handed over.
+ * While a file is prepared, Prepare stays focusable (aria-disabled, not disabled, so focus never
+ * drops to the page); once ready, focus moves to Save only if it was still on Prepare (MR F11).
  */
 const props = defineProps<{
   label: string
@@ -24,10 +28,13 @@ type State =
   | { kind: 'nothing' }
 
 const state = ref<State>({ kind: 'idle' })
+const prepareButton = useTemplateRef<{ $el: HTMLElement }>('prepareButton')
+const saveButton = useTemplateRef<{ $el: HTMLElement }>('saveButton')
 /** Loaded while preparing, so Save and Share run straight from the tap (iOS needs that). */
 let download: typeof import('@/export/download') | null = null
 
 async function onPrepare(): Promise<void> {
+  if (state.value.kind === 'preparing') return
   state.value = { kind: 'preparing' }
   try {
     const file = await props.prepare()
@@ -36,7 +43,12 @@ async function onPrepare(): Promise<void> {
       return
     }
     download = await import('@/export/download')
+    const hadFocus = document.activeElement === prepareButton.value?.$el
     state.value = { kind: 'ready', file, share: download.canShareFile(file) }
+    if (hadFocus) {
+      await nextTick()
+      saveButton.value?.$el.focus()
+    }
   } catch {
     state.value = { kind: 'failed' }
   }
@@ -55,6 +67,23 @@ async function onShare(): Promise<void> {
   if (await download.shareFile(current.file))
     state.value = { kind: 'handed', file: current.file, share: current.share }
 }
+
+const status = computed(() => {
+  const current = state.value
+  switch (current.kind) {
+    case 'preparing':
+      return t('export.preparing')
+    case 'ready':
+      return format('export.ready', { name: current.file.name })
+    case 'handed':
+      return format('export.handed', { name: current.file.name })
+    case 'nothing':
+      return t('export.nothing')
+    case 'idle':
+    case 'failed':
+      return null
+  }
+})
 </script>
 
 <template>
@@ -66,28 +95,25 @@ async function onShare(): Promise<void> {
   >
     <div class="flex flex-wrap gap-2">
       <Button
-        v-if="state.kind === 'idle' || state.kind === 'failed' || state.kind === 'nothing'"
+        v-if="state.kind !== 'ready' && state.kind !== 'handed'"
+        ref="prepareButton"
         variant="outline"
+        :aria-disabled="state.kind === 'preparing' ? 'true' : undefined"
+        :aria-busy="state.kind === 'preparing' ? 'true' : undefined"
         @click="onPrepare"
       >
+        <Spinner v-if="state.kind === 'preparing'" />
         {{ props.label }}
       </Button>
-      <template v-else-if="state.kind === 'ready' || state.kind === 'handed'">
-        <Button @click="onSave">{{ t('export.save') }}</Button>
+      <template v-else>
+        <Button ref="saveButton" @click="onSave">{{ t('export.save') }}</Button>
         <Button v-if="state.share" variant="outline" @click="onShare">{{
           t('export.share')
         }}</Button>
       </template>
     </div>
-    <p v-if="state.kind === 'preparing'" role="status">{{ t('export.preparing') }}</p>
-    <p v-else-if="state.kind === 'ready'" role="status">
-      {{ format('export.ready', { name: state.file.name }) }}
-    </p>
-    <p v-else-if="state.kind === 'handed'" role="status">
-      {{ format('export.handed', { name: state.file.name }) }}
-    </p>
-    <p v-else-if="state.kind === 'failed'" role="alert">{{ t('export.failed') }}</p>
-    <p v-else-if="state.kind === 'nothing'" role="status">{{ t('export.nothing') }}</p>
+    <LiveRegion :text="status" />
+    <LiveRegion role="alert" :text="state.kind === 'failed' ? t('export.failed') : null" />
     <p v-if="props.note" class="text-sm text-muted-foreground">{{ props.note }}</p>
   </div>
 </template>

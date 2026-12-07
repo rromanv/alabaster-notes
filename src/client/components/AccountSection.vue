@@ -1,42 +1,29 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 
 import { format, t } from '@/copy/en'
-import { accountNotice, type RecoveryAction } from '@/readiness/copy-map'
+import { accountNotice } from '@/readiness/copy-map'
+import { useSongbookNotices } from '@/readiness/use-songbook-notices'
 import { useAccountStore } from '@/stores/account'
 import { useReadinessStore } from '@/stores/readiness'
 
 import ReadinessNotice from './ReadinessNotice.vue'
-import SwitchAccountDialog from './SwitchAccountDialog.vue'
 
 /**
  * Settings → Account (A3 PLAN.md §4.6, §15 C6): whose songbook this device holds, the account ID
  * under "For support", and, for a complete songbook only, the session notice. Nothing here ever
- * blocks the songbook.
+ * blocks the songbook. Switch is Settings' to open: it owns the one SwitchAccountDialog (MR F31).
  */
+const emit = defineEmits<{ switch: [] }>()
 const account = useAccountStore()
 const readiness = useReadinessStore()
-const switching = ref(false)
+const { signals, onSongbookAction } = useSongbookNotices(() => {
+  emit('switch')
+})
 
 const notice = computed(() =>
-  readiness.library === 'complete'
-    ? accountNotice(
-        {
-          session: account.session,
-          bootstrap: account.bootstrap,
-          mismatch: account.mismatch,
-          ownerEmail: account.profile?.email ?? null,
-        },
-        readiness.online,
-      )
-    : null,
+  readiness.library === 'complete' ? accountNotice(signals.value, readiness.online) : null,
 )
-
-function onAction(action: RecoveryAction): void {
-  if (action === 'sign-in') account.signIn()
-  else if (action === 'switch') switching.value = true
-  else void account.tryAgain()
-}
 </script>
 
 <template>
@@ -50,7 +37,7 @@ function onAction(action: RecoveryAction): void {
         v-if="notice"
         :entry="notice"
         data-testid="account-notice"
-        @action="onAction"
+        @action="onSongbookAction"
       />
       <details class="text-sm text-muted-foreground">
         <summary class="min-h-11 cursor-pointer py-2">{{ t('account.support') }}</summary>
@@ -62,6 +49,5 @@ function onAction(action: RecoveryAction): void {
         </dl>
       </details>
     </div>
-    <SwitchAccountDialog v-model:open="switching" />
   </section>
 </template>

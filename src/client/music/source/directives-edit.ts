@@ -1,3 +1,4 @@
+import { MAX_CHART_CHARS } from '../limits'
 import type { SourceLine } from '../types'
 
 import {
@@ -32,8 +33,6 @@ export interface DirectiveChange {
 export type UpdateResult =
   | { readonly ok: true; readonly source: string }
   | { readonly ok: false; readonly reason: 'invalidValue' | 'noSuchEntry' | 'tooLong' }
-
-const MAX_CHARS = 60_000
 
 /** Values that can't be written into a directive without breaking it. */
 export function isWritableValue(value: string): boolean {
@@ -103,7 +102,7 @@ export function updateDirectives(
     if (!result.ok) return result
     current = result.source
   }
-  if (current.length > MAX_CHARS) return { ok: false, reason: 'tooLong' }
+  if (current.length > MAX_CHART_CHARS) return { ok: false, reason: 'tooLong' }
   return { ok: true, source: current }
 }
 

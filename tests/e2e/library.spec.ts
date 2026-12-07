@@ -6,7 +6,16 @@ import JSZip from 'jszip'
 import { format, t } from '../../src/client/copy/en.ts'
 
 import { AccessProxy, signedIn } from './support/access-proxy.ts'
-import { launch, newProfile, removeProfile, waitForShell, type AppSession } from './support/app.ts'
+import {
+  ALICE_SONGS,
+  enrollAlice,
+  launch,
+  newProfile,
+  readDatabase,
+  removeProfile,
+  waitForShell,
+  type AppSession,
+} from './support/app.ts'
 import { seriousAxeViolations } from './support/axe.ts'
 import { BUILD_A } from './support/builds.ts'
 import { startWranglerDev, type WranglerDev } from './support/wrangler-dev.ts'
@@ -16,7 +25,6 @@ import { startWranglerDev, type WranglerDev } from './support/wrangler-dev.ts'
  * create, import, search, export, archive and delete — and check what was saved and handed over.
  */
 const ALICE_LIBRARY = '20000000-0000-4000-8000-000000000001'
-const ALICE_SONGS = 150
 
 let dev: WranglerDev
 let proxy: AccessProxy
@@ -56,35 +64,13 @@ test.afterEach(async () => {
 async function enrolledOffline(): Promise<Page> {
   session = await launch(profile)
   const { page } = session
-  await page.goto(`${proxy.origin}/library`)
-  await waitForShell(page, 'verified')
-  await expect(page.getByTestId('song-count')).toHaveText(
-    format('library.count.other', { count: ALICE_SONGS }),
-    { timeout: 30_000 },
-  )
+  await enrollAlice(page, proxy.origin)
   await session.context.setOffline(true)
   return page
 }
 
-async function outboxCount(page: Page): Promise<number> {
-  return page.evaluate(
-    async (name) =>
-      new Promise<number>((resolve, reject) => {
-        const request = indexedDB.open(name)
-        request.onsuccess = () => {
-          const db = request.result
-          const count = db.transaction('outbox').objectStore('outbox').count()
-          count.onsuccess = () => {
-            db.close()
-            resolve(count.result)
-          }
-        }
-        request.onerror = () => {
-          reject(request.error ?? new Error('open failed'))
-        }
-      }),
-    `alabaster-library-${ALICE_LIBRARY}`,
-  )
+async function outboxCount(page: Page): Promise<number | undefined> {
+  return (await readDatabase(page, `alabaster-library-${ALICE_LIBRARY}`))?.counts.outbox
 }
 
 async function download(page: Page, label: string): Promise<{ name: string; bytes: Buffer }> {
@@ -210,17 +196,16 @@ test('B2-2. offline: a batch ZIP of chart files, and the licenses page', async (
 test('B2-3. a cold relaunch offline: import, edit, search and a first ZIP, all from the device', async () => {
   // Enroll online, let the service worker take everything, then quit.
   session = await launch(profile)
-  await session.page.goto(`${proxy.origin}/library`)
-  await waitForShell(session.page, 'verified')
-  await expect(session.page.getByTestId('song-count')).toHaveText(
-    format('library.count.other', { count: ALICE_SONGS }),
-    { timeout: 30_000 },
-  )
+  await enrollAlice(session.page, proxy.origin)
   await session.close()
 
-  // Start again with no network at all.
+  // Start again with no network at all: the whole songbook is still on the device.
   session = await launch(profile, { offline: true })
   const { page } = session
+  await page.goto(`${proxy.origin}/library`)
+  await expect(page.getByTestId('song-count')).toHaveText(
+    format('library.count.other', { count: ALICE_SONGS }),
+  )
   await page.goto(`${proxy.origin}/import`)
   await page.getByTestId('import-paste').fill('{title: Relaunch Song}\n[G]Sung after relunch')
   await page.getByRole('button', { name: t('action.reviewPaste') }).click()
@@ -319,4 +304,36 @@ test('B2-5. the switch warning counts a real edit, and offers Export Songs First
   await expect(page.getByTestId('account-owner')).toHaveText(
     format('account.owner', { email: 'alice@example.test' }),
   )
+})
+
+test('B2-6. a chord in the middle of a word keeps the whole word on one baseline', async () => {
+  const page = await enrolledOffline()
+  await page.goto(`${proxy.origin}/import`)
+  await page
+    .getByTestId('import-paste')
+    .fill('{title: Vamos A Cantar}\nC[Bb]antamos   par[G#]a exaltar   tu no[D#]mbre')
+  await page.getByRole('button', { name: t('action.reviewPaste') }).click()
+  await page.getByTestId('import-commit').click()
+  await page.getByTestId('import-done').getByRole('link', { name: 'Vamos A Cantar' }).click()
+
+  // A piece of a word with no chord above it ("C", "par", "no") sat higher than the rest.
+  await expect(page.getByRole('heading', { level: 1, name: 'Vamos A Cantar' })).toBeVisible()
+  const line = page.getByTestId('chart-lyrics').first()
+  await expect(line.getByTestId('chart-text')).toHaveCount(8)
+  const tops = await line
+    .getByTestId('chart-text')
+    .evaluateAll((pieces) =>
+      pieces.map((piece) => [piece.textContent, piece.getBoundingClientRect().top] as const),
+    )
+  expect(tops.map(([text]) => text)).toEqual([
+    'C',
+    'antamos',
+    'par',
+    'a',
+    'exaltar',
+    'tu',
+    'no',
+    'mbre',
+  ])
+  expect(new Set(tops.map(([, top]) => top)).size).toBe(1)
 })

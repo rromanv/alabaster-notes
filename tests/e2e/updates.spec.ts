@@ -18,7 +18,7 @@ import {
   waitForShell,
   workerStates,
 } from './support/app.ts'
-import { BUILD_A, BUILD_B } from './support/builds.ts'
+import { BUILD_A, BUILD_B, BUILD_C } from './support/builds.ts'
 import { redirectOnce, StaticServer, substitute } from './support/static-server.ts'
 
 let server: StaticServer
@@ -231,6 +231,113 @@ test('8. a page loaded outside the worker reports outdated, and Reload returns t
   await waitForShell(page, 'verified')
   await expect(page.getByTestId('app-version')).toContainText(BUILD_A.id)
   expect(await page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true)
+  expect(await session.violations()).toEqual([])
+  await session.close()
+})
+
+test('9. an update that activates never deletes a later one still installing, though its BUILD_ID sorts lower', async () => {
+  let session = await launch(profile)
+  const { page, context } = session
+  await page.goto(`${server.origin}/library`)
+  await waitForShell(page, 'verified')
+  // A second window keeps the registration reachable after the A page closes. A hard
+  // reload leaves it uncontrolled, so it never holds A's worker active.
+  const inspect = await context.newPage()
+  await inspect.goto(`${server.origin}/robots.txt`)
+  const cdp = await context.newCDPSession(inspect)
+  await cdp.send('Page.reload', { ignoreCache: true })
+  await expect(inspect.locator('body')).toContainText('User-agent')
+  expect(await inspect.evaluate(() => navigator.serviceWorker.controller)).toBeNull()
+
+  server.setRoot(BUILD_B.dir)
+  await checkForUpdate(page)
+  await expect
+    .poll(() => workerStates(page), { timeout: 20_000 })
+    .toEqual({ active: 'activated', waiting: 'installed', installing: null })
+
+  // C's install pauses at its first fetch, so B activates while C is installing.
+  server.setRoot(BUILD_C.dir)
+  let arrive = (): void => undefined
+  const arrived = new Promise<undefined>((resolve) => {
+    arrive = () => {
+      resolve(undefined)
+    }
+  })
+  let release = (): void => undefined
+  const released = new Promise<undefined>((resolve) => {
+    release = () => {
+      resolve(undefined)
+    }
+  })
+  server.fault('/', async () => {
+    arrive()
+    await released
+    return false
+  })
+  await checkForUpdate(page)
+  await arrived
+  const staging = (await shellCaches(page)).find((name) =>
+    name.startsWith(`alabaster-shell-${BUILD_C.id}--`),
+  )
+  expect(staging).toBeDefined()
+
+  await page.close() // A no longer controls a window: B activates.
+  await expect
+    .poll(() => workerStates(inspect), { timeout: 20_000 })
+    .toEqual({ active: 'activated', waiting: null, installing: 'installing' })
+  await expect
+    .poll(async () => (await shellCaches(inspect)).some((name) => name.includes(BUILD_A.id)))
+    .toBe(false)
+  expect(await shellCaches(inspect)).toContain(staging)
+
+  release()
+  server.clearFaults()
+  await expect
+    .poll(() => workerStates(inspect), { timeout: 20_000 })
+    .toEqual({ active: 'activated', waiting: 'installed', installing: null })
+  expect(await shellCaches(inspect)).toContain(staging)
+  await session.close()
+
+  // C becomes active at the next launch, then cold-launches offline.
+  session = await launch(profile)
+  await session.page.goto(`${server.origin}/settings`)
+  await waitForShell(session.page, 'verified')
+  await expect(session.page.getByTestId('app-version')).toContainText(BUILD_C.id)
+  await session.close()
+  await server.stop()
+  session = await launch(profile, { offline: true })
+  await session.page.goto(`${server.origin}/settings`)
+  await expect(session.page.getByRole('heading', { level: 1 })).toHaveText('Settings')
+  await expect(session.page.getByTestId('app-version')).toContainText(BUILD_C.id)
+  await session.close()
+})
+
+test('10. a same-build page loaded outside the worker is detached, and Reload restores offline use', async () => {
+  const session = await launch(profile)
+  const { page, context } = session
+  await page.goto(`${server.origin}/settings`)
+  await waitForShell(page, 'verified')
+
+  // A hard reload bypasses the worker: this window is not controlled.
+  const cdp = await context.newCDPSession(page)
+  await cdp.send('Page.reload', { ignoreCache: true })
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Settings')
+  expect(await page.evaluate(() => navigator.serviceWorker.controller)).toBeNull()
+  await waitForShell(page, 'detached')
+  await expect(page.getByTestId('app-line')).toContainText(t('readiness.appDetached'))
+  await expect(page.getByTestId('app-line')).not.toContainText(t('readiness.appSaved'))
+
+  await page
+    .getByTestId('app-line')
+    .getByRole('button', { name: t('action.reload') })
+    .click()
+  await waitForShell(page, 'verified')
+  expect(await page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true)
+
+  // Controlled again: a screen it never opened loads with the server down.
+  await server.stop()
+  await page.getByRole('link', { name: 'Setlists', exact: true }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Setlists')
   expect(await session.violations()).toEqual([])
   await session.close()
 })

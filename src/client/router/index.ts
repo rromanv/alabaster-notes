@@ -8,19 +8,12 @@ import {
 } from 'vue-router'
 
 import { documentTitle, type CopyKey } from '@/copy/en'
+import { focusHeading, requestHeadingFocus } from '@/lib/route-focus'
 
 declare module 'vue-router' {
   interface RouteMeta {
     titleKey?: CopyKey
   }
-}
-
-/** Matches the dynamic-import failures Chromium, WebKit and Gecko report. */
-const CHUNK_LOAD_FAILURE =
-  /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS/i
-
-export function isChunkLoadError(error: unknown): boolean {
-  return error instanceof Error && CHUNK_LOAD_FAILURE.test(error.message)
 }
 
 export function createAppRouter(history: RouterHistory = createWebHistory()): Router {
@@ -93,13 +86,17 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
 
   router.afterEach((to, from, failure) => {
     if (failure !== undefined) return
+    // A query change (search, filters, another arrangement) stays on the same screen: its title
+    // and focus stay as they are (MR F27).
+    if (from !== START_LOCATION && to.path === from.path) return
+    // Screens that name a song set their own title once it's read (useTitle).
     document.title = documentTitle(to.meta.titleKey ?? 'app.name')
     // Never move focus on the initial load (PLAN.md §10).
     if (from === START_LOCATION) return
-    // A query change (search, filters) stays on the same screen; focus stays where it is.
-    if (to.path === from.path) return
+    // A heading that renders later (its song still being read) takes the focus when it arrives.
+    requestHeadingFocus(to.path)
     void nextTick(() => {
-      document.querySelector<HTMLElement>('main h1')?.focus({ preventScroll: true })
+      focusHeading(document.querySelector<HTMLElement>('main h1'), to.path)
     })
   })
 

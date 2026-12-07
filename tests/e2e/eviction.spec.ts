@@ -12,8 +12,9 @@ import {
   removeProfile,
   shellCaches,
   waitForShell,
+  workerStates,
 } from './support/app.ts'
-import { BUILD_A } from './support/builds.ts'
+import { BUILD_A, BUILD_B } from './support/builds.ts'
 import { StaticServer, substitute } from './support/static-server.ts'
 
 let server: StaticServer
@@ -187,5 +188,100 @@ test('7(d). after the whole shell cache is evicted, Try Again saves the app agai
   await expect(session.page.getByRole('heading', { level: 1 })).toHaveText('Drafts')
   await openSettings(session.page)
   await waitForShell(session.page, 'verified')
+  await session.close()
+})
+
+test('11. mid-deploy with the saved page evicted: Try Again, never a Reload loop', async () => {
+  const session = await launch(profile)
+  const { page } = session
+  await page.goto(`${server.origin}/settings`)
+  await waitForShell(page, 'verified')
+  const [cache] = await shellCaches(page)
+  expect(
+    await page.evaluate(async (name) => {
+      if (name === undefined) return false
+      const opened = await caches.open(name)
+      const root = (await opened.keys()).find((key) => new URL(key.url).pathname === '/')
+      return root !== undefined && (await opened.delete(root))
+    }, cache),
+  ).toBe(true)
+
+  // B's page is live, but sw.js is still A's: A cannot repair `/` (B's bytes fail A's
+  // integrity), so this window gets B's page through the worker's uncached fallback.
+  server.setRoot(BUILD_B.dir)
+  server.serveFileFrom('/sw.js', BUILD_A.dir)
+  await page.goto(`${server.origin}/settings`)
+  await expect(page.getByTestId('app-version')).toContainText(BUILD_B.id)
+  await waitForShell(page, 'incomplete')
+  await expect(page.getByTestId('app-line')).toContainText(t('readiness.appIncomplete'))
+  await expect(
+    page.getByTestId('app-line').getByRole('button', { name: t('action.reload') }),
+  ).toHaveCount(0)
+
+  // Once the deployment settles on A's files again, Try Again repairs the shell.
+  server.setRoot(BUILD_A.dir)
+  server.serveFileFrom('/sw.js', null)
+  await openSettings(page)
+  await page
+    .getByTestId('app-line')
+    .getByRole('button', { name: t('action.tryAgain') })
+    .click()
+  await expect(page.getByTestId('app-shell')).not.toHaveAttribute('data-shell', 'checking')
+  // Repaired, but this window still runs B's page under A's worker: only `outdated`
+  // is honest here, and Reload lands on the saved build A.
+  await waitForShell(page, 'outdated')
+  await page
+    .getByTestId('app-line')
+    .getByRole('button', { name: t('action.reload') })
+    .click()
+  await waitForShell(page, 'verified')
+  await expect(page.getByTestId('app-version')).toContainText(BUILD_A.id)
+  expect(await session.violations()).toEqual([])
+  await session.close()
+})
+
+test('12. a forward deployment while the saved page is missing: close and reopen, never a Try Again loop', async () => {
+  let session = await launch(profile)
+  const { page } = session
+  await page.goto(`${server.origin}/settings`)
+  await waitForShell(page, 'verified')
+  const [cache] = await shellCaches(page)
+  expect(
+    await page.evaluate(async (name) => {
+      if (name === undefined) return false
+      const opened = await caches.open(name)
+      const root = (await opened.keys()).find((key) => new URL(key.url).pathname === '/')
+      return root !== undefined && (await opened.delete(root))
+    }, cache),
+  ).toBe(true)
+
+  // A normal deployment: every file, sw.js included, is now B's. This window gets B's
+  // page through A's uncached fallback, and B installs and waits behind A.
+  server.setRoot(BUILD_B.dir)
+  await page.goto(`${server.origin}/settings`)
+  await expect(page.getByTestId('app-version')).toContainText(BUILD_B.id)
+  await expect
+    .poll(() => workerStates(page), { timeout: 20_000 })
+    .toEqual({ active: 'activated', waiting: 'installed', installing: null })
+  await waitForShell(page, 'superseded')
+  const line = page.getByTestId('app-line')
+  await expect(line).toContainText(t('readiness.appSuperseded'))
+  await expect(line).not.toContainText(t('readiness.appIncomplete'))
+  await expect(line.getByRole('button')).toHaveCount(0)
+  expect(await session.violations()).toEqual([])
+
+  // Closing every window lets the browser activate B (no skipWaiting); B is complete.
+  await session.close()
+  session = await launch(profile)
+  await session.page.goto(`${server.origin}/settings`)
+  await waitForShell(session.page, 'verified')
+  await expect(session.page.getByTestId('app-version')).toContainText(BUILD_B.id)
+  await session.close()
+
+  // And B cold-launches offline.
+  await server.stop()
+  session = await launch(profile, { offline: true })
+  await session.page.goto(`${server.origin}/library`)
+  await expect(session.page.getByRole('heading', { level: 1 })).toHaveText('Library')
   await session.close()
 })

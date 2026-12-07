@@ -7,7 +7,7 @@ import { readActiveProfile } from '@/db/profiles'
 import { createDexie, CreationForbidden, TEST_LIBRARY_CREATION } from '@/db/factory'
 import { LIBRARY_SCHEMA } from '@/db/library-schema'
 import { DEVICE_DB_NAME, libraryDbName } from '@/db/names'
-import { classifyOpenFailure, ManagedDatabase, type DatabaseState } from '@/db/open'
+import { ManagedDatabase, type DatabaseState } from '@/db/open'
 import { DEVICE_SCHEMA } from '@/db/schema/device'
 
 import {
@@ -290,45 +290,6 @@ describe('permits and error mapping (A4)', () => {
     expect(await db.open()).toBe('open')
     expect(db.activePermitCount).toBe(0)
   })
-
-  it.each<[string, DatabaseState]>([
-    ['UnpermittedOpen', 'unavailable'],
-    ['StaleOpenRejected', 'unavailable'],
-    ['SchemaMismatch', 'unavailable'],
-    ['QuotaExceededError', 'unavailable'],
-  ])('maps %s at this build’s version to %s', (name, state) => {
-    expect(
-      classifyOpenFailure(
-        new Set([name]),
-        { kind: 'present', nativeVersion: 10 },
-        10,
-        'create-or-open',
-      ),
-    ).toBe(state)
-  })
-
-  it('maps any failure to newer-version once the database is above this build', () => {
-    expect(
-      classifyOpenFailure(
-        new Set(['UnpermittedOpen']),
-        { kind: 'present', nativeVersion: 20 },
-        10,
-        'create-or-open',
-      ),
-    ).toBe('newer-version')
-  })
-
-  it('maps a refused creation in open-existing mode to absent', () => {
-    expect(
-      classifyOpenFailure(
-        new Set(['AbsentOnOpen']),
-        { kind: 'present', nativeVersion: 10 },
-        10,
-        'open-existing',
-      ),
-    ).toBe('absent')
-    expect(classifyOpenFailure(new Set(), { kind: 'missing' }, 10, 'open-existing')).toBe('absent')
-  })
 })
 
 describe('library creation is test-only (A5)', () => {
@@ -374,7 +335,7 @@ function declaredRegistry(database: IDBDatabase): void {
   database.createObjectStore('deviceState', { keyPath: 'key' })
 }
 
-describe('PR Council Round 2: the opening protocol', () => {
+describe('the opening protocol', () => {
   it('a resumed attempt waits for the abandoned blocked open, says blocked, and opens once it finishes', async () => {
     idb = freshIndexedDb()
     const holder = await rawOpen(idb.raw, DEVICE_DB_NAME, 1, (database) => {

@@ -127,7 +127,11 @@ export function createKeySource(options: KeySourceOptions): KeySource {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(options.timeoutMs ?? FETCH_TIMEOUT_MS),
       })
-      if (response.status !== 200) return { ok: false }
+      if (response.status !== 200) {
+        // An unread body holds its connection open until the Worker ends (MR F34).
+        await response.body?.cancel()
+        return { ok: false }
+      }
       const body: unknown = await response.json()
       return await parseKeySet(body)
     } catch {

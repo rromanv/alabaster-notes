@@ -1,10 +1,10 @@
 /**
- * The English copy catalog (PLAN.md §11). Components read every user-facing string
- * through `t(key)`; templates never contain raw text.
+ * The English copy catalog. Components read every user-facing string through `t(key)` or
+ * `format(key, params)`; templates never contain raw text.
  *
  * - `approved` values are copied verbatim from COPY.md (tests enforce this).
- * - `proposed` values are new (Slices A1–B2). A1–B1 strings were approved in their PRs; B2's await
- *   owner approval in the PR.
+ * - `proposed` values were added outside COPY.md. Strings from Slices A1–B2 were approved in
+ *   their PRs; new mid-review cleanup (MR) strings await owner approval in this PR.
  */
 export const approved = {
   'app.name': 'Alabaster Notes',
@@ -125,6 +125,8 @@ export const proposed = {
   'account.switch.bodyIncomplete':
     '{owner}’s songbook hasn’t been downloaded to this device yet. You can switch back later by signing in as {owner}.',
   'account.switch.unsynced': '{owner} has edits that haven’t synced yet. They stay on this device.',
+  'account.switch.unsyncedUnknown':
+    'Nothing has changed. {owner}’s songbook can’t be read right now, so Alabaster Notes can’t check for unsynced edits. Try again before switching.',
   'account.switch.confirm': 'Switch Account',
 
   'saved.setlists.one': '1 setlist is saved on this device.',
@@ -162,8 +164,7 @@ export const proposed = {
   'song.finished': 'Finished',
   'song.archived': 'Archived',
   'song.lastEdited': 'Last edited {date}',
-  'song.favorite': 'Add “{title}” to favorites',
-  'song.unfavorite': 'Remove “{title}” from favorites',
+  'song.favorite': 'Favorite “{title}”',
   'song.notFound': 'This song isn’t in your songbook.',
   'song.backToLibrary': 'Back to Library',
   'song.noChart': 'This song doesn’t have a chart yet. You can add one from Import Charts.',
@@ -208,6 +209,8 @@ export const proposed = {
     'This song changed in another window, so that change wasn’t saved. Check it and try again.',
   'rename.title': 'Rename arrangement',
   'rename.label': 'Arrangement name',
+  'rename.description': 'The new name shows wherever this arrangement is listed.',
+  'rename.error.empty': 'Give the arrangement a name.',
 
   'name.original': 'Original',
   'name.copy': '{name} (copy)',
@@ -217,6 +220,7 @@ export const proposed = {
   'form.newTitle': 'New Song',
   'form.newDraftTitle': 'New Draft',
   'form.editTitle': 'Edit Details',
+  'form.editTitleOf': 'Edit “{title}”',
   'form.songGroup': 'Song details',
   'form.chartGroup': 'Chart details for “{name}”',
   'form.chartGroupNew': 'Chart details',
@@ -237,6 +241,10 @@ export const proposed = {
   'form.addArtist': 'Add Artist',
   'form.addComposer': 'Add Composer',
   'form.removeEntry': 'Remove “{value}”',
+  'form.removeEmptyArtist': 'Remove this empty artist line',
+  'form.removeEmptyComposer': 'Remove this empty composer line',
+  'form.artistN': 'Artist {n}',
+  'form.composerN': 'Composer {n}',
   'form.key': 'Key',
   'form.keyNone': 'Not set',
   'form.tempo': 'Tempo (BPM)',
@@ -255,7 +263,9 @@ export const proposed = {
     'The chart you were editing was deleted in another window. Your edits are still here — export a copy to keep them.',
   'form.bothChanged': 'Changed in both windows — your edits are kept here: {fields}',
   'form.storageFull':
-    'This device is running low on storage, so this change wasn’t saved. Free up some space or export your songs, then try again.',
+    'This device is running low on storage, so this change wasn’t saved. Free up some space or export a copy, then try again.',
+  'song.storageFull':
+    'This device is running low on storage, so that change wasn’t saved. Free up some space on your device, then try again.',
   'form.unsavedHeading': 'Chart',
 
   'action.import': 'Import {count} Charts',
@@ -322,8 +332,13 @@ export const proposed = {
   'action.resetChartText': 'Start Over From the Original',
   'import.targetGone': 'That song was deleted. Choose another song, or import this as a new song.',
   'import.fixFirst': 'Fix the marked charts before importing.',
+  'import.readFailed':
+    'Your songbook couldn’t be read to check these charts, so nothing was added for review. Try again in a moment.',
+  'import.storageFull':
+    'This device is running low on storage, so nothing was imported. Free up some space on your device, then try again.',
   'import.changed':
     'A song you chose was changed or deleted in another window, so nothing was imported. Check your choices and try again.',
+  'import.rechecked': 'Nothing was imported. Check each chart’s choice, then try again.',
   'import.nothingChosen': 'Every chart is set to Skip.',
 
   'export.chordpro': 'Export as ChordPro',
@@ -409,5 +424,10 @@ export function format(key: CopyKey, params: CopyParams = {}): string {
 
 /** Joins a screen name with the app name for `document.title`. */
 export function documentTitle(screen: CopyKey): string {
-  return screen === 'app.name' ? t('app.name') : `${t(screen)} · ${t('app.name')}`
+  return screen === 'app.name' ? t('app.name') : documentTitleFor(t(screen))
+}
+
+/** A title from the musician's own text, such as a song title (MR F27). */
+export function documentTitleFor(text: string): string {
+  return `${text} · ${t('app.name')}`
 }

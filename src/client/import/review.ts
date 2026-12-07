@@ -6,6 +6,8 @@ import { checkEditedChart, convert, type Conversion, type Flag, type Suggestion 
 import { detectFormat, type ImportFormat } from './detect'
 import { stemOf, type ImportExtension } from './read-files'
 
+import { fitUtf16, LIMITS } from '../../shared/limits'
+
 /**
  * Import review (B2 PLAN.md §7.4, §17 AM2). Everything a card shows is read back from the chart
  * text that would be saved, so the preview, the duplicate check and the saved song always agree.
@@ -220,13 +222,13 @@ export function importItem(
   if (candidate.choice === 'arrangement') {
     if (candidate.target === null) return null
     const stem = candidate.name === null ? '' : stemOf(candidate.name)
-    const name = (stem === '' ? names.imported : stem).slice(0, 120)
+    const name = fitUtf16(stem === '' ? names.imported : stem, LIMITS.arrangementName)
     return { kind: 'arrangement', songId: candidate.target, name, source: described.source }
   }
   return {
     kind: 'song',
     fields: {
-      title: described.title.slice(0, 300),
+      title: fitUtf16(described.title, LIMITS.title),
       alternateTitle: null,
       language: described.language?.slice(0, 35) ?? null,
       notes: null,

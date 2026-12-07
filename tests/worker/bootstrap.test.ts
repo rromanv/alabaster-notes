@@ -32,15 +32,20 @@ describe('bootstrap Worker in workerd', () => {
 
   const methods = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS']
   const paths = ['/', '/library', '/api/me', '/assets/x.js', '/cdn-cgi/x', '/sw.js']
-  const cases = methods.flatMap((method) => paths.map((path) => ({ method, path })))
 
-  it.each(cases)('denies $method $path with no content', async ({ method, path }) => {
-    const response = await mf.dispatchFetch(`https://alabaster-notes.example.workers.dev${path}`, {
-      method,
-    })
-    expect(response.status).toBe(403)
-    expect(response.headers.get('Cache-Control')).toBe('no-store')
-    const body = await response.text()
-    expect(body).toBe(method === 'HEAD' ? '' : 'Not available.')
+  it('denies every method and path with no content', async () => {
+    for (const method of methods) {
+      for (const path of paths) {
+        const label = `${method} ${path}`
+        const response = await mf.dispatchFetch(
+          `https://alabaster-notes.example.workers.dev${path}`,
+          { method },
+        )
+        expect.soft(response.status, label).toBe(403)
+        expect.soft(response.headers.get('Cache-Control'), label).toBe('no-store')
+        const body = await response.text()
+        expect.soft(body, label).toBe(method === 'HEAD' ? '' : 'Not available.')
+      }
+    }
   })
 })

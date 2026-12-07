@@ -24,6 +24,7 @@
   --accent: oklch(0.923 0.003 48.717);
   --accent-foreground: oklch(0.216 0.006 56.043);
   --destructive: oklch(0.505 0.213 27.518);
+  --destructive-foreground: oklch(0.985 0.001 106.423);
   --border: oklch(0.869 0.005 56.366);
   --input: oklch(0.869 0.005 56.366);
   --ring: oklch(0.374 0.01 67.558);
@@ -46,6 +47,8 @@
     --accent: oklch(0.268 0.007 34.298);
     --accent-foreground: oklch(0.985 0.001 106.423);
     --destructive: oklch(0.704 0.191 22.216);
+    /* Dark text: the light dark-mode red reaches 4.5:1 only against a dark foreground. */
+    --destructive-foreground: oklch(0.147 0.004 49.25);
     --border: oklch(1 0 0 / 15%);
     --input: oklch(1 0 0 / 20%);
     --ring: oklch(0.869 0.005 56.366);
@@ -72,6 +75,7 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -89,5 +93,40 @@
   :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
+  }
+
+  /* Browser-drawn surfaces take the palette too (native radios, file buttons, selection). */
+  :root {
+    accent-color: var(--primary);
+  }
+
+  ::selection {
+    background: color-mix(in oklch, var(--primary) 18%, transparent);
+  }
+}
+
+/*
+ * Reduced motion (MR F15): dialogs keep their fade but don't zoom or slide, the spinner holds
+ * still (it stays visible, beside its status text), and color transitions are instant.
+ */
+@media (prefers-reduced-motion: reduce) {
+  [data-slot='dialog-content'],
+  [data-slot='alert-dialog-content'] {
+    --tw-enter-scale: 1 !important;
+    --tw-exit-scale: 1 !important;
+    --tw-enter-translate-x: 0 !important;
+    --tw-enter-translate-y: 0 !important;
+    --tw-exit-translate-x: 0 !important;
+    --tw-exit-translate-y: 0 !important;
+  }
+
+  [data-slot='spinner'] {
+    animation: none;
+  }
+
+  *,
+  ::before,
+  ::after {
+    transition-duration: 0ms !important;
   }
 }

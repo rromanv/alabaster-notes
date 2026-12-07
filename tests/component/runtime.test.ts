@@ -5,6 +5,8 @@ import { startReadiness, type ReadinessRuntime } from '@/readiness/runtime'
 
 import { fakeApi } from '../support/fake-api'
 import { freshIndexedDb, eventually } from '../support/idb'
+import { useAccountStore } from '@/stores/account'
+
 import { freshStore } from './mount'
 
 /**
@@ -27,12 +29,16 @@ function persisted(type: 'pagehide' | 'pageshow'): Event {
 function start(indexedDB: IDBFactory): ReturnType<typeof freshStore> {
   const fresh = freshStore()
   runtimes.push(
-    startReadiness(fresh.store, {
-      window,
-      deps: { indexedDB, IDBKeyRange },
-      serviceWorkerEnabled: false,
-      buildId: '20260101000000-aaaaaaaa',
-    }),
+    startReadiness(
+      fresh.store,
+      {
+        window,
+        deps: { indexedDB, IDBKeyRange },
+        serviceWorkerEnabled: false,
+        buildId: '20260101000000-aaaaaaaa',
+      },
+      useAccountStore(fresh.pinia),
+    ),
   )
   return fresh
 }

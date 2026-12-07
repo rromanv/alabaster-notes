@@ -1,9 +1,16 @@
 <script setup lang="ts">
+import { Check, LibraryBig, NotebookPen, Search } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
+import LiveRegion from '@/components/LiveRegion.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { NativeSelect } from '@/components/ui/native-select'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t } from '@/copy/en'
 import { setFlag } from '@/db/library/operations'
 import {
@@ -127,6 +134,13 @@ function toggle(songId: string, value: boolean): void {
   selected.value = next
 }
 const selectionKey = computed(() => [...selected.value].sort().join(','))
+// A selection holds only songs that match the current search and filters, on any page, so an
+// export never includes songs that are no longer listed (MR F8, OD3).
+watch(results, (matching) => {
+  const ids = new Set(matching.map((song) => song.id))
+  if ([...selected.value].every((id) => ids.has(id))) return
+  selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
+})
 function selectAll(): void {
   selected.value = new Set(results.value.map((song) => song.id))
 }
@@ -173,6 +187,7 @@ function clearSearch(): void {
       v-if="inScope.length === 0 && props.locked === 'drafts'"
       headline="empty.drafts.headline"
       body="empty.drafts.body"
+      :icon="NotebookPen"
     >
       <RouterLink :to="{ name: 'song-new', query: { draft: '1' } }" :class="buttonVariants()">
         {{ t('action.startDraft') }}
@@ -182,6 +197,7 @@ function clearSearch(): void {
       v-else-if="library.listSongs.length === 0"
       headline="empty.library.headline"
       body="empty.library.body"
+      :icon="LibraryBig"
     >
       <RouterLink :to="{ name: 'song-new' }" :class="buttonVariants()">
         {{ t('action.newSong') }}
@@ -192,108 +208,114 @@ function clearSearch(): void {
     </EmptyState>
 
     <template v-else>
-      <div class="flex flex-col gap-3">
-        <label class="flex flex-col gap-1">
-          <span class="text-sm font-medium">{{ t('library.search.label') }}</span>
-          <input
+      <div class="flex flex-col gap-4">
+        <Field>
+          <FieldLabel for="library-search">{{ t('library.search.label') }}</FieldLabel>
+          <Input
+            id="library-search"
             type="search"
             data-testid="library-search"
-            class="min-h-11 rounded-md border bg-background px-3"
-            :value="search"
-            @input="onSearch(($event.target as HTMLInputElement).value)"
+            :model-value="search"
+            @update:model-value="onSearch"
           />
-        </label>
-        <p
-          v-if="!library.indexReady && query.q !== ''"
-          role="status"
+        </Field>
+        <LiveRegion
+          :text="!library.indexReady && query.q !== '' ? t('library.search.preparing') : null"
           class="text-sm text-muted-foreground"
-        >
-          {{ t('library.search.preparing') }}
-        </p>
+        />
         <div class="flex flex-wrap items-end gap-3">
-          <label class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('library.sort.label') }}</span>
-            <select
-              class="min-h-11 rounded-md border bg-background px-2"
-              :value="query.sort"
-              @change="
-                update({
-                  sort:
-                    ($event.target as HTMLSelectElement).value === 'recent' ? 'recent' : 'title',
-                })
+          <Field class="w-auto">
+            <FieldLabel for="library-sort">{{ t('library.sort.label') }}</FieldLabel>
+            <NativeSelect
+              id="library-sort"
+              :model-value="query.sort"
+              @update:model-value="
+                (value) => update({ sort: value === 'recent' ? 'recent' : 'title' })
               "
             >
               <option value="title">{{ t('library.sort.title') }}</option>
               <option value="recent">{{ t('library.sort.recent') }}</option>
-            </select>
-          </label>
-          <label v-if="props.locked === undefined" class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('library.filter.status') }}</span>
-            <select
-              class="min-h-11 rounded-md border bg-background px-2"
+            </NativeSelect>
+          </Field>
+          <Field v-if="props.locked === undefined" class="w-auto">
+            <FieldLabel for="library-status">{{ t('library.filter.status') }}</FieldLabel>
+            <NativeSelect
+              id="library-status"
               data-testid="filter-status"
-              :value="query.status"
-              @change="
-                update({
-                  status:
-                    STATUSES.find((s) => s === ($event.target as HTMLSelectElement).value) ??
-                    'active',
-                })
+              :model-value="query.status"
+              @update:model-value="
+                (value) => update({ status: STATUSES.find((s) => s === value) ?? 'active' })
               "
             >
               <option value="active">{{ t('library.status.active') }}</option>
               <option value="drafts">{{ t('library.status.drafts') }}</option>
               <option value="archived">{{ t('library.status.archived') }}</option>
-            </select>
-          </label>
-          <label v-if="languages.length > 0" class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{{ t('library.filter.language') }}</span>
-            <select
-              class="min-h-11 rounded-md border bg-background px-2"
-              :value="query.language ?? ''"
-              @change="update({ language: ($event.target as HTMLSelectElement).value || null })"
+            </NativeSelect>
+          </Field>
+          <Field v-if="languages.length > 0" class="w-auto">
+            <FieldLabel for="library-language">{{ t('library.filter.language') }}</FieldLabel>
+            <NativeSelect
+              id="library-language"
+              :model-value="query.language ?? ''"
+              @update:model-value="(value) => update({ language: value || null })"
             >
               <option value="">{{ t('library.filter.anyLanguage') }}</option>
               <option v-for="language in languages" :key="language" :value="language">
                 {{ languageName(language) }}
               </option>
-            </select>
-          </label>
-          <label class="flex min-h-11 items-center gap-2">
-            <input
-              type="checkbox"
-              class="size-5"
-              :checked="query.favorites"
-              @change="update({ favorites: ($event.target as HTMLInputElement).checked })"
+            </NativeSelect>
+          </Field>
+          <label class="flex min-h-11 items-center gap-3">
+            <Checkbox
+              :model-value="query.favorites"
+              @update:model-value="(value) => update({ favorites: value === true })"
             />
             <span>{{ t('library.filter.favorites') }}</span>
           </label>
         </div>
-        <div v-if="tags.length > 0" class="flex flex-wrap items-center gap-2">
-          <span class="text-sm font-medium">{{ t('library.filter.tags') }}</span>
-          <button
-            v-for="tag in tags"
-            :key="tag.id"
-            type="button"
-            :class="
-              buttonVariants({ variant: query.tags.includes(tag.id) ? 'default' : 'outline' })
-            "
-            :aria-pressed="query.tags.includes(tag.id)"
-            @click="
-              update({
-                tags: query.tags.includes(tag.id)
-                  ? query.tags.filter((id) => id !== tag.id)
-                  : [...query.tags, tag.id],
-              })
+        <div v-if="tags.length > 0" class="flex flex-col gap-2">
+          <span id="library-tags-label" class="text-sm font-medium">{{
+            t('library.filter.tags')
+          }}</span>
+          <!-- One tab stop for every tag, arrow keys between them (MR F20). -->
+          <ToggleGroup
+            type="multiple"
+            variant="filter"
+            :spacing="2"
+            class="w-full flex-wrap"
+            aria-labelledby="library-tags-label"
+            :model-value="query.tags"
+            @update:model-value="
+              (value) => update({ tags: Array.isArray(value) ? value.map(String) : [] })
             "
           >
-            {{ tag.label }}
-          </button>
+            <!-- A chosen tag shows a check as well as its fill, so state never rests on color (A9). -->
+            <ToggleGroupItem
+              v-for="tag in tags"
+              :key="tag.id"
+              :value="tag.id"
+              class="max-w-full shrink py-2 text-left wrap-anywhere whitespace-normal"
+            >
+              <Check
+                v-if="query.tags.includes(tag.id)"
+                aria-hidden="true"
+                data-testid="tag-check"
+              />
+              {{ tag.label }}
+            </ToggleGroupItem>
+          </ToggleGroup>
         </div>
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <p data-testid="song-count" class="text-sm text-muted-foreground">{{ countLine }}</p>
+        <p
+          data-testid="song-count"
+          class="text-sm text-muted-foreground"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {{ countLine }}
+        </p>
         <div class="flex flex-wrap gap-2">
           <template v-if="selecting">
             <Button variant="outline" @click="selectAll">
@@ -332,13 +354,14 @@ function clearSearch(): void {
         </p>
       </section>
 
-      <p v-if="failure" role="alert" class="text-destructive">{{ failure }}</p>
+      <LiveRegion role="alert" :text="failure" class="text-destructive" />
 
       <EmptyState
         v-if="results.length === 0 && query.q.trim() !== ''"
         headline="empty.search.headline"
         body="empty.search.body"
         :params="{ query: query.q }"
+        :icon="Search"
       >
         <Button variant="outline" @click="clearSearch">{{ t('action.clearSearch') }}</Button>
       </EmptyState>

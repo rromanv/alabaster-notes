@@ -4,8 +4,8 @@ const BREAK = /\r\n|\n|\r/g
 
 /**
  * Splits a source into lines, each keeping its exact terminator (PLAN.md §3.1). N line breaks
- * give N + 1 records (`"a\n"` → 2 lines, `""` → 1), so `joinLines(splitLines(s)) === s` for
- * every string.
+ * give N + 1 records (`"a\n"` → 2 lines, `""` → 1), so joining each line's text and terminator
+ * gives back the source for every string.
  */
 export function splitLines(source: string): SourceLine[] {
   const lines: SourceLine[] = []
@@ -20,8 +20,4 @@ export function splitLines(source: string): SourceLine[] {
   }
   lines.push({ text: source.slice(start), terminator: '', start })
   return lines
-}
-
-export function joinLines(lines: readonly SourceLine[]): string {
-  return lines.map((line) => line.text + line.terminator).join('')
 }

@@ -34,7 +34,7 @@ export function browserResponse(url: string, body: string, shape: ResponseShape 
   return response
 }
 
-export function mediaTypeFor(url: string): string {
+function mediaTypeFor(url: string): string {
   const { pathname } = new URL(url)
   if (pathname.endsWith('/') || pathname.endsWith('.html')) return 'text/html; charset=utf-8'
   if (pathname.endsWith('.js')) return 'text/javascript'

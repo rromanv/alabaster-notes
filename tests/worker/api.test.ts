@@ -107,14 +107,17 @@ describe.each<Environment>(['production', 'preview'])('Worker with %s bindings',
   }
 
   describe('1. invalid tokens', () => {
-    const cases: [string, () => Promise<string | undefined>][] = [
+    // Only the audience comes from this environment's bindings; the other rows run once.
+    const audienceCases: [string, () => Promise<string | undefined>][] = [
+      ['wrong audience', () => token({ aud: ['f'.repeat(64)] })],
+      ['the other environment’s audience', () => token({ aud: [otherAud] })],
+      ['scalar audience', () => token({ aud })],
+    ]
+    const sharedCases: [string, () => Promise<string | undefined>][] = [
       ['no token', () => Promise.resolve(undefined)],
       ['malformed token', () => Promise.resolve('abc.def.ghi')],
       ['forged signature', () => token({}, forger)],
       ['wrong issuer', () => token({ iss: 'https://evil.cloudflareaccess.com' })],
-      ['wrong audience', () => token({ aud: ['f'.repeat(64)] })],
-      ['the other environment’s audience', () => token({ aud: [otherAud] })],
-      ['scalar audience', () => token({ aud })],
       ['expired', () => token({ expiresIn: -120 })],
       ['nbf in the future', () => token({ notBefore: 120 })],
       ['missing nbf', () => token({ notBefore: null })],
@@ -126,6 +129,7 @@ describe.each<Environment>(['production', 'preview'])('Worker with %s bindings',
         () => token({ sub: '', omit: ['email'], extra: { common_name: 'svc.access' } }),
       ],
     ]
+    const cases = environment === 'production' ? [...sharedCases, ...audienceCases] : audienceCases
     it.each(cases)('%s → 401', async (_name, make) => {
       expect(await errorCode(await get('/api/me', await make()))).toBe('AUTH_REQUIRED')
     })
@@ -355,54 +359,58 @@ describe.each<Environment>(['production', 'preview'])('Worker with %s bindings',
       }
     })
 
-    it.each<[string, () => Response]>([
-      ['an outage', () => new Response('unavailable', { status: 503 })],
-      ['an Access login page', () => new Response('<html>Sign in</html>', { status: 200 })],
-      [
-        'a redirect',
-        () => new Response(null, { status: 302, headers: { Location: 'https://evil.test/certs' } }),
-      ],
-      ['an empty key entry', () => Response.json({ keys: [{}] })],
-      ['a short modulus', () => Response.json({ keys: [{ ...current.publicJwk, n: 'AAAA' }] })],
-      [
-        // Skipping the broken entry would turn a correctly signed token into a sign-in failure.
-        'a malformed entry for the signing key next to a good key',
-        () =>
-          Response.json({
-            keys: [previous.publicJwk, { kty: 'RSA', kid: current.kid, alg: 'RS256', e: 'AQAB' }],
-          }),
-      ],
-      [
-        // workerd reports this 2047-bit key as modulusLength 2048, so only the validator stops it.
-        'a 2047-bit key next to the signing key',
-        () =>
-          Response.json({
-            keys: [current.publicJwk, { ...previous.publicJwk, n: modulus(0x7f, 256) }],
-          }),
-      ],
-      [
-        // Passes the validator but fails import in workerd (BoringSSL caps the modulus size).
-        'a modulus workerd cannot import',
-        () => Response.json({ keys: [{ ...current.publicJwk, n: modulus(0xc1, 4096) }] }),
-      ],
-      [
-        // Passes the validator (odd, ≥ 3, ≤ 8 bytes) but workerd accepts only 3 or 65537.
-        'an exponent workerd cannot import',
-        () => Response.json({ keys: [{ ...current.publicJwk, e: 'AQAAAAE' }] }),
-      ],
-    ])('%s on a cold cache → 503 AUTH_UNAVAILABLE with Retry-After', async (_name, reply) => {
-      const keys = await startWorker({ environment, certs: reply })
-      try {
-        const response = await keys.fetch(`${REMOTE_ORIGIN}/api/me`, {
-          headers: { 'Cf-Access-Jwt-Assertion': await signAccessToken(current, { aud: [aud] }) },
-        })
-        expect(await errorCode(response)).toBe('AUTH_UNAVAILABLE')
-        expect(response.headers.get('Retry-After')).toBe('30')
-        expect(keys.unexpectedOutbound).toEqual([])
-      } finally {
-        await keys.dispose()
-      }
-    })
+    // The key source doesn't depend on the environment's bindings, so these run once.
+    if (environment === 'production') {
+      it.each<[string, () => Response]>([
+        ['an outage', () => new Response('unavailable', { status: 503 })],
+        ['an Access login page', () => new Response('<html>Sign in</html>', { status: 200 })],
+        [
+          'a redirect',
+          () =>
+            new Response(null, { status: 302, headers: { Location: 'https://evil.test/certs' } }),
+        ],
+        ['an empty key entry', () => Response.json({ keys: [{}] })],
+        ['a short modulus', () => Response.json({ keys: [{ ...current.publicJwk, n: 'AAAA' }] })],
+        [
+          // Skipping the broken entry would turn a correctly signed token into a sign-in failure.
+          'a malformed entry for the signing key next to a good key',
+          () =>
+            Response.json({
+              keys: [previous.publicJwk, { kty: 'RSA', kid: current.kid, alg: 'RS256', e: 'AQAB' }],
+            }),
+        ],
+        [
+          // workerd reports this 2047-bit key as modulusLength 2048, so only the validator stops it.
+          'a 2047-bit key next to the signing key',
+          () =>
+            Response.json({
+              keys: [current.publicJwk, { ...previous.publicJwk, n: modulus(0x7f, 256) }],
+            }),
+        ],
+        [
+          // Passes the validator but fails import in workerd (BoringSSL caps the modulus size).
+          'a modulus workerd cannot import',
+          () => Response.json({ keys: [{ ...current.publicJwk, n: modulus(0xc1, 4096) }] }),
+        ],
+        [
+          // Passes the validator (odd, ≥ 3, ≤ 8 bytes) but workerd accepts only 3 or 65537.
+          'an exponent workerd cannot import',
+          () => Response.json({ keys: [{ ...current.publicJwk, e: 'AQAAAAE' }] }),
+        ],
+      ])('%s on a cold cache → 503 AUTH_UNAVAILABLE with Retry-After', async (_name, reply) => {
+        const keys = await startWorker({ environment, certs: reply })
+        try {
+          const response = await keys.fetch(`${REMOTE_ORIGIN}/api/me`, {
+            headers: { 'Cf-Access-Jwt-Assertion': await signAccessToken(current, { aud: [aud] }) },
+          })
+          expect(await errorCode(response)).toBe('AUTH_UNAVAILABLE')
+          expect(response.headers.get('Retry-After')).toBe('30')
+          expect(keys.unexpectedOutbound).toEqual([])
+        } finally {
+          await keys.dispose()
+        }
+      })
+    }
 
     it('ten concurrent requests on a cold instance all finish with 200 or 503', async () => {
       const keys = await startWorker({ environment, certs: () => Response.json(keySet(current)) })
@@ -502,6 +510,8 @@ describe.each<Environment>(['production', 'preview'])('Worker with %s bindings',
 })
 
 describe('11. key recovery after the cooldown (real clock)', () => {
+  // Kept at 31 s on purpose (MR OD7): the only proof that the Workers runtime clock drives the
+  // cooldown. The unit tests in jwks.test.ts advance a fake clock instead.
   it(
     'a cold-cache outage recovers once the 30 s cooldown has passed',
     { timeout: 90_000 },
