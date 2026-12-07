@@ -6,6 +6,10 @@ import type { ChunkRecord } from './chunk-map.ts'
  * Library screen never carries the engine; and the lazy chunks that do exist are precached, so
  * every screen works offline. `parse/directives.ts` belongs in the entry through `@/music/light`,
  * so the rest of `parse/` doesn't mark the engine.
+ *
+ * The chart editor's libraries (B3 PLAN.md §2.3) load only when an editor opens: Tiptap and
+ * ProseMirror with Visual, CodeMirror and Lezer with Source. Neither ships with the entry, the
+ * Library, the song screen or the editor screen itself, and both chunks are precached.
  */
 const PARSER = 'the chart parser'
 const HEAVY: readonly { readonly label: string; readonly pattern: RegExp }[] = [
@@ -15,8 +19,23 @@ const HEAVY: readonly { readonly label: string; readonly pattern: RegExp }[] = [
   { label: 'MiniSearch', pattern: /node_modules\/minisearch\// },
 ]
 const ENGINE = HEAVY.slice(0, 2)
+const EDITORS: readonly { readonly label: string; readonly pattern: RegExp }[] = [
+  {
+    label: 'the visual editor (Tiptap and ProseMirror)',
+    pattern: /node_modules\/(?:@tiptap\/|prosemirror-[a-z-]+\/)/,
+  },
+  {
+    label: 'the source editor (CodeMirror and Lezer)',
+    pattern: /node_modules\/(?:@codemirror\/|@lezer\/|style-mod\/)/,
+  },
+]
 /** Lazy chunks that must exist and be precached. */
-const LAZY = HEAVY.filter((entry) => entry.label === PARSER || entry.label === 'JSZip')
+const LAZY = [
+  ...HEAVY.filter((entry) => entry.label === PARSER || entry.label === 'JSZip'),
+  ...EDITORS,
+]
+/** Screens that load no editor library until an editor opens. */
+const SCREENS = ['LibraryView', 'SongView', 'ChartEditorView'] as const
 
 /** A chunk and every chunk it imports statically (what loads with it). */
 export function staticClosure(chunks: readonly ChunkRecord[], start: ChunkRecord): ChunkRecord[] {
@@ -46,7 +65,7 @@ export function checkPlacement(
   const entry = chunks.find((chunk) => chunk.isEntry)
   if (entry === undefined) return ['The build has no entry chunk.']
   const first = staticClosure(chunks, entry)
-  for (const { label, pattern } of HEAVY) {
+  for (const { label, pattern } of [...HEAVY, ...EDITORS]) {
     if (holds(first, pattern)) failures.push(`The entry chunk loads ${label}; it must stay lazy.`)
   }
   const library = chunks.find((chunk) =>
@@ -57,6 +76,20 @@ export function checkPlacement(
     for (const { label, pattern } of ENGINE) {
       if (holds(staticClosure(chunks, library), pattern)) {
         failures.push(`The Library screen loads ${label}; it must use @/music/light only.`)
+      }
+    }
+  }
+  for (const screen of SCREENS) {
+    const view = chunks.find((chunk) =>
+      chunk.modules.some((module) => module.endsWith(`src/client/views/${screen}.vue`)),
+    )
+    if (view === undefined) {
+      if (screen !== 'LibraryView') failures.push(`No chunk holds ${screen}.`)
+      continue
+    }
+    for (const { label, pattern } of EDITORS) {
+      if (holds(staticClosure(chunks, view), pattern)) {
+        failures.push(`${screen} loads ${label}; it must load only when an editor opens.`)
       }
     }
   }

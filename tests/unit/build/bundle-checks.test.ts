@@ -24,6 +24,19 @@ describe('build checks', () => {
 
   const PARSER = 'src/client/music/parse/parse-chart.ts'
   const JSZIP = 'node_modules/.pnpm/jszip@3/node_modules/jszip/dist/jszip.min.js'
+  const TIPTAP = 'node_modules/.pnpm/@tiptap+core@3/node_modules/@tiptap/core/dist/index.js'
+  const PM_VIEW = 'node_modules/.pnpm/prosemirror-view@1/node_modules/prosemirror-view/dist/index.js'
+  const CM_VIEW = 'node_modules/.pnpm/@codemirror+view@6/node_modules/@codemirror/view/dist/index.js'
+  const LAZY = ['/assets/music.js', '/assets/jszip.js', '/assets/visual.js', '/assets/source.js']
+  /** The screens and editor chunks every passing build has (B3 PLAN.md §2.3). */
+  const editorChunks = (): ChunkRecord[] => [
+    chunk('assets/SongView.js', ['src/client/views/SongView.vue']),
+    chunk('assets/ChartEditorView.js', ['src/client/views/ChartEditorView.vue'], {
+      dynamicImports: ['assets/visual.js', 'assets/source.js'],
+    }),
+    chunk('assets/visual.js', ['src/client/components/editor/VisualEditor.vue', TIPTAP, PM_VIEW]),
+    chunk('assets/source.js', ['src/client/components/editor/SourceEditor.vue', CM_VIEW]),
+  ]
 
   it('passes a build with the engine and JSZip lazy and precached', () => {
     const chunks = [
@@ -36,8 +49,29 @@ describe('build checks', () => {
         'node_modules/.pnpm/@tonaljs+key@4/node_modules/@tonaljs/key/dist/index.mjs',
       ]),
       chunk('assets/jszip.js', [JSZIP]),
+      ...editorChunks(),
     ]
-    expect(checkPlacement(chunks, new Set(['/assets/music.js', '/assets/jszip.js']))).toEqual([])
+    expect(checkPlacement(chunks, new Set(LAZY))).toEqual([])
+  })
+
+  it('fails when a screen loads an editor library, or an editor chunk isn’t precached (B3 §2.3)', () => {
+    const chunks = [
+      chunk('assets/index.js', ['src/client/main.ts'], { isEntry: true }),
+      chunk('assets/LibraryView.js', ['src/client/views/LibraryView.vue']),
+      chunk('assets/music.js', [PARSER]),
+      chunk('assets/jszip.js', [JSZIP]),
+      chunk('assets/SongView.js', ['src/client/views/SongView.vue'], {
+        imports: ['assets/visual.js'],
+      }),
+      chunk('assets/ChartEditorView.js', ['src/client/views/ChartEditorView.vue', CM_VIEW]),
+      chunk('assets/visual.js', [TIPTAP]),
+    ]
+    expect(checkPlacement(chunks, new Set(['/assets/music.js', '/assets/jszip.js']))).toEqual([
+      'SongView loads the visual editor (Tiptap and ProseMirror); it must load only when an editor opens.',
+      'ChartEditorView loads the source editor (CodeMirror and Lezer); it must load only when an editor opens.',
+      "assets/visual.js (the visual editor (Tiptap and ProseMirror)) isn't precached, so it wouldn't work offline.",
+      "assets/ChartEditorView.js (the source editor (CodeMirror and Lezer)) isn't precached, so it wouldn't work offline.",
+    ])
   })
 
   it('fails when the entry or the Library screen loads the engine, or a lazy chunk isn’t precached', () => {
@@ -52,8 +86,9 @@ describe('build checks', () => {
         imports: ['assets/shared.js'],
       }),
       chunk('assets/music.js', [PARSER]),
+      ...editorChunks(),
     ]
-    expect(checkPlacement(chunks, new Set())).toEqual([
+    expect(checkPlacement(chunks, new Set(['/assets/visual.js', '/assets/source.js']))).toEqual([
       'The entry chunk loads Tonal; it must stay lazy.',
       'The entry chunk loads MiniSearch; it must stay lazy.',
       'The Library screen loads Tonal; it must use @/music/light only.',
@@ -71,8 +106,9 @@ describe('build checks', () => {
       chunk('assets/LibraryView.js', ['src/client/views/LibraryView.vue']),
       chunk('assets/music.js', [PARSER]),
       chunk('assets/jszip.js', [JSZIP]),
+      ...editorChunks(),
     ]
-    expect(checkPlacement(chunks, new Set(['/assets/music.js', '/assets/jszip.js']))).toEqual([
+    expect(checkPlacement(chunks, new Set(LAZY))).toEqual([
       'The entry chunk loads the chart parser; it must stay lazy.',
     ])
   })

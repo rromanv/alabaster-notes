@@ -90,6 +90,11 @@ export const ban = {
     selector: `CallExpression[callee.name='fetch'], ${memberCall('fetch')}`,
     message: 'Network calls go through src/client/api/http.ts only (A3 PLAN.md §4.1).',
   },
+  editorContent: {
+    selector: `${memberCall(/^(setContent|insertContent|insertContentAt)$/)}, NewExpression[callee.name='Editor']`,
+    message:
+      'Tiptap reads a string as HTML: build the editor and its content only in src/client/editor/visual/create.ts, from projections (B3 PLAN.md §2.4).',
+  },
 } satisfies Record<string, Restriction>
 
 export type BanName = keyof typeof ban

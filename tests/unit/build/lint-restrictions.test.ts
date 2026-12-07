@@ -54,6 +54,10 @@ describe('A8 and A5 syntax bans (lint/restrictions.ts)', () => {
     ['fetchCall', "void window.fetch('/api/me')"],
     ['fetchCall', "void globalThis['fetch']('/api/me')"],
     ['fetchCall', "void self.fetch('/api/me')"],
+    ['editorContent', "editor.commands.setContent('<p>x</p>')"],
+    ['editorContent', "editor.chain().insertContent('<b>x</b>').run()"],
+    ['editorContent', "editor.commands['insertContentAt'](0, '<i>x</i>')"],
+    ['editorContent', "const editor = new Editor({ content: '<p>x</p>' })"],
   ])('%s catches `%s`', (name, code) => {
     expect(violations(code)).toContain(ban[name].message)
     // The module allowed to use it is not flagged for that ban.
