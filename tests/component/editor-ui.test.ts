@@ -422,6 +422,13 @@ describe('the chart editor, round 1 regressions', () => {
         { timeout: 4000 },
       )
       expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(FIRST_SOURCE)
+      // Once the copy is done, Save as New can be pressed again (Opus R6).
+      await vi.waitFor(() => {
+        expect(
+          document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')
+            ?.disabled,
+        ).toBe(false)
+      })
     } finally {
       copy.release()
     }
@@ -1195,7 +1202,7 @@ describe('the chart editor, round 4 regressions', () => {
     }
   })
 
-  it('a copy finishing while the leave dialog is open leaves the choice to the musician (Sol R4)', async () => {
+  it('a copy finishing while the leave dialog is open retires it, and goes where the musician chose (Sol R4, R6)', async () => {
     app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
       shell: true,
     })
@@ -1218,17 +1225,17 @@ describe('the chart editor, round 4 regressions', () => {
       await vi.waitFor(async () => {
         expect(await tables().arrangements.count()).toBe(3)
       })
-      await app.settle()
-      expect(app.router.currentRoute.value.query.arrangement).toBe(ARRANGEMENT)
-      buttonNamed(t('action.leave')).click()
-      await app.settle()
-      expect(app.router.currentRoute.value.query.arrangement).toBe(SECOND)
+      // Everything on screen is stored now: no warning that says otherwise.
+      await vi.waitFor(() => {
+        expect(app?.router.currentRoute.value.query.arrangement).toBe(SECOND)
+      })
+      expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull()
     } finally {
       copy.release()
     }
   })
 
-  it('staying after the copy finished names the copy in the address (Sol R4)', async () => {
+  it('staying while the copy is written names the copy in the address once it’s done (Sol R4)', async () => {
     app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
       shell: true,
     })
@@ -1247,11 +1254,56 @@ describe('the chart editor, round 4 regressions', () => {
       await vi.waitFor(() => {
         expect(document.body.textContent).toContain(t('confirm.leave.title'))
       })
+      buttonNamed(t('action.keepEditing')).click()
+      await app.settle()
       copy.release()
       await vi.waitFor(async () => {
         expect(await tables().arrangements.count()).toBe(3)
       })
       await app.settle()
+      const copied = (await tables().arrangements.toArray()).find(
+        (item) => ![ARRANGEMENT, SECOND].includes(item.id),
+      )
+      expect(app.router.currentRoute.value.query.arrangement).toBe(copied?.id)
+    } finally {
+      copy.release()
+    }
+  })
+
+  it('staying when typing after the copy is still unsaved names the copy in the address (Sol R4, R6)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'My take ')
+    const copy = holdNext('addArrangementFrom')
+    const refuse = () => {
+      throw new Error('not now')
+    }
+    try {
+      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalledOnce()
+      })
+      tables().arrangements.hook('updating', refuse)
+      typeAt(editor, LYRIC, 'more ')
+      const picker = document.querySelector<HTMLSelectElement>('[data-testid="editor-arrangement"]')
+      if (picker === null) throw new Error('no arrangement picker')
+      picker.value = SECOND
+      picker.dispatchEvent(new Event('change'))
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(t('confirm.leave.title'))
+      })
+      copy.release()
+      await vi.waitFor(async () => {
+        expect(await tables().arrangements.count()).toBe(3)
+      })
+      await app.settle()
+      // The later typing isn't stored yet: the warning stays, and staying is still a choice.
+      expect(document.querySelector('[data-testid="confirm-dialog"]')?.textContent).toContain(
+        t('confirm.leave.body'),
+      )
+      expect(app.router.currentRoute.value.query.arrangement).toBe(ARRANGEMENT)
       buttonNamed(t('action.keepEditing')).click()
       await app.settle()
       const copied = (await tables().arrangements.toArray()).find(
@@ -1260,6 +1312,7 @@ describe('the chart editor, round 4 regressions', () => {
       expect(app.router.currentRoute.value.query.arrangement).toBe(copied?.id)
     } finally {
       copy.release()
+      tables().arrangements.hook('updating').unsubscribe(refuse)
     }
   })
 
@@ -1436,6 +1489,89 @@ describe('the chart editor, round 5 regressions', () => {
     expect(wrapper.emitted('change')).toHaveLength(1)
     expect(wrapper.text()).not.toContain(t('sections.changedMeanwhile'))
     wrapper.unmount()
+  })
+})
+
+describe('the chart editor, round 6 regressions', () => {
+  async function deleteElsewhere(): Promise<string> {
+    const row = await tables().arrangements.get(ARRANGEMENT)
+    if (row === undefined) throw new Error('no chart')
+    await tables().arrangements.put({
+      ...row,
+      localRev: localRevOf(row) + 1,
+      deletedAt: Date.now(),
+    })
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+    })
+    return row.source
+  }
+
+  it('the switch dialog checks again when a conflict arrives after it opened, and says why (Sol, Neon, Opus R6)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    await visualEditor()
+    app.account.mismatch = { email: BOB.email, userId: BOB.id }
+    const pinia = getActivePinia()
+    if (pinia === undefined) throw new Error('no pinia')
+    const switching = vi.spyOn(app.account, 'switchAccount').mockResolvedValue('switched')
+    const dialog = mount(SwitchAccountDialog, {
+      props: { open: true },
+      global: { plugins: [pinia] },
+      attachTo: document.body,
+    })
+    const held = format('switch.conflictChart', { title: 'Corazón Abierto' })
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('[data-testid="switch-confirm"]')).not.toBeNull()
+        expect(document.querySelector('[data-testid="switch-checking"]')).toBeNull()
+      },
+      { timeout: 8000 },
+    )
+    expect(document.querySelector('[data-testid="switch-dialog"]')?.textContent).not.toContain(held)
+    await deleteElsewhere()
+    document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.click()
+    await vi.waitFor(
+      () => {
+        const shown = document.querySelector('[data-testid="switch-dialog"]')?.textContent
+        expect(shown).toContain(held)
+        expect(shown).not.toContain(format('switch.unsavedChart', { title: 'Corazón Abierto' }))
+      },
+      { timeout: 8000 },
+    )
+    expect(document.querySelector('[data-testid="switch-export-chart"]')).not.toBeNull()
+    expect(switching).not.toHaveBeenCalled()
+    dialog.unmount()
+  }, 20_000)
+
+  it('a switch made elsewhere keeps the chart a conflict holds, for its owner only (Sol R6)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    await visualEditor()
+    const source = await deleteElsewhere()
+    await app.switchTo(BOB)
+    expect(
+      recoveryFor({ userId: ALICE.id, libraryId: ALICE.library }, songId(1), ARRANGEMENT)?.text,
+    ).toBe(source)
+    expect(
+      recoveryFor({ userId: BOB.id, libraryId: BOB.library }, songId(1), ARRANGEMENT),
+    ).toBeUndefined()
+  })
+
+  it('closing the tab asks while a conflict holds the chart, with nothing typed (Opus R6)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    await visualEditor()
+    const before = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(before)
+    expect(before.defaultPrevented).toBe(false)
+    await deleteElsewhere()
+    const after = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(after)
+    expect(after.defaultPrevented).toBe(true)
   })
 })
 

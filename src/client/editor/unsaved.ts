@@ -10,7 +10,10 @@ import type { LibrarySession } from '@/db/library/access'
 export interface OpenEditor {
   /** Saves now; `true` once the latest text is committed. */
   flush(): Promise<boolean>
+  /** Whether switching would lose what's on screen: unsaved text, or a chart a conflict holds. */
   hasUnsaved(): boolean
+  /** Why: changes typed here, or only a conflict holding a chart stored nowhere else (Opus R6). */
+  risk(): 'changes' | 'conflict' | null
   /** The song title, for the dialog's warning. */
   title(): string
   exportCopy(): Promise<void>
@@ -44,6 +47,14 @@ export function unsavedEditors(): OpenEditor[] {
 /** The edit counters of every open editor, to compare before and after a switch attempt. */
 export function generations(): number[] {
   return [...editors].map((editor) => editor.generation())
+}
+
+/**
+ * What the switch warning was based on: each open editor, its edits and what's at risk in it. A
+ * chart can come to need the warning with nothing typed, as when another window deletes it (Sol R6).
+ */
+export function checkpoint(): string {
+  return JSON.stringify([...editors].map((editor) => [editor.generation(), editor.risk()]))
 }
 
 /**

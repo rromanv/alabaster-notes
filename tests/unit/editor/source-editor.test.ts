@@ -347,10 +347,33 @@ describe('Source editor', () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(acceptCompletion(popup.editor.view)).toBe(true)
     expect(popup.text()).toBe('[G]Hola')
-    expect(closingBracket('7]Hola')).toBe(1)
-    expect(closingBracket(' Hola]')).toBeNull()
-    expect(closingBracket('7 [C]')).toBeNull()
-    expect(closingBracket('7\rx]')).toBeNull()
+    expect(closingBracket('[G7]Hola', 2)).toBe(1)
+    // The lexer's chord, spaces and all (Sol, Opus R6).
+    expect(closingBracket('[G7 ]Hola', 2)).toBe(2)
+    expect(closingBracket('[G hold]la', 2)).toBe(5)
+    // A `[` still being typed before another chord isn't that chord.
+    expect(closingBracket('[G Hola [C]la', 2)).toBeNull()
+    expect(closingBracket('[G7\rx]', 2)).toBeNull()
+    expect(closingBracket('[x\r[G7]', 5)).toBe(1)
+  })
+
+  it('accepting inside a padded chord replaces all of it, and a new chord still closes (Sol R6)', async () => {
+    const accept = async (text: string, at: number): Promise<string> => {
+      const popup = open(text)
+      popup.editor.view.focus()
+      popup.at(at)
+      expect(startCompletion(popup.editor.view)).toBe(true)
+      await vi.waitFor(() => {
+        expect(currentCompletions(popup.editor.view.state).map((item) => item.label)).toContain('G')
+      })
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(acceptCompletion(popup.editor.view)).toBe(true)
+      const result = popup.text()
+      popup.editor.destroy()
+      return result
+    }
+    expect(await accept('[G7 ]Hola', 2)).toBe('[G]Hola')
+    expect(await accept('[G Hola [C]la', 2)).toBe('[G] Hola [C]la')
   })
 
   it('lint marks the issue’s own text in a mixed-ending chart (§18 AM10)', () => {

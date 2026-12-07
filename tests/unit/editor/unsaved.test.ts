@@ -36,6 +36,7 @@ function editor(saves: boolean, unsaved = true): OpenEditor & { inert: boolean }
       return Promise.resolve(saves)
     },
     hasUnsaved: () => state.unsaved,
+    risk: () => (state.unsaved ? 'changes' : null),
     title: () => 'Luz',
     exportCopy: () => Promise.resolve(),
     setInert: (inert) => {

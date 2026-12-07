@@ -21,6 +21,7 @@ import {
   beginConfirmedSwitch,
   endConfirmedSwitch,
   flushAll,
+  checkpoint,
   generations,
   unsavedEditors,
   type OpenEditor,
@@ -73,7 +74,7 @@ function capture(readable = countIsCurrent(), count: number = account.outbox): v
 /** Open editors whose text couldn't be saved, as the dialog last checked them. */
 const unsaved = ref<OpenEditor[]>([])
 const checking = ref(false)
-let checkedGenerations: number[] = []
+let checked = ''
 
 /** Saves every open editor, then counts unsynced edits from storage, not the live count. */
 async function prepare(): Promise<void> {
@@ -89,7 +90,7 @@ async function prepare(): Promise<void> {
       capture()
     }
     unsaved.value = unsavedEditors()
-    checkedGenerations = generations()
+    checked = checkpoint()
   } finally {
     checking.value = false
   }
@@ -103,8 +104,8 @@ watch(
       capture()
       // What this opening checks, and nothing left from an earlier one (Neon R1).
       unsaved.value = []
-      checkedGenerations = generations()
-      if (checkedGenerations.length > 0) void prepare()
+      checked = checkpoint()
+      if (generations().length > 0) void prepare()
     }
     keepShown = false
   },
@@ -132,7 +133,7 @@ async function confirm(): Promise<void> {
   const userId = target?.userId
   if (userId === undefined || outbox === null || checking.value) return
   // A chart that changed after the check: check again rather than switch on an old warning.
-  if (JSON.stringify(generations()) !== JSON.stringify(checkedGenerations)) {
+  if (checkpoint() !== checked) {
     keepShown = true
     open.value = true
     await nextTick()
@@ -208,7 +209,9 @@ async function tryAgain(): Promise<void> {
           }}</span>
           <span v-if="checking" data-testid="switch-checking">{{ t('switch.checking') }}</span>
           <span v-for="(editor, index) in checking ? [] : unsaved" :key="`unsaved-${index}`">{{
-            format('switch.unsavedChart', { title: editor.title() })
+            format(editor.risk() === 'conflict' ? 'switch.conflictChart' : 'switch.unsavedChart', {
+              title: editor.title(),
+            })
           }}</span>
         </AlertDialogDescription>
       </AlertDialogHeader>

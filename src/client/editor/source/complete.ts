@@ -5,6 +5,8 @@ import type {
 } from '@codemirror/autocomplete'
 import type { EditorView } from '@codemirror/view'
 
+import { lexLine } from '@/music'
+
 import { readChordEntry } from '../chords'
 
 /**
@@ -29,12 +31,23 @@ export function openChordAt(before: string): { start: number; prefix: string } |
 }
 
 /**
- * Where the chord being typed closes in `after` (the rest of the line from the cursor): the
- * index of its `]`, or `null` when another `[`, a stray line break or a space comes first.
+ * How far past `cursor` the chord the cursor is inside closes, as the lexer reads the source
+ * line (spaces and all, Sol R5–R6), or `null` when it isn't one closed chord: a `[` still being
+ * typed before another chord reads as one long bracket, so that stays a new chord.
  */
-export function closingBracket(after: string): number | null {
-  const match = /^[^\][\s{}]*\]/.exec(after)
-  return match === null ? null : match[0].length - 1
+export function closingBracket(line: string, cursor: number): number | null {
+  const before = line.slice(0, cursor)
+  const start = Math.max(before.lastIndexOf('\n'), before.lastIndexOf('\r')) + 1
+  const breakAfter = line.slice(cursor).search(/[\r\n]/)
+  const end = breakAfter === -1 ? line.length : cursor + breakAfter
+  const at = cursor - start
+  const segment = line.slice(start, end)
+  const chord = lexLine(segment)?.find(
+    (token) => token.kind === 'chord' && token.start < at && at < token.end,
+  )
+  if (chord === undefined || segment.slice(chord.start + 1, chord.end - 1).includes('['))
+    return null
+  return chord.end - 1 - at
 }
 
 export function candidates(lists: CompletionLists): string[] {
@@ -60,7 +73,8 @@ export function chordCompletions(lists: () => CompletionLists): CompletionSource
         apply(view: EditorView, _completion: unknown, start: number, end: number) {
           // Inside a chord already closed (`[G|7]`), the whole name is replaced and its `]` kept,
           // so nothing of the old chord is left in the lyrics (Sol R5).
-          const close = closingBracket(view.state.sliceDoc(end, view.state.doc.lineAt(end).to))
+          const line = view.state.doc.lineAt(end)
+          const close = closingBracket(line.text, end - line.from)
           const to = close === null ? end : end + close
           const insert = close === null ? `${label}]` : label
           view.dispatch({

@@ -324,6 +324,7 @@ function bind(): void {
   const unregister = registerEditor({
     flush: () => bound.autosave.flush(),
     hasUnsaved: () => atRisk(bound),
+    risk: () => riskOf(bound),
     title: () => bound.title,
     exportCopy,
     setInert: (value) => {
@@ -805,6 +806,12 @@ watch(leaveOpen, (open) => {
     resolveLeave = null
   }
 })
+// The warning goes once nothing is at risk any more (a copy or a retry saved it): the musician
+// goes where they asked to (Sol R6).
+watch([saveState, conflict, generation], () => {
+  const bound = binding.value
+  if (leaveOpen.value && bound !== null && !atRisk(bound)) leaveAnyway()
+})
 function leaveAnyway(): void {
   resolveLeave?.(true)
   resolveLeave = null
@@ -820,7 +827,11 @@ function leaveAnyway(): void {
  * what's on screen may be the only copy left (Sol R5).
  */
 function atRisk(bound: Binding): boolean {
-  return bound.autosave.pending || (binding.value === bound && conflict.value !== null)
+  return riskOf(bound) !== null
+}
+function riskOf(bound: Binding): 'changes' | 'conflict' | null {
+  if (bound.autosave.pending) return 'changes'
+  return binding.value === bound && conflict.value !== null ? 'conflict' : null
 }
 
 async function mayLeave(): Promise<boolean> {
@@ -871,7 +882,8 @@ onBeforeUnmount(() => {
   const bound = binding.value
   if (parseTimer !== null) clearTimeout(parseTimer)
   // A switch made in another window: keep the text for this owner only (§9.5, §18 AM1).
-  if (bound !== null && bound.autosave.hasUnsaved && !isDiscarding() && owner.deps() === null) {
+  // Whatever leaving would lose, a conflict's chart included (Sol R6).
+  if (bound !== null && atRisk(bound) && !isDiscarding() && owner.deps() === null) {
     const saved = bound.autosave.target
     keep({
       owner: bound.owner,
@@ -1224,7 +1236,11 @@ async function chooseArrangement(id: string): Promise<void> {
             v-model:open="leaveOpen"
             :title="t('confirm.leave.title')"
             :body="
-              t(binding.autosave.hasUnsaved ? 'confirm.leave.body' : 'confirm.leave.conflictBody')
+              t(
+                riskOf(binding) === 'conflict'
+                  ? 'confirm.leave.conflictBody'
+                  : 'confirm.leave.body',
+              )
             "
             :confirm="t('action.leave')"
             :cancel="t('action.keepEditing')"

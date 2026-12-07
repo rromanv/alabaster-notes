@@ -469,6 +469,8 @@ export const proposed = {
   'action.restoreThem': 'Restore Them',
   'action.discard': 'Discard',
   'switch.checking': 'Checking for unsaved changes…',
+  'switch.conflictChart':
+    'The chart for “{title}” on screen isn’t stored anywhere now. Export a copy before switching to keep it.',
   'switch.unsavedChart':
     'Changes to the chart for “{title}” haven’t been saved. Export a copy before switching to keep them.',
 
