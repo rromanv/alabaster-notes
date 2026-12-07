@@ -426,7 +426,10 @@ export const proposed = {
   'editor.hint.lineEnding': 'This line ending can’t be changed here. Edit it in Source mode.',
   'editor.hint.sourceLineEnding':
     'That would join two line breaks into one, so nothing changed. To remove a line, select its line break too.',
-  'editor.hint.tooLong': 'This chart is as long as a chart can be, so nothing more can be added.',
+  'editor.hint.tooLong':
+    'That would make this chart longer than a chart can be, so nothing changed.',
+  'editor.hint.pasteLineEnding':
+    'That would join two line breaks into one, so nothing was pasted. Paste it in Source mode instead.',
   'editor.locked.details': 'Change it with Edit Details or in Source mode.',
   'editor.locked.source': 'Change it in Source mode.',
   'editor.locked.section': 'Change it with Sections or in Source mode.',

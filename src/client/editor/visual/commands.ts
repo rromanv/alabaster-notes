@@ -103,6 +103,10 @@ function blockSpan(doc: PMNode, from: number, to: number): { start: number; end:
   return { start, end }
 }
 
+function headingOf(attrs: { readonly label?: unknown; readonly kind?: unknown }): string {
+  return JSON.stringify([attrs.label ?? null, attrs.kind ?? null])
+}
+
 export interface ReplaceOptions {
   /** Source offset to put the cursor at, or `null` to leave it where it maps to. */
   readonly cursor: number | null
@@ -118,8 +122,17 @@ export interface ReplaceOptions {
 export function replaceWith(editor: Editor, projection: Projection, options: ReplaceOptions): void {
   const { state } = editor
   const doc = state.doc
-  const was = canonicalOfDoc(doc).slice(1)
-  const now = canonicalOfProjection(projection).slice(1)
+  // What each block shows, so a locked line whose heading changed (a renamed section's end) is
+  // drawn again even when its text didn't change (Sol R4).
+  const was = canonicalOfDoc(doc)
+    .slice(1)
+    .map((entry, index) => entry + headingOf(doc.child(index).attrs))
+  const now = canonicalOfProjection(projection)
+    .slice(1)
+    .map((entry, index) => {
+      const block = projection.blocks[index]
+      return entry + (block?.type === 'kept' ? headingOf(block) : headingOf({}))
+    })
   let from = 0
   while (from < was.length && from < now.length && was[from] === now[from]) from += 1
   let tail = 0

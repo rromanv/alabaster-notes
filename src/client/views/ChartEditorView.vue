@@ -154,6 +154,8 @@ const polite = ref<string | null>(null)
 const assertive = ref<string | null>(null)
 const recovery = ref<Recovery | null>(null)
 const inert = ref(false)
+/** Set while a copy is being saved: a second press makes no second copy (Neon R2). */
+const savingCopy = ref(false)
 /** Where each editor's cursor is, as it last said (the palette's target). */
 const visualContext = ref<VisualContext>({ kind: 'none' })
 const sourceContext = ref<SourceContext | null>(null)
@@ -164,6 +166,8 @@ const customConfirmed = ref(false)
 let leaving = false
 /** A navigation away is being checked: the address isn't rewritten meanwhile (Sol R1). */
 let navigating = false
+/** A copy that finished while a navigation was being checked: named once the musician stays. */
+let deferredCopy: string | null = null
 let sessions = 0
 
 const parsed = shallowRef<ParsedChart>(parseChart(''))
@@ -408,7 +412,12 @@ function checkLive(): void {
     return
   }
   bound.title = detail.value.song.title
-  const clean = !bound.autosave.hasUnsaved && ['idle', 'saved'].includes(bound.autosave.state.kind)
+  // A copy being written holds the text it copies: another window's change waits as a conflict
+  // instead of replacing it (Sol, Opus R4).
+  const clean =
+    !savingCopy.value &&
+    !bound.autosave.hasUnsaved &&
+    ['idle', 'saved'].includes(bound.autosave.state.kind)
   if (bound.arrangementId === null) {
     const first = arrangements.value[0]
     if (first === undefined) return
@@ -473,15 +482,12 @@ function adoptLatest(bound: Binding, id: string): void {
 
 // Choices after another window's change ----------------------------------------------------
 
-/** Set while a copy is being saved: a second press makes no second copy (Neon R2). */
-const savingCopy = ref(false)
 const loadLatestOpen = ref(false)
 function loadLatest(): void {
   const bound = binding.value
   const id = bound?.arrangementId ?? arrangements.value[0]?.id
   loadLatestOpen.value = false
-  // One way out of a conflict at a time: a copy being written keeps the musician's text (Sol R3).
-  if (bound === null || id === undefined || savingCopy.value) return
+  if (bound === null || id === undefined) return
   bound.arrangementId = id
   adoptLatest(bound, id)
 }
@@ -519,6 +525,7 @@ async function saveCopy(): Promise<void> {
   // The musician moved to another chart while the copy was written: it's saved, and that's all.
   if (binding.value !== bound) {
     if (result.kind === 'ok') polite.value = format('editor.savedAsArrangement', { name })
+    else assertive.value = t(failureKey(result.kind, 'form'))
     return
   }
   if (result.kind !== 'ok') {
@@ -526,7 +533,8 @@ async function saveCopy(): Promise<void> {
       result.kind === 'stale' && result.reason === 'switched'
         ? t('editor.switched')
         : t(failureKey(result.kind, 'form'))
-    if (!wasPaused) bound.autosave.resume()
+    // A change elsewhere that arrived meanwhile keeps the original paused for the musician's choice.
+    if (!wasPaused && conflict.value === null) bound.autosave.resume()
     return
   }
   bound.arrangementId = result.value.arrangementId
@@ -542,7 +550,10 @@ async function saveCopy(): Promise<void> {
   )
   conflict.value = null
   polite.value = format('editor.savedAsArrangement', { name })
-  void router.replace({ query: { ...route.query, arrangement: result.value.arrangementId } })
+  // While the musician answers the leave dialog, the address is theirs: it names the copy only if
+  // they stay (Sol R4).
+  if (navigating) deferredCopy = result.value.arrangementId
+  else void router.replace({ query: { ...route.query, arrangement: result.value.arrangementId } })
 }
 
 // Recovery after a switch in another window (§9.5, §18 AM1) ----------------------------------
@@ -702,6 +713,7 @@ const HINTS: Readonly<Record<Exclude<VisualRefusal, 'locked'>, CopyKey>> = {
   syntax: 'editor.hint.syntax',
   plainOnly: 'editor.hint.plainOnly',
   lineEnding: 'editor.hint.lineEnding',
+  pasteBreaks: 'editor.hint.pasteLineEnding',
   tooLong: 'editor.hint.tooLong',
 }
 /** A refusal's hint stays until the next change that goes in (Neon R1). */
@@ -803,13 +815,20 @@ async function mayLeave(): Promise<boolean> {
   const bound = binding.value
   if (leaving || bound === null || !bound.autosave.pending) return true
   navigating = true
+  let leave = true
   try {
-    if (bound.autosave.state.kind !== 'switched' && (await bound.autosave.flush())) return true
-    const leave = await confirmLeave()
-    if (leave) leaving = true
+    if (bound.autosave.state.kind === 'switched' || !(await bound.autosave.flush())) {
+      leave = await confirmLeave()
+      if (leave) leaving = true
+    }
     return leave
   } finally {
     navigating = false
+    const copy = deferredCopy
+    deferredCopy = null
+    if (copy !== null && !leave) {
+      void nextTick(() => router.replace({ query: { ...route.query, arrangement: copy } }))
+    }
   }
 }
 onBeforeRouteLeave(() => mayLeave())

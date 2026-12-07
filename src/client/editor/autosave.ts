@@ -133,7 +133,12 @@ export class Autosave {
   edit(text: string): void {
     if (this.#disposed) return
     this.#text = text
-    if (this.#paused || this.#state.kind === 'switched') return
+    if (this.#state.kind === 'switched') return
+    if (this.#paused) {
+      // Nothing is written while held or paused, and the status still tells the truth (Sol R4).
+      if (['idle', 'saved', 'unsaved'].includes(this.#state.kind)) this.#showHeld()
+      return
+    }
     if (!this.#dirty()) {
       this.#cancelTimers()
       if (this.#inFlight === null) this.#set(this.#everSaved ? { kind: 'saved' } : { kind: 'idle' })
@@ -392,7 +397,11 @@ export class Autosave {
       this.#cleanText = text
       this.#expected = this.#expected.filter((entry) => entry.rev >= result.value.rev)
       this.#deps.onSaved?.(result.value, text)
-      if (this.#paused) return
+      if (this.#paused) {
+        // A write that landed during a hold: it's stored, and nothing more is written yet.
+        if (this.#state.kind === 'saving') this.#showHeld()
+        return
+      }
       if (this.#dirty()) {
         this.#set({ kind: 'unsaved' })
         this.#schedule()
@@ -432,6 +441,13 @@ export class Autosave {
         this.#scheduleRetry()
         return
     }
+  }
+
+  /** The status while nothing is written: unsaved text says so; otherwise what's stored stands. */
+  #showHeld(): void {
+    if (this.#dirty()) this.#set({ kind: 'unsaved' })
+    else if (this.#inFlight === null)
+      this.#set(this.#everSaved ? { kind: 'saved' } : { kind: 'idle' })
   }
 
   /** Paused until something says why; if nothing else had paused it, a rename can resume it. */

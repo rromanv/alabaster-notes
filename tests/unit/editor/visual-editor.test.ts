@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import type { Editor } from '@tiptap/core'
-import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import { AllSelection, NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { onOwnLines, pasteText } from '@/editor/visual/clipboard'
-import { contextOf, insertChord, removeChord, replaceChord } from '@/editor/visual/commands'
+import { renameSection } from '@/editor/sections'
+import {
+  contextOf,
+  insertChord,
+  removeChord,
+  replaceChord,
+  replaceWith,
+} from '@/editor/visual/commands'
 import { createVisualEditor, type VisualRefusal } from '@/editor/visual/create'
 import { project } from '@/editor/visual/project'
 import { docText, positionAt } from '@/editor/visual/serialize'
@@ -197,7 +204,7 @@ describe('visual editor', () => {
   it('refuses a paste that would join a stray LF to a pasted break (Sol R3)', () => {
     const harness = open('top\rverse\nchorus')
     harness.at('top\rverse'.length)
-    expect(pasteText(harness.editor, 'Bridge\n')).toBe('lineEnding')
+    expect(pasteText(harness.editor, 'Bridge\n')).toBe('pasteBreaks')
     expect(harness.text()).toBe('top\rverse\nchorus')
   })
 
@@ -210,6 +217,11 @@ describe('visual editor', () => {
     expect(harness.text()).toBe(source)
     expect(harness.refusals).toContain('tooLong')
     expect(pasteText(harness.editor, 'more')).toBe('tooLong')
+    // Below the limit, a paste that would cross it is refused the same way (Opus R4).
+    const near = open(head + 'a'.repeat(59_000 - head.length))
+    near.at(59_000)
+    expect(pasteText(near.editor, 'b'.repeat(2000))).toBe('tooLong')
+    expect(near.text()).toHaveLength(59_000)
     // Shortening it still goes through the guard.
     const end = harness.editor.state.selection.from
     harness.editor.view.dispatch(harness.editor.state.tr.delete(end - 1, end))
@@ -315,6 +327,49 @@ describe('visual editor', () => {
     })
     harness.editor.view.dom.dispatchEvent(event)
     expect(harness.text()).toBe('[G]Hola')
+  })
+
+  it('copies the whole chart with its BOM and any part of it without (Sol R4)', () => {
+    const chart = '\uFEFF[G]Verse\n[C]Chorus'
+    const harness = open(chart)
+    const view = harness.editor.view
+    let copied = ''
+    const copy = () => {
+      const event = new Event('copy', { cancelable: true })
+      Object.defineProperty(event, 'clipboardData', {
+        value: {
+          clearData: () => undefined,
+          setData: (_type: string, text: string) => {
+            copied = text
+          },
+        },
+      })
+      view.dom.dispatchEvent(event)
+      return copied
+    }
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 1)))
+    expect(copy()).toBe('[G]')
+    view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)))
+    expect(copy()).toBe(chart)
+    // Pasting a whole BOM chart over it keeps one BOM.
+    expect(pasteText(harness.editor, '\uFEFF[D]Replacement')).toBeNull()
+    expect(harness.text()).toBe('\uFEFF[D]Replacement')
+  })
+
+  it('draws a renamed section’s end heading again (Sol R4)', () => {
+    const chart = '{title: Song}\n{start_of_verse: Old name}\nVerse lyrics\n{end_of_verse}'
+    const harness = open(chart)
+    const renamed = renameSection(chart, 0, 'New name')
+    if (!renamed.ok) throw new Error(renamed.reason)
+    const projection = project(renamed.source)
+    if (projection === null) throw new Error('No projection')
+    replaceWith(harness.editor, projection, { cursor: null, fromSession: true })
+    expect(harness.text()).toBe(renamed.source)
+    const dom = harness.editor.view.dom
+    expect(dom.querySelector('.ce-kept-sectionStart .ce-kept-title')?.textContent).toBe('New name')
+    expect(dom.querySelector('.ce-kept-sectionEnd .ce-kept-title')?.textContent).toBe(
+      'End of New name',
+    )
   })
 
   it('refuses a paste that would change the lines after it', () => {

@@ -21,6 +21,7 @@ import * as operations from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
 import { libraryTables } from '@/db/records'
 import { chartProblems } from '@/editor/source/lint'
+import { failureKey } from '@/library/messages'
 import { recoveryFor, resetUnsaved } from '@/editor/unsaved'
 import { docText, positionAt } from '@/editor/visual/serialize'
 import type { SwitchOutcome } from '@/bootstrap/runner'
@@ -1097,6 +1098,219 @@ describe('the chart editor, round 3 regressions', () => {
     await newVisualEditor(editor)
     await nextTick()
     expect(remove()).not.toBe(false)
+  })
+})
+
+describe('the chart editor, round 4 regressions', () => {
+  it('a live update while a copy is written waits as a conflict; the copy keeps its text (Sol, Opus R4)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    const original = docText(editor.state.doc)
+    const copy = holdNext('addArrangementFrom')
+    try {
+      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalledOnce()
+      })
+      const row = await tables().arrangements.get(ARRANGEMENT)
+      if (row === undefined) throw new Error('no chart')
+      const theirs = 'A newer version in the other window'
+      await tables().arrangements.put({ ...row, source: theirs, localRev: localRevOf(row) + 1 })
+      await app.settle()
+      // Not taken over: the screen still shows what's being copied.
+      expect(docText(editor.state.doc)).toBe(original)
+      copy.release()
+      await vi.waitFor(async () => {
+        expect(await tables().arrangements.count()).toBe(3)
+      })
+      const copied = (await tables().arrangements.toArray()).find(
+        (item) => ![ARRANGEMENT, SECOND].includes(item.id),
+      )
+      if (copied === undefined) throw new Error('no copy')
+      await vi.waitFor(() => {
+        expect(app?.router.currentRoute.value.query.arrangement).toBe(copied.id)
+      })
+      await saved()
+      expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(theirs)
+      expect((await tables().arrangements.get(copied.id))?.source).toBe(original)
+      expect(docText(editor.state.doc)).toBe(original)
+      expect(document.querySelector('[data-testid="editor-conflict"]')).toBeNull()
+    } finally {
+      copy.release()
+    }
+  })
+
+  it('a copy that fails after a change elsewhere leaves the original paused for a choice', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
+    const editor = await visualEditor()
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(operations, 'addArrangementFrom').mockImplementationOnce(async () => {
+      await gate
+      return { kind: 'failed' }
+    })
+    document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+    await app.settle()
+    const row = await tables().arrangements.get(ARRANGEMENT)
+    if (row === undefined) throw new Error('no chart')
+    await tables().arrangements.put({ ...row, source: 'theirs', localRev: localRevOf(row) + 1 })
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+    })
+    release()
+    await app.settle()
+    const saving = vi.spyOn(operations, 'saveChart')
+    typeAt(editor, LYRIC, 'more ')
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    expect(saving).not.toHaveBeenCalled()
+    expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe('theirs')
+    expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
+  })
+
+  it('typing while a copy is written says Unsaved, not Saved (Sol R4)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'Already saved ')
+    await saved()
+    const copy = holdNext('addArrangementFrom')
+    try {
+      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalledOnce()
+      })
+      typeAt(editor, LYRIC, 'Not yet saved ')
+      await nextTick()
+      expect(
+        document.querySelector('[data-testid="save-status"]')?.getAttribute('data-state'),
+      ).toBe('unsaved')
+    } finally {
+      copy.release()
+      await app.settle()
+    }
+  })
+
+  it('a copy finishing while the leave dialog is open leaves the choice to the musician (Sol R4)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'My take ')
+    const copy = holdNext('addArrangementFrom')
+    try {
+      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalledOnce()
+      })
+      const picker = document.querySelector<HTMLSelectElement>('[data-testid="editor-arrangement"]')
+      if (picker === null) throw new Error('no arrangement picker')
+      picker.value = SECOND
+      picker.dispatchEvent(new Event('change'))
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(t('confirm.leave.title'))
+      })
+      copy.release()
+      await vi.waitFor(async () => {
+        expect(await tables().arrangements.count()).toBe(3)
+      })
+      await app.settle()
+      expect(app.router.currentRoute.value.query.arrangement).toBe(ARRANGEMENT)
+      buttonNamed(t('action.leave')).click()
+      await app.settle()
+      expect(app.router.currentRoute.value.query.arrangement).toBe(SECOND)
+    } finally {
+      copy.release()
+    }
+  })
+
+  it('staying after the copy finished names the copy in the address (Sol R4)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'My take ')
+    const copy = holdNext('addArrangementFrom')
+    try {
+      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalledOnce()
+      })
+      const picker = document.querySelector<HTMLSelectElement>('[data-testid="editor-arrangement"]')
+      if (picker === null) throw new Error('no arrangement picker')
+      picker.value = SECOND
+      picker.dispatchEvent(new Event('change'))
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(t('confirm.leave.title'))
+      })
+      copy.release()
+      await vi.waitFor(async () => {
+        expect(await tables().arrangements.count()).toBe(3)
+      })
+      await app.settle()
+      buttonNamed(t('action.keepEditing')).click()
+      await app.settle()
+      const copied = (await tables().arrangements.toArray()).find(
+        (item) => ![ARRANGEMENT, SECOND].includes(item.id),
+      )
+      expect(app.router.currentRoute.value.query.arrangement).toBe(copied?.id)
+    } finally {
+      copy.release()
+    }
+  })
+
+  it('a copy that fails after the musician moved on is still announced (Opus R4)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const first = await visualEditor()
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(operations, 'addArrangementFrom').mockImplementationOnce(async () => {
+      await gate
+      return { kind: 'failed' }
+    })
+    document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+    await app.settle()
+    await app.router.replace({ query: { arrangement: SECOND } })
+    await newVisualEditor(first)
+    release()
+    await app.settle()
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      t(failureKey('failed', 'form')),
+    )
+  })
+
+  it('Sections lets go of a refusal once a later change goes in (Neon R4)', async () => {
+    const source = 'Intro\r{start_of_verse}\nVerse\n{end_of_verse}\n\nChorus'
+    const wrapper = mount(SectionsPanel, {
+      global: { plugins: [createPinia()] },
+      props: { text: source, parsed: parseChart(source), cursorLine: null },
+      attachTo: document.body,
+    })
+    await wrapper
+      .get(`[aria-label="${format('action.deleteSection', { name: t('section.verse') })}"]`)
+      .trigger('click')
+    await nextTick()
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]')
+    if (dialog === null) throw new Error('no dialog')
+    buttonNamed(t('action.delete'), dialog).click()
+    await nextTick()
+    expect(wrapper.text()).toContain(t('sections.lineEnding'))
+    // Duplicating keeps every break apart here, so it goes in.
+    await wrapper
+      .get(`[aria-label="${format('action.duplicateSection', { name: t('section.verse') })}"]`)
+      .trigger('click')
+    await nextTick()
+    expect(wrapper.emitted('change')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain(t('sections.lineEnding'))
+    wrapper.unmount()
   })
 })
 

@@ -14,7 +14,7 @@ import { canonicalOfDoc, canonicalOfProjection } from './structure'
  * these handlers take the DOM events first: only `text/plain` is read, pasted text is read as a
  * chart reads it, and copying gives the selection's ChordPro text.
  */
-export type ClipboardRefusal = 'plainOnly' | 'syntax' | 'locked' | 'lineEnding' | 'tooLong'
+export type ClipboardRefusal = 'plainOnly' | 'syntax' | 'locked' | 'pasteBreaks' | 'tooLong'
 
 export interface ClipboardOptions {
   editor(): Editor | null
@@ -88,11 +88,14 @@ export function pasteText(editor: Editor, text: string): ClipboardRefusal | null
   const start = offsetAt(doc, from)
   const end = offsetAt(doc, to)
   const eol = String(doc.attrs.eol)
-  const insert = onOwnLines(source, start, end, text.replace(/\r\n|\r|\n/g, eol), eol)
+  // A BOM belongs only at the very start of a chart: a pasted one after the start is dropped, so a
+  // whole chart pasted over itself keeps one (Sol R4).
+  const plain = start > 0 && text.startsWith(BOM) ? text.slice(1) : text
+  const insert = onOwnLines(source, start, end, plain.replace(/\r\n|\r|\n/g, eol), eol)
   const next = source.slice(0, start) + insert + source.slice(end)
   if (next.length > MAX_CHART_CHARS) return 'tooLong'
   // Pasted breaks never join a stray `\r` and a `\n` beside them into one (Sol R3).
-  if (joinsBreaks(source[start - 1], insert, source[end])) return 'lineEnding'
+  if (joinsBreaks(source[start - 1], insert, source[end])) return 'pasteBreaks'
   const projection = project(next)
   if (projection === null) return 'syntax'
   const before = canonicalOfDoc(doc)
@@ -121,7 +124,12 @@ export function clipboardHandlers(options: ClipboardOptions) {
     if (from === to || event.clipboardData === null) return false
     event.preventDefault()
     const doc = view.state.doc
-    const text = docText(doc).slice(offsetAt(doc, from), offsetAt(doc, to))
+    const source = docText(doc)
+    const start = offsetAt(doc, from)
+    const end = offsetAt(doc, to)
+    // The whole chart is copied with its BOM; any part of it without (Sol R4).
+    const whole = start === (doc.attrs.bom === true ? 1 : 0) && end === source.length
+    const text = source.slice(whole ? 0 : start, end)
     event.clipboardData.clearData()
     event.clipboardData.setData('text/plain', text)
     return true

@@ -55,8 +55,11 @@ const KIND_COPY: Readonly<Record<SectionKind, CopyKey>> = {
 const nameOf = (row: SectionRow): string => sectionName(row.label, row.kind)
 
 function apply(result: SectionResult): void {
-  if (result.ok) emit('change', result.source, result.cursorLine)
-  else refused(result)
+  if (result.ok) {
+    // A refusal said earlier no longer holds once a change goes in (Neon R4).
+    notice.value = null
+    emit('change', result.source, result.cursorLine)
+  } else refused(result)
 }
 /** A change that would join two line breaks into one is refused out loud (Sol R3). */
 function refused(result: SectionResult): void {
@@ -165,6 +168,7 @@ function drop(to: number): void {
     cursorLine = result.cursorLine
     at += direction
   }
+  notice.value = null
   emit('change', source, cursorLine)
 }
 </script>
