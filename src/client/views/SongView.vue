@@ -400,11 +400,22 @@ async function prepare(kind: ExportKind) {
           <div class="flex flex-wrap gap-2" role="group" :aria-label="t('song.actions')">
             <RouterLink
               :to="{
-                name: 'song-edit',
+                name: 'song-chart',
                 params: { songId: song.id },
                 query: selectedId ? { arrangement: selectedId } : {},
               }"
               :class="buttonVariants()"
+              data-testid="edit-chart"
+            >
+              {{ t('action.editChart') }}
+            </RouterLink>
+            <RouterLink
+              :to="{
+                name: 'song-edit',
+                params: { songId: song.id },
+                query: selectedId ? { arrangement: selectedId } : {},
+              }"
+              :class="buttonVariants({ variant: 'outline' })"
             >
               {{ t('action.editDetails') }}
             </RouterLink>

@@ -18,8 +18,11 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe('copy catalog', () => {
-  /** COPY.md writes placeholders as `[query]`; the catalog uses `{query}` (B2 PLAN.md §10). */
-  const COPY_PLACEHOLDERS: Readonly<Record<string, string>> = { query: '[query]' }
+  /**
+   * COPY.md writes placeholders as `[query]` or an example (`[G]`); the catalog uses `{query}`
+   * (B2 PLAN.md §10, B3 PLAN.md §11).
+   */
+  const COPY_PLACEHOLDERS: Readonly<Record<string, string>> = { query: '[query]', key: '[G]' }
 
   it.each(Object.entries(approved))('approved %s appears verbatim in COPY.md', (_key, value) => {
     const asWritten = value.replace(/\{([a-zA-Z]+)\}/g, (_match, name: string) => {

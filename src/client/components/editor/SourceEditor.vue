@@ -1,0 +1,77 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
+
+import { t } from '@/copy/en'
+import type { EditorSession } from '@/editor/session'
+import type { CompletionLists } from '@/editor/source/complete'
+import type { SourceContext } from '@/editor/source/context'
+import { createSourceEditor, type SourceEditor } from '@/editor/source/create'
+
+/**
+ * The Source editor (B3 PLAN.md §4), a view of the session's text. CodeMirror is mounted in an
+ * open shadow root: there its styles go into a constructed stylesheet, which the app's
+ * `style-src 'self'` allows, where in the document it would write a `<style>` element (§4.1).
+ */
+const props = defineProps<{ session: EditorSession; completions: () => CompletionLists }>()
+const emit = defineEmits<{ context: [context: SourceContext]; save: [] }>()
+
+const host = useTemplateRef<HTMLElement>('host')
+let editor: SourceEditor | null = null
+let detach: (() => void) | null = null
+
+function eolOf(text: string): string {
+  return /\r\n|\r|\n/.exec(text)?.[0] ?? '\n'
+}
+
+onMounted(() => {
+  const element = host.value
+  if (element === null) return
+  const root = element.shadowRoot ?? element.attachShadow({ mode: 'open' })
+  const parent = document.createElement('div')
+  root.append(parent)
+  editor = createSourceEditor({
+    parent,
+    root,
+    text: props.session.text,
+    eol: eolOf(props.session.text),
+    label: t('editor.sourceLabel'),
+    handlers: {
+      onChange: (text, kind) => {
+        props.session.edit(text, kind)
+      },
+      onContext: (context) => {
+        emit('context', context)
+      },
+      onUndo: () => props.session.undo(),
+      onRedo: () => props.session.redo(),
+      onSave: () => {
+        emit('save')
+      },
+      completions: () => props.completions(),
+    },
+  })
+  detach = props.session.attach({
+    replace(text, cursor) {
+      editor?.replace(text, cursor)
+    },
+  })
+})
+
+onBeforeUnmount(() => {
+  detach?.()
+  editor?.destroy()
+  editor = null
+})
+
+defineExpose({
+  edit: (from: number, to: number, insert: string, cursorAt: number) =>
+    editor?.edit(from, to, insert, cursorAt),
+  focusOffset: (offset: number) => editor?.focusOffset(offset),
+  focus: () => editor?.view.focus(),
+  setInert: (inert: boolean) => editor?.setReadOnly(inert),
+})
+</script>
+
+<template>
+  <div ref="host" class="ce-source" data-testid="source-editor" />
+</template>

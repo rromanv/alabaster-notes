@@ -16,6 +16,15 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { format, t } from '@/copy/en'
+import { readOutboxCount } from '@/db/library/live'
+import {
+  beginConfirmedSwitch,
+  endConfirmedSwitch,
+  flushAll,
+  generations,
+  unsavedEditors,
+  type OpenEditor,
+} from '@/editor/unsaved'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
@@ -27,6 +36,10 @@ import { useReadinessStore } from '@/stores/readiness'
  * switches on exactly that (PR #5 review, B2 §17 AM5, MR A1). A count that can't be read offers
  * Try Again instead of the switch, and nothing else: a songbook that is reconnecting or reported
  * a storage error has no count yet, and only a fresh count or a confirmed absence clears that.
+ *
+ * Open chart editors are saved first, and the count is read again after that save (B3 PLAN.md
+ * §9.5, §18 AM2); a chart that still couldn't be saved is named, with Export a Copy. From Switch
+ * until the outcome, editors are read-only, so nothing typed meanwhile is lost unseen.
  */
 const open = defineModel<boolean>('open', { required: true })
 
@@ -48,12 +61,36 @@ function countIsCurrent(): boolean {
   if (account.profile === null) return true
   return readiness.libraryStorage === null && readiness.library !== 'unknown'
 }
-function capture(readable = countIsCurrent()): void {
+function capture(readable = countIsCurrent(), count: number = account.outbox): void {
   shown.value = {
     target: account.mismatch,
     from: account.profile?.userId ?? null,
     library: account.profile?.libraryId ?? null,
-    outbox: readable ? account.outbox : null,
+    outbox: readable ? count : null,
+  }
+}
+
+/** Open editors whose text couldn't be saved, as the dialog last checked them. */
+const unsaved = ref<OpenEditor[]>([])
+const checking = ref(false)
+let checkedGenerations: number[] = []
+
+/** Saves every open editor, then counts unsynced edits from storage, not the live count. */
+async function prepare(): Promise<void> {
+  checking.value = true
+  try {
+    await flushAll()
+    const db = library.access()?.library()?.db ?? null
+    let count: number | null = null
+    if (db !== null && countIsCurrent()) {
+      count = await readOutboxCount(db).catch(() => null)
+    }
+    if (count === null) capture()
+    else capture(true, count)
+    unsaved.value = unsavedEditors()
+    checkedGenerations = generations()
+  } finally {
+    checking.value = false
   }
 }
 /** Set when the dialog reopens with an outcome it already captured, so opening keeps it. */
@@ -61,7 +98,10 @@ let keepShown = false
 watch(
   open,
   (isOpen) => {
-    if (isOpen && !keepShown) capture()
+    if (isOpen && !keepShown) {
+      capture()
+      if (generations().length > 0) void prepare()
+    }
     keepShown = false
   },
   { immediate: true },
@@ -86,10 +126,27 @@ async function exportSongs() {
 async function confirm(): Promise<void> {
   const { target, from, library: outgoing, outbox } = shown.value
   const userId = target?.userId
-  if (userId === undefined || outbox === null) return
+  if (userId === undefined || outbox === null || checking.value) return
+  // A chart that changed after the check: check again rather than switch on an old warning.
+  if (JSON.stringify(generations()) !== JSON.stringify(checkedGenerations)) {
+    keepShown = true
+    open.value = true
+    await nextTick()
+    keepShown = false
+    await prepare()
+    return
+  }
   open.value = false
+  const hold = beginConfirmedSwitch()
   // The person confirmed with the warning they saw; if it changed meanwhile, ask again (AM5).
   const outcome = await account.switchAccount(userId, outbox, from, outgoing)
+  if (outcome === 'switched') {
+    // Every editor has been replaced by the next render; only then is the hold let go.
+    await nextTick()
+    endConfirmedSwitch()
+  } else {
+    hold.release()
+  }
   if (outcome === 'ask-again' || outcome === 'unreadable') {
     // The runner just counted (or failed to): show that, not a count from before.
     capture(outcome === 'ask-again')
@@ -143,6 +200,10 @@ async function tryAgain(): Promise<void> {
           <span v-if="shown.outbox !== null && shown.outbox > 0">{{
             format('account.switch.unsynced', { owner })
           }}</span>
+          <span v-if="checking" data-testid="switch-checking">{{ t('switch.checking') }}</span>
+          <span v-for="(editor, index) in checking ? [] : unsaved" :key="`unsaved-${index}`">{{
+            format('switch.unsavedChart', { title: editor.title() })
+          }}</span>
         </AlertDialogDescription>
       </AlertDialogHeader>
       <ExportPanel
@@ -151,6 +212,17 @@ async function tryAgain(): Promise<void> {
         :prepare="exportSongs"
         :note="t('export.notBackup')"
       />
+      <div v-if="!checking && unsaved.length > 0" class="flex flex-wrap gap-2">
+        <Button
+          v-for="(editor, index) in unsaved"
+          :key="`export-${index}`"
+          variant="outline"
+          data-testid="switch-export-chart"
+          @click="editor.exportCopy()"
+        >
+          {{ t('action.exportCopy') }}
+        </Button>
+      </div>
       <AlertDialogFooter>
         <AlertDialogCancel>{{ t('action.cancel') }}</AlertDialogCancel>
         <Button
@@ -161,7 +233,13 @@ async function tryAgain(): Promise<void> {
           @click="tryAgain"
           >{{ t('action.tryAgain') }}</Button
         >
-        <AlertDialogAction v-else ref="switchAction" @click="confirm">
+        <AlertDialogAction
+          v-else
+          ref="switchAction"
+          :disabled="checking"
+          data-testid="switch-confirm"
+          @click="confirm"
+        >
           {{ t('account.switch.confirm') }}
         </AlertDialogAction>
       </AlertDialogFooter>

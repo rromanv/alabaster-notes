@@ -40,6 +40,12 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
         meta: { titleKey: 'nav.library' },
       },
       {
+        path: '/songs/:songId/chart',
+        name: 'song-chart',
+        component: () => import('@/views/ChartEditorView.vue'),
+        meta: { titleKey: 'editor.title' },
+      },
+      {
         path: '/songs/:songId/edit',
         name: 'song-edit',
         component: () => import('@/views/SongFormView.vue'),
