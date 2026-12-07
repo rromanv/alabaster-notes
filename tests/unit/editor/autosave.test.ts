@@ -513,5 +513,28 @@ describe('Autosave', () => {
     expect(edited.autosave.state).toEqual({ kind: 'failed', reason: 'storage-full' })
     await vi.advanceTimersByTimeAsync(60_000)
     expect(edited.saves).toHaveLength(2)
+
+    // A slow manual flush that returns storage-full also cancels an earlier retry timer (Astra, Neon R14).
+    const flushed = harness()
+    flushed.results.push({ kind: 'failed' }, { kind: 'storage-full' })
+    flushed.autosave.edit('verse')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    const releaseFlush = flushed.hold()
+    const waiting = flushed.autosave.flush()
+    await vi.advanceTimersByTimeAsync(3000)
+    releaseFlush()
+    await waiting
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(flushed.saves).toHaveLength(2)
+
+    // Synchronous storage-full right as storage reopens during flush() must not write twice (Neon R14).
+    const syncFail = harness()
+    syncFail.results.push({ kind: 'storage-full' })
+    syncFail.open.value = false
+    syncFail.autosave.edit('verse')
+    const waitReopen = syncFail.autosave.flush()
+    syncFail.reopen()
+    expect(await waitReopen).toBe(false)
+    expect(syncFail.saves).toHaveLength(1)
   })
 })

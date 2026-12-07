@@ -5,7 +5,7 @@ import {
   currentCompletions,
   startCompletion,
 } from '@codemirror/autocomplete'
-import { deleteCharBackward, insertNewline } from '@codemirror/commands'
+import { deleteCharBackward, insertNewline, transposeChars } from '@codemirror/commands'
 import { EditorSelection } from '@codemirror/state'
 import { runScopeHandlers } from '@codemirror/view'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -148,6 +148,62 @@ describe('Source editor', () => {
       'editor',
     )
     expect(eof.text()).toBe('Intro\nVerse\r\nChorus')
+  })
+
+  it('Shift-Alt-Up/Down keeps uniform CRLF/CR and mixed line endings intact (Astra, Neon, Opus R14)', () => {
+    const crlf = open('Intro\r\nVerse one\r\nVerse two\r\nChorus')
+    crlf.editor.view.dispatch({
+      selection: EditorSelection.range(
+        crlf.editor.view.state.doc.line(2).from,
+        crlf.editor.view.state.doc.line(3).to,
+      ),
+    })
+    expect(
+      runScopeHandlers(
+        crlf.editor.view,
+        new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, altKey: true }),
+        'editor',
+      ),
+    ).toBe(true)
+    expect(crlf.text()).toBe('Intro\r\nVerse one\r\nVerse two\r\nVerse one\r\nVerse two\r\nChorus')
+
+    const cr = open('Intro\rVerse\rChorus\rEnd')
+    cr.editor.view.dispatch({
+      selection: EditorSelection.range(
+        cr.editor.view.state.doc.line(2).from,
+        cr.editor.view.state.doc.line(3).to,
+      ),
+    })
+    expect(
+      runScopeHandlers(
+        cr.editor.view,
+        new KeyboardEvent('keydown', { key: 'ArrowUp', shiftKey: true, altKey: true }),
+        'editor',
+      ),
+    ).toBe(true)
+    expect(cr.text()).toBe('Intro\rVerse\rChorus\rVerse\rChorus\rEnd')
+
+    // Duplicating a trailing-CR line downward in an LF chart would join `\r` + `\n`: refused.
+    const strayCr = open('A\nB\r')
+    strayCr.at(strayCr.text().indexOf('B'))
+    runScopeHandlers(
+      strayCr.editor.view,
+      new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, altKey: true }),
+      'editor',
+    )
+    expect(strayCr.text()).toBe('A\nB\r')
+  })
+
+  it('transposeChars (Ctrl-T) allows normal line-break swaps and refuses splitting CRLF (Opus R14)', () => {
+    const lf = open('AB\nCD')
+    lf.at(2)
+    expect(transposeChars(lf.editor.view)).toBe(true)
+    expect(lf.text()).toBe('A\nBCD')
+
+    const mixed = open('A\nB\r\nC')
+    mixed.at('A\nB\r'.length)
+    transposeChars(mixed.editor.view)
+    expect(mixed.text()).toBe('A\nB\r\nC')
   })
 
   it('Enter inserts a plain line break and never eats an existing one (§18 AM3)', () => {

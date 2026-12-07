@@ -169,7 +169,7 @@ export class Autosave {
         // wait, so a timed-out flush still saves once storage recovers (Astra R13).
         this.#waitClosed()
         const opened = await this.#waitForOpen(FLUSH_WAIT_MS)
-        if (!opened) return false
+        if (!opened || !this.#lastOk) return false
         // Re-check state after awaiting reopen: the open listener may already have started saving.
         continue
       }
@@ -359,6 +359,7 @@ export class Autosave {
       return
     }
     if (!this.#dirty()) return
+    this.#cancelRetry()
     const text = this.#text
     const target = this.#target
     const epoch = this.#epoch

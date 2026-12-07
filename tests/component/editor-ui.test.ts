@@ -24,7 +24,7 @@ import { localRevOf } from '@/db/library/records'
 import { libraryTables } from '@/db/records'
 import { chartProblems } from '@/editor/source/lint'
 import { failureKey } from '@/library/messages'
-import { recoveriesOf, recoveryFor, resetUnsaved } from '@/editor/unsaved'
+import { keep, recoveriesOf, recoveryFor, resetUnsaved } from '@/editor/unsaved'
 import { docText, positionAt } from '@/editor/visual/serialize'
 import type { SwitchOutcome } from '@/bootstrap/runner'
 import { parseChart } from '@/music'
@@ -2310,6 +2310,94 @@ describe('the chart editor, round 12 regressions', () => {
       copy.release()
       settings.release()
     }
+  })
+
+  it('restoring a stacked recovery waits for it to settle before offering the next draft (Astra, Opus R14)', async () => {
+    const owner = { userId: ALICE.id, libraryId: ALICE.library }
+    app = await libraryApp(TWO, '/library', { shell: true })
+    const record = await tables().arrangements.get(ARRANGEMENT)
+    if (record === undefined) throw new Error('missing arrangement')
+    const base = {
+      owner,
+      songId: songId(1),
+      arrangementId: ARRANGEMENT,
+      title: 'Song',
+      baseRev: localRevOf(record),
+      baseText: record.source,
+    }
+    keep({ ...base, text: 'older draft' })
+    keep({ ...base, text: 'newer draft' })
+    await app.router.push(`/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`)
+    const ed = await visualEditor()
+    document.querySelector<HTMLButtonElement>('[data-testid="restore-recovery"]')?.click()
+    await nextTick()
+    expect(docText(ed.state.doc)).toBe('newer draft')
+    // Banner hides while the restored draft is still unsaved, so a second click cannot overwrite it.
+    expect(document.querySelector('[data-testid="restore-recovery"]')).toBeNull()
+    await saved()
+    expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe('newer draft')
+    // Once saved, the older draft is offered again as a conflict against the newly saved chart.
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="restore-recovery"]')).not.toBeNull()
+    })
+  })
+
+  it('Source autocomplete honors the session palette key even after the mobile palette closes (Astra R14)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    await visualEditor()
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    const select = document.querySelector<HTMLSelectElement>('[data-testid="palette-key"]')
+    if (select === null) throw new Error('no palette key select')
+    select.value = 'D'
+    select.dispatchEvent(new Event('change'))
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    document.querySelector<HTMLButtonElement>('[data-testid="mode-source"]')?.click()
+    await vi.waitFor(() => sourceView())
+    const view = sourceView()
+    const end = view.state.doc.length
+    view.dispatch({
+      changes: { from: end, insert: ' [' },
+      selection: { anchor: end + 2 },
+      userEvent: 'input.type',
+    })
+    const { startCompletion, currentCompletions } = await import('@codemirror/autocomplete')
+    startCompletion(view)
+    await vi.waitFor(() => {
+      expect(currentCompletions(view.state).length).toBeGreaterThan(0)
+    })
+    expect(currentCompletions(view.state).map((entry) => entry.label)).toContain('F#m')
+  })
+
+  it('autosave resumes once the device registry reopens on its own (Astra R14)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const ed = await visualEditor()
+    const reg = app.enrolled.registry
+    reg.markUnavailable()
+    expect(app.library.access()?.library()?.state).toBe('open')
+    const spy = vi.spyOn(operations, 'saveChart')
+    typeAt(ed, LYRIC, 'registry returns ')
+    const expected = docText(ed.state.doc)
+    await vi.waitFor(
+      () => {
+        expect(spy).toHaveBeenCalledOnce()
+      },
+      { timeout: 3000 },
+    )
+    expect(await spy.mock.results[0]?.value).toEqual({ kind: 'stale', reason: 'closed' })
+    expect(await reg.open()).toBe('open')
+    await app.settle()
+    await vi.waitFor(
+      async () => {
+        expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(expected)
+      },
+      { timeout: 2500 },
+    )
   })
 })
 

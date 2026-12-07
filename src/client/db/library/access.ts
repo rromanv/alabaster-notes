@@ -26,6 +26,8 @@ export interface LibraryAccess {
   library(): ManagedDatabase | null
   /** The open device registry, or null. */
   registry(): Dexie | null
+  /** The device registry handle, when available, so writers can observe reconnects too. */
+  registryHandle?(): ManagedDatabase | null
   readonly locks?: LockRequester
 }
 

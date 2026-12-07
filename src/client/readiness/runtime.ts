@@ -235,6 +235,7 @@ export function startReadiness(
   const libraryAccess: LibraryAccess = {
     library: () => account.library,
     registry: () => registry.db,
+    registryHandle: () => registry,
     ...(libraryLocks === undefined ? {} : { locks: libraryLocks }),
   }
 

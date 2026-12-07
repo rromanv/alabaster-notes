@@ -87,6 +87,7 @@ export async function enrolledLibrary(
         access: {
           library: () => handle,
           registry: () => registry.db,
+          registryHandle: () => registry,
           ...(locks === undefined ? {} : { locks }),
         },
       }

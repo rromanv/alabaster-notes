@@ -72,7 +72,7 @@ import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
 import { useRouteHeading } from '@/library/use-route-heading'
 import { useSongDetail } from '@/library/use-song'
-import { layoutChart, parseChart, splitLines, type ParsedChart } from '@/music'
+import { layoutChart, parseChart, parseKey, splitLines, type ParsedChart } from '@/music'
 import { updateDirectives } from '@/music/light'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
@@ -304,6 +304,14 @@ function bind(): void {
   const editorSession = new EditorSession(initial)
   const id = current.song.id
   const handle = () => library.access()?.library() ?? null
+  const registryHandle = () => library.access()?.registryHandle?.() ?? null
+  const storesOpen = (): boolean => {
+    const access = library.access()
+    const db = access?.library() ?? null
+    if (db === null || db.state !== 'open') return false
+    const reg = access?.registryHandle?.() ?? null
+    return reg === null ? access?.registry() !== null : reg.state === 'open'
+  }
   const bound: Binding = {
     key: sessions,
     songId: id,
@@ -318,18 +326,26 @@ function bind(): void {
           if (deps === null) return Promise.resolve({ kind: 'stale', reason: 'switched' })
           return saveChart(deps, { songId: id, target: saveTarget, source })
         },
-        isOpen: () => handle()?.state === 'open',
+        isOpen: storesOpen,
         reread: async (arrangementId) => {
           const db = handle()?.db ?? null
           const record = db === null ? null : await readArrangement(db, arrangementId)
           return record === null ? null : { localRev: localRevOf(record), source: record.source }
         },
         onOpen: (listener) => {
-          const database = handle()
-          if (database === null) return () => undefined
-          return database.subscribe((state) => {
-            if (state === 'open') listener()
+          const notify = (): void => {
+            if (storesOpen()) listener()
+          }
+          const stopLibrary = handle()?.subscribe((state) => {
+            if (state === 'open') notify()
           })
+          const stopRegistry = registryHandle()?.subscribe((state) => {
+            if (state === 'open') notify()
+          })
+          return () => {
+            stopLibrary?.()
+            stopRegistry?.()
+          }
         },
         timers,
         onState: (state) => {
@@ -644,7 +660,9 @@ function restoreRecovery(): void {
   const bound = binding.value
   if (kept === null || bound === null) return
   forget(kept)
-  recovery.value = nextRecovery(bound)
+  // Hide the banner until the restored draft settles (saved, copied, or loaded latest), so a
+  // second click on the same button cannot overwrite the draft just restored (Astra, Opus R14).
+  recovery.value = null
   // Checked against the chart the text was kept for, which may not be the one open now.
   const record = arrangements.value.find((entry) => entry.id === kept.arrangementId)
   const outcome = restoreOutcome(
@@ -664,12 +682,13 @@ function restoreRecovery(): void {
     }
   }
   bound.session.apply(kept.text)
+  if (!atRisk(bound)) recovery.value = nextRecovery(bound)
 }
 
 function discardRecovery(): void {
   if (recovery.value !== null) forget(recovery.value)
   const bound = binding.value
-  recovery.value = bound === null ? null : nextRecovery(bound)
+  recovery.value = bound === null || atRisk(bound) ? null : nextRecovery(bound)
 }
 
 /** The song is gone: its kept text can still be exported, never brought back as the song. */
@@ -806,7 +825,9 @@ async function openChordEntry(): Promise<void> {
 
 const completions = (): CompletionLists => {
   const line = sourceContext.value?.line ?? null
-  const lists = paletteLists(keyAt(parsed.value, line))
+  const override =
+    chosenPaletteKey.value === '' ? null : (parseKey(chosenPaletteKey.value)?.key ?? null)
+  const lists = paletteLists(override ?? keyAt(parsed.value, line))
   return {
     suggestions: [...lists.triads, ...lists.sevenths].map((entry) => entry.symbol),
     songChords: chordsInSong(parsed.value),
@@ -909,6 +930,12 @@ watch(conflict, (value) => {
   if (value !== null) assertive.value = t(conflictKey(value))
   // Resolved (Load Latest, Save as New): the text now has a base of its own.
   else if (binding.value !== null) binding.value.restoredBase = null
+})
+// Reveal any remaining stacked recovery once the current work is settled and no copy is running.
+watch([saveState, conflict, savingCopy], () => {
+  const bound = binding.value
+  if (bound === null || recovery.value !== null || savingCopy.value || atRisk(bound)) return
+  recovery.value = nextRecovery(bound)
 })
 function conflictKey(value: Conflict): CopyKey {
   return value === 'changed'

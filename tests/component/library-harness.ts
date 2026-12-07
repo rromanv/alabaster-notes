@@ -105,6 +105,7 @@ export async function libraryApp(
   library.connect({
     library: () => current.library(),
     registry: () => current.registry(),
+    registryHandle: () => current.registryHandle?.() ?? null,
   })
   const router = createAppRouter(createMemoryHistory())
   await router.push(path)

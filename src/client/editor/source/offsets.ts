@@ -62,51 +62,99 @@ export function lineEndingFilter(eol: string, onRefuse: () => void = () => undef
     // Commands that relocate or duplicate existing slices (Alt-Up/Down, Shift-Alt-Up/Down,
     // Ctrl-T) already carry the chart's own terminators: never normalize them as pasted text, and
     // refuse only if the move would change any line ending (Astra R13).
-    if (userEvent === 'move.line') {
+    if (userEvent === 'move.line' || userEvent === 'move.character') {
       const before = splitLines(doc.sliceString(0, doc.length, eol))
       const after = splitLines(tr.newDoc.sliceString(0, tr.newDoc.length, eol))
       const ok =
         sameMultiset(
-          before.map((line) => line.text),
-          after.map((line) => line.text),
-        ) &&
-        sameMultiset(
           before.map((line) => line.terminator),
           after.map((line) => line.terminator),
-        )
+        ) &&
+        (userEvent === 'move.character' ||
+          sameMultiset(
+            before.map((line) => line.text),
+            after.map((line) => line.text),
+          ))
       if (ok) return tr
       onRefuse()
       return []
     }
-    if (userEvent === 'input.copyline' || userEvent === 'move.character') {
-      const check = { refused: false }
+    if (userEvent === 'input.copyline') {
+      const specs: { from: number; to: number; insert: string }[] = []
+      const check = { adjusted: false, refused: false }
       const splitAt = (pos: number): boolean =>
         charBefore(doc, pos, eol) === '\r' && charAt(doc, pos, eol) === '\n'
       tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
         const raw = inserted.sliceString(0, inserted.length, eol)
-        if (userEvent === 'move.character') {
-          const existing = doc.sliceString(from, to, eol)
-          if (/[\r\n]/.test(existing) || /[\r\n]/.test(raw) || splitAt(from) || splitAt(to)) {
-            check.refused = true
+        let insert = raw
+        // CodeMirror's `copyLine` stringifies selected lines with `\n` separators; when `eol` is
+        // `\r\n` or `\r`, re-slice the copied document span with `eol` so uniform separators stay
+        // exact while any embedded mixed terminators stay verbatim (Astra, Neon R14).
+        if (eol !== '\n' && from === to) {
+          if (raw.startsWith(eol)) {
+            const copied = raw.slice(eol.length)
+            const start = from - copied.length
+            if (start >= 0 && doc.slice(start, from).toString() === copied) {
+              insert = eol + doc.sliceString(start, from, eol)
+              if (insert !== raw) check.adjusted = true
+            }
+          } else if (raw.endsWith(eol)) {
+            const copied = raw.slice(0, raw.length - eol.length)
+            const end = from + copied.length
+            if (end <= doc.length && doc.slice(from, end).toString() === copied) {
+              insert = doc.sliceString(from, end, eol) + eol
+              if (insert !== raw) check.adjusted = true
+            }
           }
-          return
         }
         const before = charBefore(doc, from, eol)
         const after = charAt(doc, to, eol)
         const keepsPair =
-          before === '\r' && after === '\n' && raw.startsWith('\n') && raw.endsWith('\r')
+          before === '\r' && after === '\n' && insert.startsWith('\n') && insert.endsWith('\r')
         if (
           !keepsPair &&
           (splitAt(from) ||
-            (before === '\r' && raw.startsWith('\n')) ||
-            (raw.endsWith('\r') && after === '\n'))
+            (before === '\r' && insert.startsWith('\n')) ||
+            (insert.endsWith('\r') && after === '\n'))
         ) {
           check.refused = true
         }
+        specs.push({ from, to, insert })
       })
-      if (!check.refused) return tr
-      onRefuse()
-      return []
+      if (check.refused) {
+        onRefuse()
+        return []
+      }
+      const beforeEnds = new Set<string>(
+        splitLines(doc.sliceString(0, doc.length, eol)).map((l) => l.terminator),
+      )
+      beforeEnds.add(eol)
+      if (check.adjusted) {
+        const changes = tr.startState.changes(specs)
+        const nextDoc = changes.apply(doc)
+        if (
+          splitLines(nextDoc.sliceString(0, nextDoc.length, eol)).some(
+            (line) => !beforeEnds.has(line.terminator),
+          )
+        ) {
+          onRefuse()
+          return []
+        }
+        return {
+          changes,
+          selection: tr.startState.selection.map(changes, tr.selection ? 1 : -1),
+          scrollIntoView: true,
+          annotations: Transaction.userEvent.of(userEvent),
+        }
+      }
+      // Verify `copyLine` did not accidentally join an internal `\r` with an inserted `\n`
+      // (for example, duplicating a trailing-CR line downward in an LF chart, Opus R14).
+      const afterLines = splitLines(tr.newDoc.sliceString(0, tr.newDoc.length, eol))
+      if (afterLines.some((line) => !beforeEnds.has(line.terminator))) {
+        onRefuse()
+        return []
+      }
+      return tr
     }
     const specs: { from: number; to: number; insert: string }[] = []
     const changed = { adjusted: false, refused: false }
