@@ -65,30 +65,20 @@ export interface SourceEditor {
   destroy(): void
 }
 
+/** Each line issue, placed by its offset in the text through the offset map (§4.3, §18 AM10). */
+export function diagnosticsOf(state: EditorState, eol: string): Diagnostic[] {
+  return chartProblems(parseChart(state.sliceDoc())).flatMap((problem) => {
+    if (problem.from === null || problem.to === null) return []
+    const from = toPos(state.doc, problem.from, eol)
+    const to = Math.max(toPos(state.doc, problem.to, eol), from)
+    return [{ from, to, severity: problem.severity, message: problem.message }]
+  })
+}
+
 export function createSourceEditor(options: SourceOptions): SourceEditor {
   const { eol, handlers } = options
   const readOnly = new Compartment()
-  const diagnostics = linter(
-    (view): Diagnostic[] => {
-      const text = view.state.sliceDoc()
-      return chartProblems(parseChart(text)).flatMap((problem) =>
-        problem.from === null || problem.to === null
-          ? []
-          : [
-              {
-                from: toPos(view.state.doc, problem.from, eol),
-                to: Math.max(
-                  toPos(view.state.doc, problem.to, eol),
-                  toPos(view.state.doc, problem.from, eol),
-                ),
-                severity: problem.severity,
-                message: problem.message,
-              },
-            ],
-      )
-    },
-    { delay: 300 },
-  )
+  const diagnostics = linter((view) => diagnosticsOf(view.state, eol), { delay: 300 })
   const extensions: Extension[] = [
     EditorState.lineSeparator.of(eol),
     lineEndingFilter(eol),
@@ -96,7 +86,7 @@ export function createSourceEditor(options: SourceOptions): SourceEditor {
       keymap.of([
         // A plain newline: CodeMirror's default Enter also deletes whitespace after the cursor,
         // which in a mixed chart can be a line ending (§18 AM3).
-        { key: 'Enter', run: insertNewline },
+        { key: 'Enter', run: insertNewline, shift: insertNewline },
         { key: 'Mod-z', run: () => (handlers.onUndo(), true), preventDefault: true },
         { key: 'Shift-Mod-z', run: () => (handlers.onRedo(), true), preventDefault: true },
         { key: 'Mod-y', run: () => (handlers.onRedo(), true), preventDefault: true },
@@ -163,12 +153,13 @@ export function createSourceEditor(options: SourceOptions): SourceEditor {
       const current = view.state.sliceDoc()
       const change = diffText(current, text)
       if (change === null) return
-      // Widen the change so neither end falls inside a separator.
+      // Widen the change past a `\r` before it and a `\n` after it, so neither end falls inside
+      // a separator and a pair the change completes is read as one (Sol R1).
       let from = change.from
       let end = change.from + change.removed.length
       if (eol.length > 1) {
-        while (from > 0 && current.slice(from - 1, from + 1) === eol) from -= 1
-        while (end < current.length && current.slice(end - 1, end + 1) === eol) end += 1
+        if (from > 0 && current[from - 1] === '\r') from -= 1
+        if (end < current.length && current[end] === '\n') end += 1
       }
       const inserted = text.slice(from, text.length - (current.length - end))
       const span = range(from, end)

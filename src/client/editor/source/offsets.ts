@@ -76,6 +76,17 @@ export function lineEndingFilter(eol: string) {
           changed.adjusted = true
         }
       }
+      // A new break never joins a stray `\r` or `\n` beside it into one `\r\n` (Sol R1): in an LF
+      // chart, Enter after a stray `\r` goes before it; in a CR chart, before a stray `\n`, after it.
+      if (from === to && insert.startsWith('\n') && charBefore(doc, from, eol) === '\r') {
+        from -= 1
+        to -= 1
+        changed.adjusted = true
+      } else if (from === to && insert.endsWith('\r') && charAt(doc, to, eol) === '\n') {
+        from += 1
+        to += 1
+        changed.adjusted = true
+      }
       specs.push({ from, to, insert })
     })
     if (!changed.adjusted) return tr

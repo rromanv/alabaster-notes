@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { useEventListener, useOnline, useTitle } from '@vueuse/core'
+import { useEventListener, useMediaQuery, useOnline, useTitle } from '@vueuse/core'
 import {
   computed,
   defineAsyncComponent,
+  nextTick,
   onBeforeUnmount,
   ref,
   shallowRef,
@@ -10,6 +11,7 @@ import {
   watch,
 } from 'vue'
 import {
+  isNavigationFailure,
   onBeforeRouteLeave,
   onBeforeRouteUpdate,
   RouterLink,
@@ -19,6 +21,8 @@ import {
 
 import LibraryGate from '@/components/LibraryGate.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
+import ReadinessNotice from '@/components/ReadinessNotice.vue'
+import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import ChordPalette, { type PaletteTarget } from '@/components/editor/ChordPalette.vue'
 import SaveStatus from '@/components/editor/SaveStatus.vue'
@@ -52,6 +56,8 @@ import {
 import type { VisualContext } from '@/editor/visual/commands'
 import type { VisualRefusal } from '@/editor/visual/create'
 import { project } from '@/editor/visual/project'
+import { accountNotice } from '@/readiness/copy-map'
+import { useSongbookNotices } from '@/readiness/use-songbook-notices'
 import { lockedDescription } from '@/editor/visual/views'
 import { saveFile } from '@/export/download'
 import { isChunkLoadError } from '@/lib/chunk-error'
@@ -62,6 +68,7 @@ import { useRouteHeading } from '@/library/use-route-heading'
 import { useSongDetail } from '@/library/use-song'
 import { layoutChart, parseChart, splitLines, type ParsedChart } from '@/music'
 import { updateDirectives } from '@/music/light'
+import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 
@@ -78,7 +85,22 @@ const router = useRouter()
 const owner = useOwnerSession()
 const library = useLibraryStore()
 const readiness = useReadinessStore()
+const account = useAccountStore()
 const online = useOnline()
+/** Tailwind's `lg`: the palette and sections sit beside the chart instead of in panels. */
+const wide = useMediaQuery('(min-width: 1024px)')
+
+/**
+ * Signed in as someone else: the notice Settings shows, here too, so the switch dialog can open
+ * with this chart still open and save it first (§9.5, Sol R1).
+ */
+const switching = ref(false)
+const { signals, onSongbookAction } = useSongbookNotices(() => {
+  switching.value = true
+})
+const accountEntry = computed(() =>
+  account.mismatch === null ? null : accountNotice(signals.value, online.value),
+)
 
 const songId = computed(() => String(route.params.songId ?? ''))
 const detail = useSongDetail(songId)
@@ -103,7 +125,11 @@ type Mode = 'visual' | 'source' | 'preview'
 type Conflict = 'changed' | 'arrangementDeleted' | 'songDeleted'
 
 interface Binding {
+  /** A new key for every session: the editors are rebuilt for each one (Sol R1). */
+  readonly key: number
   readonly songId: string
+  /** The song's title as last read, kept if the song is deleted elsewhere. */
+  title: string
   arrangementId: string | null
   readonly owner: LibrarySession
   readonly session: EditorSession
@@ -128,6 +154,9 @@ const showChords = ref(false)
 const showSections = ref(false)
 const customConfirmed = ref(false)
 let leaving = false
+/** A navigation away is being checked: the address isn't rewritten meanwhile (Sol R1). */
+let navigating = false
+let sessions = 0
 
 const parsed = shallowRef<ParsedChart>(parseChart(''))
 let parseTimer: ReturnType<typeof setTimeout> | null = null
@@ -140,19 +169,26 @@ function scheduleParse(next: string): void {
 }
 const layout = computed(() => layoutChart(parsed.value, {}))
 const problems = computed(() => chartProblems(parsed.value))
+/** Source mode: the cursor line's issue, and any issue with the whole chart (§4.3). */
+const lineIssue = computed(() => {
+  const line = sourceContext.value?.line ?? null
+  if (mode.value !== 'source' || line === null) return null
+  return problems.value.find((problem) => problem.line === line)?.message ?? null
+})
+const chartIssue = computed(
+  () => problems.value.find((problem) => problem.line === null)?.message ?? null,
+)
 
 const visualRef = useTemplateRef<{
   insertChord(inner: string): boolean
   replaceChord(pos: number, inner: string): boolean
   removeChord(pos: number): boolean
   focus(): void
-  setInert(inert: boolean): void
 }>('visual')
 const sourceRef = useTemplateRef<{
   edit(from: number, to: number, insert: string, cursorAt: number): void
   focusOffset(offset: number): void
   focus(): void
-  setInert(inert: boolean): void
 }>('source')
 const paletteRef = useTemplateRef<{ focusEntry(): Promise<void> }>('palette')
 
@@ -170,13 +206,20 @@ function chooseStartMode(initial: string): void {
   const projection = project(initial)
   if (projection === null) {
     mode.value = 'source'
-    notice.value = 'editor.visualUnavailable'
+    notice.value = unavailableReason(initial)
   } else if (projection.hasCustom) {
     mode.value = 'source'
     notice.value = 'editor.customFormatting'
   } else {
     mode.value = preferredMode.value.value
   }
+}
+
+/** Why Visual can't open this text: too long to read, or a part that can't be read. */
+function unavailableReason(source: string): CopyKey {
+  return parseChart(source).issues.some((issue) => issue.code === 'tooLarge')
+    ? 'editor.visualTooLong'
+    : 'editor.visualUnavailable'
 }
 
 const timers = {
@@ -187,14 +230,14 @@ const timers = {
 }
 
 function exportCopy(): Promise<void> {
-  saveFile(chartCopy(song.value?.title ?? '', binding.value?.session.text ?? text.value))
+  // The title as last read: a song deleted elsewhere still exports under its name.
+  saveFile(chartCopy(binding.value?.title ?? '', binding.value?.session.text ?? text.value))
   return Promise.resolve()
 }
 
 function setInert(value: boolean): void {
   inert.value = value
-  visualRef.value?.setInert(value)
-  sourceRef.value?.setInert(value)
+  if (binding.value !== null) binding.value.session.locked = value
 }
 
 function bind(): void {
@@ -204,6 +247,7 @@ function bind(): void {
   const wanted = route.query.arrangement
   const arrangement =
     current.arrangements.find((entry) => entry.id === wanted) ?? current.arrangements[0] ?? null
+  sessions += 1
   const initial = arrangement?.source ?? prefill(current.song.title)
   const target: ChartTarget =
     arrangement === null
@@ -213,7 +257,9 @@ function bind(): void {
   const id = current.song.id
   const handle = () => library.access()?.library() ?? null
   const bound: Binding = {
+    key: sessions,
     songId: id,
+    title: current.song.title,
     arrangementId: arrangement?.id ?? null,
     owner: session,
     session: editorSession,
@@ -238,9 +284,12 @@ function bind(): void {
         },
         onSaved: (saved) => {
           if (bound.arrangementId === null) {
-            // The song's first chart now exists; the address names it (no new session).
+            // The song's first chart now exists; the address names it (no new session), unless
+            // the musician is leaving, which a rewrite would cancel.
             bound.arrangementId = saved.arrangementId
-            void router.replace({ query: { ...route.query, arrangement: saved.arrangementId } })
+            if (!navigating) {
+              void router.replace({ query: { ...route.query, arrangement: saved.arrangementId } })
+            }
           }
         },
       },
@@ -249,6 +298,7 @@ function bind(): void {
     dispose: () => undefined,
   }
   const stopChange = editorSession.onChange((next) => {
+    clearHint()
     text.value = next
     generation.value += 1
     bound.autosave.edit(next)
@@ -256,8 +306,8 @@ function bind(): void {
   })
   const unregister = registerEditor({
     flush: () => bound.autosave.flush(),
-    hasUnsaved: () => bound.autosave.hasUnsaved,
-    title: () => song.value?.title ?? '',
+    hasUnsaved: () => bound.autosave.pending,
+    title: () => bound.title,
     exportCopy,
     setInert,
     generation: () => generation.value,
@@ -275,7 +325,23 @@ function bind(): void {
   customConfirmed.value = false
   modeChosen.value = false
   chooseStartMode(initial)
-  recovery.value = recoveryFor(session, id, bound.arrangementId) ?? null
+  // Text kept from a switch made elsewhere (§18 AM1): for this chart, for the one the address
+  // names if it's gone, or from when the song had no chart yet.
+  const named = typeof wanted === 'string' && wanted !== bound.arrangementId ? wanted : null
+  recovery.value =
+    recoveryFor(session, id, bound.arrangementId) ??
+    (named === null ? undefined : recoveryFor(session, id, named)) ??
+    (bound.arrangementId === null ? undefined : recoveryFor(session, id, null)) ??
+    null
+}
+
+/**
+ * The arrangement an address opens: the one it names (which may not be in the live list yet, as
+ * just after Save as New Arrangement), else the song's first.
+ */
+function arrangementFor(query: unknown): string | null {
+  if (typeof query === 'string') return query
+  return arrangements.value[0]?.id ?? null
 }
 
 function unbind(): void {
@@ -303,7 +369,7 @@ watch(
   () => route.query.arrangement,
   (wanted) => {
     const bound = binding.value
-    if (bound === null || wanted === undefined || wanted === bound.arrangementId) return
+    if (bound === null || arrangementFor(wanted) === bound.arrangementId) return
     // The guard already saved or let go of the outgoing chart: a new session for this one.
     unbind()
     bind()
@@ -332,6 +398,7 @@ function checkLive(): void {
     bound.autosave.pause()
     return
   }
+  bound.title = detail.value.song.title
   const clean = !bound.autosave.hasUnsaved && ['idle', 'saved'].includes(bound.autosave.state.kind)
   if (bound.arrangementId === null) {
     const first = arrangements.value[0]
@@ -366,6 +433,17 @@ function checkLive(): void {
   if (verdict === 'own' || verdict === 'older') return
   if (verdict === 'same') {
     bound.autosave.advance(record.id, localRevOf(record))
+    // A save that met only a rename paused for this check: it carries on from there (Opus R1).
+    if (bound.autosave.state.kind === 'changed' && conflict.value === null) {
+      bound.autosave.rebase(
+        {
+          target: { kind: 'arrangement', id: record.id, rev: localRevOf(record) },
+          savedText: record.source,
+          cleanText: record.source,
+        },
+        bound.session.text,
+      )
+    }
     return
   }
   if (clean && conflict.value === null) {
@@ -420,6 +498,10 @@ async function saveAsArrangement(): Promise<void> {
     return
   }
   const name = fitUtf16(format('name.copy', { name: currentName.value }), LIMITS.arrangementName)
+  // Nothing typed from here reaches the original chart (Sol R1): its saves wait for the outcome.
+  const wasPaused = bound.autosave.paused
+  await bound.autosave.hold()
+  if (binding.value !== bound) return
   const source = bound.session.text
   const result = await addArrangementFrom(deps, { songId: bound.songId, name, source })
   if (result.kind !== 'ok') {
@@ -427,6 +509,7 @@ async function saveAsArrangement(): Promise<void> {
       result.kind === 'stale' && result.reason === 'switched'
         ? t('editor.switched')
         : t(failureKey(result.kind, 'form'))
+    if (!wasPaused) bound.autosave.resume()
     return
   }
   bound.arrangementId = result.value.arrangementId
@@ -453,16 +536,18 @@ function restoreRecovery(): void {
   if (kept === null || bound === null) return
   forget(kept)
   recovery.value = null
+  // Checked against the chart the text was kept for, which may not be the one open now.
   const record =
-    bound.arrangementId === null
-      ? undefined
-      : arrangements.value.find((entry) => entry.id === bound.arrangementId)
-  const unchanged =
     kept.arrangementId === null
+      ? undefined
+      : arrangements.value.find((entry) => entry.id === kept.arrangementId)
+  const unchanged =
+    kept.arrangementId === bound.arrangementId &&
+    (kept.arrangementId === null
       ? arrangements.value.length === 0
       : record !== undefined &&
         localRevOf(record) === kept.baseRev &&
-        record.source === kept.baseText
+        record.source === kept.baseText)
   bound.session.apply(kept.text)
   if (!unchanged) {
     conflict.value =
@@ -483,9 +568,10 @@ function setMode(next: Mode): void {
   if (next === mode.value) return
   modeChosen.value = true
   if (next === 'visual') {
-    const projection = project(binding.value?.session.text ?? text.value)
+    const source = binding.value?.session.text ?? text.value
+    const projection = project(source)
     if (projection === null) {
-      notice.value = 'editor.visualUnavailable'
+      notice.value = unavailableReason(source)
       return
     }
     if (projection.hasCustom && !customConfirmed.value) {
@@ -564,7 +650,9 @@ function backToEditor(): void {
   else sourceRef.value?.focus()
 }
 async function openChordEntry(): Promise<void> {
-  showChords.value = true
+  // Narrow screens open the Chords panel; wide ones always show the palette beside the chart.
+  if (!wide.value) showChords.value = true
+  await nextTick()
   await paletteRef.value?.focusEntry()
 }
 
@@ -592,8 +680,16 @@ const HINTS: Readonly<Record<Exclude<VisualRefusal, 'locked'>, CopyKey>> = {
   plainOnly: 'editor.hint.plainOnly',
   lineEnding: 'editor.hint.lineEnding',
 }
+/** A refusal's hint stays until the next change that goes in (Neon R1). */
+let hinting = false
 function onRefused(reason: VisualRefusal, role: string | null): void {
   polite.value = reason === 'locked' ? lockedDescription(role ?? 'custom') : t(HINTS[reason])
+  hinting = true
+}
+function clearHint(): void {
+  if (!hinting) return
+  hinting = false
+  polite.value = null
 }
 
 /** Undo and Redo availability, read again after every change to the text or its history. */
@@ -619,6 +715,8 @@ function saveNow(): void {
 /** Set by a failure; the next committed save is announced (§9.2), then it clears. */
 let recovering = false
 watch(saveState, (state) => {
+  // Paused by a change elsewhere: what changed decides between carrying on and asking.
+  if (state.kind === 'changed' && conflict.value === null) checkLive()
   if (state.kind === 'failed') {
     recovering = true
     assertive.value = t(
@@ -669,25 +767,29 @@ function leaveAnyway(): void {
   leaveOpen.value = false
 }
 
-/** Saves first; leaves without asking only once the latest text is committed (§9.3). */
+/**
+ * Saves first; leaves without asking only once the latest text is committed (§9.3), counting a
+ * write still in flight (Sol R1).
+ */
 async function mayLeave(): Promise<boolean> {
   const bound = binding.value
-  if (leaving || bound === null || !bound.autosave.hasUnsaved) return true
-  if (bound.autosave.state.kind !== 'switched' && (await bound.autosave.flush())) return true
-  const leave = await confirmLeave()
-  if (leave) leaving = true
-  return leave
+  if (leaving || bound === null || !bound.autosave.pending) return true
+  navigating = true
+  try {
+    if (bound.autosave.state.kind !== 'switched' && (await bound.autosave.flush())) return true
+    const leave = await confirmLeave()
+    if (leave) leaving = true
+    return leave
+  } finally {
+    navigating = false
+  }
 }
 onBeforeRouteLeave(() => mayLeave())
 onBeforeRouteUpdate(async (to) => {
   const bound = binding.value
   const sameSong = String(to.params.songId ?? '') === songId.value
-  if (
-    sameSong &&
-    (to.query.arrangement === undefined || to.query.arrangement === bound?.arrangementId)
-  ) {
-    return true
-  }
+  // An address without an arrangement opens the song's first one (Sol R1).
+  if (sameSong && arrangementFor(to.query.arrangement) === bound?.arrangementId) return true
   const leave = await mayLeave()
   if (leave) leaving = false
   return leave
@@ -698,7 +800,7 @@ useEventListener(document, 'visibilitychange', () => {
   if (document.visibilityState === 'hidden') void binding.value?.autosave.flush()
 })
 useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
-  if (!leaving && binding.value?.autosave.hasUnsaved === true) event.preventDefault()
+  if (!leaving && binding.value?.autosave.pending === true) event.preventDefault()
 })
 
 onBeforeUnmount(() => {
@@ -732,8 +834,11 @@ useTitle(
   { restoreOnUnmount: false },
 )
 
-function chooseArrangement(id: string): void {
-  void router.replace({ query: { ...route.query, arrangement: id } })
+/** Bumped when a choice is refused (Keep Editing), so the select shows the open chart again. */
+const selectVersion = ref(0)
+async function chooseArrangement(id: string): Promise<void> {
+  const failure = await router.replace({ query: { ...route.query, arrangement: id } })
+  if (isNavigationFailure(failure)) selectVersion.value += 1
 }
 </script>
 
@@ -766,11 +871,12 @@ function chooseArrangement(id: string): void {
                 tabindex="-1"
                 class="text-2xl font-semibold tracking-tight break-words"
               >
-                {{ format('editor.titleOf', { title: song?.title ?? '' }) }}
+                {{ format('editor.titleOf', { title: binding.title }) }}
               </h1>
               <label v-if="arrangements.length > 1" class="mt-2 flex max-w-sm flex-col gap-1">
                 <span class="text-sm font-medium">{{ t('song.arrangement') }}</span>
                 <NativeSelect
+                  :key="selectVersion"
                   :model-value="binding.arrangementId ?? undefined"
                   data-testid="editor-arrangement"
                   :disabled="inert"
@@ -817,6 +923,7 @@ function chooseArrangement(id: string): void {
               variant="filter"
               :spacing="2"
               :aria-label="t('editor.mode.label')"
+              :disabled="inert"
               :model-value="mode"
               @update:model-value="(value) => typeof value === 'string' && setMode(value as Mode)"
             >
@@ -893,12 +1000,20 @@ function chooseArrangement(id: string): void {
           <LiveRegion :text="polite" />
           <LiveRegion role="alert" :text="assertive" class="sr-only" />
 
+          <ReadinessNotice
+            v-if="accountEntry"
+            :entry="accountEntry"
+            data-testid="editor-account-notice"
+            @action="onSongbookAction"
+          />
           <Alert v-if="recovery !== null" data-testid="editor-recovery">
             <div class="col-start-2 flex flex-col gap-2">
               <span>{{ t('editor.recovery') }}</span>
               <span class="flex flex-wrap gap-2">
-                <Button @click="restoreRecovery">{{ t('action.restoreThem') }}</Button>
-                <Button variant="outline" @click="discardRecovery">{{
+                <Button :disabled="inert" data-testid="restore-recovery" @click="restoreRecovery">{{
+                  t('action.restoreThem')
+                }}</Button>
+                <Button variant="outline" :disabled="inert" @click="discardRecovery">{{
                   t('action.discard')
                 }}</Button>
               </span>
@@ -938,7 +1053,7 @@ function chooseArrangement(id: string): void {
 
           <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
             <div class="flex min-w-0 flex-col gap-4">
-              <div v-if="showChords" class="rounded-lg border p-3 lg:hidden">
+              <div v-if="!wide && showChords" class="rounded-lg border p-3">
                 <ChordPalette
                   ref="palette"
                   :parsed="parsed"
@@ -953,7 +1068,7 @@ function chooseArrangement(id: string): void {
                   @done="backToEditor"
                 />
               </div>
-              <div v-if="showSections" class="rounded-lg border p-3 lg:hidden">
+              <div v-if="!wide && showSections" class="rounded-lg border p-3">
                 <SectionsPanel
                   :text="text"
                   :parsed="parsed"
@@ -965,7 +1080,9 @@ function chooseArrangement(id: string): void {
               <VisualEditor
                 v-if="mode === 'visual'"
                 ref="visual"
+                :key="binding.key"
                 :session="binding.session"
+                :inert="inert"
                 @context="(context: VisualContext) => (visualContext = context)"
                 @refused="onRefused"
                 @unprojectable="onUnprojectable"
@@ -973,9 +1090,23 @@ function chooseArrangement(id: string): void {
                 @chord-entry="openChordEntry"
               />
               <template v-else-if="mode === 'source'">
+                <LiveRegion
+                  :text="lineIssue"
+                  class="text-sm text-muted-foreground"
+                  data-testid="source-line-issue"
+                />
+                <p
+                  v-if="chartIssue !== null"
+                  class="rounded-lg border bg-card p-3 text-sm text-card-foreground"
+                  data-testid="source-chart-issue"
+                >
+                  {{ chartIssue }}
+                </p>
                 <SourceEditor
                   ref="source"
+                  :key="binding.key"
                   :session="binding.session"
+                  :inert="inert"
                   :completions="completions"
                   @context="(context: SourceContext) => (sourceContext = context)"
                   @save="saveNow"
@@ -998,7 +1129,7 @@ function chooseArrangement(id: string): void {
                 <ChartView class="mt-2" :layout="layout" />
               </section>
               <ChordPalette
-                v-if="!showChords"
+                v-if="wide"
                 ref="palette"
                 :parsed="parsed"
                 :target="target"
@@ -1012,7 +1143,7 @@ function chooseArrangement(id: string): void {
                 @done="backToEditor"
               />
               <SectionsPanel
-                v-if="!showSections"
+                v-if="wide"
                 :text="text"
                 :parsed="parsed"
                 :cursor-line="target.line"
@@ -1022,6 +1153,7 @@ function chooseArrangement(id: string): void {
             </aside>
           </div>
 
+          <SwitchAccountDialog v-model:open="switching" />
           <ConfirmDialog
             v-model:open="leaveOpen"
             :title="t('confirm.leave.title')"

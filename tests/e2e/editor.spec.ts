@@ -638,6 +638,15 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await page.keyboard.press('ControlOrMeta+End')
     await page.keyboard.type('\n{key: Q}')
     await expect(page.getByTestId('source-issues')).toContainText(t('lint.invalidKey'))
+    // The underline is the override, not CodeMirror's background image, which CSP would block.
+    const underline = page.locator('[data-testid="source-editor"] .cm-lintRange-warning').first()
+    await expect(underline).toBeVisible()
+    expect(
+      await underline.evaluate((element) => {
+        const style = getComputedStyle(element)
+        return [style.backgroundImage, style.textDecorationLine, style.textDecorationStyle]
+      }),
+    ).toEqual(['none', 'underline', 'wavy'])
     // CodeMirror's own styles reached its shadow root (a constructed stylesheet, §4.1).
     const display = await page
       .locator('[data-testid="source-editor"] .cm-editor')
@@ -686,3 +695,26 @@ test('B3-10. the clipboard carries plain ChordPro text only', async () => {
   await savedState(page)
   expect(await storedSource(page, arrangementOf(10))).toBe(text)
 })
+
+for (const size of [
+  { name: 'wide', viewport: { width: 1280, height: 900 } },
+  { name: 'narrow', viewport: { width: 390, height: 844 } },
+]) {
+  test(`B3-11. ${size.name}: [ in Visual opens the palette's chord field, and Enter inserts`, async () => {
+    const page = await enrolledOffline({ viewport: size.viewport })
+    await openEditor(page, 5)
+    const lyric = visual(page).locator('.ce-lyric').first()
+    await lyric.click()
+    await caretAfter(lyric, 'Amaz', 'Amazing')
+    await page.keyboard.press('[')
+    const entry = palette(page).locator('#palette-entry')
+    await expect(entry).toBeVisible()
+    await expect(entry).toBeFocused()
+    await page.keyboard.type('Am')
+    await page.keyboard.press('Enter')
+    await savedState(page)
+    expect(await storedSource(page, arrangementOf(5))).toBe(
+      seeded(5).replace('Amazing', 'Amaz[Am]ing'),
+    )
+  })
+}

@@ -119,6 +119,7 @@ async function focusEntry(): Promise<void> {
 }
 
 function onEntryKey(event: KeyboardEvent): void {
+  if (props.disabled) return
   if (event.key === 'Escape') {
     event.preventDefault()
     emit('done')

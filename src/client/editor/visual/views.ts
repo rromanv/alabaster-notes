@@ -87,6 +87,14 @@ const DESCRIPTIONS: Readonly<Record<string, CopyKey>> = {
   custom: 'editor.locked.custom',
 }
 
+const ROLE_LABELS: Readonly<Record<string, CopyKey>> = {
+  details: 'editor.role.details',
+  meta: 'editor.role.meta',
+  note: 'editor.role.note',
+  literal: 'editor.role.block',
+  custom: 'editor.role.custom',
+}
+
 export function lockedDescription(role: string): string {
   const key = Object.hasOwn(DESCRIPTIONS, role) ? DESCRIPTIONS[role] : undefined
   return t(key ?? 'editor.locked.custom')
@@ -108,12 +116,16 @@ export function keptView(initial: PMNode): NodeView {
     dom.className = `ce-kept ce-kept-${role}`
     dom.dataset.role = role
     const name = sectionName(label, kind)
-    // A stray end with no section to name shows no heading at all.
+    const section = role === 'sectionStart' || role === 'sectionEnd'
+    // Every locked line says what it is (§3.7); a section's own lines show only its name, and a
+    // stray end with no section to name shows its text instead.
     if (role === 'sectionStart') title.textContent = name
-    else if (role === 'sectionEnd' && name !== '') {
-      title.textContent = format('editor.sectionEnd', { name })
-    } else title.textContent = ''
+    else if (role === 'sectionEnd') {
+      title.textContent = name === '' ? '' : format('editor.sectionEnd', { name })
+    } else if (role === 'literal' && name !== '') title.textContent = name
+    else title.textContent = t(ROLE_LABELS[role] ?? 'editor.role.custom')
     title.hidden = title.textContent === ''
+    raw.hidden = section && !title.hidden
     raw.textContent = String(node.attrs.raw)
     description.textContent = lockedDescription(role)
   }

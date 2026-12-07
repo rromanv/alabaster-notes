@@ -81,12 +81,13 @@ async function prepare(): Promise<void> {
   try {
     await flushAll()
     const db = library.access()?.library()?.db ?? null
-    let count: number | null = null
     if (db !== null && countIsCurrent()) {
-      count = await readOutboxCount(db).catch(() => null)
+      // A count that can't be read again is unknown, never the one from before the save.
+      const count = await readOutboxCount(db).catch(() => null)
+      capture(count !== null, count ?? 0)
+    } else {
+      capture()
     }
-    if (count === null) capture()
-    else capture(true, count)
     unsaved.value = unsavedEditors()
     checkedGenerations = generations()
   } finally {
@@ -100,7 +101,10 @@ watch(
   (isOpen) => {
     if (isOpen && !keepShown) {
       capture()
-      if (generations().length > 0) void prepare()
+      // What this opening checks, and nothing left from an earlier one (Neon R1).
+      unsaved.value = []
+      checkedGenerations = generations()
+      if (checkedGenerations.length > 0) void prepare()
     }
     keepShown = false
   },
@@ -174,7 +178,9 @@ async function tryAgain(): Promise<void> {
   try {
     await readiness.retryStorage()
     keepFocus = hadFocus()
-    capture()
+    // Open charts are saved and named again once the songbook can be read.
+    if (generations().length > 0) await prepare()
+    else capture()
   } finally {
     retrying.value = false
   }

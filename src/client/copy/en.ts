@@ -428,11 +428,18 @@ export const proposed = {
   'editor.locked.source': 'Change it in Source mode.',
   'editor.locked.section': 'Change it with Sections or in Source mode.',
   'editor.locked.custom': 'Kept as written. Change it in Source mode.',
+  'editor.role.details': 'Song details',
+  'editor.role.meta': 'Chart details',
+  'editor.role.note': 'Note',
+  'editor.role.block': 'Block',
+  'editor.role.custom': 'Kept as written',
   'editor.chordName': 'Chord {chord}',
   'editor.cueName': 'Cue {cue}',
   'editor.sectionEnd': 'End of {name}',
   'editor.visualUnavailable':
     'Part of this chart couldn’t be read, so it can be edited only in Source mode.',
+  'editor.visualTooLong':
+    'This chart is too long for the visual editor, so it can be edited only in Source mode.',
   'editor.switchedToSource':
     'This version of the chart can be edited only in Source mode, so Source mode is open.',
   'editor.visualConfirmTitle': 'Switch to the visual editor?',
@@ -495,6 +502,8 @@ export const proposed = {
   'sections.emptyName': 'Give the section a name.',
   'sections.renameTitle': 'Rename section',
   'sections.renameDescription': 'The new name shows as this section’s heading.',
+  'sections.changedMeanwhile':
+    'The chart changed while this was open, so nothing was changed. Try again.',
   'action.addSection': 'Add Section',
   'action.renameSection': 'Rename “{name}”',
   'action.duplicateSection': 'Duplicate “{name}”',

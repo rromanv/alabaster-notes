@@ -2,6 +2,7 @@
 import { ArrowDown, ArrowUp, GripVertical } from '@lucide/vue'
 import { computed, ref } from 'vue'
 
+import LiveRegion from '@/components/LiveRegion.vue'
 import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import RenameDialog from '@/components/library/RenameDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -90,15 +91,27 @@ function add(): void {
 
 // Rename and delete --------------------------------------------------------------------------
 
+/** A dialog acts only on the chart it was opened for (Sol R1): another window may change it. */
+const openedOn = ref<string | null>(null)
+const notice = ref<string | null>(null)
+function sameChart(): boolean {
+  const same = openedOn.value === props.text
+  openedOn.value = null
+  if (!same) notice.value = t('sections.changedMeanwhile')
+  return same
+}
+
 const renaming = ref<SectionRow | null>(null)
 const renameOpen = ref(false)
 function startRename(row: SectionRow): void {
   renaming.value = row
+  openedOn.value = props.text
+  notice.value = null
   renameOpen.value = true
 }
 function rename(name: string): void {
   const row = renaming.value
-  if (row !== null) apply(renameSection(props.text, row.index, name))
+  if (row !== null && sameChart()) apply(renameSection(props.text, row.index, name))
 }
 const renameCheck = (name: string): CopyKey | null =>
   validName(name) ? null : 'sections.nameError'
@@ -115,13 +128,15 @@ const deleting = ref<SectionRow | null>(null)
 const deleteOpen = ref(false)
 function askDelete(row: SectionRow): void {
   deleting.value = row
+  openedOn.value = props.text
+  notice.value = null
   deleteOpen.value = true
 }
 function confirmDelete(): void {
   const row = deleting.value
   deleteOpen.value = false
   deleting.value = null
-  if (row !== null) apply(deleteSection(props.text, row.index))
+  if (row !== null && sameChart()) apply(deleteSection(props.text, row.index))
 }
 
 // Drag and drop (pointer only; the buttons are the alternative) ---------------------------------
@@ -153,6 +168,7 @@ function drop(to: number): void {
     data-testid="sections-panel"
   >
     <h2 id="sections-heading" class="text-lg font-semibold">{{ t('sections.heading') }}</h2>
+    <LiveRegion :text="notice" class="text-sm text-muted-foreground" />
     <p v-if="list.malformed" class="text-sm text-muted-foreground" data-testid="sections-malformed">
       {{ t('sections.malformed') }}
     </p>

@@ -11,13 +11,14 @@ import { pasteText } from '@/editor/visual/clipboard'
 import { insertChord, removeChord, replaceChord } from '@/editor/visual/commands'
 import { createVisualEditor } from '@/editor/visual/create'
 import { project } from '@/editor/visual/project'
-import { docText } from '@/editor/visual/serialize'
+import { blockText, docText, effectiveEol } from '@/editor/visual/serialize'
 import { canonicalOfDoc, canonicalOfProjection, sameStructure } from '@/editor/visual/structure'
 
 /**
  * The property test (B3 PLAN.md §13.1): seeded random edits on every fixture. After each step,
- * the document equals its own re-projection (§3.3 invariant 2), and every locked line that was
- * there is still there with the same text, in order (invariant 3).
+ * the document equals its own re-projection (§3.3 invariant 2), every locked line that was
+ * there is still there with the same text, in order (invariant 3), and every line away from the
+ * edit is byte-identical, terminator included (§13.1).
  */
 // jsdom replaces `URL`, so the fixtures are found from the working directory.
 const DIR = join(process.cwd(), 'tests/fixtures/chordpro')
@@ -72,7 +73,15 @@ afterAll(() => {
   for (const editor of editors) editor.destroy()
 })
 
-function step(editor: Editor, next: () => number): void {
+/** Each block's text with its terminator, as written. */
+function written(doc: PMNode): string[] {
+  const out: string[] = []
+  doc.forEach((node, _offset, index) => out.push(blockText(node) + effectiveEol(doc, index)))
+  return out
+}
+
+/** Applies one random edit and returns the document position it acted at. */
+function step(editor: Editor, next: () => number): number {
   const pick = <T>(items: readonly T[]): T | undefined => items[Math.floor(next() * items.length)]
   const view = editor.view
   const at = pick(lyricPositions(view.state.doc))
@@ -108,12 +117,14 @@ function step(editor: Editor, next: () => number): void {
       if (chord !== undefined) {
         if (next() < 0.5) replaceChord(editor, chord, 'Am')
         else removeChord(editor, chord)
+        return chord
       }
       break
     }
     default:
       pasteText(editor, pick(PASTES) ?? 'x')
   }
+  return from
 }
 
 /** One seeded run of random edits on one fixture. */
@@ -141,7 +152,11 @@ function run(name: string, source: string, seed: number): void {
   const next = random(name.length * 7919 + seed)
   for (let index = 0; index < STEPS; index += 1) {
     const before = kept(editor.state.doc)
-    step(editor, next)
+    const lines = written(editor.state.doc)
+    const startDoc = editor.state.doc
+    const acted = step(editor, next)
+    // The block the edit acted in; Backspace and Delete can join it with one neighbour.
+    const block = startDoc.resolve(Math.min(acted, startDoc.content.size)).index(0)
     const doc = editor.state.doc
     const text = docText(doc)
     const again = project(text)
@@ -160,6 +175,15 @@ function run(name: string, source: string, seed: number): void {
         )
       }
       cursor = found + 1
+    }
+    const now = written(doc)
+    for (let at = 0; at < block - 1; at += 1) {
+      if (now[at] !== lines[at])
+        throw new Error(`${name} step ${index}: line ${at} before the edit changed`)
+    }
+    for (let back = 1; back < lines.length - (block + 1); back += 1) {
+      if (now[now.length - back] !== lines[lines.length - back])
+        throw new Error(`${name} step ${index}: a line ${back} from the end changed`)
     }
   }
 }

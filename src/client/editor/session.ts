@@ -19,6 +19,11 @@ export class EditorSession {
   readonly #now: () => number
   #view: SessionView | null = null
   readonly #listeners = new Set<SessionListener>()
+  /**
+   * Read-only while a confirmed account switch runs (§18 AM2): the views refuse input, and here
+   * undo, redo and app changes do nothing, so no change gets in after the musician's consent.
+   */
+  locked = false
 
   constructor(text: string, now: () => number = () => Date.now()) {
     this.#text = text
@@ -52,7 +57,7 @@ export class EditorSession {
 
   /** A change made by the app (a section command, a palette action in a view that can't). */
   apply(next: string, cursor: number | null = null): void {
-    if (next === this.#text) return
+    if (this.locked || next === this.#text) return
     this.history.record(this.#text, next, 'command', this.#now())
     this.#set(next)
     this.#view?.replace(next, cursor)
@@ -67,6 +72,7 @@ export class EditorSession {
   }
 
   undo(): boolean {
+    if (this.locked) return false
     const restored = this.history.undo(this.#text, this.#now())
     if (restored === null) return false
     this.#set(restored.text)
@@ -75,6 +81,7 @@ export class EditorSession {
   }
 
   redo(): boolean {
+    if (this.locked) return false
     const restored = this.history.redo(this.#text, this.#now())
     if (restored === null) return false
     this.#set(restored.text)

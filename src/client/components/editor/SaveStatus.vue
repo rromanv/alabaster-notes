@@ -17,8 +17,10 @@ const emit = defineEmits<{ retry: []; exportCopy: [] }>()
 const line = computed<CopyKey | null>(() => {
   switch (props.state.kind) {
     case 'idle':
-    case 'changed':
       return null
+    // Paused for another window's change: the text here is unsaved until the musician chooses.
+    case 'changed':
+      return 'save.unsavedShort'
     case 'saved':
       return props.online ? 'save.saved' : 'save.savedOnDevice'
     case 'unsaved':

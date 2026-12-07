@@ -74,6 +74,10 @@ export class Autosave {
   /** Writes started or finished by this session, to recognise them in live reads (§9.2). */
   #expected: Expected[] = []
   #waiters: (() => void)[] = []
+  /** Bumped by every new baseline: a write started before it can't change this session's state. */
+  #epoch = 0
+  /** Whether the last write that finished committed, or can simply go again. */
+  #lastOk = true
 
   constructor(deps: AutosaveDeps, baseline: Baseline) {
     this.#deps = deps
@@ -100,6 +104,14 @@ export class Autosave {
     return this.#dirty()
   }
 
+  /**
+   * Whether anything is still on its way to storage: unsaved text, or a write in flight. A write in
+   * flight can replace the baseline, so text that matches the baseline isn't settled yet (Sol R1).
+   */
+  get pending(): boolean {
+    return this.#dirty() || this.#inFlight !== null
+  }
+
   /** Read as a call: the text can change during any `await`. */
   #dirty(): boolean {
     return this.#text !== this.#cleanText
@@ -124,16 +136,42 @@ export class Autosave {
    * outcome, or a closed songbook that doesn't open within `FLUSH_WAIT_MS`, resolves `false`.
    */
   async flush(): Promise<boolean> {
-    if (this.#disposed || this.#state.kind === 'switched') return false
-    if (!this.#dirty()) return this.#inFlight === null ? true : this.#settle()
-    if (this.#paused) return false
-    this.#cancelTimers()
-    if (!this.#deps.isOpen()) {
-      const opened = await this.#waitForOpen(FLUSH_WAIT_MS)
-      if (!opened) return false
+    // Drains: text typed while a write ran is written next, until a write fails or all is stored.
+    for (;;) {
+      if (this.#disposed || this.#state.kind === 'switched') return false
+      if (this.#inFlight !== null) {
+        await this.#settle()
+        if (!this.#lastOk) return false
+        continue
+      }
+      if (!this.#dirty()) return true
+      if (this.#paused) return false
+      this.#cancelTimers()
+      if (!this.#deps.isOpen()) {
+        const opened = await this.#waitForOpen(FLUSH_WAIT_MS)
+        if (!opened) return false
+      }
+      await this.#runNow()
+      if (!this.#lastOk) return false
     }
-    await this.#runNow()
-    return !this.#dirty() && this.#idle()
+  }
+
+  /**
+   * Stops writing to the current chart and waits for a write already started (Save as New
+   * Arrangement, Sol R1): nothing typed meanwhile reaches the original. `resume` undoes it.
+   */
+  async hold(): Promise<void> {
+    this.#paused = true
+    this.#cancelTimers()
+    this.#cancelRetry()
+    while (this.#inFlight !== null) await this.#inFlight
+  }
+
+  /** Writes again after a `hold` that didn't lead to a new baseline. */
+  resume(): void {
+    if (this.#disposed || this.#state.kind === 'switched') return
+    this.#paused = false
+    this.edit(this.#text)
   }
 
   /** No write in flight (read through a method: a write can finish during any `await`). */
@@ -199,6 +237,8 @@ export class Autosave {
    * text on screen is `text`; it saves if it differs from the new baseline.
    */
   rebase(baseline: Baseline, text: string): void {
+    this.#epoch += 1
+    this.#cancelTimers()
     this.#paused = false
     this.#target = baseline.target
     this.#savedText = baseline.savedText
@@ -214,12 +254,14 @@ export class Autosave {
 
   /** Another account's songbook is active: nothing more is saved here (§9.5). */
   switched(): void {
+    this.#epoch += 1
     this.#cancelTimers()
     this.#cancelRetry()
     this.#set({ kind: 'switched' })
   }
 
   dispose(): void {
+    this.#epoch += 1
     this.#disposed = true
     this.#cancelTimers()
     this.#cancelRetry()
@@ -284,21 +326,25 @@ export class Autosave {
     if (!this.#dirty()) return
     const text = this.#text
     const target = this.#target
+    const epoch = this.#epoch
     this.#expected.push({
       arrangementId: target.kind === 'arrangement' ? target.id : null,
       rev: target.kind === 'arrangement' ? target.rev + 1 : 1,
       text,
     })
     this.#set({ kind: 'saving' })
-    const run = this.#deps.save(text, target).then((result) => {
-      this.#inFlight = null
-      this.#outcome(result, text)
+    const run: Promise<void> = this.#deps.save(text, target).then((result) => {
+      if (this.#inFlight === run) this.#inFlight = null
+      this.#lastOk = result.kind === 'ok'
+      // A new baseline came while this write ran: its result belongs to the old one (Neon R1).
+      if (epoch !== this.#epoch) return
+      this.#outcome(result, text, target)
     })
     this.#inFlight = run
     await run
   }
 
-  #outcome(result: WriteResult<SavedChart>, text: string): void {
+  #outcome(result: WriteResult<SavedChart>, text: string, used: ChartTarget): void {
     if (this.#disposed) return
     if (result.kind === 'ok') {
       this.#retries = 0
@@ -321,6 +367,19 @@ export class Autosave {
     this.#expected = this.#expected.filter((entry) => entry.text !== text)
     switch (result.kind) {
       case 'changed':
+        // A rename read while this write was out moved the baseline past the revision it used
+        // (§18 AM9): it was refused for that alone, so it goes again on the new one.
+        if (this.#advancedSince(used)) {
+          // Not a failure: `flush()` carries on with the next write.
+          this.#lastOk = true
+          if (this.#dirty()) {
+            this.#set({ kind: 'unsaved' })
+            this.#schedule()
+          } else {
+            this.#set(this.#everSaved ? { kind: 'saved' } : { kind: 'idle' })
+          }
+          return
+        }
         this.pause()
         return
       case 'stale':
@@ -336,6 +395,16 @@ export class Autosave {
         this.#scheduleRetry()
         return
     }
+  }
+
+  #advancedSince(used: ChartTarget): boolean {
+    const now = this.#target
+    return (
+      used.kind === 'arrangement' &&
+      now.kind === 'arrangement' &&
+      now.id === used.id &&
+      now.rev > used.rev
+    )
   }
 
   #scheduleRetry(): void {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Editor } from '@tiptap/core'
-import { onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
+import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 
 import { t } from '@/copy/en'
 import type { EditorSession } from '@/editor/session'
@@ -19,7 +19,8 @@ import { project } from '@/editor/visual/project'
  * typed to the session; the session's own changes come back through `replace`. A text with no
  * projection (it can be edited only in Source) is reported, and the screen switches modes.
  */
-const props = defineProps<{ session: EditorSession }>()
+/** `inert`: read-only while a confirmed account switch runs (§18 AM2), from the moment it mounts. */
+const props = defineProps<{ session: EditorSession; inert?: boolean }>()
 const emit = defineEmits<{
   context: [context: VisualContext]
   refused: [reason: VisualRefusal, role: string | null]
@@ -63,6 +64,7 @@ onMounted(() => {
       },
     },
   })
+  if (props.inert) editor.setEditable(false)
   detach = props.session.attach({
     replace(text, cursor) {
       const next = project(text)
@@ -76,6 +78,13 @@ onMounted(() => {
   })
 })
 
+watch(
+  () => props.inert,
+  (inert) => {
+    editor?.setEditable(!inert)
+  },
+)
+
 onBeforeUnmount(() => {
   detach?.()
   editor?.destroy()
@@ -83,12 +92,12 @@ onBeforeUnmount(() => {
 })
 
 defineExpose({
-  insertChord: (inner: string) => (editor === null ? false : insertChord(editor, inner)),
+  insertChord: (inner: string) =>
+    editor === null || props.inert ? false : insertChord(editor, inner),
   replaceChord: (pos: number, inner: string) =>
-    editor === null ? false : replaceChord(editor, pos, inner),
-  removeChord: (pos: number) => (editor === null ? false : removeChord(editor, pos)),
+    editor === null || props.inert ? false : replaceChord(editor, pos, inner),
+  removeChord: (pos: number) => (editor === null || props.inert ? false : removeChord(editor, pos)),
   focus: () => editor?.commands.focus(),
-  setInert: (inert: boolean) => editor?.setEditable(!inert),
 })
 </script>
 

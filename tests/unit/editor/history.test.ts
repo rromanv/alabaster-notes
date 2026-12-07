@@ -97,4 +97,16 @@ describe('EditorSession', () => {
     expect(session.undo()).toBe(false)
     expect(session.text).toBe('theirs')
   })
+
+  it('changes nothing while locked for a switch: no undo, redo or app change (§18 AM2)', () => {
+    const session = new EditorSession('a', () => 0)
+    session.edit('ab', 'typing')
+    session.locked = true
+    expect(session.undo()).toBe(false)
+    session.apply('abc')
+    expect(session.text).toBe('ab')
+    session.locked = false
+    expect(session.undo()).toBe(true)
+    expect(session.text).toBe('a')
+  })
 })

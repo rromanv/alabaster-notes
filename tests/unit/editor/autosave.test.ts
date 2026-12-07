@@ -272,4 +272,108 @@ describe('Autosave', () => {
     expect(saves).toEqual([])
     expect(autosave.state.kind).toBe('idle')
   })
+  it('ignores a write that finishes after a new baseline (Neon R1)', async () => {
+    const { autosave, saves, results, hold } = harness()
+    const release = hold()
+    autosave.edit('start 1')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(saves).toHaveLength(1)
+    // Load Latest while the write is out: the late `changed` belongs to the old baseline.
+    results.push({ kind: 'changed' })
+    autosave.rebase(
+      {
+        target: { kind: 'arrangement', id: 'a1', rev: 9 },
+        savedText: 'latest',
+        cleanText: 'latest',
+      },
+      'latest',
+    )
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(autosave.paused).toBe(false)
+    expect(autosave.target).toEqual({ kind: 'arrangement', id: 'a1', rev: 9 })
+    autosave.edit('latest 2')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(saves.at(-1)).toEqual({
+      text: 'latest 2',
+      target: { kind: 'arrangement', id: 'a1', rev: 9 },
+    })
+    expect(autosave.state.kind).toBe('saved')
+  })
+
+  it('counts a write in flight as pending, even for text that matches the baseline', async () => {
+    const { autosave, hold } = harness()
+    const release = hold()
+    autosave.edit('start 1')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    autosave.edit('start')
+    expect(autosave.hasUnsaved).toBe(false)
+    expect(autosave.pending).toBe(true)
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    // The write moved the baseline to "start 1", so "start" is unsaved again and is written.
+    expect(autosave.pending).toBe(true)
+    await expect(autosave.flush()).resolves.toBe(true)
+    expect(autosave.pending).toBe(false)
+  })
+
+  it('flush() drains text typed while a write ran (Sol R1)', async () => {
+    const { autosave, saves, hold } = harness()
+    const release = hold()
+    autosave.edit('start 1')
+    const flushed = autosave.flush()
+    await vi.advanceTimersByTimeAsync(0)
+    autosave.edit('start 12')
+    release()
+    await expect(flushed).resolves.toBe(true)
+    expect(saves.map((save) => save.text)).toEqual(['start 1', 'start 12'])
+    expect(autosave.hasUnsaved).toBe(false)
+  })
+
+  it('flush() resolves false when the draining write fails', async () => {
+    const { autosave, results } = harness()
+    results.push({ kind: 'failed' })
+    autosave.edit('start 1')
+    await expect(autosave.flush()).resolves.toBe(false)
+  })
+
+  it('hold() waits for the write already out, then writes nothing until resume()', async () => {
+    const { autosave, saves, hold } = harness()
+    const release = hold()
+    autosave.edit('start 1')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    let held = false
+    const holding = autosave.hold().then(() => {
+      held = true
+    })
+    autosave.edit('start 12')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(held).toBe(false)
+    release()
+    await holding
+    autosave.edit('start 123')
+    await vi.advanceTimersByTimeAsync(MAX_WAIT_MS * 2)
+    expect(saves.map((save) => save.text)).toEqual(['start 1'])
+    autosave.resume()
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(saves.map((save) => save.text)).toEqual(['start 1', 'start 123'])
+  })
+  it('goes again on the new revision when a rename was read while its write was out (§18 AM9)', async () => {
+    const { autosave, saves, results, hold } = harness()
+    const release = hold()
+    autosave.edit('start 1')
+    const flushed = autosave.flush()
+    await vi.advanceTimersByTimeAsync(0)
+    // The rename's live read arrives first and moves the baseline; the write then meets it.
+    autosave.advance('a1', 4)
+    results.push({ kind: 'changed' })
+    release()
+    await expect(flushed).resolves.toBe(true)
+    expect(autosave.paused).toBe(false)
+    expect(saves.map((save) => save.target)).toEqual([
+      { kind: 'arrangement', id: 'a1', rev: 3 },
+      { kind: 'arrangement', id: 'a1', rev: 4 },
+    ])
+    expect(autosave.state.kind).toBe('saved')
+  })
 })

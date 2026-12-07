@@ -18,7 +18,8 @@ import { localRevOf } from '@/db/library/records'
 import { libraryTables } from '@/db/records'
 import { chartProblems } from '@/editor/source/lint'
 import { recoveryFor, resetUnsaved } from '@/editor/unsaved'
-import { positionAt } from '@/editor/visual/serialize'
+import { docText, positionAt } from '@/editor/visual/serialize'
+import type { SwitchOutcome } from '@/bootstrap/runner'
 import { parseChart } from '@/music'
 
 import { ALICE, BOB } from '../support/fake-api'
@@ -79,6 +80,34 @@ function typeAt(editor: Editor, offset: number, text: string): void {
   )
   const { from, to } = editor.state.selection
   editor.view.dispatch(editor.state.tr.insertText(text, from, to))
+}
+
+const SECOND = '60000000-0000-4000-8000-000000000002'
+const FIRST_SOURCE = '{title: Corazón Abierto}\n{key: G}\n[G]Te doy mi co[C]razón'
+const SECOND_SOURCE = '{title: Corazón Abierto}\n{key: D}\n[D]Acústica'
+const TWO = [
+  song(1, { title: 'Corazón Abierto', language: 'es' }),
+  chart(1, 1, FIRST_SOURCE),
+  chart(2, 1, SECOND_SOURCE, 'Acoustic'),
+]
+
+/** A Visual editor other than `previous`, once the screen has built it. */
+async function newVisualEditor(previous: Editor): Promise<Editor> {
+  let found: Editor | undefined
+  await vi.waitFor(() => {
+    found = document.querySelector<HTMLElement & { editor?: Editor }>('.ce-visual')?.editor
+    if (found === undefined || found === previous) throw new Error('same editor')
+  })
+  if (found === undefined) throw new Error('no editor')
+  return found
+}
+
+function buttonNamed(name: string, within: ParentNode = document): HTMLButtonElement {
+  const found = [...within.querySelectorAll<HTMLButtonElement>('button')].find(
+    (entry) => entry.textContent.trim() === name,
+  )
+  if (found === undefined) throw new Error(`no ${name} button`)
+  return found
 }
 
 async function saved(): Promise<void> {
@@ -269,6 +298,174 @@ describe('the chart editor', () => {
   })
 })
 
+describe('the chart editor, round 1 regressions', () => {
+  it('builds a new editor for each arrangement, and saves each to itself (Sol R1)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`)
+    const first = await visualEditor()
+    await app.router.replace({ query: { arrangement: SECOND } })
+    await app.settle()
+    const second = await newVisualEditor(first)
+    expect(docText(second.state.doc)).toBe(SECOND_SOURCE)
+    typeAt(second, '{title: Corazón Abierto}\n{key: D}\n[D]'.length, 'B ')
+    await saved()
+    expect((await tables().arrangements.get(SECOND))?.source).toBe(
+      '{title: Corazón Abierto}\n{key: D}\n[D]B Acústica',
+    )
+    expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(FIRST_SOURCE)
+  })
+
+  it('carries on saving when a save meets only a rename made elsewhere (Opus R1)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`)
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'mine ')
+    const current = await tables().arrangements.get(ARRANGEMENT)
+    if (current === undefined) throw new Error('missing')
+    // The rename lands first, then this window's save, before the live read arrives.
+    void tables().arrangements.put({
+      ...current,
+      name: 'Renamed',
+      localRev: localRevOf(current) + 1,
+    })
+    editor.commands.keyboardShortcut('Mod-s')
+    await saved()
+    const stored = await tables().arrangements.get(ARRANGEMENT)
+    expect(stored?.source).toBe('{title: Corazón Abierto}\n{key: G}\n[G]mine Te doy mi co[C]razón')
+    expect(stored?.name).toBe('Renamed')
+    expect(document.querySelector('[data-testid="editor-conflict"]')).toBeNull()
+    typeAt(editor, LYRIC, 'more ')
+    await vi.waitFor(
+      async () => {
+        const again = await tables().arrangements.get(ARRANGEMENT)
+        if (again?.source.includes('more mine') !== true) throw new Error('not saved yet')
+      },
+      { timeout: 4000 },
+    )
+  })
+
+  it('Save as New Arrangement keeps the typing out of the original (Sol R1)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`)
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'copy ')
+    document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+    await app.settle()
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    const all = await tables().arrangements.where('songId').equals(songId(1)).toArray()
+    expect(all.find((entry) => entry.id === ARRANGEMENT)?.source).toBe(FIRST_SOURCE)
+    expect(all.map((entry) => entry.source)).toContain(
+      '{title: Corazón Abierto}\n{key: G}\n[G]copy Te doy mi co[C]razón',
+    )
+    expect(all).toHaveLength(2)
+  })
+
+  it('Keep Editing leaves the arrangement picker on the open chart (Opus R1)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`)
+    const editor = await visualEditor()
+    tables().arrangements.hook('updating', () => {
+      throw new Error('not now')
+    })
+    typeAt(editor, LYRIC, 'unsaved ')
+    const select = document.querySelector<HTMLSelectElement>('[data-testid="editor-arrangement"]')
+    if (select === null) throw new Error('no select')
+    select.value = SECOND
+    select.dispatchEvent(new Event('change'))
+    await vi.waitFor(
+      () => {
+        if (document.querySelector('[data-testid="confirm-dialog"]') === null)
+          throw new Error('no dialog')
+      },
+      { timeout: 8000 },
+    )
+    buttonNamed(t('action.keepEditing')).click()
+    await app.settle()
+    expect(
+      document.querySelector<HTMLSelectElement>('[data-testid="editor-arrangement"]')?.value,
+    ).toBe(ARRANGEMENT)
+    expect(app.router.currentRoute.value.query.arrangement).toBe(ARRANGEMENT)
+  }, 15_000)
+
+  it('restores kept text after switching back, without touching a newer save (§18 AM1)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
+    const editor = await visualEditor()
+    const alice = tables()
+    const refuse = () => {
+      throw new Error('not now')
+    }
+    alice.arrangements.hook('updating', refuse)
+    typeAt(editor, LYRIC, 'kept ')
+    await app.switchTo(BOB)
+    // Another window, as Alice, saves revision N+1 meanwhile.
+    alice.arrangements.hook('updating').unsubscribe(refuse)
+    const current = await alice.arrangements.get(ARRANGEMENT)
+    if (current === undefined) throw new Error('missing')
+    await alice.arrangements.put({
+      ...current,
+      source: 'theirs',
+      localRev: localRevOf(current) + 1,
+    })
+    await app.switchBack()
+    await vi.waitFor(() => {
+      if (document.querySelector('[data-testid="editor-recovery"]') === null)
+        throw new Error('no offer')
+    })
+    document.querySelector<HTMLButtonElement>('[data-testid="restore-recovery"]')?.click()
+    await app.settle()
+    const restored = await visualEditor()
+    expect(docText(restored.state.doc)).toBe(
+      '{title: Corazón Abierto}\n{key: G}\n[G]kept Te doy mi co[C]razón',
+    )
+    expect(document.querySelector('[data-testid="editor-conflict"]')?.textContent).toContain(
+      t('editor.changedElsewhere'),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe('theirs')
+  }, 15_000)
+
+  it('opens the switch dialog from the editor and holds every edit while it switches (§18 AM2)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'saved ')
+    app.account.mismatch = { email: BOB.email, userId: BOB.id }
+    await app.settle()
+    const notice = document.querySelector('[data-testid="editor-account-notice"]')
+    if (notice === null) throw new Error('no notice')
+    buttonNamed(format('account.switchAction', { current: BOB.email }), notice).click()
+    await vi.waitFor(
+      () => {
+        const confirm = document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')
+        if (confirm === null || confirm.disabled) throw new Error('still checking')
+      },
+      { timeout: 8000 },
+    )
+    // The dialog saved the chart before it showed the warning.
+    expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(
+      '{title: Corazón Abierto}\n{key: G}\n[G]saved Te doy mi co[C]razón',
+    )
+    let finish: (outcome: SwitchOutcome) => void = () => undefined
+    const switching = vi.spyOn(app.account, 'switchAccount').mockReturnValue(
+      new Promise<SwitchOutcome>((resolve) => {
+        finish = resolve
+      }),
+    )
+    document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.click()
+    await app.settle()
+    expect(switching).toHaveBeenCalled()
+    // Read-only while the switch runs: the editor, its keys and the toolbar take nothing.
+    expect(editor.isEditable).toBe(false)
+    expect(editor.view.dom.getAttribute('contenteditable')).toBe('false')
+    editor.commands.keyboardShortcut('Mod-z')
+    await app.settle()
+    expect(docText(editor.state.doc)).toBe(
+      '{title: Corazón Abierto}\n{key: G}\n[G]saved Te doy mi co[C]razón',
+    )
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="mode-source"]')?.disabled).toBe(
+      true,
+    )
+    finish('not-switched')
+    await app.settle()
+    expect(editor.isEditable).toBe(true)
+  }, 20_000)
+})
+
 describe('Song screen', () => {
   it('offers Edit Chart, and says how to add a chart when there is none', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(3)}`)
@@ -365,6 +562,39 @@ describe('editor parts', () => {
     })
     expect(noKey.text()).toContain(t('palette.noKey'))
     expect(noKey.text()).toContain(t('palette.placeCursor'))
+  })
+
+  it('SectionsPanel acts only on the chart its dialog opened on (Sol R1)', async () => {
+    const source = '{sov: Verse 1}\n[G]a\n{eov}\n{soc}\n[C]b\n{eoc}'
+    const wrapper = mount(SectionsPanel, {
+      ...withPinia(),
+      props: { text: source, parsed: parseChart(source), cursorLine: null },
+      attachTo: document.body,
+    })
+    await wrapper
+      .get(`[aria-label="${format('action.deleteSection', { name: 'Verse 1' })}"]`)
+      .trigger('click')
+    await nextTick()
+    // Another window adds a line before the dialog is confirmed.
+    const changed = `{c: new}\n${source}`
+    await wrapper.setProps({ text: changed, parsed: parseChart(changed) })
+    const dialog = document.querySelector('[data-testid="confirm-dialog"]')
+    if (dialog === null) throw new Error('no dialog')
+    buttonNamed(t('action.delete'), dialog).click()
+    await nextTick()
+    expect(wrapper.emitted('change')).toBeUndefined()
+    expect(wrapper.text()).toContain(t('sections.changedMeanwhile'))
+    // Opened again on the text as it is now, it deletes.
+    await wrapper
+      .get(`[aria-label="${format('action.deleteSection', { name: 'Verse 1' })}"]`)
+      .trigger('click')
+    await nextTick()
+    const again = document.querySelector('[data-testid="confirm-dialog"]')
+    if (again === null) throw new Error('no dialog')
+    buttonNamed(t('action.delete'), again).click()
+    await nextTick()
+    expect(wrapper.emitted('change')?.[0]?.[0]).toBe('{c: new}\n{soc}\n[C]b\n{eoc}')
+    wrapper.unmount()
   })
 
   it('SectionsPanel moves with buttons, disables the ends, and explains what it can’t change', async () => {

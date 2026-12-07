@@ -3,7 +3,7 @@ import type { Editor } from '@tiptap/core'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { pasteText } from '@/editor/visual/clipboard'
+import { onOwnLines, pasteText } from '@/editor/visual/clipboard'
 import { contextOf, insertChord, removeChord, replaceChord } from '@/editor/visual/commands'
 import { createVisualEditor, type VisualRefusal } from '@/editor/visual/create'
 import { project } from '@/editor/visual/project'
@@ -100,13 +100,33 @@ describe('visual editor', () => {
     stable(harness)
   })
 
-  it('names a section end after its section, and gives a stray end no heading', () => {
+  it('names a section end after its section, and shows a stray end as written', () => {
     const harness = open('{sov: Verse 1}\n[G]a\n{eov}\n{eoc}')
     const titles = [...harness.editor.view.dom.querySelectorAll<HTMLElement>('.ce-kept-title')]
     expect(titles.map((title) => (title.hidden ? null : title.textContent))).toEqual([
       'Verse 1',
       'End of Verse 1',
       null,
+    ])
+    const raws = [...harness.editor.view.dom.querySelectorAll<HTMLElement>('.ce-kept-raw')]
+    expect(raws.map((raw) => (raw.hidden ? null : raw.textContent))).toEqual([null, null, '{eoc}'])
+  })
+
+  it('labels every other locked line with its role, above its text (§3.7)', () => {
+    // The first {key} is a song detail; a later one is a key change in the chart.
+    const harness = open('{title: Hola}\n{key: G}\n# a note\n{c: Softly}\n[G]a\n{key: A}')
+    const kept = [...harness.editor.view.dom.querySelectorAll<HTMLElement>('.ce-kept')]
+    expect(
+      kept.map((line) => [
+        line.querySelector<HTMLElement>('.ce-kept-title')?.textContent,
+        line.querySelector<HTMLElement>('.ce-kept-raw')?.textContent,
+      ]),
+    ).toEqual([
+      ['Song details', '{title: Hola}'],
+      ['Song details', '{key: G}'],
+      ['Note', '# a note'],
+      ['Note', '{c: Softly}'],
+      ['Chart details', '{key: A}'],
     ])
   })
 
@@ -233,6 +253,31 @@ describe('visual editor', () => {
     stable(harness)
   })
 
+  it('puts a pasted directive or comment on its own line (Sol R1)', () => {
+    const harness = open('[G]Hola mundo\nfin')
+    harness.at('[G]Hola '.length)
+    expect(pasteText(harness.editor, '{c: Softly}')).toBeNull()
+    expect(harness.text()).toBe('[G]Hola \n{c: Softly}\nmundo\nfin')
+    stable(harness)
+    expect(onOwnLines('ab', 1, 1, '# x', '\n')).toBe('\n# x\n')
+    expect(onOwnLines('ab', 1, 1, 'x', '\n')).toBe('x')
+    expect(onOwnLines('a\r\nb', 3, 3, '{c: y}', '\r\n')).toBe('{c: y}\r\n')
+    expect(onOwnLines('\uFEFFb', 1, 1, '{c: y}', '\n')).toBe('{c: y}\n')
+    expect(onOwnLines('ab', 1, 1, '{c: y}\n[G]z', '\n')).toBe('\n{c: y}\n[G]z')
+  })
+
+  it('pastes nothing while the editor is read-only (§18 AM2)', () => {
+    const harness = open('[G]Hola')
+    harness.editor.setEditable(false)
+    harness.at(3)
+    const event = new Event('paste', { cancelable: true }) as ClipboardEvent
+    Object.defineProperty(event, 'clipboardData', {
+      value: { getData: () => 'x', types: ['text/plain'] },
+    })
+    harness.editor.view.dom.dispatchEvent(event)
+    expect(harness.text()).toBe('[G]Hola')
+  })
+
   it('refuses a paste that would change the lines after it', () => {
     const harness = open('[G]a\n[C]b\n[D]c')
     harness.at(0)
@@ -251,5 +296,27 @@ describe('visual editor', () => {
     expect(contextOf(harness.editor.state)).toMatchObject({ kind: 'chord', inner: 'G', line: 1 })
     harness.at('{key: G}\n[G]Ho'.length)
     expect(contextOf(harness.editor.state)).toMatchObject({ kind: 'cursor', line: 1 })
+  })
+})
+
+describe('visual editor, a long chart (§14)', () => {
+  it('serializes and projects a 60,000-character chart in under 50 ms', () => {
+    const verse =
+      '{sov: Verse}\n[G]Amazing [D/F#]grace how [Em7]sweet the [C]sound\n{eov}\n# note\n'
+    let source = '{title: Long}\n'
+    while (source.length + verse.length <= 60_000) source += verse
+    const harness = open(source)
+    const best = (run: () => unknown): number => {
+      let fastest = Infinity
+      for (let round = 0; round < 5; round += 1) {
+        const started = performance.now()
+        run()
+        fastest = Math.min(fastest, performance.now() - started)
+      }
+      return fastest
+    }
+    expect(harness.text()).toBe(source)
+    expect(best(() => docText(harness.editor.state.doc))).toBeLessThan(50)
+    expect(best(() => project(source))).toBeLessThan(50)
   })
 })

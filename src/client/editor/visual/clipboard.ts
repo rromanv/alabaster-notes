@@ -2,8 +2,10 @@ import type { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
 
+import { lexLine } from '@/music'
+
 import { replaceWith } from './commands'
-import { project } from './project'
+import { BOM, project } from './project'
 import { docText, offsetAt } from './serialize'
 import { canonicalOfDoc, canonicalOfProjection } from './structure'
 
@@ -28,6 +30,38 @@ function touchesLocked(view: EditorView, from: number, to: number): boolean {
   return locked
 }
 
+/** Whether a pasted line is lyrics: text, chords and cues only. */
+function isLyric(line: string): boolean {
+  const tokens = lexLine(line)
+  return (
+    tokens !== null &&
+    tokens.every((token) => token.kind !== 'directive' && token.kind !== 'comment')
+  )
+}
+
+const isBreak = (char: string | undefined): boolean => char === '\n' || char === '\r'
+
+/**
+ * A pasted directive or comment line goes on a line of its own (Sol R1): pasting `{c: Softly}`
+ * between two words never glues the words onto it. Lyrics paste inline, as typed.
+ */
+export function onOwnLines(
+  source: string,
+  start: number,
+  end: number,
+  insert: string,
+  eol: string,
+): string {
+  const lines = insert.split(eol)
+  const first = lines[0] ?? ''
+  const last = lines[lines.length - 1] ?? ''
+  const lineStart = start === 0 || isBreak(source[start - 1]) || source[start - 1] === BOM
+  const lineEnd = end === source.length || isBreak(source[end])
+  const before = !lineStart && first !== '' && !isLyric(first) ? eol : ''
+  const after = !lineEnd && last !== '' && !isLyric(last) ? eol : ''
+  return before + insert + after
+}
+
 /**
  * Inserts `text` over the selection when the result reads back the same everywhere outside the
  * lines it touched; otherwise nothing changes (`syntax`).
@@ -41,7 +75,8 @@ export function pasteText(editor: Editor, text: string): ClipboardRefusal | null
   const source = docText(doc)
   const start = offsetAt(doc, from)
   const end = offsetAt(doc, to)
-  const insert = text.replace(/\r\n|\r|\n/g, String(doc.attrs.eol))
+  const eol = String(doc.attrs.eol)
+  const insert = onOwnLines(source, start, end, text.replace(/\r\n|\r|\n/g, eol), eol)
   const next = source.slice(0, start) + insert + source.slice(end)
   const projection = project(next)
   if (projection === null) return 'syntax'
@@ -82,7 +117,8 @@ export function clipboardHandlers(options: ClipboardOptions) {
       const editor = options.editor()
       const data = event.clipboardData
       const text = data?.getData('text/plain') ?? ''
-      if (editor === null) return true
+      // Read-only (a switch in progress): nothing goes in.
+      if (editor === null || !editor.isEditable) return true
       if (text === '') {
         if (data !== null && data.types.length > 0) options.onRefuse('plainOnly')
         return true
@@ -96,16 +132,16 @@ export function clipboardHandlers(options: ClipboardOptions) {
     },
     cut(view: EditorView, event: ClipboardEvent): boolean {
       if (!copySelection(view, event)) return false
-      view.dispatch(view.state.tr.deleteSelection())
+      if (view.editable) view.dispatch(view.state.tr.deleteSelection())
       return true
     },
     drop(view: EditorView, event: DragEvent): boolean {
       event.preventDefault()
       const editor = options.editor()
       const text = event.dataTransfer?.getData('text/plain') ?? ''
-      if (editor === null || text === '') {
-        if (text === '' && (event.dataTransfer?.types.length ?? 0) > 0)
-          options.onRefuse('plainOnly')
+      if (editor === null || !editor.isEditable) return true
+      if (text === '') {
+        if ((event.dataTransfer?.types.length ?? 0) > 0) options.onRefuse('plainOnly')
         return true
       }
       const at = view.posAtCoords({ left: event.clientX, top: event.clientY })

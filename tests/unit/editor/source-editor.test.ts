@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
+import { CompletionContext } from '@codemirror/autocomplete'
 import { deleteCharBackward, insertNewline } from '@codemirror/commands'
 import { EditorSelection } from '@codemirror/state'
+import { runScopeHandlers } from '@codemirror/view'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { candidates, openChordAt } from '@/editor/source/complete'
+import { candidates, chordCompletions, openChordAt } from '@/editor/source/complete'
 import { sourceContextAt } from '@/editor/source/context'
-import { cursorOffset, createSourceEditor, type SourceEditor } from '@/editor/source/create'
+import {
+  cursorOffset,
+  createSourceEditor,
+  diagnosticsOf,
+  type SourceEditor,
+} from '@/editor/source/create'
 import { highlightSegment, segmentsOf } from '@/editor/source/highlight'
 import { chartProblems } from '@/editor/source/lint'
 import { toOffset, toPos } from '@/editor/source/offsets'
@@ -80,6 +87,10 @@ function open(text: string) {
     backspace() {
       deleteCharBackward(view)
     },
+    /** A key through the editor's real key bindings. */
+    press(key: string, shiftKey = false) {
+      return runScopeHandlers(view, new KeyboardEvent('keydown', { key, shiftKey }), 'editor')
+    },
   }
 }
 
@@ -142,6 +153,87 @@ describe('Source editor', () => {
     expect(cursorOffset(harness.editor)).toBe(4)
     // The session's own changes are never reported back as edits.
     expect(harness.changes).toEqual([])
+  })
+
+  it('Enter and Shift+Enter through the real key bindings add one plain break (Opus R1)', () => {
+    for (const shift of [false, true]) {
+      const harness = open('one\ntwo \r\nthree')
+      harness.at('one\ntwo'.length)
+      expect(harness.press('Enter', shift)).toBe(true)
+      expect(harness.text()).toBe('one\ntwo\n \r\nthree')
+      const indented = open('  [G]Hola amigo')
+      indented.at('  [G]Hola'.length)
+      indented.press('Enter', shift)
+      expect(indented.text()).toBe('  [G]Hola\n amigo')
+    }
+  })
+
+  it('a new break never joins a stray ending beside it into one pair (Sol R1)', () => {
+    // An LF chart with a stray `\r`: Enter after it goes before it.
+    const lf = open('top\nabc\rdef\nend')
+    lf.at('top\nabc\r'.length)
+    lf.press('Enter')
+    expect(lf.text()).toBe('top\nabc\n\rdef\nend')
+    expect(parseChart(lf.text()).lines.map((line) => line.text)).toEqual([
+      'top',
+      'abc',
+      '',
+      'def',
+      'end',
+    ])
+    // A CR chart with a stray `\n`: Enter before it goes after it.
+    const cr = open('top\rabc\ndef\rend')
+    cr.at('top\rabc'.length)
+    cr.press('Enter')
+    expect(cr.text()).toBe('top\rabc\n\rdef\rend')
+    expect(parseChart(cr.text()).lines).toHaveLength(5)
+  })
+
+  it('a session change that completes a CRLF pair shows as a line break', () => {
+    const harness = open('A\r\nB\rC\r\n')
+    harness.editor.replace('A\r\nB\r\nC\r\n', null)
+    expect(harness.text()).toBe('A\r\nB\r\nC\r\n')
+    expect(harness.editor.view.state.doc.lines).toBe(4)
+  })
+
+  it('accepting a completion inserts the chord and its closing bracket', () => {
+    const harness = open('{t: x}\r\n[G]Hola [E')
+    const view = harness.editor.view
+    const pos = view.state.doc.length
+    const source = chordCompletions(() => ({ suggestions: ['G', 'Em7'], songChords: [] }))
+    const result = source(new CompletionContext(view.state, pos, true, view))
+    expect(result).not.toBeNull()
+    if (result === null || result instanceof Promise) return
+    const option = result.options.find((entry) => entry.label === 'Em7')
+    if (option === undefined || typeof option.apply !== 'function') throw new Error('no apply')
+    option.apply(view, option, result.from, pos)
+    expect(harness.text()).toBe('{t: x}\r\n[G]Hola [Em7]')
+    expect(cursorOffset(harness.editor)).toBe(harness.text().length)
+    // An existing `]` isn't doubled.
+    const closed = open('[G]Hola [E]la')
+    const at = '[G]Hola [E'.length
+    closed.at(at)
+    const next = source(
+      new CompletionContext(closed.editor.view.state, at, true, closed.editor.view),
+    )
+    if (next === null || next instanceof Promise) throw new Error('no completion')
+    const g = next.options.find((entry) => entry.label === 'G')
+    if (typeof g?.apply !== 'function') throw new Error('no apply')
+    g.apply(closed.editor.view, g, next.from, at)
+    expect(closed.text()).toBe('[G]Hola [G]la')
+  })
+
+  it('lint marks the issue’s own text in a mixed-ending chart (§18 AM10)', () => {
+    const text = 'one\ntwo\r\nthree\r{key: Q}\nend'
+    const harness = open(text)
+    const view = harness.editor.view
+    const found = diagnosticsOf(view.state, harness.editor.eol)
+    expect(found).toHaveLength(1)
+    const [diagnostic] = found
+    if (diagnostic === undefined) return
+    expect(view.state.sliceDoc(diagnostic.from, diagnostic.to)).toBe('Q')
+    expect(view.state.sliceDoc(diagnostic.from - 6, diagnostic.from)).toBe('{key: ')
+    expect(diagnostic.severity).toBe('warning')
   })
 
   it('palette edits go through text offsets', () => {

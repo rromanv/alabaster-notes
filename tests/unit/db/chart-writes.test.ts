@@ -150,6 +150,31 @@ describe('saveChart', () => {
     })
     library.close()
   })
+
+  it('reads a registry it can’t open, or none at all, as closed, not switched (§18 AM7)', async () => {
+    const { deps, library } = await setup()
+    const target = { kind: 'arrangement' as const, id: ARRANGEMENT, rev: 0 }
+    const stale = { kind: 'stale', reason: 'closed' }
+    // A registry handle that fails its read.
+    must(library.registry.db).close()
+    expect(await saveChart(deps, { songId: SONG, target, source: 'x' })).toEqual(stale)
+    const none = { ...deps, access: { ...deps.access, registry: () => null } }
+    expect(await saveChart(none, { songId: SONG, target, source: 'x' })).toEqual(stale)
+    library.close()
+  })
+
+  it('reads another library’s database as switched (§18 AM7)', async () => {
+    const { deps, library } = await setup()
+    const target = { kind: 'arrangement' as const, id: ARRANGEMENT, rev: 0 }
+    // The registry names this session active, but the open database is another library's.
+    const other = { ...deps, session: { userId: CAROL.id, libraryId: CAROL.library } }
+    await profileFor(library.registry, CAROL)
+    expect(await saveChart(other, { songId: SONG, target, source: 'x' })).toEqual({
+      kind: 'stale',
+      reason: 'switched',
+    })
+    library.close()
+  })
 })
 
 describe('addArrangementFrom', () => {

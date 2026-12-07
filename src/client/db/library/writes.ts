@@ -108,7 +108,10 @@ export async function checkIdentity(
 ): Promise<Dexie> {
   const registry = access.registry()
   if (registry !== null) {
-    const active = await readActiveProfile(registry)
+    // A registry that can't be read now is a brief closure, not a switch (§18 AM7).
+    const active = await readActiveProfile(registry).catch(() => {
+      throw new Stale('closed')
+    })
     if (active?.userId !== session.userId || active.libraryId !== session.libraryId) {
       throw new Stale('switched')
     }

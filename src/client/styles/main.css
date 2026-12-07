@@ -241,16 +241,17 @@
     color: var(--foreground);
   }
 
+  .ce-kept:not(.ce-kept-sectionStart, .ce-kept-sectionEnd) .ce-kept-title {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+
   .ce-kept-raw {
     margin: 0;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-  }
-
-  .ce-kept-sectionStart .ce-kept-raw,
-  .ce-kept-sectionEnd .ce-kept-raw {
-    display: none;
   }
 
   .ce-kept-sectionEnd .ce-kept-title {

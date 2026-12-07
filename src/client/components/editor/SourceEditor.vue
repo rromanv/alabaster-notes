@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
+import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 
 import { t } from '@/copy/en'
 import type { EditorSession } from '@/editor/session'
@@ -12,7 +12,12 @@ import { createSourceEditor, type SourceEditor } from '@/editor/source/create'
  * open shadow root: there its styles go into a constructed stylesheet, which the app's
  * `style-src 'self'` allows, where in the document it would write a `<style>` element (§4.1).
  */
-const props = defineProps<{ session: EditorSession; completions: () => CompletionLists }>()
+/** `inert`: read-only while a confirmed account switch runs (§18 AM2), from the moment it mounts. */
+const props = defineProps<{
+  session: EditorSession
+  completions: () => CompletionLists
+  inert?: boolean
+}>()
 const emit = defineEmits<{ context: [context: SourceContext]; save: [] }>()
 
 const host = useTemplateRef<HTMLElement>('host')
@@ -50,12 +55,20 @@ onMounted(() => {
       completions: () => props.completions(),
     },
   })
+  if (props.inert) editor.setReadOnly(true)
   detach = props.session.attach({
     replace(text, cursor) {
       editor?.replace(text, cursor)
     },
   })
 })
+
+watch(
+  () => props.inert,
+  (inert) => {
+    editor?.setReadOnly(inert)
+  },
+)
 
 onBeforeUnmount(() => {
   detach?.()
@@ -64,11 +77,11 @@ onBeforeUnmount(() => {
 })
 
 defineExpose({
-  edit: (from: number, to: number, insert: string, cursorAt: number) =>
-    editor?.edit(from, to, insert, cursorAt),
+  edit: (from: number, to: number, insert: string, cursorAt: number) => {
+    if (!props.inert) editor?.edit(from, to, insert, cursorAt)
+  },
   focusOffset: (offset: number) => editor?.focusOffset(offset),
   focus: () => editor?.view.focus(),
-  setInert: (inert: boolean) => editor?.setReadOnly(inert),
 })
 </script>
 
