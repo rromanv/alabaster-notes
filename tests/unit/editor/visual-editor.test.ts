@@ -263,7 +263,14 @@ describe('visual editor', () => {
     expect(onOwnLines('ab', 1, 1, 'x', '\n')).toBe('x')
     expect(onOwnLines('a\r\nb', 3, 3, '{c: y}', '\r\n')).toBe('{c: y}\r\n')
     expect(onOwnLines('\uFEFFb', 1, 1, '{c: y}', '\n')).toBe('{c: y}\n')
-    expect(onOwnLines('ab', 1, 1, '{c: y}\n[G]z', '\n')).toBe('\n{c: y}\n[G]z')
+    // Several lines split the line at the cursor at both ends, lyrics too (§3.6, Sol R2).
+    expect(onOwnLines('ab', 1, 1, '{c: y}\n[G]z', '\n')).toBe('\n{c: y}\n[G]z\n')
+    expect(onOwnLines('ab', 1, 1, 'hola\n', '\n')).toBe('\nhola\n')
+    const lyrics = open('beforeafter\nfin')
+    lyrics.at('before'.length)
+    expect(pasteText(lyrics.editor, '[G]One\n[C]Two')).toBeNull()
+    expect(lyrics.text()).toBe('before\n[G]One\n[C]Two\nafter\nfin')
+    stable(lyrics)
   })
 
   it('pastes nothing while the editor is read-only (§18 AM2)', () => {

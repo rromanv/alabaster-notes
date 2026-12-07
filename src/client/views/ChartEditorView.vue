@@ -37,6 +37,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { documentTitle, documentTitleFor, format, t, type CopyKey } from '@/copy/en'
 import type { LibrarySession } from '@/db/library/access'
 import { addArrangementFrom, saveChart, type ChartTarget } from '@/db/library/operations'
+import { readArrangement } from '@/db/library/live'
 import { localRevOf } from '@/db/library/records'
 import { Autosave, type AutosaveState } from '@/editor/autosave'
 import { chordsInSong, keyAt, paletteLists } from '@/editor/chords'
@@ -49,8 +50,9 @@ import {
   forget,
   isDiscarding,
   keep,
-  recoveryFor,
+  recoveryToOffer,
   registerEditor,
+  restoreOutcome,
   type Recovery,
 } from '@/editor/unsaved'
 import type { VisualContext } from '@/editor/visual/commands'
@@ -87,8 +89,11 @@ const library = useLibraryStore()
 const readiness = useReadinessStore()
 const account = useAccountStore()
 const online = useOnline()
-/** Tailwind's `lg`: the palette and sections sit beside the chart instead of in panels. */
-const wide = useMediaQuery('(min-width: 1024px)')
+/**
+ * Tailwind's `lg` (64rem, so it follows the browser's font size as the CSS does, Opus R2): the
+ * palette and sections sit beside the chart instead of in panels.
+ */
+const wide = useMediaQuery('(min-width: 64rem)')
 
 /**
  * Signed in as someone else: the notice Settings shows, here too, so the switch dialog can open
@@ -149,6 +154,9 @@ const polite = ref<string | null>(null)
 const assertive = ref<string | null>(null)
 const recovery = ref<Recovery | null>(null)
 const inert = ref(false)
+/** Where each editor's cursor is, as it last said (the palette's target). */
+const visualContext = ref<VisualContext>({ kind: 'none' })
+const sourceContext = ref<SourceContext | null>(null)
 const sideBySide = ref(true)
 const showChords = ref(false)
 const showSections = ref(false)
@@ -181,8 +189,8 @@ const chartIssue = computed(
 
 const visualRef = useTemplateRef<{
   insertChord(inner: string): boolean
-  replaceChord(pos: number, inner: string): boolean
-  removeChord(pos: number): boolean
+  replaceChord(pos: number, inner: string, expected?: string): boolean
+  removeChord(pos: number, expected?: string): boolean
   focus(): void
 }>('visual')
 const sourceRef = useTemplateRef<{
@@ -235,11 +243,6 @@ function exportCopy(): Promise<void> {
   return Promise.resolve()
 }
 
-function setInert(value: boolean): void {
-  inert.value = value
-  if (binding.value !== null) binding.value.session.locked = value
-}
-
 function bind(): void {
   const current = detail.value
   const session = library.session
@@ -271,6 +274,11 @@ function bind(): void {
           return saveChart(deps, { songId: id, target: saveTarget, source })
         },
         isOpen: () => handle()?.state === 'open',
+        reread: async (arrangementId) => {
+          const db = handle()?.db ?? null
+          const record = db === null ? null : await readArrangement(db, arrangementId)
+          return record === null ? null : { localRev: localRevOf(record), source: record.source }
+        },
         onOpen: (listener) => {
           const database = handle()
           if (database === null) return () => undefined
@@ -309,7 +317,10 @@ function bind(): void {
     hasUnsaved: () => bound.autosave.pending,
     title: () => bound.title,
     exportCopy,
-    setInert,
+    setInert: (value) => {
+      inert.value = value
+      editorSession.locked = value
+    },
     generation: () => generation.value,
   })
   bound.dispose = () => {
@@ -325,14 +336,12 @@ function bind(): void {
   customConfirmed.value = false
   modeChosen.value = false
   chooseStartMode(initial)
-  // Text kept from a switch made elsewhere (§18 AM1): for this chart, for the one the address
-  // names if it's gone, or from when the song had no chart yet.
-  const named = typeof wanted === 'string' && wanted !== bound.arrangementId ? wanted : null
-  recovery.value =
-    recoveryFor(session, id, bound.arrangementId) ??
-    (named === null ? undefined : recoveryFor(session, id, named)) ??
-    (bound.arrangementId === null ? undefined : recoveryFor(session, id, null)) ??
-    null
+  // The palette acts on this session's editor only, once it says where its cursor is (Sol R2).
+  resetContexts()
+  recovery.value = recoveryToOffer(session, id, {
+    bound: bound.arrangementId,
+    existing: current.arrangements.map((entry) => entry.id),
+  })
 }
 
 /**
@@ -432,18 +441,8 @@ function checkLive(): void {
   })
   if (verdict === 'own' || verdict === 'older') return
   if (verdict === 'same') {
+    // A save refused for this revision alone carries on from the new one (§18 AM9).
     bound.autosave.advance(record.id, localRevOf(record))
-    // A save that met only a rename paused for this check: it carries on from there (Opus R1).
-    if (bound.autosave.state.kind === 'changed' && conflict.value === null) {
-      bound.autosave.rebase(
-        {
-          target: { kind: 'arrangement', id: record.id, rev: localRevOf(record) },
-          savedText: record.source,
-          cleanText: record.source,
-        },
-        bound.session.text,
-      )
-    }
     return
   }
   if (clean && conflict.value === null) {
@@ -489,7 +488,19 @@ const currentName = computed(() => {
   return arrangements.value.find((entry) => entry.id === id)?.name ?? t('name.original')
 })
 
+/** Set while a copy is being saved: a second press makes no second copy (Neon R2). */
+const savingCopy = ref(false)
 async function saveAsArrangement(): Promise<void> {
+  if (savingCopy.value) return
+  savingCopy.value = true
+  try {
+    await saveCopy()
+  } finally {
+    savingCopy.value = false
+  }
+}
+
+async function saveCopy(): Promise<void> {
   const bound = binding.value
   const deps = owner.deps()
   if (bound === null) return
@@ -537,23 +548,19 @@ function restoreRecovery(): void {
   forget(kept)
   recovery.value = null
   // Checked against the chart the text was kept for, which may not be the one open now.
-  const record =
-    kept.arrangementId === null
-      ? undefined
-      : arrangements.value.find((entry) => entry.id === kept.arrangementId)
-  const unchanged =
-    kept.arrangementId === bound.arrangementId &&
-    (kept.arrangementId === null
-      ? arrangements.value.length === 0
-      : record !== undefined &&
-        localRevOf(record) === kept.baseRev &&
-        record.source === kept.baseText)
-  bound.session.apply(kept.text)
-  if (!unchanged) {
-    conflict.value =
-      record === undefined && kept.arrangementId !== null ? 'arrangementDeleted' : 'changed'
+  const record = arrangements.value.find((entry) => entry.id === kept.arrangementId)
+  const outcome = restoreOutcome(
+    kept,
+    bound.arrangementId,
+    record === undefined ? null : { localRev: localRevOf(record), source: record.source },
+    arrangements.value.length,
+  )
+  // Anything but the same chart unchanged waits for the musician: nothing is written meanwhile.
+  if (outcome !== 'unchanged') {
+    conflict.value = outcome === 'deleted' ? 'arrangementDeleted' : 'changed'
     bound.autosave.pause()
   }
+  bound.session.apply(kept.text)
 }
 
 function discardRecovery(): void {
@@ -581,24 +588,30 @@ function setMode(next: Mode): void {
   }
   if (next !== 'preview') void preferredMode.set(next)
   notice.value = null
+  resetContexts()
   mode.value = next
+}
+/** A new editor says where its cursor is before the palette acts on it. */
+function resetContexts(): void {
+  visualContext.value = { kind: 'none' }
+  sourceContext.value = null
 }
 function confirmVisual(): void {
   customConfirmed.value = true
   visualConfirmOpen.value = false
   notice.value = null
   void preferredMode.set('visual')
+  resetContexts()
   mode.value = 'visual'
 }
 function onUnprojectable(): void {
+  resetContexts()
   mode.value = 'source'
   notice.value = 'editor.switchedToSource'
 }
 
 // Palette and sections ------------------------------------------------------------------------
 
-const visualContext = ref<VisualContext>({ kind: 'none' })
-const sourceContext = ref<SourceContext | null>(null)
 const target = computed<PaletteTarget>(() => {
   if (mode.value === 'visual') {
     const context = visualContext.value
@@ -625,13 +638,17 @@ function insertChord(inner: string): void {
     sourceRef.value?.edit(at, at, `[${inner}]`, at + inner.length + 2)
   }
 }
+/** Whether the text still holds the palette's chord where Source last said it was (Sol R2). */
+function chordStillAt(from: number, to: number, inner: string): boolean {
+  return binding.value?.session.text.slice(from, to) === `[${inner}]`
+}
 function replaceChord(inner: string): void {
   const context = mode.value === 'visual' ? visualContext.value : sourceContext.value
   if (context?.kind !== 'chord') return
   if (mode.value === 'visual' && 'pos' in context) {
-    visualRef.value?.replaceChord(context.pos, inner)
+    visualRef.value?.replaceChord(context.pos, inner, context.inner)
     visualRef.value?.focus()
-  } else if ('from' in context) {
+  } else if ('from' in context && chordStillAt(context.from, context.to, context.inner)) {
     sourceRef.value?.edit(context.from, context.to, `[${inner}]`, context.from + inner.length + 2)
   }
 }
@@ -639,9 +656,9 @@ function removeChord(): void {
   const context = mode.value === 'visual' ? visualContext.value : sourceContext.value
   if (context?.kind !== 'chord') return
   if (mode.value === 'visual' && 'pos' in context) {
-    visualRef.value?.removeChord(context.pos)
+    visualRef.value?.removeChord(context.pos, context.inner)
     visualRef.value?.focus()
-  } else if ('from' in context) {
+  } else if ('from' in context && chordStillAt(context.from, context.to, context.inner)) {
     sourceRef.value?.edit(context.from, context.to, '', context.from)
   }
 }
@@ -827,6 +844,7 @@ const headingElement = useTemplateRef<HTMLElement>('headingElement')
 useRouteHeading(headingElement)
 useTitle(
   computed(() => {
+    if (binding.value !== null) return documentTitleFor(binding.value.title)
     if (detail.value?.song) return documentTitleFor(detail.value.song.title)
     if (detail.value !== undefined) return documentTitle('song.notFound')
     return documentTitle('editor.title')
@@ -982,7 +1000,7 @@ async function chooseArrangement(id: string): Promise<void> {
             <Button
               v-if="binding.arrangementId !== null || conflict !== null"
               variant="outline"
-              :disabled="inert || conflict === 'songDeleted'"
+              :disabled="inert || savingCopy || conflict === 'songDeleted'"
               data-testid="save-as-arrangement"
               @click="saveAsArrangement"
             >
@@ -1025,7 +1043,7 @@ async function chooseArrangement(id: string): Promise<void> {
               <span class="flex flex-wrap gap-2">
                 <Button
                   v-if="conflict !== 'songDeleted'"
-                  :disabled="inert"
+                  :disabled="inert || savingCopy"
                   @click="saveAsArrangement"
                 >
                   {{ t('action.saveAsArrangement') }}

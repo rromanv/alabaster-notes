@@ -51,12 +51,12 @@ export function lineEndingFilter(eol: string) {
     if (userEvent === undefined) return tr
     const doc = tr.startState.doc
     const specs: { from: number; to: number; insert: string }[] = []
-    const changed = { adjusted: false }
+    const changed = { adjusted: false, refused: false }
     tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
       let from = fromA
       let to = toA
       const raw = inserted.sliceString(0, inserted.length, eol)
-      const insert = raw.replace(/\r\n|\r|\n/g, eol)
+      let insert = raw.replace(/\r\n|\r|\n/g, eol)
       if (insert !== raw) changed.adjusted = true
       const splitAt = (pos: number): boolean =>
         charBefore(doc, pos, eol) === '\r' && charAt(doc, pos, eol) === '\n'
@@ -76,19 +76,31 @@ export function lineEndingFilter(eol: string) {
           changed.adjusted = true
         }
       }
-      // A new break never joins a stray `\r` or `\n` beside it into one `\r\n` (Sol R1): in an LF
-      // chart, Enter after a stray `\r` goes before it; in a CR chart, before a stray `\n`, after it.
-      if (from === to && insert.startsWith('\n') && charBefore(doc, from, eol) === '\r') {
+      // No edit joins a stray `\r` and a `\n` across its edges into one `\r\n` (Sol R1, R2). In an
+      // LF chart a new break goes before a stray `\r`, which then ends the empty line it makes; in
+      // a CR chart one goes after a stray `\n` the same way. A deletion that would leave the two
+      // side by side is refused: the lines it would merge stay as they are.
+      if (insert.startsWith('\n') && charBefore(doc, from, eol) === '\r') {
         from -= 1
-        to -= 1
+        insert = `\n\r${insert.slice(1)}`
         changed.adjusted = true
-      } else if (from === to && insert.endsWith('\r') && charAt(doc, to, eol) === '\n') {
-        from += 1
+      }
+      if (insert.endsWith('\r') && charAt(doc, to, eol) === '\n') {
         to += 1
+        insert = `${insert.slice(0, -1)}\n\r`
         changed.adjusted = true
+      }
+      if (
+        insert === '' &&
+        from !== to &&
+        charBefore(doc, from, eol) === '\r' &&
+        charAt(doc, to, eol) === '\n'
+      ) {
+        changed.refused = true
       }
       specs.push({ from, to, insert })
     })
+    if (changed.refused) return []
     if (!changed.adjusted) return tr
     const changes = tr.startState.changes(specs)
     const last = specs[specs.length - 1]

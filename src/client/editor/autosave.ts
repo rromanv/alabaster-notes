@@ -30,6 +30,13 @@ export interface AutosaveDeps {
   onState(state: AutosaveState): void
   /** After every committed write (the editor's new baseline). */
   onSaved?(saved: SavedChart, text: string): void
+  /**
+   * The stored chart now, read after a write is refused as `changed`: when only its name changed
+   * (§18 AM9), the write goes again on the new revision instead of pausing.
+   */
+  reread?(
+    arrangementId: string,
+  ): Promise<{ readonly localRev: number; readonly source: string } | null>
 }
 
 export const DEBOUNCE_MS = 800
@@ -78,6 +85,11 @@ export class Autosave {
   #epoch = 0
   /** Whether the last write that finished committed, or can simply go again. */
   #lastOk = true
+  /**
+   * Paused only because a write was refused, before anything said why: a later read that shows
+   * only a rename resumes it. A pause the editor asks for (a conflict) never sets this.
+   */
+  #refused = false
 
   constructor(deps: AutosaveDeps, baseline: Baseline) {
     this.#deps = deps
@@ -201,11 +213,14 @@ export class Autosave {
     readonly source: string
   }): 'own' | 'same' | 'other' | 'older' {
     const target = this.#target
+    // This window's write, read as it landed, or with a rename on top before its own result
+    // arrived (Opus R2); once it has, a rename on top reads as `same` and moves the baseline.
+    const unconfirmed = (rev: number) => target.kind !== 'arrangement' || rev > target.rev
     const known = this.#expected.find(
       (entry) =>
         (entry.arrangementId === null || entry.arrangementId === record.id) &&
-        entry.rev === record.localRev &&
-        entry.text === record.source,
+        entry.text === record.source &&
+        (entry.rev === record.localRev || (entry.rev < record.localRev && unconfirmed(entry.rev))),
     )
     if (known !== undefined) return 'own'
     if (target.kind === 'arrangement' && record.localRev <= target.rev) return 'older'
@@ -217,11 +232,18 @@ export class Autosave {
   advance(id: string, rev: number): void {
     if (this.#target.kind === 'arrangement' && this.#target.id === id && rev > this.#target.rev) {
       this.#target = { kind: 'arrangement', id, rev }
+      // A write refused for this revision alone goes again on the new one.
+      if (this.#refused && this.#paused && !this.#disposed) {
+        this.#refused = false
+        this.#paused = false
+        this.edit(this.#text)
+      }
     }
   }
 
   /** Another window changed the chart: autosave stops until the musician chooses (§9.4). */
   pause(): void {
+    this.#refused = false
     this.#paused = true
     this.#cancelTimers()
     this.#cancelRetry()
@@ -240,6 +262,8 @@ export class Autosave {
     this.#epoch += 1
     this.#cancelTimers()
     this.#paused = false
+    this.#refused = false
+    this.#lastOk = true
     this.#target = baseline.target
     this.#savedText = baseline.savedText
     this.#cleanText = baseline.cleanText
@@ -333,15 +357,28 @@ export class Autosave {
       text,
     })
     this.#set({ kind: 'saving' })
-    const run: Promise<void> = this.#deps.save(text, target).then((result) => {
+    const run: Promise<void> = this.#deps.save(text, target).then(async (result) => {
+      if (result.kind === 'changed') await this.#reconcile(target, epoch)
       if (this.#inFlight === run) this.#inFlight = null
-      this.#lastOk = result.kind === 'ok'
-      // A new baseline came while this write ran: its result belongs to the old one (Neon R1).
+      // A new baseline came while this write ran: its result belongs to the old one (Neon R1),
+      // and says nothing about saves from the new one (Neon R2).
       if (epoch !== this.#epoch) return
+      this.#lastOk = result.kind === 'ok'
       this.#outcome(result, text, target)
     })
     this.#inFlight = run
     await run
+  }
+
+  /** After a refused write: if the stored chart differs only by its name, move to its revision. */
+  async #reconcile(used: ChartTarget, epoch: number): Promise<void> {
+    if (used.kind !== 'arrangement' || this.#deps.reread === undefined) return
+    if (this.#advancedSince(used)) return
+    const latest = await this.#deps.reread(used.id).catch(() => null)
+    if (latest === null || epoch !== this.#epoch) return
+    if (this.#savedText !== null && latest.source === this.#savedText) {
+      this.advance(used.id, latest.localRev)
+    }
   }
 
   #outcome(result: WriteResult<SavedChart>, text: string, used: ChartTarget): void {
@@ -380,7 +417,7 @@ export class Autosave {
           }
           return
         }
-        this.pause()
+        this.#refuse()
         return
       case 'stale':
         if (result.reason === 'switched') this.switched()
@@ -395,6 +432,13 @@ export class Autosave {
         this.#scheduleRetry()
         return
     }
+  }
+
+  /** Paused until something says why; if nothing else had paused it, a rename can resume it. */
+  #refuse(): void {
+    const pausedBefore = this.#paused
+    this.pause()
+    this.#refused = !pausedBefore
   }
 
   #advancedSince(used: ChartTarget): boolean {

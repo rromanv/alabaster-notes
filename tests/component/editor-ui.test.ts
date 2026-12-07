@@ -1,6 +1,7 @@
 // Dexie looks for a global indexedDB when it loads; it must be in place before any app module.
 import 'fake-indexeddb/auto'
 
+import { EditorView } from '@codemirror/view'
 import type { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import { mount } from '@vue/test-utils'
@@ -14,6 +15,8 @@ import SectionsPanel from '@/components/editor/SectionsPanel.vue'
 import SourceIssues from '@/components/editor/SourceIssues.vue'
 import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import { format, t } from '@/copy/en'
+import * as live from '@/db/library/live'
+import * as operations from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
 import { libraryTables } from '@/db/records'
 import { chartProblems } from '@/editor/source/lint'
@@ -71,6 +74,50 @@ async function visualEditor(): Promise<Editor> {
   })
   if (found === undefined) throw new Error('no editor')
   return found
+}
+
+/** Types through the editor's own input handling, so refusals apply as they do for a keyboard. */
+function typeKeys(editor: Editor, offset: number, text: string): void {
+  const pos = positionAt(editor.state.doc, offset)
+  editor.view.dispatch(
+    editor.state.tr.setSelection(TextSelection.near(editor.state.doc.resolve(pos))),
+  )
+  for (const char of text) {
+    const { view } = editor
+    const { from, to } = view.state.selection
+    const handled = view.someProp('handleTextInput', (handle) =>
+      handle(view, from, to, char, () => view.state.tr.insertText(char, from, to)),
+    )
+    if (handled !== true) view.dispatch(view.state.tr.insertText(char, from, to))
+  }
+}
+
+/** The Source editor's CodeMirror view, inside its shadow root. */
+function sourceView(): EditorView {
+  const root = document.querySelector('[data-testid="source-editor"]')?.shadowRoot
+  const content = root?.querySelector<HTMLElement>('.cm-content')
+  const view = content === null || content === undefined ? null : EditorView.findFromDOM(content)
+  if (view === null) throw new Error('no Source view')
+  return view
+}
+
+/** Holds the next call of `name` until the returned release runs. */
+function holdNext(name: 'saveChart' | 'addArrangementFrom') {
+  const real = operations[name] as (...args: unknown[]) => Promise<unknown>
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const spy = vi.spyOn(operations, name).mockImplementationOnce((async (...args: unknown[]) => {
+    await gate
+    return real(...args)
+  }) as never)
+  return {
+    spy,
+    release: () => {
+      release()
+    },
+  }
 }
 
 function typeAt(editor: Editor, offset: number, text: string): void {
@@ -342,19 +389,67 @@ describe('the chart editor, round 1 regressions', () => {
     )
   })
 
-  it('Save as New Arrangement keeps the typing out of the original (Sol R1)', async () => {
+  it('Save as New Arrangement holds the original while the copy is written (Sol R1, R2)', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`)
     const editor = await visualEditor()
-    typeAt(editor, LYRIC, 'copy ')
-    document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+    const copy = holdNext('addArrangementFrom')
+    try {
+      typeAt(editor, LYRIC, 'copy ')
+      document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.click()
+      await vi.waitFor(() => {
+        expect(copy.spy).toHaveBeenCalled()
+      })
+      // A second press while the copy is written makes no second copy (Neon R2).
+      expect(
+        document.querySelector<HTMLButtonElement>('[data-testid="save-as-arrangement"]')?.disabled,
+      ).toBe(true)
+      typeAt(editor, LYRIC, 'latest ')
+      await new Promise((resolve) => setTimeout(resolve, 1200))
+      expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(FIRST_SOURCE)
+      copy.release()
+      await vi.waitFor(
+        async () => {
+          const all = await tables().arrangements.where('songId').equals(songId(1)).toArray()
+          expect(all).toHaveLength(2)
+          expect(all.find((entry) => entry.id !== ARRANGEMENT)?.source).toContain(
+            'latest copy Te doy',
+          )
+        },
+        { timeout: 4000 },
+      )
+      expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(FIRST_SOURCE)
+    } finally {
+      copy.release()
+    }
+  })
+
+  it('a copy that fails from the conflict banner leaves the original paused', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`)
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'mine ')
+    const current = await tables().arrangements.get(ARRANGEMENT)
+    if (current === undefined) throw new Error('missing')
+    await tables().arrangements.put({
+      ...current,
+      source: 'theirs',
+      localRev: localRevOf(current) + 1,
+    })
+    await vi.waitFor(() => {
+      if (document.querySelector('[data-testid="editor-conflict"]') === null)
+        throw new Error('no banner')
+    })
+    vi.spyOn(operations, 'addArrangementFrom').mockResolvedValueOnce({ kind: 'failed' })
+    const saving = vi.spyOn(operations, 'saveChart')
+    const banner = document.querySelector('[data-testid="editor-conflict"]')
+    if (banner === null) throw new Error('no banner')
+    buttonNamed(t('action.saveAsArrangement'), banner).click()
     await app.settle()
+    typeAt(editor, LYRIC, 'more ')
     await new Promise((resolve) => setTimeout(resolve, 1200))
-    const all = await tables().arrangements.where('songId').equals(songId(1)).toArray()
-    expect(all.find((entry) => entry.id === ARRANGEMENT)?.source).toBe(FIRST_SOURCE)
-    expect(all.map((entry) => entry.source)).toContain(
-      '{title: Corazón Abierto}\n{key: G}\n[G]copy Te doy mi co[C]razón',
-    )
-    expect(all).toHaveLength(2)
+    // Still paused for the musician's choice: not even an attempt to write the original.
+    expect(saving).not.toHaveBeenCalled()
+    expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe('theirs')
+    expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
   })
 
   it('Keep Editing leaves the arrangement picker on the open chart (Opus R1)', async () => {
@@ -466,6 +561,348 @@ describe('the chart editor, round 1 regressions', () => {
   }, 20_000)
 })
 
+describe('the chart editor, round 2 regressions', () => {
+  it('waits for a write still out before leaving, even when the text matches the old one (Sol R1)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
+    const editor = await visualEditor()
+    const write = holdNext('saveChart')
+    try {
+      typeAt(editor, LYRIC, 'x')
+      await vi.waitFor(() => {
+        expect(write.spy).toHaveBeenCalled()
+      })
+      // Undone while the write is out: the screen shows the stored text again.
+      editor.commands.keyboardShortcut('Mod-z')
+      expect(docText(editor.state.doc)).toBe(FIRST_SOURCE)
+      void app.router.push('/settings')
+      await app.settle()
+      expect(app.router.currentRoute.value.path).toBe(`/songs/${songId(1)}/chart`)
+      write.release()
+      await vi.waitFor(
+        () => {
+          expect(app?.router.currentRoute.value.path).toBe('/settings')
+        },
+        { timeout: 4000 },
+      )
+      expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(FIRST_SOURCE)
+    } finally {
+      write.release()
+    }
+  })
+
+  it('a first save during Done lands on the new chart and Done still leaves (Sol R1)', async () => {
+    app = await libraryApp([song(3)], `/songs/${songId(3)}/chart`, { shell: true })
+    const editor = await visualEditor()
+    typeAt(editor, '{title: Song 3}\n'.length, 'Hola')
+    document.querySelector<HTMLAnchorElement>('[data-testid="editor-done"]')?.click()
+    await vi.waitFor(
+      () => {
+        expect(app?.router.currentRoute.value.name).toBe('song')
+      },
+      { timeout: 4000 },
+    )
+    const stored = await tables().arrangements.where('songId').equals(songId(3)).first()
+    expect(stored?.source).toBe('{title: Song 3}\nHola')
+  })
+
+  it('leaving right after a rename elsewhere saves, without asking to discard (Sol R2)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'mine ')
+    const current = await tables().arrangements.get(ARRANGEMENT)
+    if (current === undefined) throw new Error('missing')
+    const deps = app.library.writeDepsFor(app.library.session)
+    if (deps === null) throw new Error('no write session')
+    const renaming = operations.renameArrangement(deps, ARRANGEMENT, localRevOf(current), 'Renamed')
+    void app.router.push('/settings')
+    expect((await renaming).kind).toBe('ok')
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('[data-testid="confirm-dialog"]')).toBeNull()
+        expect(app?.router.currentRoute.value.path).toBe('/settings')
+      },
+      { timeout: 4000 },
+    )
+    const stored = await tables().arrangements.get(ARRANGEMENT)
+    expect(stored?.name).toBe('Renamed')
+    expect(stored?.source).toBe('{title: Corazón Abierto}\n{key: G}\n[G]mine Te doy mi co[C]razón')
+  })
+
+  it('the palette never acts on the last arrangement’s chord after a switch (Sol R2)', async () => {
+    const longer = `${SECOND_SOURCE} with more ordinary lyrics to remove`
+    app = await libraryApp(
+      [
+        song(1, { title: 'Corazón Abierto', language: 'es' }),
+        chart(1, 1, FIRST_SOURCE),
+        chart(2, 1, longer, 'Acoustic'),
+      ],
+      `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`,
+      { shell: true },
+    )
+    await visualEditor()
+    document.querySelector<HTMLButtonElement>('[data-testid="mode-source"]')?.click()
+    let first: EditorView | undefined
+    await vi.waitFor(() => {
+      first = sourceView()
+    })
+    if (first === undefined) throw new Error('no Source view')
+    first.dispatch({ selection: { anchor: FIRST_SOURCE.indexOf('[C]') + 1 } })
+    document.querySelector<HTMLButtonElement>('[data-testid="toggle-chords"]')?.click()
+    await nextTick()
+    expect(
+      document.querySelector<HTMLButtonElement>('[data-testid="palette-remove"]')?.disabled,
+    ).toBe(false)
+    await app.router.replace({ query: { arrangement: SECOND } })
+    await app.settle()
+    const second = sourceView()
+    expect(second).not.toBe(first)
+    document.querySelector<HTMLButtonElement>('[data-testid="palette-remove"]')?.click()
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    expect(second.state.sliceDoc()).toBe(longer)
+    expect((await tables().arrangements.get(SECOND))?.source).toBe(longer)
+  })
+
+  it('offers kept text for a deleted arrangement when the song’s chart is opened normally (Sol R2)', async () => {
+    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
+      shell: true,
+    })
+    const editor = await visualEditor()
+    const alice = tables()
+    const refuse = () => {
+      throw new Error('not now')
+    }
+    alice.arrangements.hook('updating', refuse)
+    typeAt(editor, LYRIC, 'keep my words ')
+    await app.switchTo(BOB)
+    alice.arrangements.hook('updating').unsubscribe(refuse)
+    const current = await alice.arrangements.get(ARRANGEMENT)
+    if (current === undefined) throw new Error('missing')
+    await alice.arrangements.put({
+      ...current,
+      deletedAt: Date.now(),
+      localRev: localRevOf(current) + 1,
+    })
+    await app.switchBack()
+    await app.router.push(`/songs/${songId(1)}`)
+    await app.settle()
+    document.querySelector<HTMLAnchorElement>('[data-testid="edit-chart"]')?.click()
+    await visualEditor()
+    expect(app.router.currentRoute.value.query.arrangement).toBe(SECOND)
+    await vi.waitFor(() => {
+      if (document.querySelector('[data-testid="editor-recovery"]') === null)
+        throw new Error('no offer')
+    })
+    document.querySelector<HTMLButtonElement>('[data-testid="restore-recovery"]')?.click()
+    await app.settle()
+    expect(document.querySelector('[data-testid="editor-conflict"]')?.textContent).toContain(
+      t('form.chartDeletedElsewhere'),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    // Nothing reaches the chart that's open; Save as New Arrangement keeps the text.
+    expect((await tables().arrangements.get(SECOND))?.source).toBe(SECOND_SOURCE)
+  }, 15_000)
+
+  it('a chart opened while a confirmed switch runs is read-only too (Sol R2)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
+    const first = await visualEditor()
+    app.account.mismatch = { email: BOB.email, userId: BOB.id }
+    await app.settle()
+    const notice = document.querySelector('[data-testid="editor-account-notice"]')
+    if (notice === null) throw new Error('no notice')
+    buttonNamed(format('account.switchAction', { current: BOB.email }), notice).click()
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.disabled,
+      ).toBe(false)
+    })
+    let finish: (outcome: SwitchOutcome) => void = () => undefined
+    vi.spyOn(app.account, 'switchAccount').mockReturnValue(
+      new Promise<SwitchOutcome>((resolve) => {
+        finish = resolve
+      }),
+    )
+    document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.click()
+    await app.settle()
+    expect(first.isEditable).toBe(false)
+    try {
+      await app.router.push(`/songs/${songId(3)}`)
+      await app.settle()
+      document.querySelector<HTMLAnchorElement>('[data-testid="edit-chart"]')?.click()
+      const second = await newVisualEditor(first)
+      expect(second.isEditable).toBe(false)
+      finish('not-switched')
+      await app.settle()
+      expect(second.isEditable).toBe(true)
+    } finally {
+      finish('not-switched')
+      await app.settle()
+    }
+  })
+
+  it('confirming the switch lets go of unsaved text: nothing reaches the next songbook (§13.2, AM2)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
+    const editor = await visualEditor()
+    tables().arrangements.hook('updating', () => {
+      throw new Error('not now')
+    })
+    typeAt(editor, LYRIC, 'warned ')
+    app.account.mismatch = { email: BOB.email, userId: BOB.id }
+    await app.settle()
+    const notice = document.querySelector('[data-testid="editor-account-notice"]')
+    if (notice === null) throw new Error('no notice')
+    buttonNamed(format('account.switchAction', { current: BOB.email }), notice).click()
+    await vi.waitFor(
+      () => {
+        const dialog = document.querySelector('[data-testid="switch-dialog"]')
+        expect(dialog?.textContent).toContain(
+          format('switch.unsavedChart', { title: 'Corazón Abierto' }),
+        )
+      },
+      { timeout: 8000 },
+    )
+    const seen: { incoming: ReturnType<typeof libraryTables> | null } = { incoming: null }
+    vi.spyOn(app.account, 'switchAccount').mockImplementation(async () => {
+      const bob = await app?.switchTo(BOB)
+      if (bob === undefined) throw new Error('no app')
+      const db = (await bob.connection()).handle.db
+      if (db === null) throw new Error('closed')
+      seen.incoming = libraryTables(db)
+      return 'switched'
+    })
+    document.querySelector<HTMLButtonElement>('[data-testid="switch-confirm"]')?.click()
+    await vi.waitFor(() => {
+      expect(seen.incoming).not.toBeNull()
+    })
+    await app.settle()
+    const next = seen.incoming
+    if (next === null) throw new Error('no incoming')
+    expect(await next.arrangements.count()).toBe(0)
+    expect(await next.outbox.count()).toBe(0)
+    expect(
+      recoveryFor({ userId: ALICE.id, libraryId: ALICE.library }, songId(1), ARRANGEMENT),
+    ).toBeUndefined()
+    expect(
+      recoveryFor({ userId: BOB.id, libraryId: BOB.library }, songId(1), ARRANGEMENT),
+    ).toBeUndefined()
+  }, 20_000)
+
+  it('the switch dialog checks open charts afresh each time, and when the count can’t be read', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
+    const editor = await visualEditor()
+    const refuse = () => {
+      throw new Error('not now')
+    }
+    tables().arrangements.hook('updating', refuse)
+    typeAt(editor, LYRIC, 'stuck ')
+    app.account.mismatch = { email: BOB.email, userId: BOB.id }
+    // The fresh count can't be read: the count is unknown, never the one from before the save.
+    vi.spyOn(live, 'readOutboxCount').mockRejectedValueOnce(new Error('read failed'))
+    const pinia = getActivePinia()
+    if (pinia === undefined) throw new Error('no pinia')
+    const dialog = mount(SwitchAccountDialog, {
+      props: { open: true },
+      global: { plugins: [pinia] },
+      attachTo: document.body,
+    })
+    const named = format('switch.unsavedChart', { title: 'Corazón Abierto' })
+    await vi.waitFor(
+      () => {
+        const shown = document.querySelector('[data-testid="switch-dialog"]')
+        expect(shown?.textContent).toContain(named)
+        expect(shown?.textContent).toContain(
+          format('account.switch.unsyncedUnknown', { owner: ALICE.email }),
+        )
+      },
+      { timeout: 8000 },
+    )
+    expect(document.querySelector('[data-testid="switch-confirm"]')).toBeNull()
+    // Try Again saves and names the open charts again once the songbook can be read.
+    tables().arrangements.hook('updating').unsubscribe(refuse)
+    buttonNamed(t('action.tryAgain')).click()
+    await vi.waitFor(
+      () => {
+        const shown = document.querySelector('[data-testid="switch-dialog"]')
+        expect(shown?.textContent).not.toContain(named)
+        expect(document.querySelector('[data-testid="switch-confirm"]')).not.toBeNull()
+      },
+      { timeout: 8000 },
+    )
+    // Opened again with no chart left open: nothing from the earlier check is shown.
+    tables().arrangements.hook('updating', refuse)
+    typeAt(editor, LYRIC, 'again ')
+    await dialog.setProps({ open: false })
+    await dialog.setProps({ open: true })
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('[data-testid="switch-dialog"]')?.textContent).toContain(
+          named,
+        )
+      },
+      { timeout: 8000 },
+    )
+    await dialog.setProps({ open: false })
+    tables().arrangements.hook('updating').unsubscribe(refuse)
+    resetUnsaved()
+    await dialog.setProps({ open: true })
+    await app.settle()
+    expect(document.querySelector('[data-testid="switch-dialog"]')?.textContent).not.toContain(
+      named,
+    )
+    dialog.unmount()
+  }, 30_000)
+
+  it('a refusal hint goes away with the next change that goes in (Neon R1)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`)
+    const editor = await visualEditor()
+    typeKeys(editor, LYRIC, '{')
+    await nextTick()
+    expect(document.body.textContent).toContain(t('editor.hint.syntax'))
+    typeKeys(editor, LYRIC, 'a')
+    await nextTick()
+    expect(document.body.textContent).not.toContain(t('editor.hint.syntax'))
+  })
+
+  it('Source shows the cursor line’s issue and whole-chart issues above the editor (§4.3)', async () => {
+    const source = '{title: Luz}\n{key: Q}\n[G]Hola\n{start_of_tab}\ne|--|'
+    app = await libraryApp(
+      [song(1, { title: 'Luz' }), chart(1, 1, source)],
+      `/songs/${songId(1)}/chart`,
+    )
+    document.querySelector<HTMLButtonElement>('[data-testid="mode-source"]')?.click()
+    let view: EditorView | undefined
+    await vi.waitFor(() => {
+      view = sourceView()
+    })
+    if (view === undefined) throw new Error('no Source view')
+    expect(document.querySelector('[data-testid="source-chart-issue"]')?.textContent).toContain(
+      t('lint.unclosedBlock'),
+    )
+    view.dispatch({ selection: { anchor: '{title: Luz}\n{key'.length } })
+    await nextTick()
+    expect(document.querySelector('[data-testid="source-line-issue"]')?.textContent).toContain(
+      t('lint.invalidKey'),
+    )
+    view.dispatch({ selection: { anchor: '{title: Luz}\n{key: Q}\n[G]Ho'.length } })
+    await nextTick()
+    expect(document.querySelector('[data-testid="source-line-issue"]')?.textContent.trim()).toBe('')
+  })
+
+  it('a song deleted elsewhere keeps its title on screen and in the tab (Neon R1, R2)', async () => {
+    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`)
+    const editor = await visualEditor()
+    typeAt(editor, LYRIC, 'mine ')
+    const current = await tables().songs.get(songId(1))
+    if (current === undefined) throw new Error('missing')
+    await tables().songs.put({ ...current, deletedAt: Date.now() })
+    await vi.waitFor(() => {
+      if (document.querySelector('[data-testid="editor-conflict"]') === null)
+        throw new Error('no banner')
+    })
+    expect(document.querySelector('#editor-heading')?.textContent).toContain('Corazón Abierto')
+    expect(document.title).toContain('Corazón Abierto')
+  })
+})
+
 describe('Song screen', () => {
   it('offers Edit Chart, and says how to add a chart when there is none', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(3)}`)
@@ -490,6 +927,8 @@ describe('editor parts', () => {
       [{ kind: 'saved' }, true, t('save.saved')],
       [{ kind: 'saved' }, false, t('save.savedOnDevice')],
       [{ kind: 'unsaved' }, true, t('save.unsavedShort')],
+      // Paused for a change elsewhere: never blank while text is unsaved (Opus R1).
+      [{ kind: 'changed' }, true, t('save.unsavedShort')],
       [{ kind: 'saving' }, true, t('save.saving')],
       [{ kind: 'failed', reason: 'failed' }, true, t('save.failed')],
       [{ kind: 'failed', reason: 'storage-full' }, true, t('form.storageFull')],

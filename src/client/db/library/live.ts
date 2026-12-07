@@ -129,6 +129,12 @@ export function readSongDetail(songId: string): (db: Dexie) => Promise<SongDetai
   }
 }
 
+/** One live arrangement as stored now, or `null` when it's gone. */
+export async function readArrangement(db: Dexie, id: string): Promise<ArrangementRecord | null> {
+  const record = await libraryTables(db).arrangements.get(id)
+  return record === undefined || record.deletedAt !== null ? null : record
+}
+
 export async function readOutboxCount(db: Dexie): Promise<number> {
   return libraryTables(db).outbox.count()
 }

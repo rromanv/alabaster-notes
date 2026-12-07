@@ -697,11 +697,18 @@ test('B3-10. the clipboard carries plain ChordPro text only', async () => {
 })
 
 for (const size of [
-  { name: 'wide', viewport: { width: 1280, height: 900 } },
-  { name: 'narrow', viewport: { width: 390, height: 844 } },
+  { name: 'wide', viewport: { width: 1280, height: 900 }, fontSize: null },
+  { name: 'narrow', viewport: { width: 390, height: 844 }, fontSize: null },
+  // A larger default font moves Tailwind's 64rem breakpoint past 1100 px: the layout and the
+  // palette's placement must agree on it (Opus R2).
+  { name: 'large default font', viewport: { width: 1100, height: 800 }, fontSize: 20 },
 ]) {
   test(`B3-11. ${size.name}: [ in Visual opens the palette's chord field, and Enter inserts`, async () => {
     const page = await enrolledOffline({ viewport: size.viewport })
+    if (size.fontSize !== null) {
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Page.setFontSizes', { fontSizes: { standard: size.fontSize } })
+    }
     await openEditor(page, 5)
     const lyric = visual(page).locator('.ce-lyric').first()
     await lyric.click()

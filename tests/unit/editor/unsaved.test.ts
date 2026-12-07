@@ -8,8 +8,10 @@ import {
   isDiscarding,
   keep,
   recoveryFor,
+  recoveryToOffer,
   registerEditor,
   resetUnsaved,
+  restoreOutcome,
   unsavedEditors,
   type OpenEditor,
 } from '@/editor/unsaved'
@@ -62,6 +64,18 @@ describe('open editors', () => {
     expect(open.inert).toBe(false)
     expect(isDiscarding()).toBe(false)
   })
+
+  it('makes a chart opened during the switch read-only too (Sol R2)', () => {
+    const hold = beginConfirmedSwitch()
+    const late = editor(false)
+    registerEditor(late)
+    expect(late.inert).toBe(true)
+    hold.release()
+    expect(late.inert).toBe(false)
+    const after = editor(false)
+    registerEditor(after)
+    expect(after.inert).toBe(false)
+  })
 })
 
 describe('recovery after a switch in another window', () => {
@@ -87,5 +101,34 @@ describe('recovery after a switch in another window', () => {
     keep({ ...recovery, arrangementId: null, baseRev: null, baseText: null })
     expect(recoveryFor(ALICE, 's1', null)?.text).toBe('mine')
     expect(recoveryFor(ALICE, 's1', 'a1')).toBeUndefined()
+  })
+
+  it('is offered for the chart opened, before the first chart, or a chart gone since', () => {
+    const existing = ['a2']
+    keep(recovery)
+    // The chart it was kept for is open.
+    expect(recoveryToOffer(ALICE, 's1', { bound: 'a1', existing: ['a1'] })).toEqual(recovery)
+    // a1 is gone, so a2 opened, from an address naming a1 or from Edit Chart (Sol R2).
+    expect(recoveryToOffer(ALICE, 's1', { bound: 'a2', existing })).toEqual(recovery)
+    // a1 still exists and isn't the one open: it's offered there, not here.
+    expect(recoveryToOffer(ALICE, 's1', { bound: 'a2', existing: ['a1', 'a2'] })).toBeNull()
+    expect(recoveryToOffer(CAROL, 's1', { bound: 'a2', existing })).toBeNull()
+    forget(recovery)
+    // Kept before the song had a chart, opened once another window created one.
+    keep({ ...recovery, arrangementId: null, baseRev: null, baseText: null })
+    expect(recoveryToOffer(ALICE, 's1', { bound: 'a2', existing })?.text).toBe('mine')
+  })
+
+  it('restores straight into the same chart unchanged; anything else waits for a choice', () => {
+    const stored = { localRev: 3, source: 'base' }
+    expect(restoreOutcome(recovery, 'a1', stored, 1)).toBe('unchanged')
+    expect(restoreOutcome(recovery, 'a1', { localRev: 4, source: 'base' }, 1)).toBe('changed')
+    expect(restoreOutcome(recovery, 'a1', { localRev: 3, source: 'other' }, 1)).toBe('changed')
+    // Its chart still exists but another one is open.
+    expect(restoreOutcome(recovery, 'a2', stored, 2)).toBe('changed')
+    expect(restoreOutcome(recovery, 'a2', null, 1)).toBe('deleted')
+    const first = { ...recovery, arrangementId: null, baseRev: null, baseText: null }
+    expect(restoreOutcome(first, null, null, 0)).toBe('unchanged')
+    expect(restoreOutcome(first, 'a2', null, 1)).toBe('changed')
   })
 })

@@ -64,20 +64,30 @@ export function insertChord(editor: Editor, inner: string): boolean {
   return editor.state.doc !== state.doc
 }
 
-export function replaceChord(editor: Editor, pos: number, inner: string): boolean {
-  const { state } = editor
-  const node = state.doc.nodeAt(pos)
+/** Whether `pos` holds a chord, and the one expected when given (the palette's, Sol R2). */
+function chordAt(editor: Editor, pos: number, expected: string | undefined): boolean {
+  const node = editor.state.doc.nodeAt(pos)
   if (node?.type.name !== 'chord') return false
+  return expected === undefined || String(node.attrs.inner) === expected
+}
+
+export function replaceChord(
+  editor: Editor,
+  pos: number,
+  inner: string,
+  expected?: string,
+): boolean {
+  const { state } = editor
+  if (!chordAt(editor, pos, expected)) return false
   const tr = state.tr.setNodeMarkup(pos, undefined, { inner }).setMeta(COMMAND, true)
   tr.setSelection(NodeSelection.create(tr.doc, pos))
   editor.view.dispatch(tr)
   return editor.state.doc !== state.doc
 }
 
-export function removeChord(editor: Editor, pos: number): boolean {
+export function removeChord(editor: Editor, pos: number, expected?: string): boolean {
   const { state } = editor
-  const node = state.doc.nodeAt(pos)
-  if (node?.type.name !== 'chord') return false
+  if (!chordAt(editor, pos, expected)) return false
   const tr = state.tr.delete(pos, pos + 1).setMeta(COMMAND, true)
   tr.setSelection(TextSelection.create(tr.doc, pos))
   editor.view.dispatch(tr)

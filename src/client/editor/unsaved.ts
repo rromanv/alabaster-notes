@@ -25,6 +25,9 @@ let discarding = false
 
 export function registerEditor(editor: OpenEditor): () => void {
   editors.add(editor)
+  // A chart opened while a confirmed switch runs is read-only too (Sol R2): nothing can be typed
+  // into it that the warning didn't cover and the switch would then let go.
+  if (discarding) editor.setInert(true)
   return () => editors.delete(editor)
 }
 
@@ -90,6 +93,56 @@ function keyOf(owner: LibrarySession, songId: string, arrangementId: string | nu
 
 export function keep(recovery: Recovery): void {
   recoveries.set(keyOf(recovery.owner, recovery.songId, recovery.arrangementId), recovery)
+}
+
+/** Every text kept for this owner's song, whichever chart it was for. */
+export function recoveriesOf(owner: LibrarySession, songId: string): Recovery[] {
+  return [...recoveries.values()].filter(
+    (found) =>
+      found.songId === songId &&
+      found.owner.userId === owner.userId &&
+      found.owner.libraryId === owner.libraryId,
+  )
+}
+
+/**
+ * The kept text an editor opening this song offers back (§18 AM1): for the chart it opens, for
+ * the song before it had a chart, or for one of its charts that's gone since, whatever the
+ * address named (Sol R2), so normal navigation still reaches it.
+ */
+export function recoveryToOffer(
+  owner: LibrarySession,
+  songId: string,
+  chart: { readonly bound: string | null; readonly existing: readonly string[] },
+): Recovery | null {
+  const { bound, existing } = chart
+  return (
+    recoveryFor(owner, songId, bound) ??
+    (bound === null ? undefined : recoveryFor(owner, songId, null)) ??
+    recoveriesOf(owner, songId).find(
+      (found) => found.arrangementId !== null && !existing.includes(found.arrangementId),
+    ) ??
+    null
+  )
+}
+
+/**
+ * What restoring kept text over the open chart means: `unchanged` when it's the same chart at the
+ * same revision and text it was based on, so it simply saves; otherwise the chart `changed` or
+ * the one it was for was `deleted`, and nothing is written until the musician chooses (§18 AM1).
+ */
+export function restoreOutcome(
+  kept: Recovery,
+  bound: string | null,
+  stored: { readonly localRev: number; readonly source: string } | null,
+  chartCount: number,
+): 'unchanged' | 'changed' | 'deleted' {
+  if (kept.arrangementId !== null && stored === null) return 'deleted'
+  if (kept.arrangementId !== bound) return 'changed'
+  if (kept.arrangementId === null) return chartCount === 0 ? 'unchanged' : 'changed'
+  return stored !== null && stored.localRev === kept.baseRev && stored.source === kept.baseText
+    ? 'unchanged'
+    : 'changed'
 }
 
 /** The kept text for this owner's chart, if any. Another account never gets it. */

@@ -189,6 +189,47 @@ describe('Source editor', () => {
     expect(parseChart(cr.text()).lines).toHaveLength(5)
   })
 
+  it('a deletion that would join a stray CR to an LF is refused, not merged (Sol R2)', () => {
+    const harness = open('top\nabc\rD\ndef')
+    harness.at('top\nabc\rD'.length)
+    harness.backspace()
+    // Keeping the empty line would need a rewritten ending (§18 AM3), so nothing changes.
+    expect(harness.text()).toBe('top\nabc\rD\ndef')
+    expect(harness.changes).toEqual([])
+    // Anywhere else, Backspace works as usual.
+    harness.at('top\nab'.length)
+    harness.backspace()
+    expect(harness.text()).toBe('top\nac\rD\ndef')
+  })
+
+  it('a pasted line over a selection keeps a stray CR before it apart (Sol R2)', () => {
+    const harness = open('top\nabc\rD text\ndef')
+    const from = 'top\nabc\r'.length
+    harness.editor.view.dispatch({ selection: EditorSelection.range(from, from + 1) })
+    const event = new Event('paste', { cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => '\nNew' } })
+    harness.editor.view.contentDOM.dispatchEvent(event)
+    expect(parseChart(harness.text()).lines.map((line) => line.text)).toEqual([
+      'top',
+      'abc',
+      '',
+      'New text',
+      'def',
+    ])
+    // In a CR chart, a typed line ending just before a stray LF stays apart from it too.
+    const cr = open('top\rabc\nxyz\rend')
+    const at = 'top\rabc'.length
+    cr.editor.view.dispatch({ selection: EditorSelection.range(at - 1, at) })
+    cr.type('X\r')
+    expect(parseChart(cr.text()).lines.map((line) => line.text)).toEqual([
+      'top',
+      'abX',
+      '',
+      'xyz',
+      'end',
+    ])
+  })
+
   it('a session change that completes a CRLF pair shows as a line break', () => {
     const harness = open('A\r\nB\rC\r\n')
     harness.editor.replace('A\r\nB\r\nC\r\n', null)

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { addArrangementFrom, saveChart, type WriteDeps } from '@/db/library/operations'
 import { readPreference, writePreference } from '@/db/library/preferences'
 import { localRevOf } from '@/db/library/records'
-import { libraryTables } from '@/db/records'
+import { deviceTables, libraryTables } from '@/db/records'
 
 import { LIMITS } from '../../../src/shared/limits'
 import { CAROL, sampleItems } from '../../support/fake-api'
@@ -155,8 +155,10 @@ describe('saveChart', () => {
     const { deps, library } = await setup()
     const target = { kind: 'arrangement' as const, id: ARRANGEMENT, rev: 0 }
     const stale = { kind: 'stale', reason: 'closed' }
-    // A registry handle that fails its read.
-    must(library.registry.db).close()
+    // An open registry whose read fails (Sol, Opus R2).
+    deviceTables(must(library.registry.db)).deviceState.hook('reading', () => {
+      throw new Error('registry read failed')
+    })
     expect(await saveChart(deps, { songId: SONG, target, source: 'x' })).toEqual(stale)
     const none = { ...deps, access: { ...deps.access, registry: () => null } }
     expect(await saveChart(none, { songId: SONG, target, source: 'x' })).toEqual(stale)

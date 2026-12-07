@@ -42,8 +42,9 @@ function isLyric(line: string): boolean {
 const isBreak = (char: string | undefined): boolean => char === '\n' || char === '\r'
 
 /**
- * A pasted directive or comment line goes on a line of its own (Sol R1): pasting `{c: Softly}`
- * between two words never glues the words onto it. Lyrics paste inline, as typed.
+ * Text with line breaks, directives or comments splits the line at the cursor and goes in as its
+ * own lines (§3.6; Sol R1, R2): pasting `{c: Softly}` or two lyric lines between two words never
+ * glues the words onto them. A single line of lyrics, chords and cues pastes inline, as typed.
  */
 export function onOwnLines(
   source: string,
@@ -57,8 +58,9 @@ export function onOwnLines(
   const last = lines[lines.length - 1] ?? ''
   const lineStart = start === 0 || isBreak(source[start - 1]) || source[start - 1] === BOM
   const lineEnd = end === source.length || isBreak(source[end])
-  const before = !lineStart && first !== '' && !isLyric(first) ? eol : ''
-  const after = !lineEnd && last !== '' && !isLyric(last) ? eol : ''
+  const ownLines = lines.length > 1 || !isLyric(first)
+  const before = ownLines && !lineStart && first !== '' ? eol : ''
+  const after = ownLines && !lineEnd && last !== '' ? eol : ''
   return before + insert + after
 }
 

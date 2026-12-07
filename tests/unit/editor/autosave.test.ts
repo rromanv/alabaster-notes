@@ -8,6 +8,7 @@ import {
   DEBOUNCE_MS,
   FLUSH_WAIT_MS,
   MAX_WAIT_MS,
+  type AutosaveDeps,
   type AutosaveState,
 } from '@/editor/autosave'
 
@@ -26,7 +27,11 @@ interface Harness {
 
 const TARGET: ChartTarget = { kind: 'arrangement', id: 'a1', rev: 3 }
 
-function harness(savedText: string | null = 'start', target: ChartTarget = TARGET): Harness {
+function harness(
+  savedText: string | null = 'start',
+  target: ChartTarget = TARGET,
+  extra: Pick<AutosaveDeps, 'reread'> = {},
+): Harness {
   const states: AutosaveState['kind'][] = []
   const saves: { text: string; target: ChartTarget }[] = []
   const results: Result[] = []
@@ -58,6 +63,7 @@ function harness(savedText: string | null = 'start', target: ChartTarget = TARGE
         },
       },
       onState: (state) => states.push(state.kind),
+      ...extra,
     },
     { target, savedText, cleanText: savedText ?? '{title: x}\n' },
   )
@@ -272,31 +278,31 @@ describe('Autosave', () => {
     expect(saves).toEqual([])
     expect(autosave.state.kind).toBe('idle')
   })
-  it('ignores a write that finishes after a new baseline (Neon R1)', async () => {
+  it('ignores a write that finishes after a new baseline, and flushes from that one (Neon R1, R2)', async () => {
     const { autosave, saves, results, hold } = harness()
     const release = hold()
     autosave.edit('start 1')
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
     expect(saves).toHaveLength(1)
-    // Load Latest while the write is out: the late `changed` belongs to the old baseline.
+    // Save as New Arrangement while the write is out: a new chart, so only the epoch tells the
+    // late `changed` for the old one apart (Opus R2).
     results.push({ kind: 'changed' })
     autosave.rebase(
       {
-        target: { kind: 'arrangement', id: 'a1', rev: 9 },
-        savedText: 'latest',
-        cleanText: 'latest',
+        target: { kind: 'arrangement', id: 'a2', rev: 1 },
+        savedText: 'start 1',
+        cleanText: 'start 1',
       },
-      'latest',
+      'start 1 more',
     )
+    const flushed = autosave.flush()
     release()
-    await vi.advanceTimersByTimeAsync(0)
+    // The old write's refusal says nothing about the new chart's save.
+    await expect(flushed).resolves.toBe(true)
     expect(autosave.paused).toBe(false)
-    expect(autosave.target).toEqual({ kind: 'arrangement', id: 'a1', rev: 9 })
-    autosave.edit('latest 2')
-    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
     expect(saves.at(-1)).toEqual({
-      text: 'latest 2',
-      target: { kind: 'arrangement', id: 'a1', rev: 9 },
+      text: 'start 1 more',
+      target: { kind: 'arrangement', id: 'a2', rev: 1 },
     })
     expect(autosave.state.kind).toBe('saved')
   })
@@ -375,5 +381,70 @@ describe('Autosave', () => {
       { kind: 'arrangement', id: 'a1', rev: 4 },
     ])
     expect(autosave.state.kind).toBe('saved')
+  })
+  it('flush() waits for a write the timer started, then saves what was typed meanwhile (Opus R2)', async () => {
+    const { autosave, saves, hold } = harness()
+    const release = hold()
+    autosave.edit('start 1')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(saves).toHaveLength(1)
+    const flushed = autosave.flush()
+    autosave.edit('start 12')
+    release()
+    await expect(flushed).resolves.toBe(true)
+    expect(saves.map((save) => save.text)).toEqual(['start 1', 'start 12'])
+  })
+
+  it('reads the chart again after a refusal and goes on when only its name changed (§18 AM9)', async () => {
+    const stored = { localRev: 4, source: 'start' }
+    const { autosave, saves, results } = harness('start', TARGET, {
+      reread: () => Promise.resolve(stored),
+    })
+    results.push({ kind: 'changed' })
+    autosave.edit('start 1')
+    await expect(autosave.flush()).resolves.toBe(true)
+    expect(saves.map((save) => save.target)).toEqual([
+      { kind: 'arrangement', id: 'a1', rev: 3 },
+      { kind: 'arrangement', id: 'a1', rev: 4 },
+    ])
+    // The chart itself changed: the refusal stands.
+    const other = harness('start', TARGET, {
+      reread: () => Promise.resolve({ localRev: 4, source: 'theirs' }),
+    })
+    other.results.push({ kind: 'changed' })
+    other.autosave.edit('start 1')
+    await expect(other.autosave.flush()).resolves.toBe(false)
+    expect(other.autosave.paused).toBe(true)
+  })
+
+  it('a refusal nothing explained yet resumes once a read shows only a rename', async () => {
+    const { autosave, saves, results } = harness()
+    results.push({ kind: 'changed' })
+    autosave.edit('start 1')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(autosave.paused).toBe(true)
+    autosave.advance('a1', 5)
+    expect(autosave.paused).toBe(false)
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(saves.at(-1)?.target).toEqual({ kind: 'arrangement', id: 'a1', rev: 5 })
+    expect(autosave.state.kind).toBe('saved')
+    // A pause the editor asked for (a conflict) stays until the musician chooses.
+    const held = harness()
+    held.results.push({ kind: 'changed' })
+    held.autosave.edit('start 1')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    held.autosave.pause()
+    held.autosave.advance('a1', 5)
+    expect(held.autosave.paused).toBe(true)
+  })
+
+  it('reads its own write as its own, even with a rename on top (Opus R2)', async () => {
+    const { autosave, hold } = harness()
+    const release = hold()
+    autosave.edit('start 1')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(autosave.classify({ id: 'a1', localRev: 5, source: 'start 1' })).toBe('own')
+    expect(autosave.classify({ id: 'a1', localRev: 5, source: 'theirs' })).toBe('other')
+    release()
   })
 })
