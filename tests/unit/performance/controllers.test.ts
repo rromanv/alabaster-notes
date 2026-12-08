@@ -412,6 +412,17 @@ describe('PERF-08 non-disruptive SW updates, Web-Lock guard, and AccountRuntime 
     })
     expect(lock2.held).toBe(true)
     lock2.release()
+
+    // Rejected Web Lock must resolve false and never report held = true
+    const rejectingLocks = {
+      request<T>(): Promise<T> {
+        return Promise.reject(new Error('SecurityError'))
+      },
+    }
+    const lock3 = new PerformingLock({ locks: rejectingLocks, win: new EventTarget() })
+    expect(await lock3.acquire()).toBe(false)
+    expect(lock3.held).toBe(false)
+    lock3.release()
   })
 
   it('SW handleApplyUpdate rejects when shared lock is held or pending, and falls back to window messaging', async () => {

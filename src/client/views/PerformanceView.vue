@@ -166,7 +166,7 @@ watch(
 
 // Shared Web Lock (`alabaster-performing`) + Wake Lock + Auto-Scroll ---------------------------
 const performingLock = new PerformingLock()
-const lockGranted = ref(false)
+const lockState = ref<'pending' | 'granted' | 'failed'>('pending')
 const wakeLock = new WakeLockController()
 const wakeLockState = ref<WakeLockState>('idle')
 const wakeLockDismissed = ref(false)
@@ -214,13 +214,32 @@ async function loadEngine(): Promise<void> {
   }
 }
 
+let lockAttempt = 0
+
+function acquireLock(): void {
+  const attempt = ++lockAttempt
+  lockState.value = 'pending'
+  void performingLock.acquire().then((granted) => {
+    if (unmounted || attempt !== lockAttempt) return
+    if (granted && performingLock.held) {
+      lockState.value = 'granted'
+      void wakeLock.start()
+      return
+    }
+    if (performingLock.active) {
+      lockState.value = 'failed'
+    }
+  })
+}
+
+function retryLock(): void {
+  performingLock.release()
+  acquireLock()
+}
+
 onMounted(() => {
   void loadEngine()
-  void performingLock.acquire().then((granted) => {
-    if (!granted || unmounted || !performingLock.held) return
-    lockGranted.value = true
-    void wakeLock.start()
-  })
+  acquireLock()
 })
 
 onBeforeUnmount(() => {
@@ -762,7 +781,21 @@ const missingEntryName = computed(() =>
           </div>
         </div>
 
-        <template v-else-if="lockGranted">
+        <div
+          v-else-if="lockState === 'failed'"
+          class="flex flex-col gap-3 rounded-lg border bg-card p-6"
+          data-testid="perf-lock-failed"
+        >
+          <p class="text-muted-foreground">{{ t('perform.notReady') }}</p>
+          <div class="flex flex-wrap gap-2">
+            <Button type="button" @click="retryLock">{{ t('action.tryAgain') }}</Button>
+            <RouterLink :to="backLocation" :class="buttonVariants({ variant: 'outline' })">
+              {{ isSetlistMode ? t('perform.backToSetlist') : t('perform.backToLibrary') }}
+            </RouterLink>
+          </div>
+        </div>
+
+        <template v-else-if="lockState === 'granted'">
           <!-- Setlist empty or missing setlist -->
           <div
             v-if="isSetlistMode && setlistDetail !== null && setlistDetail.setlist === null"
