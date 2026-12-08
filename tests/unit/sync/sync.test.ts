@@ -1,0 +1,770 @@
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { describe, expect, it } from 'vitest'
+
+import { exportFullBackup, parseBackupBytes } from '@/backup/archive'
+import { AccountRuntime, type AccountState } from '@/bootstrap/runner'
+import { commitBootstrap } from '@/db/bootstrap-commit'
+import { createDeviceRegistry } from '@/db/device-db'
+import type { IndexedDbDeps } from '@/db/factory'
+import { openExistingLibrary } from '@/db/library-schema'
+import type { LibraryAccess, LibrarySession } from '@/db/library/access'
+import { readFullBackupSnapshot, readSyncSummary } from '@/db/library/live'
+import { createSong, deleteSong, saveChart } from '@/db/library/operations'
+import { localRevOf } from '@/db/library/records'
+import {
+  applyPullPage,
+  applyPushReceipts,
+  claimPushBatch,
+  discardFailedOutbox,
+  hasUnsettledAttemptedOutbox,
+  readSyncMeta,
+  reconcileFullSnapshot,
+  releasePushBatch,
+  resolveConflict,
+  retryFailedOutbox,
+  writeSyncMeta,
+} from '@/db/library/sync-operations'
+import type { WebLockManager } from '@/db/library/open-lock'
+import { activateProfile, markDeviceRegistered } from '@/db/profiles'
+import { libraryTables } from '@/db/records'
+import { PerformingLock } from '@/performance/performing-lock'
+import { PERFORMING_LOCK } from '@/pwa/protocol'
+import { deriveSyncStatus, type SyncStatusInput } from '@/sync/state'
+
+import type { ChangesResponse, PushResponse } from '../../../src/shared/api/sync'
+
+const ALICE = '10000000-0000-4000-8000-000000000001'
+const LIBRARY = '20000000-0000-4000-8000-000000000001'
+const DEVICE = 'dddddddd-0000-4000-8000-000000000001'
+const SONG_ID = '30000000-0000-4000-8000-000000000001'
+const ARR_ID = '30000000-0000-4000-8000-000000000002'
+const SETLIST_ID = '30000000-0000-4000-8000-000000000003'
+const ENTRY_ID = '30000000-0000-4000-8000-000000000004'
+const TAG_ID = '30000000-0000-4000-8000-000000000005'
+const SONG_TAG_ID = '30000000-0000-4000-8000-000000000006'
+
+function makeIndexedDb(): IndexedDbDeps {
+  const idb = new IDBFactory()
+  return { indexedDB: idb, IDBKeyRange }
+}
+
+/** Deterministic in-memory Web Lock manager supporting shared/exclusive + `ifAvailable`. */
+function createLockPool(): {
+  readonly openLocks: WebLockManager
+  readonly locks: { request<T>(name: string, cb: () => Promise<T>): Promise<T> }
+} {
+  interface State {
+    exclusive: boolean
+    shared: number
+    queue: Array<() => void>
+  }
+  const map = new Map<string, State>()
+  const stateOf = (name: string): State => {
+    let s = map.get(name)
+    if (s === undefined) {
+      s = { exclusive: false, shared: 0, queue: [] }
+      map.set(name, s)
+    }
+    return s
+  }
+  const pump = (name: string): void => {
+    const s = stateOf(name)
+    while (s.queue.length > 0) {
+      const next = s.queue[0]
+      if (next === undefined) break
+      next()
+      break
+    }
+  }
+  const request = <T>(
+    name: string,
+    options: { readonly mode?: 'exclusive' | 'shared'; readonly ifAvailable?: boolean },
+    callback: (lock: unknown) => Promise<T>,
+  ): Promise<T> => {
+    const mode = options.mode ?? 'exclusive'
+    const ifAvailable = options.ifAvailable ?? false
+    const s = stateOf(name)
+    const canAcquire = () => (mode === 'exclusive' ? !s.exclusive && s.shared === 0 : !s.exclusive)
+
+    if (ifAvailable && !canAcquire()) {
+      return callback(null)
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const run = () => {
+        if (!canAcquire()) {
+          s.queue.push(run)
+          return
+        }
+        if (s.queue[0] === run) s.queue.shift()
+        if (mode === 'exclusive') s.exclusive = true
+        else s.shared += 1
+        void callback({ name, mode }).then(
+          (val) => {
+            if (mode === 'exclusive') s.exclusive = false
+            else s.shared -= 1
+            pump(name)
+            resolve(val)
+          },
+          (err: unknown) => {
+            if (mode === 'exclusive') s.exclusive = false
+            else s.shared -= 1
+            pump(name)
+            reject(err instanceof Error ? err : new Error(String(err)))
+          },
+        )
+      }
+      if (s.queue.length === 0 && canAcquire()) run()
+      else s.queue.push(run)
+    })
+  }
+  return {
+    openLocks: { request },
+    locks: { request: (name, cb) => request(name, { mode: 'exclusive' }, () => cb()) },
+  }
+}
+
+async function seedLibrary(
+  deps: IndexedDbDeps,
+  cursor = '5',
+  items: Parameters<typeof commitBootstrap>[0]['records'] = {
+    songs: [],
+    arrangements: [],
+    setlists: [],
+    setlistEntries: [],
+    tags: [],
+    songTags: [],
+  },
+) {
+  const registry = createDeviceRegistry(deps)
+  await registry.open()
+  const regDb = registry.db
+  if (regDb === null) throw new Error('registry open failed')
+  await activateProfile(
+    regDb,
+    {
+      userId: ALICE,
+      email: 'alice@example.test',
+      libraryId: LIBRARY,
+      libraryName: 'Alice Songbook',
+      deviceId: DEVICE,
+      deviceRegisteredAt: 1000,
+      enrolledAt: 1000,
+      lastActiveAt: 1000,
+    },
+    null,
+  )
+  await markDeviceRegistered(regDb, ALICE, 1000)
+  await commitBootstrap(
+    {
+      libraryId: LIBRARY,
+      userId: ALICE,
+      cursor,
+      totals: {
+        song: items.songs.length,
+        arrangement: items.arrangements.length,
+        setlist: items.setlists.length,
+        setlistEntry: items.setlistEntries.length,
+        tag: items.tags.length,
+        songTag: items.songTags.length,
+      },
+      records: items,
+    },
+    deps,
+    1000,
+  )
+  const library = openExistingLibrary(LIBRARY, deps)
+  await library.open()
+  const access: LibraryAccess = {
+    library: () => library,
+    registry: () => registry.db,
+    registryHandle: () => registry,
+  }
+  const session: LibrarySession = { userId: ALICE, libraryId: LIBRARY }
+  return { registry, library, access, session }
+}
+
+describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock & AccountRuntime', () => {
+  it('deriveSyncStatus follows the exact 14-state OFF-05 precedence order', () => {
+    const base: SyncStatusInput = {
+      online: true,
+      database: 'open',
+      libraryStorage: null,
+      performanceActive: false,
+      session: 'signed-in',
+      bootstrap: 'idle',
+      mismatch: null,
+      syncPhase: 'idle',
+      syncError: null,
+      pendingCount: 0,
+      failedCount: 0,
+      conflictCount: 0,
+      lastSyncedAt: null,
+      pullIncomplete: false,
+      resyncRequired: false,
+    }
+    expect(deriveSyncStatus(base).kind).toBe('idle')
+    expect(deriveSyncStatus({ ...base, lastSyncedAt: 100 }).kind).toBe('up-to-date')
+    expect(deriveSyncStatus({ ...base, lastSyncedAt: 100, pendingCount: 1 }).kind).toBe('pending')
+    expect(deriveSyncStatus({ ...base, lastSyncedAt: 100, pullIncomplete: true }).kind).toBe(
+      'pending',
+    )
+    expect(deriveSyncStatus({ ...base, pendingCount: 2, online: false }).kind).toBe('offline')
+    expect(deriveSyncStatus({ ...base, online: false, failedCount: 1 }).kind).toBe('error')
+    expect(deriveSyncStatus({ ...base, failedCount: 1, performanceActive: true }).kind).toBe(
+      'paused',
+    )
+    expect(deriveSyncStatus({ ...base, performanceActive: true, syncPhase: 'syncing' }).kind).toBe(
+      'syncing',
+    )
+    expect(deriveSyncStatus({ ...base, syncPhase: 'syncing', conflictCount: 1 }).kind).toBe(
+      'conflict',
+    )
+    expect(deriveSyncStatus({ ...base, conflictCount: 1, session: 'signed-out' }).kind).toBe(
+      'auth-required',
+    )
+    expect(
+      deriveSyncStatus({
+        ...base,
+        session: 'signed-out',
+        mismatch: { email: 'b@x.test', userId: 'u2' },
+      }).kind,
+    ).toBe('mismatch')
+    expect(
+      deriveSyncStatus({
+        ...base,
+        mismatch: { email: 'b@x.test', userId: 'u2' },
+        session: 'blocked',
+      }).kind,
+    ).toBe('blocked')
+    expect(deriveSyncStatus({ ...base, session: 'denied', online: false }).kind).toBe('denied')
+    expect(deriveSyncStatus({ ...base, session: 'denied', syncError: 'storage-full' }).kind).toBe(
+      'storage-full',
+    )
+    expect(
+      deriveSyncStatus({ ...base, syncError: 'storage-full', database: 'unavailable' }).kind,
+    ).toBe('storage-error')
+  })
+
+  it('enforces head-op-only push, AM13 parent/child staging, localRev preservation on ack, and unsettled pull barrier', async () => {
+    const deps = makeIndexedDb()
+    const env = await seedLibrary(deps)
+    const db = env.library.db
+    if (db === null) throw new Error('db missing')
+
+    // Create a song + first arrangement locally -> creates parent song + child arrangement in outbox!
+    const created = await createSong(
+      { access: env.access, session: env.session },
+      {
+        fields: {
+          title: 'Holy Holy Holy',
+          alternateTitle: null,
+          language: 'en',
+          notes: null,
+          sourceReference: null,
+        },
+        arrangementName: 'Default',
+        source: '[D]Holy, holy, holy',
+        draft: false,
+        tags: [],
+      },
+    )
+    expect(created.kind).toBe('ok')
+    if (created.kind !== 'ok') return
+    const songId = created.value
+
+    // Batch 1 (AM13 child-put barrier): MUST claim ONLY the parent song create while song is unsettled!
+    const batch1 = await claimPushBatch(db, 2000)
+    expect(batch1.map((c) => c.operation.entityType)).toEqual(['song'])
+    expect(await hasUnsettledAttemptedOutbox(db)).toBe(true)
+
+    // While batch1 is attempted & unsettled, applyPullPage MUST refuse with 'blocked-unsettled' (AM8)!
+    const blockedPull = await applyPullPage(
+      db,
+      LIBRARY,
+      { libraryId: LIBRARY, cursor: '6', head: '6', hasMore: false, items: [] },
+      2010,
+    )
+    expect(blockedPull.kind).toBe('blocked-unsettled')
+
+    // Simulate editing the song while batch1 is in flight -> creates an unsent follow-up (`attempts === 0`)!
+    const tables = libraryTables(db)
+    const songBeforeAck = await tables.songs.get(songId)
+    const localRevBeforeAck = songBeforeAck !== undefined ? localRevOf(songBeforeAck) : 0
+    await tables.outbox.add({
+      opId: '90000000-0000-4000-8000-000000000001',
+      userId: ALICE,
+      libraryId: LIBRARY,
+      entityType: 'song',
+      entityId: songId,
+      baseRevision: null,
+      mutation: {
+        op: 'put',
+        body: {
+          title: 'Holy Holy Holy (Edited)',
+          language: 'en',
+          isFavorite: false,
+          isDraft: false,
+          isArchived: false,
+        },
+      },
+      status: 'pending',
+      attempts: 0,
+      createdAt: 2020,
+    })
+
+    // Accept batch1 receipt -> MUST update song.revision = 1 WITHOUT bumping localRev, AND rebase the unsent follow-up to baseRevision = 1!
+    const op0 = batch1[0]?.operation
+    if (op0 === undefined) throw new Error('expected op0')
+    await applyPushReceipts(
+      db,
+      LIBRARY,
+      [
+        {
+          opId: op0.opId,
+          status: 'accepted',
+          entityType: 'song',
+          entityId: songId,
+          revision: 1,
+          seq: '6',
+          updatedAt: 2030,
+          deletedAt: null,
+        },
+      ],
+      2030,
+    )
+    const songAfterAck = await tables.songs.get(songId)
+    expect(songAfterAck?.revision).toBe(1)
+    expect(songAfterAck !== undefined ? localRevOf(songAfterAck) : -1).toBe(localRevBeforeAck)
+    expect(await hasUnsettledAttemptedOutbox(db)).toBe(false)
+
+    // Follow-up song update was rebased to baseRevision: 1 AND arrangement create is now unblocked!
+    const batch2 = await claimPushBatch(db, 2040)
+    expect(
+      batch2.map((c) => `${c.operation.entityType}:${String(c.operation.baseRevision)}`),
+    ).toEqual(['song:1', 'arrangement:null'])
+
+    // Release batch2 (simulating dropped HTTP response) -> attempts stays >= 1 so pull stays blocked!
+    await releasePushBatch(
+      db,
+      batch2.map((c) => c.seq),
+    )
+    expect(await hasUnsettledAttemptedOutbox(db)).toBe(true)
+
+    // Accept both via already-applied receipts, then delete song locally -> AM13 parent-delete barrier claims child delete FIRST!
+    await applyPushReceipts(
+      db,
+      LIBRARY,
+      batch2.map((c, idx) => ({
+        opId: c.operation.opId,
+        status: 'already-applied' as const,
+        entityType: c.operation.entityType,
+        entityId: c.operation.entityId,
+        revision: c.operation.entityType === 'song' ? 2 : 1,
+        seq: String(7 + idx),
+        deletedAt: null,
+      })),
+      2050,
+    )
+    await deleteSong({ access: env.access, session: env.session }, songId)
+    const delBatch1 = await claimPushBatch(db, 2060)
+    expect(delBatch1.map((c) => c.operation.entityType)).toEqual(['arrangement'])
+    env.library.dispose()
+    env.registry.dispose()
+  })
+
+  it('resolves conflicts with live preconditions, keep-both, tombstone backup fidelity, discard reload, and 410 snapshot reconcile', async () => {
+    const deps = makeIndexedDb()
+    const env = await seedLibrary(deps, '10', {
+      songs: [
+        {
+          id: SONG_ID,
+          libraryId: LIBRARY,
+          title: 'Come Thou Fount',
+          titleSort: 'come thou fount',
+          language: 'en',
+          isFavorite: 0,
+          isDraft: 0,
+          isArchived: 0,
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: null,
+        },
+      ],
+      arrangements: [
+        {
+          id: ARR_ID,
+          libraryId: LIBRARY,
+          songId: SONG_ID,
+          name: 'Acoustic',
+          source: '[D]Come Thou Fount',
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: null,
+        },
+      ],
+      setlists: [
+        {
+          id: SETLIST_ID,
+          libraryId: LIBRARY,
+          name: 'Evening Prayer',
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: null,
+        },
+      ],
+      setlistEntries: [
+        {
+          id: ENTRY_ID,
+          libraryId: LIBRARY,
+          setlistId: SETLIST_ID,
+          arrangementId: ARR_ID,
+          position: 0,
+          keyOverride: null,
+          capoOverride: null,
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: null,
+        },
+      ],
+      tags: [
+        {
+          id: TAG_ID,
+          libraryId: LIBRARY,
+          label: 'Evening',
+          normalizedLabel: 'evening',
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: null,
+        },
+      ],
+      songTags: [
+        {
+          id: SONG_TAG_ID,
+          libraryId: LIBRARY,
+          songId: SONG_ID,
+          tagId: TAG_ID,
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: null,
+        },
+      ],
+    })
+    const db = env.library.db
+    if (db === null) throw new Error('db missing')
+
+    // Local chart edit -> push gets conflict receipt -> opens ConflictRecord while keeping failed outbox row!
+    const saved = await saveChart(
+      { access: env.access, session: env.session },
+      {
+        songId: SONG_ID,
+        target: { kind: 'arrangement', id: ARR_ID, rev: 0 },
+        source: '[G]Local chart',
+      },
+    )
+    expect(saved.kind).toBe('ok')
+    const claimed = await claimPushBatch(db, 2000)
+    expect(claimed).toHaveLength(1)
+    const firstClaimed = claimed[0]
+    if (firstClaimed === undefined) throw new Error('expected claimed op')
+    await applyPushReceipts(
+      db,
+      LIBRARY,
+      [
+        {
+          opId: firstClaimed.operation.opId,
+          status: 'conflict',
+          entityType: 'arrangement',
+          entityId: ARR_ID,
+          conflictReason: 'revision-mismatch',
+          serverRevision: 2,
+          serverUpdatedAt: 2010,
+          serverDeletedAt: null,
+          serverData: JSON.stringify({
+            songId: SONG_ID,
+            name: 'Acoustic',
+            source: '[E]Remote chart',
+          }),
+        },
+      ],
+      2020,
+    )
+
+    const summary = await readSyncSummary(db, LIBRARY)
+    expect(summary.openConflicts).toHaveLength(1)
+    const conflict = summary.openConflicts[0]
+    if (conflict === undefined) throw new Error('expected open conflict')
+
+    // Editing local chart again refreshes ConflictRecord.local AND causes stale-precondition resolveConflict -> 'changed'!
+    const saved2 = await saveChart(
+      { access: env.access, session: env.session },
+      {
+        songId: SONG_ID,
+        target: { kind: 'arrangement', id: ARR_ID, rev: 1 },
+        source: '[G]Newer local edit',
+      },
+    )
+    expect(saved2.kind).toBe('ok')
+    const staleAttempt = await resolveConflict(
+      { access: env.access, session: env.session },
+      {
+        conflictId: conflict.id,
+        choice: 'save-as-new',
+        expectedLocalRev: 1, // stale! Now localRev is 2!
+        expectedLocalDeleted: false,
+        expectedRemoteRevision: 2,
+      },
+    )
+    expect(staleAttempt.kind).toBe('changed')
+
+    // C2 Full Backup export cleanly exports open conflicts with live local body + parses back validly!
+    const backupSnap = await readFullBackupSnapshot(env.access, env.session)
+    const exported = await exportFullBackup(backupSnap, {
+      fallbackName: 'alabaster-backup-test.zip',
+      appVersion: '0.3.0',
+      now: new Date(2030),
+      unresolvedDrafts: [],
+    })
+    const parsedZip = await parseBackupBytes(new Uint8Array(await exported.file.blob.arrayBuffer()))
+    expect(parsedZip.manifest.openConflicts).toHaveLength(1)
+    const exportedConflict = parsedZip.manifest.openConflicts[0]
+    expect((exportedConflict?.local as { source?: string } | undefined)?.source).toBe(
+      '[G]Newer local edit',
+    )
+
+    // Resolve with live precondition (`save-as-new`) -> original ARR_ID gets remote, new arrangement gets local copy!
+    const okResolve = await resolveConflict(
+      { access: env.access, session: env.session },
+      {
+        conflictId: conflict.id,
+        choice: 'save-as-new',
+        expectedLocalRev: 2,
+        expectedLocalDeleted: false,
+        expectedRemoteRevision: 2,
+      },
+    )
+    expect(okResolve.kind).toBe('ok')
+    const allArrs = await libraryTables(db).arrangements.where('songId').equals(SONG_ID).toArray()
+    expect(allArrs.filter((a) => a.deletedAt === null)).toHaveLength(2)
+    expect(allArrs.find((a) => a.id === ARR_ID)?.source).toBe('[E]Remote chart')
+    expect(allArrs.find((a) => a.id !== ARR_ID)?.source).toBe('[G]Newer local edit')
+
+    // Retry + Discard failed outbox rows (both synced -> discardedKeys + resyncRequired, and local-only -> tombstone!)
+    const tables = libraryTables(db)
+    await tables.outbox.clear()
+    await tables.outbox.add({
+      opId: '70000000-0000-4000-8000-000000000001',
+      userId: ALICE,
+      libraryId: LIBRARY,
+      entityType: 'song',
+      entityId: SONG_ID,
+      baseRevision: 1,
+      mutation: { op: 'put', body: { title: 'Bad local edit' } },
+      status: 'failed',
+      attempts: 1,
+      createdAt: 2100,
+      lastErrorCode: 'VALIDATION_FAILED',
+    })
+    const retried = await retryFailedOutbox({ access: env.access, session: env.session }, [
+      '70000000-0000-4000-8000-000000000001',
+    ])
+    expect(retried).toEqual({ kind: 'ok', value: 1 })
+    const afterRetry = await tables.outbox.toArray()
+    expect(afterRetry[0]?.opId).not.toBe('70000000-0000-4000-8000-000000000001')
+    expect(afterRetry[0]?.status).toBe('pending')
+
+    const retryRow = afterRetry[0]
+    if (retryRow?.seq === undefined) throw new Error('expected retried outbox row')
+    await tables.outbox.update(retryRow.seq, {
+      status: 'failed',
+      lastErrorCode: 'UNPROCESSABLE_ENTITY',
+    })
+    await discardFailedOutbox({ access: env.access, session: env.session }, [retryRow.opId])
+    const metaAfterDiscard = await readSyncMeta(db)
+    expect(metaAfterDiscard.resyncRequired).toBe(true)
+    expect(metaAfterDiscard.discardedKeys).toContain(`song:${SONG_ID}`)
+
+    // Reconcile full snapshot at equal revision (1): force-replaces discarded song, preserves unsynced local copy, tombstones deleted setlist!
+    await tables.songs.update(SONG_ID, { title: 'Drifted Local Title' })
+    const reconcile = await reconcileFullSnapshot(
+      db,
+      LIBRARY,
+      [
+        {
+          type: 'song',
+          id: SONG_ID,
+          revision: 1,
+          updatedAt: 1000,
+          data: JSON.stringify({
+            title: 'Come Thou Fount',
+            language: 'en',
+            isFavorite: false,
+            isDraft: false,
+            isArchived: false,
+          }),
+        },
+      ],
+      '20',
+      2200,
+    )
+    expect(reconcile.kind).toBe('ok')
+    expect((await tables.songs.get(SONG_ID))?.title).toBe('Come Thou Fount')
+    expect((await tables.setlists.get(SETLIST_ID))?.deletedAt).not.toBeNull()
+    expect((await readSyncMeta(db)).cursor).toBe('20')
+
+    env.library.dispose()
+    env.registry.dispose()
+  })
+
+  it('PerformingLock.release() settles strictly after Web Lock release (AM15a) and AccountRuntime honors nextRetryAt, Web Locks fail-closed, and #perfEndSeq wake-up', async () => {
+    // 1. AM15a: Verify PerformingLock.release() waits for delayed underlying Web Lock settlement!
+    let finishLockRequest!: () => void
+    let lockSettled = false
+    const delayedLocks = {
+      request<T>(
+        _name: string,
+        _options: { mode?: 'exclusive' | 'shared' },
+        cb: (lock: unknown) => Promise<T>,
+      ): Promise<T> {
+        return cb({}).then(
+          (val) =>
+            new Promise<T>((resolve) => {
+              finishLockRequest = () => {
+                lockSettled = true
+                resolve(val)
+              }
+            }),
+        )
+      },
+    }
+    const perfLock = new PerformingLock({ locks: delayedLocks, win: new EventTarget() })
+    expect(await perfLock.acquire()).toBe(true)
+    let releaseSettled = false
+    const relPromise = perfLock.release().then(() => {
+      releaseSettled = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(lockSettled).toBe(false)
+    expect(releaseSettled).toBe(false)
+    finishLockRequest()
+    await relPromise
+    expect(lockSettled).toBe(true)
+    expect(releaseSettled).toBe(true)
+
+    // 2. AccountRuntime: nextRetryAt cooldown checked BEFORE #sessionCheck for Sync Now + Try Again,
+    //    cross-tab PERFORMING_LOCK pause + performance-ended wake-up without another trigger!
+    const deps = makeIndexedDb()
+    const env = await seedLibrary(deps, '5')
+    const pool = createLockPool()
+    const requests: string[] = []
+    let nowMs = 10_000
+
+    const state: AccountState = {
+      profile: null,
+      session: 'unknown',
+      bootstrap: 'idle',
+      progress: null,
+      mismatch: null,
+      counts: null,
+      outbox: 0,
+      library: 'unknown',
+      libraryStorage: null,
+    }
+
+    const listeners: Array<(e: MessageEvent) => void> = []
+    const fakeChannel = () =>
+      ({
+        addEventListener: (_t: string, cb: (e: MessageEvent) => void) => listeners.push(cb),
+        postMessage: (data: unknown) => {
+          for (const cb of listeners) cb({ data } as MessageEvent)
+        },
+        close: () => undefined,
+      }) as unknown as BroadcastChannel
+
+    const runtime = new AccountRuntime({
+      state,
+      registry: env.registry,
+      indexedDb: deps,
+      http: {
+        online: () => true,
+        now: () => nowMs,
+        fetch: (input) => {
+          requests.push(input)
+          if (input.startsWith('/api/me')) {
+            return Promise.resolve(
+              Response.json({
+                user: { id: ALICE, email: 'alice@example.test' },
+                libraries: [{ id: LIBRARY, name: 'Songbook' }],
+              }),
+            )
+          }
+          if (input.startsWith('/api/sync/changes')) {
+            const resp: ChangesResponse = {
+              libraryId: LIBRARY,
+              cursor: '5',
+              head: '5',
+              hasMore: false,
+              items: [],
+            }
+            return Promise.resolve(Response.json(resp))
+          }
+          const pushResp: PushResponse = {
+            libraryId: LIBRARY,
+            serverTime: nowMs,
+            head: '5',
+            receipts: [],
+          }
+          return Promise.resolve(Response.json(pushResp))
+        },
+      },
+      label: 'Test Device',
+      online: () => true,
+      navigate: () => undefined,
+      locks: pool.locks,
+      openLocks: pool.openLocks,
+      createChannel: fakeChannel,
+      now: () => nowMs,
+      sleep: () => Promise.resolve(),
+      openLibrary: () => env.library,
+    })
+
+    // Seed future nextRetryAt -> BOTH syncNow() and try-again make ZERO HTTP requests!
+    const libDb = env.library.db
+    if (libDb === null) throw new Error('expected library db')
+    await writeSyncMeta(libDb, LIBRARY, { nextRetryAt: nowMs + 120_000 })
+    await runtime.syncNow()
+    await runtime.run('try-again')
+    expect(requests).toEqual([])
+    expect(state.syncRetryAfterAt).toBe(nowMs + 120_000)
+
+    // Advance past nextRetryAt, hold PERFORMING_LOCK from a "sibling performing tab", trigger sync -> pauses with ZERO network calls!
+    nowMs += 130_000
+    let releasePeerPerf!: () => void
+    let peerLockPromise!: Promise<void>
+    const peerHeld = new Promise<void>((resolve) => {
+      peerLockPromise = pool.openLocks.request(PERFORMING_LOCK, { mode: 'shared' }, async () => {
+        resolve()
+        await new Promise<void>((r) => {
+          releasePeerPerf = r
+        })
+      })
+    })
+    await peerHeld
+    await runtime.run('online')
+    expect(requests).toEqual([])
+    expect(state.syncPhase).toBe('paused')
+
+    // Release peer shared lock, wait for lock settlement (AM15a), then broadcast `performance-ended` -> sync completes automatically!
+    releasePeerPerf()
+    await peerLockPromise
+    runtime.broadcastPerformanceEnded()
+    await new Promise((r) => setTimeout(r, 40))
+    expect(requests.some((r) => r.startsWith('/api/sync/changes'))).toBe(true)
+    expect(state.lastSyncedAt).toBe(nowMs)
+    expect(state.syncPhase).toBe('idle')
+
+    runtime.stop()
+    env.registry.dispose()
+  })
+})

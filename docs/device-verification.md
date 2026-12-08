@@ -160,3 +160,24 @@ Run on a deployed build that includes Slice C2, on a physical iPhone and iPad (i
 | G1 | <model>, iOS <version> | Installed app | <what happened> |
 
 When every step has a recorded result, record the pass in the Milestone D release checklist.
+
+## H. Slice C3: incremental sync & conflict recovery (`[Human Gate]` — Pending for Milestone D)
+
+Run on a deployed build that includes Slice C3 (`v0.3.0`), on a physical iPhone and iPad (iOS/iPadOS 27, installed PWA) and a Mac Safari web app signed into the same account.
+
+> **First-sync upgrade tip:** If a device holds offline edits accumulated on `v0.2.0` or earlier, export a full backup from **Settings → Backup & Restore** before its first online sync on `v0.3.0`.
+
+1. **Multi-device offline create, edit & delete propagation.** Put Device A and Device B in airplane mode. Create a song with an arrangement on Device A, edit another song on Device B, then reconnect both devices.
+   *Expected:* both devices converge automatically via foreground sync (**Settings → Sync** shows **All changes are up to date.** and a localized **Last synced:** timestamp) with zero duplicate entries.
+2. **True offline conflict & Keep Both as Arrangements.** Put Device A and Device B in airplane mode and edit the same arrangement differently on both devices. Reconnect Device A first, then Device B.
+   *Expected:* Device B keeps both versions untouched, shows the calm conflict banner and inline song notice, and **Compare Versions** renders **This device** vs **Other device** side by side. Choosing **Keep Both as Arrangements** saves both versions cleanly and syncs the copy back to Device A.
+3. **Expired Cloudflare Access session with pending edits.** Make offline edits while the Access session cookie is cleared or expired, then bring the app online.
+   *Expected:* local edits remain untouched on the device; the app shows *Sign in again to sync your latest changes. You can keep reading and editing offline in the meantime.* After signing back in, pending changes push automatically.
+4. **Performance Mode isolation (`PERF-08`).** Open Performance Mode on Tab/Window A while making edits or reconnecting on Tab/Window B (or on the same device).
+   *Expected:* zero sync network activity or banner interruptions occur while Performance Mode is active; sync resumes automatically once Performance Mode exits.
+
+| Step | Device and OS | Browser or app | Result |
+| --- | --- | --- | --- |
+| H1 | <model>, iOS <version> | Installed app | <what happened> |
+
+When every step has a recorded result, record the pass in the Milestone D release checklist.

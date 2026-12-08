@@ -27,6 +27,7 @@ describe('copy catalog', () => {
     key: '[G]',
     name: '[Name]',
     date: '[Date]',
+    title: '[Song Title]',
   }
 
   it.each(Object.entries(approved))('approved %s appears verbatim in COPY.md', (_key, value) => {

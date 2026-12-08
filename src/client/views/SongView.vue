@@ -10,6 +10,7 @@ import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import RenameDialog from '@/components/library/RenameDialog.vue'
 import ChartView from '@/components/music/ChartView.vue'
+import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
@@ -24,7 +25,7 @@ import {
 import { NativeSelect } from '@/components/ui/native-select'
 import { Toggle } from '@/components/ui/toggle'
 import { documentTitle, documentTitleFor, format, t } from '@/copy/en'
-import { localRevOf } from '@/db/library/records'
+import { localRevOf, TABLE_OF } from '@/db/library/records'
 import {
   addArrangement,
   deleteArrangement,
@@ -33,6 +34,7 @@ import {
   renameArrangement,
   setFlag,
 } from '@/db/library/operations'
+import { resolveConflict } from '@/db/library/sync-operations'
 import type { WriteResult } from '@/db/library/writes'
 import type { ExportKind } from '@/export/batch'
 import { failureKey, languageName } from '@/library/messages'
@@ -43,7 +45,10 @@ import { useOwnerSession } from '@/library/use-owner'
 import { useRouteHeading } from '@/library/use-route-heading'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { cn } from '@/lib/utils'
+import { useAccountStore } from '@/stores/account'
+import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
+import { conflictSongId, isLiveArrangementConflict, orderConflicts } from '@/sync/conflict-display'
 
 import { fitUtf16, LIMITS } from '../../shared/limits'
 
@@ -54,9 +59,101 @@ import { fitUtf16, LIMITS } from '../../shared/limits'
 const route = useRoute()
 const router = useRouter()
 const owner = useOwnerSession()
+const account = useAccountStore()
+const library = useLibraryStore()
 const readiness = useReadinessStore()
 
 const songId = computed(() => String(route.params.songId ?? ''))
+
+// Inline conflict notice scoped to this song and its arrangements/tags (C3 PLAN.md §3.4).
+const songConflicts = computed(() =>
+  orderConflicts(
+    (library.syncSummary?.openConflicts ?? []).filter((c) => conflictSongId(c) === songId.value),
+  ),
+)
+const songSingleLiveArr = computed(() => {
+  const first = songConflicts.value[0]
+  return (
+    songConflicts.value.length === 1 &&
+    first !== undefined &&
+    isLiveArrangementConflict(first, library.songsById)
+  )
+})
+const songConflictHeadline = computed(() => {
+  const first = songConflicts.value[0]
+  if (songConflicts.value.length > 1 || first === undefined) {
+    return format('sync.conflict.multipleHeadline', { count: songConflicts.value.length })
+  }
+  const title = song.value?.title ?? 'Song'
+  if (first.conflictReason === 'live-children') {
+    return format('sync.conflict.liveChildrenHeadline', { title })
+  }
+  if (first.remoteDeleted === true || first.conflictReason === 'parent-deleted') {
+    return format('sync.conflict.remoteDeletedHeadline', { title })
+  }
+  if (first.localDeleted === true) {
+    return format('sync.conflict.localDeletedHeadline', { title })
+  }
+  return format('sync.conflict.headline', { title })
+})
+const songConflictBody = computed(() => {
+  const first = songConflicts.value[0]
+  if (songConflicts.value.length > 1 || first === undefined) return t('sync.conflict.multipleBody')
+  if (first.conflictReason === 'live-children') return t('sync.conflict.liveChildrenBody')
+  if (first.remoteDeleted === true || first.conflictReason === 'parent-deleted') {
+    return t('sync.conflict.remoteDeletedBody')
+  }
+  if (first.localDeleted === true) return t('sync.conflict.localDeletedBody')
+  if (songSingleLiveArr.value) return t('sync.conflict.body')
+  if (first.entityType === 'song') return t('sync.conflict.songBody')
+  return t('sync.conflict.entityBody')
+})
+const songQuickResolving = ref(false)
+const songQuickError = ref<string | null>(null)
+
+async function onSongQuickKeepBoth(): Promise<void> {
+  const conflict = songConflicts.value[0]
+  if (
+    conflict === undefined ||
+    !songSingleLiveArr.value ||
+    songQuickResolving.value ||
+    readiness.resuming
+  ) {
+    return
+  }
+  const deps = library.writeDeps()
+  const db = library.access()?.library()?.db ?? null
+  if (deps === null || db === null) return
+  songQuickResolving.value = true
+  songQuickError.value = null
+  try {
+    const liveRec = await db
+      .table<{ readonly deletedAt: number | null; readonly localRev?: number }, string>(
+        TABLE_OF.arrangement,
+      )
+      .get(conflict.entityId)
+    const res = await resolveConflict(deps, {
+      conflictId: conflict.id,
+      choice: 'save-as-new',
+      expectedLocalRev: liveRec === undefined ? null : localRevOf(liveRec),
+      expectedLocalDeleted: liveRec === undefined ? true : liveRec.deletedAt !== null,
+      expectedRemoteRevision: conflict.remoteRevision ?? null,
+      copySuffix: t('sync.conflict.copySuffix'),
+    })
+    if (res.kind === 'changed') {
+      account.openConflictDialog(conflict.id)
+      return
+    }
+    if (res.kind !== 'ok') {
+      songQuickError.value =
+        res.kind === 'storage-full' ? t('storage.full') : t('sync.conflict.failed')
+      return
+    }
+    if (readiness.online) void account.syncNow()
+  } finally {
+    songQuickResolving.value = false
+  }
+}
 const detail = useSongDetail(songId)
 const song = computed(() => detail.value?.song ?? null)
 const arrangements = computed(() => detail.value?.arrangements ?? [])
@@ -389,6 +486,39 @@ function prepareActive() {
           </RouterLink>
         </div>
         <article v-else class="flex flex-col gap-4" data-testid="song-view">
+          <Alert
+            v-if="songConflicts.length > 0"
+            role="status"
+            class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+            data-testid="song-conflict-notice"
+          >
+            <div class="flex min-w-0 flex-1 flex-col gap-1">
+              <p class="font-medium">{{ songConflictHeadline }}</p>
+              <p class="text-sm leading-relaxed text-muted-foreground">{{ songConflictBody }}</p>
+              <p v-if="songQuickError" class="text-sm text-destructive">{{ songQuickError }}</p>
+            </div>
+            <div class="flex shrink-0 flex-wrap items-center gap-2">
+              <Button
+                class="min-h-11"
+                :disabled="readiness.resuming || songQuickResolving"
+                data-testid="song-conflict-compare"
+                @click="account.openConflictDialog(songConflicts[0]?.id ?? null)"
+              >
+                {{ t('action.compareVersions') }}
+              </Button>
+              <Button
+                v-if="songSingleLiveArr"
+                variant="outline"
+                class="min-h-11"
+                :disabled="readiness.resuming || songQuickResolving"
+                data-testid="song-conflict-keep-both"
+                @click="onSongQuickKeepBoth"
+              >
+                {{ t('action.keepBothArrangements') }}
+              </Button>
+            </div>
+          </Alert>
+
           <header class="flex flex-col gap-2">
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">

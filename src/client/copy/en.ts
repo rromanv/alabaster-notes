@@ -92,6 +92,22 @@ export const approved = {
     'Removing this device will erase its local copy of your library. Export a backup first so you don’t lose recent work.',
   'action.exportBackupFirst': 'Export Backup First',
   'action.removeLocalData': 'Remove Local Data',
+
+  // Slice C3: incremental sync & conflict recovery (COPY.md).
+  'storage.full':
+    'This device is running low on storage. Export a backup before making more changes.',
+  'sync.upToDate': 'All changes are up to date.',
+  'sync.offline':
+    'Working offline. Saved edits stay on this device and will sync when you’re back online.',
+  'sync.authRequired':
+    'Sign in again to sync your latest changes. You can keep reading and editing offline in the meantime.',
+  'sync.paused':
+    'Sync is paused for now. You can keep working on this device or export a backup anytime.',
+  'sync.conflict.headline': 'Two versions of “{title}” exist.',
+  'sync.conflict.body':
+    'This song was also edited on another device while you were offline. Both versions have been kept—choose which one to keep, or save both as separate arrangements.',
+  'action.compareVersions': 'Compare Versions',
+  'action.keepBothArrangements': 'Keep Both as Arrangements',
 } as const
 
 export const proposed = {
@@ -889,6 +905,82 @@ export const proposed = {
     'Your songbook changed while this dialog was open. Review the updated details and confirm again.',
   'account.remove.error.notRemoved':
     'The active account changed before removal began. Nothing was erased.',
+
+  // Slice C3: incremental sync & conflict recovery (C3 PLAN.md §3.4).
+  'sync.heading': 'Sync',
+  'sync.syncing': 'Syncing changes…',
+  'sync.pending.one': '1 change waiting to sync.',
+  'sync.pending.other': '{count} changes waiting to sync.',
+  'sync.pullingMore': 'More changes are waiting to finish downloading.',
+  'sync.lastSynced': 'Last synced: {date}',
+  'sync.neverSynced': 'Not synced yet',
+  'sync.device': 'This device: {label}',
+  'sync.error.server':
+    'Your changes couldn’t reach the server just now. They stay safe on this device—try again shortly.',
+  'sync.error.locksUnavailable':
+    'Multi-tab protection isn’t available in this browser, so automatic sync is paused. Export a backup to keep a safe copy.',
+  'sync.error.failedItems':
+    'Some changes couldn’t be synced. Review them below to try again or discard and reload.',
+  'sync.error.storageFullBackup': 'Go to Backup & Restore',
+  'sync.rejected.heading': 'Changes that couldn’t be synced',
+  'sync.rejected.item': '{kind} couldn’t be saved to the server.',
+  'sync.rejected.discardTitle': 'Discard this change?',
+  'sync.rejected.discardBodySynced':
+    'Your unsynced edit will be removed and replaced with the server’s latest version on the next sync.',
+  'sync.rejected.discardBodyLocal':
+    'This unsynced item will be removed from this device so the rest of your songbook can keep syncing.',
+
+  'sync.entity.song': 'Song',
+  'sync.entity.arrangement': 'Arrangement',
+  'sync.entity.setlist': 'Setlist',
+  'sync.entity.setlistEntry': 'Setlist song',
+  'sync.entity.tag': 'Tag',
+  'sync.entity.songTag': 'Song tag',
+
+  'sync.conflict.songBody':
+    'This song was also edited on another device while you were offline. Both versions have been kept—choose which one to keep, or save both as separate songs.',
+  'sync.conflict.entityBody':
+    'This item was also edited on another device while you were offline. Both versions have been kept—choose which one to keep.',
+  'sync.conflict.remoteDeletedHeadline': '“{title}” was deleted on another device.',
+  'sync.conflict.remoteDeletedBody':
+    'You edited this item while offline, and it was removed on another device. Restore your version as a new copy, or keep it deleted.',
+  'sync.conflict.localDeletedHeadline': '“{title}” was edited on another device.',
+  'sync.conflict.localDeletedBody':
+    'You deleted this item on this device, while another device saved newer changes. Choose whether to keep the other device’s version or delete it.',
+  'sync.conflict.liveChildrenHeadline': '“{title}” still has items on another device.',
+  'sync.conflict.liveChildrenBody':
+    'Another device added or kept items inside this entry while you deleted it offline. Keep the server version so nothing is lost, or remove all of its items together.',
+  'sync.conflict.multipleHeadline': '{count} items have two versions.',
+  'sync.conflict.multipleBody':
+    'Changes were made on more than one device while offline. Everything has been kept until you choose what to keep.',
+  'sync.conflict.parentDeletedNote':
+    'The parent item was deleted on another device. Saving your version will create a fresh copy.',
+  'sync.conflict.thisDevice': 'This device',
+  'sync.conflict.otherDevice': 'Other device',
+  'sync.conflict.editedAt': 'Updated {date}',
+  'sync.conflict.deletedOnOther': 'Deleted on another device',
+  'sync.conflict.deletedOnThis': 'Deleted on this device',
+  'sync.conflict.stepCount': 'Conflict {current} of {total}',
+  'sync.conflict.changedRetry':
+    'This item changed while you were reviewing it. Look over the latest versions and choose again.',
+  'sync.conflict.resolved': 'Conflict resolved.',
+  'sync.conflict.failed': 'Couldn’t save your choice. Try again in a moment.',
+  'sync.conflict.copySuffix': '(copy)',
+  'sync.conflict.dialogTitle': 'Resolve sync conflicts',
+  'sync.conflict.dialogDescription':
+    'Compare both versions side by side. Nothing is lost until you choose.',
+  'sync.conflict.empty': 'All sync conflicts are resolved.',
+
+  'action.syncNow': 'Sync Now',
+  'action.reviewConflicts': 'Review Conflicts',
+  'action.keepThisDevice': 'Keep This Device',
+  'action.keepOtherDevice': 'Keep Other Device',
+  'action.keepBothSongs': 'Keep Both as Songs',
+  'action.keepBothSetlists': 'Keep Both as Setlists',
+  'action.saveAsNewCopy': 'Save as New Copy',
+  'action.keepDeleted': 'Keep Deleted',
+  'action.deleteAnyway': 'Delete Everything',
+  'action.discardAndReload': 'Discard & Reload',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const

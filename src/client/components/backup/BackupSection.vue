@@ -106,7 +106,9 @@ function onRestored(): void {
     class="mt-8 flex flex-col gap-3"
     data-testid="backup-section"
   >
-    <h2 id="backup-heading" class="text-lg font-semibold">{{ t('backup.heading') }}</h2>
+    <h2 id="backup-heading" tabindex="-1" class="text-lg font-semibold">
+      {{ t('backup.heading') }}
+    </h2>
     <div class="flex flex-col gap-4 rounded-lg border bg-card p-4">
       <div class="flex flex-col gap-1">
         <p class="font-medium">{{ t('backup.reminder.headline') }}</p>

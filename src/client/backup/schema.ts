@@ -1,12 +1,18 @@
 import { z } from 'zod'
 
-import { utf8Bytes } from '@/bootstrap/snapshot'
-import { CalendarDateSchema, ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES } from '../../shared/entities'
+import { CalendarDateSchema, MAX_BODY_BYTES } from '../../shared/entities'
 import { IdSchema } from '../../shared/ids'
-import { fitUtf16, LIMITS } from '../../shared/limits'
+import { LIMITS } from '../../shared/limits'
 import { isKeyValue } from '@/music/light'
 
+import {
+  DEFAULT_DRAFT_SUFFIX,
+  draftFitsArrangementBody,
+  fitArrangementNameForBody,
+} from '@/db/library/fit-name'
 import type { BackupPreferences } from '@/db/library/preferences'
+
+export { DEFAULT_DRAFT_SUFFIX, draftFitsArrangementBody, fitArrangementNameForBody }
 
 export const BACKUP_FORMAT = 'alabaster-backup'
 export const BACKUP_SCHEMA_VERSION = 1
@@ -21,55 +27,6 @@ export const BACKUP_ZIP_LIMITS = {
 export const MAX_BACKUP_MANIFEST_BYTES = 16 * 1024 * 1024
 /** Matches `MAX_BODY_BYTES` so every valid persisted arrangement can export and restore (AM11). */
 export const MAX_BACKUP_CHART_BYTES = MAX_BODY_BYTES
-
-export const DEFAULT_DRAFT_SUFFIX = '(backup draft)'
-const DRAFT_BUDGET_UUID = '00000000-0000-4000-8000-000000000000'
-
-/**
- * Shared name-fitting helper used identically across export, parse, and restore planning so
- * every draft or keep-both copy whose fitted arrangement body fits `MAX_BODY_BYTES` exports
- * cleanly and restores identically (Sol R2 #3, Opus R1 B2).
- */
-export function fitArrangementNameForBody(
-  songId: string,
-  preferred: string,
-  fallback: string,
-  source: string,
-  createdAt?: number,
-): string | null {
-  const fits = (name: string): boolean => {
-    const body = { songId, name, source, ...(createdAt === undefined ? {} : { createdAt }) }
-    return (
-      ENTITY_BODY_SCHEMAS.arrangement.safeParse(body).success &&
-      utf8Bytes(JSON.stringify(body)) <= MAX_BODY_BYTES
-    )
-  }
-  const cand = fitUtf16(preferred, LIMITS.arrangementName)
-  if (cand.length > 0 && fits(cand)) return cand
-  const base = fitUtf16(fallback, LIMITS.arrangementName)
-  if (base.length > 0 && fits(base)) return base
-  const minimal = base.slice(0, 1) || '1'
-  return fits(minimal) ? minimal : null
-}
-
-/** Validates that a draft fits as a serialized `arrangement` body using the planner's exact naming. */
-export function draftFitsArrangementBody(
-  source: string,
-  songTitle: string,
-  draftSuffix: string = DEFAULT_DRAFT_SUFFIX,
-): boolean {
-  if (source.length > LIMITS.chartSource || utf8Bytes(source) > MAX_BACKUP_CHART_BYTES) {
-    return false
-  }
-  return (
-    fitArrangementNameForBody(
-      DRAFT_BUDGET_UUID,
-      `${songTitle} ${draftSuffix}`,
-      draftSuffix,
-      source,
-    ) !== null
-  )
-}
 
 export type BackupErrorCode =
   | 'notZip'
@@ -267,6 +224,8 @@ export const BackupOpenConflictSchema = z.discriminatedUnion('entityType', [
     createdAt: Timestamp,
     local: PortableSongBodySchema,
     remote: PortableSongBodySchema,
+    localDeleted: z.boolean().optional(),
+    remoteDeleted: z.boolean().optional(),
   }),
   z.strictObject({
     id: IdSchema,
@@ -275,6 +234,8 @@ export const BackupOpenConflictSchema = z.discriminatedUnion('entityType', [
     createdAt: Timestamp,
     local: PortableArrangementBodySchema,
     remote: PortableArrangementBodySchema,
+    localDeleted: z.boolean().optional(),
+    remoteDeleted: z.boolean().optional(),
   }),
   z.strictObject({
     id: IdSchema,
@@ -283,6 +244,8 @@ export const BackupOpenConflictSchema = z.discriminatedUnion('entityType', [
     createdAt: Timestamp,
     local: PortableSetlistBodySchema,
     remote: PortableSetlistBodySchema,
+    localDeleted: z.boolean().optional(),
+    remoteDeleted: z.boolean().optional(),
   }),
   z.strictObject({
     id: IdSchema,
@@ -291,6 +254,8 @@ export const BackupOpenConflictSchema = z.discriminatedUnion('entityType', [
     createdAt: Timestamp,
     local: PortableSetlistEntryBodySchema,
     remote: PortableSetlistEntryBodySchema,
+    localDeleted: z.boolean().optional(),
+    remoteDeleted: z.boolean().optional(),
   }),
   z.strictObject({
     id: IdSchema,
@@ -299,6 +264,8 @@ export const BackupOpenConflictSchema = z.discriminatedUnion('entityType', [
     createdAt: Timestamp,
     local: PortableTagBodySchema,
     remote: PortableTagBodySchema,
+    localDeleted: z.boolean().optional(),
+    remoteDeleted: z.boolean().optional(),
   }),
   z.strictObject({
     id: IdSchema,
@@ -307,6 +274,8 @@ export const BackupOpenConflictSchema = z.discriminatedUnion('entityType', [
     createdAt: Timestamp,
     local: PortableSongTagBodySchema,
     remote: PortableSongTagBodySchema,
+    localDeleted: z.boolean().optional(),
+    remoteDeleted: z.boolean().optional(),
   }),
 ])
 

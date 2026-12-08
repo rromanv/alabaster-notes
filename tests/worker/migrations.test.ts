@@ -54,16 +54,18 @@ describe('migrations applied by the Wrangler CLI (PLAN.md §10.4)', () => {
     expect(applied.map((row) => row.name)).toEqual(Object.keys(MIGRATION_FILES).sort())
   })
 
-  // A3 adds devices, entities and sync_changes (A3 PLAN.md §3.1); the exact list stays exact.
-  it('creates exactly the A2 and A3 tables', () => {
+  // A3 adds devices, entities and sync_changes; C3 adds applied_operations and library_sync_state.
+  it('creates exactly the A2, A3, and C3 tables', () => {
     const tables = query<{ name: string }>(
       dir,
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' ORDER BY name",
     )
     expect(tables.map((row) => row.name)).toEqual([
+      'applied_operations',
       'devices',
       'entities',
       'libraries',
+      'library_sync_state',
       'sync_changes',
       'user_identities',
       'users',

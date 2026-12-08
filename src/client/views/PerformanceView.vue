@@ -47,6 +47,7 @@ import { TRANSPOSE_REFUSAL_COPY } from '@/performance/refusal-copy'
 import { createSwipeHandler } from '@/performance/swipe'
 import { WakeLockController, type WakeLockState } from '@/performance/wake-lock'
 import { missingArrangementName, useSetlistDetail } from '@/setlists/use-setlists'
+import { useAccountStore } from '@/stores/account'
 import { useReadinessStore } from '@/stores/readiness'
 
 import { fitUtf16, LIMITS } from '../../shared/limits'
@@ -58,6 +59,7 @@ type MusicBundle = {
 
 const route = useRoute()
 const router = useRouter()
+const account = useAccountStore()
 const readiness = useReadinessStore()
 const owner = useOwnerSession()
 
@@ -233,8 +235,9 @@ function acquireLock(): void {
 }
 
 function retryLock(): void {
-  performingLock.release()
-  acquireLock()
+  void performingLock.release().then(() => {
+    if (!unmounted) acquireLock()
+  })
 }
 
 onMounted(() => {
@@ -248,7 +251,10 @@ onBeforeUnmount(() => {
   unsubScroll()
   autoScroller.dispose()
   void wakeLock.stop()
-  performingLock.release()
+  // AM15a: Broadcast `performance-ended` strictly AFTER the shared Web Lock settles and releases.
+  void performingLock.release().then(() => {
+    account.broadcastPerformanceEnded()
+  })
   if (typeof document !== 'undefined') {
     delete document.documentElement.dataset.perfTheme
     delete document.documentElement.dataset.perfContrast

@@ -136,113 +136,130 @@ export async function runWrite<T>(
     const tables = libraryTables(db)
     const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
     let value: T | undefined
-    await db.transaction('rw', [...entityTables, tables.outbox], async (transaction) => {
-      // Every write is queued and only flushed at the end, so an operation that awaits anything
-      // but this transaction (AM9) can only fail the whole write, never save part of it. This
-      // check makes that failure immediate and explicit.
-      const inside = (): void => {
-        if (!transaction.active) throw new LeftTransaction()
-      }
-      const queue = new Map<string, Queued>()
-      const table = <K extends EntityType>(type: K): Table<RecordOfType[K], string> =>
-        db.table(TABLE_OF[type])
-      const pending = <K extends EntityType>(type: K, id: string): RecordOfType[K] | undefined =>
-        queue.get(keyOf(type, id))?.record as RecordOfType[K] | undefined
-      const enqueue = (type: EntityType, record: RecordOfType[EntityType], kind: Kind): void => {
-        const key = keyOf(type, record.id)
-        const existing = queue.get(key)
-        // A put or delete wins over a touch; a touch on a queued song just marks it touched.
-        const nextKind = kind === 'touch' && existing !== undefined ? existing.kind : kind
-        queue.set(key, {
-          type,
-          record,
-          kind: nextKind,
-          touched: (existing?.touched ?? false) || type === 'song',
-        })
-      }
-      const context: WriteContext = {
-        now,
-        libraryId: session.libraryId,
-        async get(type, id) {
-          inside()
-          return pending(type, id) ?? (await table(type).get(id))
-        },
-        async liveBy(type, index, value) {
-          inside()
-          const rows = await table(type)
-            .where(index)
-            .equals(value as string)
-            .toArray()
-          return rows
-            .map((row) => pending(type, row.id) ?? row)
-            .filter((row) => row.deletedAt === null && row.libraryId === session.libraryId)
-        },
-        async liveAll(type) {
-          inside()
-          const rows = await table(type).toArray()
-          return rows
-            .map((row) => pending(type, row.id) ?? row)
-            .filter((row) => row.deletedAt === null && row.libraryId === session.libraryId)
-        },
-        async live(type, id) {
-          inside()
-          const record = await context.get(type, id)
-          if (record?.deletedAt !== null || record.libraryId !== session.libraryId) {
-            throw new Changed(`${type} ${id}`)
-          }
-          return record
-        },
-        put(type, record) {
-          inside()
-          enqueue(type, record, 'put')
-        },
-        remove(type, record) {
-          inside()
-          // Queued as deleted, so later reads in this write already see the deletion.
-          enqueue(type, { ...record, deletedAt: now }, 'delete')
-        },
-        touch(song) {
-          inside()
-          enqueue('song', pending('song', song.id) ?? song, 'touch')
-        },
-        changed() {
-          throw new Changed('precondition')
-        },
-        invalid() {
-          throw new Invalid('refused')
-        },
-      }
-      value = await operation(context)
-      inside()
-      for (const entry of queue.values()) await flush(entry)
+    await db.transaction(
+      'rw',
+      [...entityTables, tables.outbox, tables.conflicts],
+      async (transaction) => {
+        // Every write is queued and only flushed at the end, so an operation that awaits anything
+        // but this transaction (AM9) can only fail the whole write, never save part of it. This
+        // check makes that failure immediate and explicit.
+        const inside = (): void => {
+          if (!transaction.active) throw new LeftTransaction()
+        }
+        const queue = new Map<string, Queued>()
+        const table = <K extends EntityType>(type: K): Table<RecordOfType[K], string> =>
+          db.table(TABLE_OF[type])
+        const pending = <K extends EntityType>(type: K, id: string): RecordOfType[K] | undefined =>
+          queue.get(keyOf(type, id))?.record as RecordOfType[K] | undefined
+        const enqueue = (type: EntityType, record: RecordOfType[EntityType], kind: Kind): void => {
+          const key = keyOf(type, record.id)
+          const existing = queue.get(key)
+          // A put or delete wins over a touch; a touch on a queued song just marks it touched.
+          const nextKind = kind === 'touch' && existing !== undefined ? existing.kind : kind
+          queue.set(key, {
+            type,
+            record,
+            kind: nextKind,
+            touched: (existing?.touched ?? false) || type === 'song',
+          })
+        }
+        const context: WriteContext = {
+          now,
+          libraryId: session.libraryId,
+          async get(type, id) {
+            inside()
+            return pending(type, id) ?? (await table(type).get(id))
+          },
+          async liveBy(type, index, value) {
+            inside()
+            const rows = await table(type)
+              .where(index)
+              .equals(value as string)
+              .toArray()
+            return rows
+              .map((row) => pending(type, row.id) ?? row)
+              .filter((row) => row.deletedAt === null && row.libraryId === session.libraryId)
+          },
+          async liveAll(type) {
+            inside()
+            const rows = await table(type).toArray()
+            return rows
+              .map((row) => pending(type, row.id) ?? row)
+              .filter((row) => row.deletedAt === null && row.libraryId === session.libraryId)
+          },
+          async live(type, id) {
+            inside()
+            const record = await context.get(type, id)
+            if (record?.deletedAt !== null || record.libraryId !== session.libraryId) {
+              throw new Changed(`${type} ${id}`)
+            }
+            return record
+          },
+          put(type, record) {
+            inside()
+            enqueue(type, record, 'put')
+          },
+          remove(type, record) {
+            inside()
+            // Queued as deleted, so later reads in this write already see the deletion.
+            enqueue(type, { ...record, deletedAt: now }, 'delete')
+          },
+          touch(song) {
+            inside()
+            enqueue('song', pending('song', song.id) ?? song, 'touch')
+          },
+          changed() {
+            throw new Changed('precondition')
+          },
+          invalid() {
+            throw new Invalid('refused')
+          },
+        }
+        value = await operation(context)
+        inside()
+        for (const entry of queue.values()) await flush(entry)
 
-      async function flush(entry: Queued): Promise<void> {
-        const { type, kind } = entry
-        let record = {
-          ...entry.record,
-          localRev: localRevOf(entry.record) + 1,
-          ...(kind === 'touch' ? {} : { updatedAt: now }),
-          ...(kind === 'delete' ? { deletedAt: now } : {}),
-        } as RecordOfType[EntityType]
-        if (record.libraryId !== session.libraryId) throw new Invalid('library mismatch')
-        if (type === 'song' && entry.touched) {
-          const song = record as SongRecord
-          record = { ...song, touchRev: touchRevOf(song) + 1, touchedAt: now }
-        }
-        if (kind !== 'touch') {
+        async function flush(entry: Queued): Promise<void> {
+          const { type, kind } = entry
+          let record = {
+            ...entry.record,
+            localRev: localRevOf(entry.record) + 1,
+            ...(kind === 'touch' ? {} : { updatedAt: now }),
+            ...(kind === 'delete' ? { deletedAt: now } : {}),
+          } as RecordOfType[EntityType]
+          if (record.libraryId !== session.libraryId) throw new Invalid('library mismatch')
+          if (type === 'song' && entry.touched) {
+            const song = record as SongRecord
+            record = { ...song, touchRev: touchRevOf(song) + 1, touchedAt: now }
+          }
+          if (kind !== 'touch') {
+            const body = bodyOf(type, record as never)
+            const parsed = ENTITY_BODY_SCHEMAS[type].safeParse(body)
+            if (!parsed.success || utf8Bytes(JSON.stringify(body)) > MAX_BODY_BYTES) {
+              throw new Invalid(`${type} body`)
+            }
+          }
+          await table(type).put(record)
+          if (kind === 'touch') return
           const body = bodyOf(type, record as never)
-          const parsed = ENTITY_BODY_SCHEMAS[type].safeParse(body)
-          if (!parsed.success || utf8Bytes(JSON.stringify(body)) > MAX_BODY_BYTES) {
-            throw new Invalid(`${type} body`)
+          const mutation: Mutation = kind === 'delete' ? { op: 'delete' } : { op: 'put', body }
+          await writeOutbox(tables.outbox, type, record, mutation)
+          const openConflict = await tables.conflicts
+            .where('[entityType+entityId]')
+            .equals([type, record.id])
+            .filter((entry) => entry.status === 'open')
+            .first()
+          if (openConflict !== undefined) {
+            await tables.conflicts.put({
+              ...openConflict,
+              local: body,
+              localDeleted: kind === 'delete',
+              localUpdatedAt: now,
+            })
           }
         }
-        await table(type).put(record)
-        if (kind === 'touch') return
-        const mutation: Mutation =
-          kind === 'delete' ? { op: 'delete' } : { op: 'put', body: bodyOf(type, record as never) }
-        await writeOutbox(tables.outbox, type, record, mutation)
-      }
-    })
+      },
+    )
     return { kind: 'ok', value: value as T }
   }
 

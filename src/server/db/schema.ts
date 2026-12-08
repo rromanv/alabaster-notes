@@ -125,6 +125,7 @@ export const entities = sqliteTable(
   },
   (table) => [
     primaryKey({ columns: [table.libraryId, table.entityId] }),
+    index('entities_library_changed_seq_idx').on(table.libraryId, table.changedSeq),
     check('entities_type_check', sql`${table.entityType} ${ENTITY_TYPE_CHECK}`),
     check('entities_revision_check', sql`${table.revision} >= 1 AND ${table.changedSeq} >= 1`),
     check(
@@ -147,10 +148,55 @@ export const syncChanges = sqliteTable(
     revision: integer('revision').notNull(),
     changeType: text('change_type', { enum: ['upsert', 'delete'] }).notNull(),
     createdAt: integer('created_at').notNull(),
+    /** Nullable: client operation ID that produced this change (C3); NULL for legacy rows. */
+    opId: text('op_id'),
   },
   (table) => [
     index('sync_changes_library_seq_idx').on(table.libraryId, table.seq),
+    uniqueIndex('sync_changes_library_op_unique').on(table.libraryId, table.opId),
     check('sync_changes_type_check', sql`${table.entityType} ${ENTITY_TYPE_CHECK}`),
     check('sync_changes_change_check', sql`${table.changeType} IN ('upsert', 'delete')`),
+  ],
+)
+
+/** Committed sync operation receipts for strict server-side idempotency (C3 PLAN.md §2.1). */
+export const appliedOperations = sqliteTable(
+  'applied_operations',
+  {
+    libraryId: text('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'restrict' }),
+    opId: text('op_id').notNull(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    revision: integer('revision').notNull(),
+    seq: integer('seq').notNull(),
+    deletedAt: integer('deleted_at'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.libraryId, table.opId] }),
+    index('applied_operations_library_created_idx').on(table.libraryId, table.createdAt),
+    check('applied_operations_type_check', sql`${table.entityType} ${ENTITY_TYPE_CHECK}`),
+    check('applied_operations_rev_seq_check', sql`${table.revision} >= 0 AND ${table.seq} >= 0`),
+  ],
+)
+
+/** Per-library monotonic high-water head and minimum available sync cursor (C3 PLAN.md §2.1). */
+export const librarySyncState = sqliteTable(
+  'library_sync_state',
+  {
+    libraryId: text('library_id')
+      .primaryKey()
+      .references(() => libraries.id, { onDelete: 'restrict' }),
+    headSeq: integer('head_seq').notNull().default(0),
+    minCursor: integer('min_cursor').notNull().default(0),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (table) => [
+    check(
+      'library_sync_state_bounds_check',
+      sql`${table.headSeq} >= 0 AND ${table.minCursor} >= 0 AND ${table.minCursor} <= ${table.headSeq}`,
+    ),
   ],
 )

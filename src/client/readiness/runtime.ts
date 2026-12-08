@@ -111,6 +111,66 @@ function accountState(readiness: ReadinessStore, account: AccountStore): Account
     set libraryStorage(value) {
       readiness.libraryStorage = value
     },
+    get syncPhase() {
+      return account.syncPhase
+    },
+    set syncPhase(value) {
+      account.syncPhase = value
+    },
+    get syncError() {
+      return account.syncError
+    },
+    set syncError(value) {
+      account.syncError = value
+    },
+    get syncRetryAfterAt() {
+      return account.syncRetryAfterAt
+    },
+    set syncRetryAfterAt(value) {
+      account.syncRetryAfterAt = value
+    },
+    get lastSyncedAt() {
+      return account.lastSyncedAt
+    },
+    set lastSyncedAt(value) {
+      account.lastSyncedAt = value
+    },
+    get pendingCount() {
+      return account.pendingCount
+    },
+    set pendingCount(value) {
+      account.pendingCount = value
+    },
+    get failedCount() {
+      return account.failedCount
+    },
+    set failedCount(value) {
+      account.failedCount = value
+    },
+    get conflictCount() {
+      return account.conflictCount
+    },
+    set conflictCount(value) {
+      account.conflictCount = value
+    },
+    get pullIncomplete() {
+      return account.pullIncomplete
+    },
+    set pullIncomplete(value) {
+      account.pullIncomplete = value
+    },
+    get resyncRequired() {
+      return account.resyncRequired
+    },
+    set resyncRequired(value) {
+      account.resyncRequired = value
+    },
+    get deviceLabel() {
+      return account.deviceLabel
+    },
+    set deviceLabel(value) {
+      account.deviceLabel = value
+    },
   }
 }
 
@@ -387,6 +447,14 @@ export function startReadiness(
       ),
     readOutboxToken: () => account.readCurrentOutboxToken(),
     retryPendingRemovals: () => account.retryPendingRemovals(),
+    syncNow: () => account.syncNow(),
+    notifyLocalChange: () => {
+      account.notifyLocalChange()
+    },
+    pauseAutoSync: () => account.pauseAutoSync(),
+    broadcastPerformanceEnded: () => {
+      account.broadcastPerformanceEnded()
+    },
   })
 
   void registry.open()

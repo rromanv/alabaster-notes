@@ -8,9 +8,10 @@ import {
   observe,
   readArrangements,
   readLists,
-  readOutboxCount,
+  readSyncSummary,
   type LibraryLists,
   type Observer,
+  type SyncSummary,
 } from '@/db/library/live'
 import type { WriteDeps } from '@/db/library/operations'
 import type { ManagedDatabase } from '@/db/open'
@@ -55,6 +56,7 @@ export const useLibraryStore = defineStore('library', () => {
 
   const session = shallowRef<LibrarySession | null>(null)
   const lists = shallowRef<LibraryLists | null>(null)
+  const syncSummary = shallowRef<SyncSummary | null>(null)
   const indexReady = ref(false)
   /** The index itself; `triggerRef` after each change makes search and row summaries recompute. */
   const indexRef = shallowRef<SongIndex | null>(null)
@@ -74,6 +76,7 @@ export const useLibraryStore = defineStore('library', () => {
     observers = []
     session.value = null
     lists.value = null
+    syncSummary.value = null
     indexRef.value = null
     indexReady.value = false
     requests.clear()
@@ -86,6 +89,8 @@ export const useLibraryStore = defineStore('library', () => {
     stop()
     session.value = next
     const mine = generation
+    let seenInitialSyncSummary = false
+    let prevPendingCount = 0
     const onError = (): void => {
       current.library()?.markUnavailable()
     }
@@ -106,10 +111,25 @@ export const useLibraryStore = defineStore('library', () => {
       ),
       observe(
         () => current.library(),
-        readOutboxCount,
-        (count) => {
-          // The switch dialog's unsynced line reads this (B2 PLAN.md §4.1).
-          if (mine === generation) account.outbox = count
+        (db) => readSyncSummary(db, next.libraryId),
+        (summary) => {
+          if (mine !== generation) return
+          syncSummary.value = summary
+          const totalOutbox =
+            summary.pendingCount + summary.failedCount + summary.openConflicts.length
+          account.outbox = totalOutbox
+          account.pendingCount = summary.pendingCount
+          account.failedCount = summary.failedCount
+          account.conflictCount = summary.openConflicts.length
+          account.lastSyncedAt = summary.syncMeta.lastSyncedAt
+          account.syncRetryAfterAt = summary.syncMeta.nextRetryAt
+          account.pullIncomplete = summary.syncMeta.pullIncomplete
+          account.resyncRequired = summary.syncMeta.resyncRequired
+          if (seenInitialSyncSummary && summary.pendingCount > prevPendingCount) {
+            account.notifyLocalChange()
+          }
+          seenInitialSyncSummary = true
+          prevPendingCount = summary.pendingCount
         },
         onError,
       ),
@@ -290,8 +310,10 @@ export const useLibraryStore = defineStore('library', () => {
     const index = indexRef.value
     if (mine !== generation || index === null) return
     // Only songs still in the library: one removed while its charts were read never comes back.
-    const live = new Set((lists.value?.songs ?? []).map((song) => song.id))
+    let live = new Set((lists.value?.songs ?? []).map((song) => song.id))
+    let sliceStart = performance.now()
     for (const song of songs) {
+      if (mine !== generation) return
       if (requests.get(song.id) !== stamp.get(song.id) || !live.has(song.id)) continue
       index.upsert(
         songInput(song),
@@ -299,6 +321,12 @@ export const useLibraryStore = defineStore('library', () => {
         arrangements.filter((entry) => entry.songId === song.id),
         labelsOf(song.id),
       )
+      if (performance.now() - sliceStart > SLICE_MS) {
+        await yieldToBrowser()
+        if (mine !== generation || indexRef.value !== index) return
+        live = new Set((lists.value?.songs ?? []).map((s) => s.id))
+        sliceStart = performance.now()
+      }
     }
     triggerRef(indexRef)
   }
@@ -378,6 +406,7 @@ export const useLibraryStore = defineStore('library', () => {
   return {
     session,
     lists,
+    syncSummary,
     indexReady,
     listSongs,
     songsById,

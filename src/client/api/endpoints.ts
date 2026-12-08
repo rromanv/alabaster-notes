@@ -5,6 +5,14 @@ import {
 } from '../../shared/api/devices'
 import { MeResponseSchema, type MeResponse } from '../../shared/api/me'
 import { SnapshotPageSchema, type SnapshotPage } from '../../shared/api/snapshot'
+import {
+  ChangesResponseSchema,
+  PushResponseSchema,
+  type ChangesQuery,
+  type ChangesResponse,
+  type PushRequest,
+  type PushResponse,
+} from '../../shared/api/sync'
 import { apiRequest, type ApiOutcome, type HttpDeps } from './http'
 
 export function getMe(deps: HttpDeps, signal?: AbortSignal): Promise<ApiOutcome<MeResponse>> {
@@ -36,6 +44,25 @@ export function getSnapshotPage(
     query.set('after', request.next.after)
   }
   return apiRequest(deps, `/api/sync/snapshot?${query.toString()}`, SnapshotPageSchema, { signal })
+}
+
+export function pushSyncBatch(
+  deps: HttpDeps,
+  body: PushRequest,
+  signal?: AbortSignal,
+): Promise<ApiOutcome<PushResponse>> {
+  return apiRequest(deps, '/api/sync/push', PushResponseSchema, { method: 'POST', body, signal })
+}
+
+export function getSyncChanges(
+  deps: HttpDeps,
+  request: ChangesQuery,
+  signal?: AbortSignal,
+): Promise<ApiOutcome<ChangesResponse>> {
+  const query = new URLSearchParams({ libraryId: request.libraryId, cursor: request.cursor })
+  return apiRequest(deps, `/api/sync/changes?${query.toString()}`, ChangesResponseSchema, {
+    signal,
+  })
 }
 
 /** The URL Sign In navigates to (A3 PLAN.md §4.6): outside the service worker, back via 303. */

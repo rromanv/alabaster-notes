@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 
 import AccountSection from '@/components/AccountSection.vue'
 import BackupSection from '@/components/backup/BackupSection.vue'
+import SyncSection from '@/components/sync/SyncSection.vue'
 import ReadinessNotice from '@/components/ReadinessNotice.vue'
 import SignOutDialog from '@/components/SignOutDialog.vue'
 import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
@@ -70,6 +71,8 @@ function onInstrumentChange(value: unknown): void {
       "
     />
     <SignOutDialog v-model:open="signingOut" />
+
+    <SyncSection />
 
     <BackupSection />
 

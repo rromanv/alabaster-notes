@@ -5,6 +5,7 @@ import {
   libraryTables,
   type ArrangementRecord,
   type ConflictRecord,
+  type OutboxEntry,
   type PreferenceRecord,
   type SetlistEntryRecord,
   type SetlistRecord,
@@ -12,6 +13,7 @@ import {
   type SongTagRecord,
   type TagRecord,
 } from '../records'
+import { readSyncMeta, type SyncMeta } from './sync-operations'
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
 import { checkIdentity } from './writes'
 
@@ -435,4 +437,54 @@ export async function readFullBackupSnapshot(
   }
   const locks = access.locks
   return locks === undefined ? work() : locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work)
+}
+
+export interface SyncSummary {
+  readonly pendingCount: number
+  readonly failedCount: number
+  readonly failedEntries: readonly OutboxEntry[]
+  readonly openConflicts: readonly ConflictRecord[]
+  readonly setlistsById: ReadonlyMap<string, SetlistRecord>
+  readonly syncMeta: SyncMeta
+}
+
+/** Reactive read of outbox counts, open conflicts, and sync metadata for status & conflict UI. */
+export async function readSyncSummary(db: Dexie, libraryId: string): Promise<SyncSummary> {
+  const tables = libraryTables(db)
+  return db.transaction(
+    'r',
+    [tables.outbox, tables.conflicts, tables.meta, tables.setlists],
+    async () => {
+      const [outbox, conflicts, syncMeta, setlists] = await Promise.all([
+        tables.outbox.orderBy('seq').toArray(),
+        tables.conflicts.toArray(),
+        readSyncMeta(db),
+        tables.setlists.toArray(),
+      ])
+      let pendingCount = 0
+      const failedEntries: OutboxEntry[] = []
+      for (const row of outbox) {
+        if (row.libraryId !== libraryId) continue
+        if (row.status === 'failed') {
+          if (row.lastErrorCode !== 'CONFLICT') failedEntries.push(row)
+        } else {
+          pendingCount += 1
+        }
+      }
+      const openConflicts = conflicts
+        .filter((c) => c.libraryId === libraryId && c.status === 'open')
+        .sort((a, b) => a.createdAt - b.createdAt)
+      const setlistsById = new Map(
+        setlists.filter((s) => s.libraryId === libraryId).map((s) => [s.id, s]),
+      )
+      return {
+        pendingCount,
+        failedCount: failedEntries.length,
+        failedEntries,
+        openConflicts,
+        setlistsById,
+        syncMeta,
+      }
+    },
+  )
 }

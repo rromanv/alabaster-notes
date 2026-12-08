@@ -11,9 +11,22 @@ export const ERRORS = {
   VALIDATION_FAILED: { status: 400, message: 'The request is not valid.' },
   NOT_FOUND: { status: 404, message: 'Not found.' },
   LIBRARY_NOT_FOUND: { status: 404, message: 'Library not found.' },
+  CONFLICT: { status: 409, message: 'A newer version exists on the server.' },
   SNAPSHOT_EXPIRED: {
     status: 410,
     message: 'The library changed while its snapshot was read. Start again.',
+  },
+  CURSOR_EXPIRED: {
+    status: 410,
+    message: 'Sync history expired. A full refresh is required.',
+  },
+  UNPROCESSABLE_ENTITY: {
+    status: 422,
+    message: 'The submitted data could not be processed.',
+  },
+  RATE_LIMITED: {
+    status: 429,
+    message: 'Too many requests. Try again shortly.',
   },
   AUTH_UNAVAILABLE: {
     status: 503,

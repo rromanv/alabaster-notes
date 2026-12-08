@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 
 import {
   buildBackupRestorePlan,
@@ -151,9 +151,24 @@ function reset(): void {
   showAllConflicts.value = false
 }
 
-watch(open, (isOpen) => {
-  if (isOpen) reset()
-  else readGeneration += 1
+let releaseSyncPause: (() => void) | null = null
+watch(
+  open,
+  (isOpen) => {
+    if (isOpen) {
+      reset()
+      releaseSyncPause ??= account.pauseAutoSync()
+    } else {
+      readGeneration += 1
+      releaseSyncPause?.()
+      releaseSyncPause = null
+    }
+  },
+  { immediate: true },
+)
+onScopeDispose(() => {
+  releaseSyncPause?.()
+  releaseSyncPause = null
 })
 
 function onDismissAttempt(event: Event): void {

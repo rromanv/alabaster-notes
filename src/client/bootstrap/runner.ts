@@ -2,6 +2,8 @@ import type { MeResponse } from '../../shared/api/me'
 import {
   getMe,
   getSnapshotPage,
+  getSyncChanges,
+  pushSyncBatch,
   registerDevice,
   SIGN_IN_PATH,
   SIGN_OUT_PATH,
@@ -13,7 +15,17 @@ import { deleteLibraryDatabase } from '@/db/delete-library'
 import type { IndexedDbDeps } from '@/db/factory'
 import { openExistingLibrary } from '@/db/library-schema'
 import { ACCOUNT_LOCK } from '@/db/library/access'
-import { readOutboxToken, type OutboxToken } from '@/db/library/live'
+import { readOutboxToken, readSyncSummary, type OutboxToken } from '@/db/library/live'
+import {
+  applyPullPage,
+  applyPushReceipts,
+  claimPushBatch,
+  hasUnsettledAttemptedOutbox,
+  readSyncMeta,
+  reconcileFullSnapshot,
+  releasePushBatch,
+  writeSyncMeta,
+} from '@/db/library/sync-operations'
 import { LibraryOpenLock, type WebLockManager } from '@/db/library/open-lock'
 import { readLibraryCounts, readOutboxCount, type LibraryCounts } from '@/db/library-counts'
 import { libraryDatabaseView, readBootstrapRecord } from '@/db/library-status'
@@ -41,6 +53,7 @@ import {
 } from '@/editor/unsaved'
 import { PERFORMING_LOCK } from '@/pwa/protocol'
 import type { LibraryState, StorageErrorReason } from '@/readiness/derive'
+import type { SyncErrorReason, SyncPhase } from '@/sync/state'
 
 import { decideAccount, profileFor } from './account'
 import { openAccountChannel, type AccountChannel, type AccountMessage } from './channel'
@@ -92,6 +105,17 @@ export interface AccountState {
   pendingDeletion?: boolean
   library: LibraryState
   libraryStorage: StorageErrorReason | null
+  /** Incremental sync signals (C3 PLAN.md §3.3, OFF-05). */
+  syncPhase?: SyncPhase
+  syncError?: SyncErrorReason
+  syncRetryAfterAt?: number | null
+  lastSyncedAt?: number | null
+  pendingCount?: number
+  failedCount?: number
+  conflictCount?: number
+  pullIncomplete?: boolean
+  resyncRequired?: boolean
+  deviceLabel?: string
 }
 
 export interface Mismatch {
@@ -100,7 +124,16 @@ export interface Mismatch {
 }
 
 export type Trigger =
-  'launch' | 'online' | 'visible' | 'pageshow' | 'try-again' | 'storage-retry' | 'switch'
+  | 'launch'
+  | 'online'
+  | 'visible'
+  | 'pageshow'
+  | 'try-again'
+  | 'storage-retry'
+  | 'switch'
+  | 'sync-now'
+  | 'local-edit'
+  | 'sync-continuation'
 
 interface LockLike {
   request<T>(name: string, callback: () => Promise<T>): Promise<T>
@@ -130,6 +163,11 @@ export interface AccountRuntimeDeps {
   readonly deleteBlockedTimeoutMs?: number
   /** Invoked when a non-superseded `refresh()` explicitly verifies ownership or absence. */
   readonly onOwnershipVerified?: () => void
+  /** Optional sync loop overrides for deterministic unit tests. */
+  readonly localEditDebounceMs?: number
+  readonly maxPushBatchesPerRun?: number
+  readonly maxPullPagesPerRun?: number
+  readonly maxSyncMsPerRun?: number
 }
 
 export const LOCK_NAME = 'alabaster-enrollment'
@@ -152,9 +190,15 @@ export type RemoveLocalOutcome =
   | 'unreadable'
   | 'not-removed'
   | 'failed'
-/** Throttles for automatic triggers (§4.5). */
+/** Throttles and bounded foreground sync budgets (A3 §4.5, C3 §3.3). */
 const ENROLL_THROTTLE_MS = 30_000
 const SESSION_THROTTLE_MS = 5 * 60_000
+const DEFAULT_LOCAL_EDIT_DEBOUNCE_MS = 500
+const DEFAULT_MAX_PUSH_BATCHES_PER_RUN = 10
+const DEFAULT_MAX_PULL_PAGES_PER_RUN = 10
+const DEFAULT_MAX_SYNC_MS_PER_RUN = 20_000
+const BASE_RETRY_COOLDOWN_MS = 5_000
+const MAX_RETRY_COOLDOWN_MS = 300_000
 
 /** A signal can be aborted across any await; reading it through a call keeps that visible. */
 function isAborted(signal: AbortSignal): boolean {
@@ -176,14 +220,31 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /** Triggers that denied/blocked stop (§15 C4). Only `visible` is throttled (§4.5). */
-const AUTOMATIC: ReadonlySet<Trigger> = new Set(['online', 'visible', 'pageshow'])
-/** Triggers suppressed during Performance Mode (C1 PERF-08, AM5). */
+const AUTOMATIC: ReadonlySet<Trigger> = new Set([
+  'online',
+  'visible',
+  'pageshow',
+  'local-edit',
+  'sync-continuation',
+])
+/** Triggers suppressed during Performance Mode (C1 PERF-08, AM5, C3 AM11). */
 const PERFORMANCE_SUPPRESSED: ReadonlySet<Trigger> = new Set([
   'launch',
   'online',
   'visible',
   'pageshow',
+  'local-edit',
+  'sync-continuation',
 ])
+
+const RESUME_PRIORITY: Readonly<Partial<Record<Trigger, number>>> = {
+  'sync-now': 6,
+  'try-again': 5,
+  pageshow: 4,
+  online: 3,
+  'local-edit': 2,
+  'sync-continuation': 1,
+}
 
 /** What the person saw when they confirmed a switch, rechecked before it happens. */
 interface Shown {
@@ -221,11 +282,17 @@ export class AccountRuntime {
   #performanceActive = false
   /** Suppressed automatic check to run once Performance Mode ends while online. */
   #deferredTrigger: Trigger | null = null
+  /** Monotonic sequence bumped on every local exit or peer `performance-ended` broadcast (AM14). */
+  #perfEndSeq = 0
+  /** Refcount of open modal workflows pausing automatic sync (Switch / Remove / Restore, AM8). */
+  #autoSyncPauses = 0
+  #editDebounceTimer: ReturnType<typeof setTimeout> | null = null
   #disposed = false
 
   constructor(deps: AccountRuntimeDeps) {
     this.#deps = deps
     this.#state = deps.state
+    this.#state.deviceLabel = deps.label
     this.#performanceActive = deps.initialPerformance ?? false
     this.#now = deps.now ?? (() => Date.now())
     this.#random = deps.random ?? Math.random
@@ -250,11 +317,19 @@ export class AccountRuntime {
 
   stop(): void {
     this.#disposed = true
+    this.#clearEditDebounce()
     this.#abort?.abort()
     this.#unsubscribeRecoveries()
     this.#closeLibrary()
     this.#openLock.dispose()
     this.#channel.close()
+  }
+
+  #clearEditDebounce(): void {
+    if (this.#editDebounceTimer !== null) {
+      clearTimeout(this.#editDebounceTimer)
+      this.#editDebounceTimer = null
+    }
   }
 
   #isDisposed(): boolean {
@@ -263,6 +338,7 @@ export class AccountRuntime {
 
   /** Persisted pagehide: aborts in-flight work and drops clean non-recovery open locks. */
   suspend(): void {
+    this.#clearEditDebounce()
     this.#abort?.abort()
     this.#openLock.suspendForPageHide((libraryId) => this.#keepOpenLockOnPageHide(libraryId))
   }
@@ -294,23 +370,102 @@ export class AccountRuntime {
     if (this.#performanceActive === active) return
     this.#performanceActive = active
     if (active) {
+      this.#clearEditDebounce()
       this.#resume = null
       if (this.#runKind === 'auto') {
         this.#abort?.abort()
         this.#deferredTrigger ??= 'visible'
       }
+      if (this.#state.library === 'complete') {
+        this.#state.syncPhase = 'paused'
+      }
+      return
+    }
+    this.#perfEndSeq += 1
+    if (this.#state.syncPhase === 'paused') {
+      this.#state.syncPhase = 'idle'
+    }
+    this.#replayDeferredIfReady()
+  }
+
+  /**
+   * Broadcasts `{ type: 'performance-ended' }` to sibling tabs strictly AFTER the tab's shared
+   * `PERFORMING_LOCK` promise has settled (C3 PLAN.md AM15a).
+   */
+  broadcastPerformanceEnded(): void {
+    this.#perfEndSeq += 1
+    this.#channel.post({ type: 'performance-ended' })
+    this.#replayDeferredIfReady()
+  }
+
+  /** Explicit user-initiated Sync Now (SYN-04, OFF-05); bypasses throttles but respects `nextRetryAt`. */
+  syncNow(): Promise<void> {
+    return this.run('sync-now')
+  }
+
+  /** Debounced foreground push after a local library write (SYN-01, SYN-04). */
+  notifyLocalChange(): void {
+    if (this.#disposed || this.#state.library !== 'complete') return
+    if (this.#performanceActive || this.#autoSyncPauses > 0) {
+      this.#deferredTrigger = this.#higherPriority(this.#deferredTrigger, 'local-edit')
+      return
+    }
+    if (!this.#deps.online()) return
+    this.#clearEditDebounce()
+    const delay = this.#deps.localEditDebounceMs ?? DEFAULT_LOCAL_EDIT_DEBOUNCE_MS
+    this.#editDebounceTimer = setTimeout(() => {
+      this.#editDebounceTimer = null
+      if (!this.#disposed && !this.#performanceActive && this.#autoSyncPauses === 0) {
+        void this.run('local-edit')
+      }
+    }, delay)
+  }
+
+  /**
+   * Refcounted pause for destructive or restore modal flows (`SwitchAccountDialog`,
+   * `RemoveLocalDataDialog`, `BackupRestoreDialog`, AM8). Returns an idempotent disposer.
+   */
+  pauseAutoSync(): () => void {
+    this.#autoSyncPauses += 1
+    this.#clearEditDebounce()
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.#autoSyncPauses = Math.max(0, this.#autoSyncPauses - 1)
+      if (this.#autoSyncPauses === 0) {
+        this.#replayDeferredIfReady()
+      }
+    }
+  }
+
+  #replayDeferredIfReady(): void {
+    if (
+      this.#performanceActive ||
+      this.#autoSyncPauses > 0 ||
+      this.#disposed ||
+      !this.#deps.online() ||
+      this.#deps.registry.state !== 'open'
+    ) {
       return
     }
     const deferred = this.#deferredTrigger
+    if (deferred === null) return
     this.#deferredTrigger = null
-    if (
-      deferred !== null &&
-      !this.#disposed &&
-      this.#deps.online() &&
-      this.#deps.registry.state === 'open'
-    ) {
-      void this.run(deferred)
+    if (this.#running !== null) {
+      this.#recordResume(deferred)
+      return
     }
+    void this.run(deferred)
+  }
+
+  #higherPriority(current: Trigger | null, incoming: Trigger): Trigger {
+    if (current === null) return incoming
+    return (RESUME_PRIORITY[incoming] ?? 0) >= (RESUME_PRIORITY[current] ?? 0) ? incoming : current
+  }
+
+  #recordResume(trigger: Trigger): void {
+    this.#resume = this.#higherPriority(this.#resume, trigger)
   }
 
   /**
@@ -390,10 +545,20 @@ export class AccountRuntime {
     if ((this.#state.profile?.libraryId ?? null) !== (profile?.libraryId ?? null)) {
       // A new account's songbook is unknown until it opens: the previous one's "complete",
       // counts and outbox must never show beside the new email (PR #5 round 3).
+      this.#clearEditDebounce()
       this.#state.library = 'unknown'
       this.#state.libraryStorage = null
       this.#state.counts = null
       this.#state.outbox = 0
+      this.#state.syncPhase = 'idle'
+      this.#state.syncError = null
+      this.#state.syncRetryAfterAt = null
+      this.#state.lastSyncedAt = null
+      this.#state.pendingCount = 0
+      this.#state.failedCount = 0
+      this.#state.conflictCount = 0
+      this.#state.pullIncomplete = false
+      this.#state.resyncRequired = false
     }
     this.#state.profile =
       profile === null
@@ -574,11 +739,24 @@ export class AccountRuntime {
     try {
       const record = await readBootstrapRecord(db, profile)
       const counts = record === null ? null : await readLibraryCounts(db)
-      const outbox = await readOutboxCount(db)
+      const summary = record === null ? null : await readSyncSummary(db, profile.libraryId)
+      const outbox =
+        summary === null
+          ? await readOutboxCount(db)
+          : summary.pendingCount + summary.failedCount + summary.openConflicts.length
       if (generation !== this.#generation) return
       this.#state.libraryStorage = null
       this.#state.counts = counts
       this.#state.outbox = outbox
+      if (summary !== null) {
+        this.#state.pendingCount = summary.pendingCount
+        this.#state.failedCount = summary.failedCount
+        this.#state.conflictCount = summary.openConflicts.length
+        this.#state.lastSyncedAt = summary.syncMeta.lastSyncedAt
+        this.#state.syncRetryAfterAt = summary.syncMeta.nextRetryAt
+        this.#state.pullIncomplete = summary.syncMeta.pullIncomplete
+        this.#state.resyncRequired = summary.syncMeta.resyncRequired
+      }
       this.#state.library = record === null ? 'incomplete' : 'complete'
     } catch {
       // A read that fails while open is a storage error with Try Again, never "not downloaded".
@@ -625,14 +803,57 @@ export class AccountRuntime {
           void this.refresh()
         }
         return
+      case 'sync-completed':
+        if (message.libraryId === this.#libraryId) {
+          void this.#refreshSyncStateFromDb()
+        }
+        return
+      case 'performance-ended':
+        this.#perfEndSeq += 1
+        if (this.#state.syncPhase === 'paused' && !this.#performanceActive) {
+          this.#state.syncPhase = 'idle'
+        }
+        this.#replayDeferredIfReady()
+        return
+    }
+  }
+
+  async #refreshSyncStateFromDb(): Promise<void> {
+    const db = this.#library?.db ?? null
+    const libraryId = this.#libraryId
+    if (db === null || libraryId === null || this.#disposed) return
+    try {
+      const summary = await readSyncSummary(db, libraryId)
+      if (this.#libraryId !== libraryId || this.#isDisposed()) return
+      this.#state.pendingCount = summary.pendingCount
+      this.#state.failedCount = summary.failedCount
+      this.#state.conflictCount = summary.openConflicts.length
+      this.#state.outbox = summary.pendingCount + summary.failedCount + summary.openConflicts.length
+      this.#state.lastSyncedAt = summary.syncMeta.lastSyncedAt
+      this.#state.syncRetryAfterAt = summary.syncMeta.nextRetryAt
+      this.#state.pullIncomplete = summary.syncMeta.pullIncomplete
+      this.#state.resyncRequired = summary.syncMeta.resyncRequired
+    } catch {
+      // Transient read error while library closes/reopens; live observer recovers.
     }
   }
 
   /** Starts a run for a trigger, unless one is running or the trigger is throttled or blocked. */
   run(trigger: Trigger): Promise<void> {
     if (this.#disposed) return Promise.resolve()
-    if (this.#performanceActive && PERFORMANCE_SUPPRESSED.has(trigger)) {
-      this.#deferredTrigger = trigger === 'launch' ? 'launch' : (this.#deferredTrigger ?? trigger)
+    if (
+      this.#performanceActive &&
+      (PERFORMANCE_SUPPRESSED.has(trigger) || trigger === 'sync-now')
+    ) {
+      if (PERFORMANCE_SUPPRESSED.has(trigger)) {
+        this.#deferredTrigger =
+          trigger === 'launch' ? 'launch' : this.#higherPriority(this.#deferredTrigger, trigger)
+      }
+      if (this.#state.library === 'complete') this.#state.syncPhase = 'paused'
+      return Promise.resolve()
+    }
+    if (this.#autoSyncPauses > 0 && AUTOMATIC.has(trigger)) {
+      this.#deferredTrigger = this.#higherPriority(this.#deferredTrigger, trigger)
       return Promise.resolve()
     }
     if (!this.#deps.online()) {
@@ -643,19 +864,30 @@ export class AccountRuntime {
       return Promise.resolve()
     }
     if (this.#running !== null) {
-      // The run in flight may be ending because the connection dropped; it must not swallow
-      // the event that says it is back (PR #5 review). One pending resume, never a queue.
-      if (trigger === 'online' || trigger === 'pageshow') this.#resume = trigger
+      // Priority-ordered single pending resume slot (AM9): never drop a higher-priority trigger.
+      if (RESUME_PRIORITY[trigger] !== undefined) this.#recordResume(trigger)
       return this.#running
     }
     if (AUTOMATIC.has(trigger) && this.#stopped) return Promise.resolve()
     if (trigger === 'visible') {
-      // Coming back into view is frequent; a reconnect or a restored page is not (§4.5).
-      const throttle = this.#state.library === 'complete' ? SESSION_THROTTLE_MS : ENROLL_THROTTLE_MS
-      if (this.#now() - this.#lastAuto < throttle) return Promise.resolve()
+      // Coming back into view is frequent; sync visibility uses 30s (bypassed with pending/incomplete work),
+      // while enrollment uses 30s and legacy session-only checks without Web Locks keep 5m (A3 §4.5, C3 AM5).
+      const hasPendingWork =
+        (this.#state.pendingCount ?? 0) > 0 ||
+        this.#state.resyncRequired === true ||
+        this.#state.pullIncomplete === true
+      const throttle =
+        this.#state.library === 'complete'
+          ? this.#openLock.hasWebLocks()
+            ? ENROLL_THROTTLE_MS
+            : SESSION_THROTTLE_MS
+          : ENROLL_THROTTLE_MS
+      if (!(this.#state.library === 'complete' && this.#openLock.hasWebLocks() && hasPendingWork)) {
+        if (this.#now() - this.#lastAuto < throttle) return Promise.resolve()
+      }
     }
-    if (trigger === 'try-again') this.#stopped = false
-    this.#lastAuto = this.#now()
+    if (trigger === 'try-again' || trigger === 'sync-now') this.#stopped = false
+    if (trigger !== 'sync-continuation') this.#lastAuto = this.#now()
     const abort = new AbortController()
     this.#abort = abort
     this.#runKind = 'auto'
@@ -666,10 +898,13 @@ export class AccountRuntime {
       }
       if (this.#abort === abort) this.#abort = null
       const resume = this.#takeResume()
-      // run() re-checks the connection and the denied/blocked stop before it starts.
+      // run() re-checks the connection, pauses, and denied/blocked stop before it starts.
       if (resume !== null && this.#running === null) {
-        if (this.#performanceActive) this.#deferredTrigger ??= resume
-        else void this.run(resume)
+        if (this.#performanceActive || (this.#autoSyncPauses > 0 && AUTOMATIC.has(resume))) {
+          this.#deferredTrigger = this.#higherPriority(this.#deferredTrigger, resume)
+        } else {
+          void this.run(resume)
+        }
       }
     })
     this.#running = run
@@ -737,7 +972,7 @@ export class AccountRuntime {
       }
       if (this.#state.library === 'unknown') return
       if (this.#state.library === 'complete') {
-        await this.#sessionCheck(signal)
+        await this.#syncCycle(signal, trigger)
         return
       }
       // After Remove Local Data, automatic runs AND storage-retry stay paused until explicit
@@ -758,14 +993,518 @@ export class AccountRuntime {
       // Network outcomes never throw; what does is a registry read or write (OFF-04).
       this.#onRegistryFailure(error)
     } finally {
-      // An aborted run never commits and never leaves a download line behind (§4.5).
+      // An aborted run never commits and never leaves a download or syncing line behind (§4.5).
       if (isAborted(signal)) {
         if (this.#state.bootstrap === 'downloading' || this.#state.bootstrap === 'retry-wait') {
           this.#state.bootstrap = 'idle'
         }
+        if (this.#state.syncPhase === 'syncing') {
+          this.#state.syncPhase = this.#performanceActive ? 'paused' : 'idle'
+        }
         this.#state.progress = null
       }
     }
+  }
+
+  /**
+   * Probes `PERFORMING_LOCK` before every automatic request (AM11, AM14). Maps `'unavailable'` to
+   * `'ok'` so step 5 handles Web Locks fail-closed after `#sessionCheck`.
+   */
+  async #probePerforming(): Promise<'ok' | 'busy'> {
+    if (this.#performanceActive) return 'busy'
+    if (!this.#openLock.hasWebLocks()) return 'ok'
+    const res = await this.#openLock.tryAcquireExclusiveNamed(PERFORMING_LOCK, () =>
+      Promise.resolve(true),
+    )
+    return res.kind === 'busy' ? 'busy' : 'ok'
+  }
+
+  /** Wraps every sync Dexie commit in an exclusive `ifAvailable` `PERFORMING_LOCK` (AM11, PERF-08). */
+  async #commitUnderPerformingGate<T>(
+    work: () => Promise<T>,
+  ): Promise<{ readonly kind: 'ok'; readonly value: T } | { readonly kind: 'busy' }> {
+    if (this.#performanceActive) return { kind: 'busy' }
+    if (!this.#openLock.hasWebLocks()) return { kind: 'ok', value: await work() }
+    const res = await this.#openLock.tryAcquireExclusiveNamed(PERFORMING_LOCK, async () => {
+      if (this.#performanceActive) return { kind: 'busy' as const }
+      return { kind: 'ok' as const, value: await work() }
+    })
+    if (res.kind === 'busy') return { kind: 'busy' }
+    if (res.kind === 'unavailable') return { kind: 'ok', value: await work() }
+    return res.value
+  }
+
+  #pauseForPerforming(trigger: Trigger, seqBefore: number): void {
+    this.#state.syncPhase = 'paused'
+    const deferTrigger: Trigger =
+      trigger === 'sync-now' || trigger === 'try-again' ? 'visible' : trigger
+    this.#deferredTrigger = this.#higherPriority(this.#deferredTrigger, deferTrigger)
+    // AM14: if a peer finished Performance Mode while our probe/commit ran, replay immediately.
+    if (this.#perfEndSeq !== seqBefore && !this.#performanceActive) {
+      this.#deferredTrigger = null
+      this.#recordResume(deferTrigger)
+    }
+  }
+
+  async #withRetry<T>(
+    signal: AbortSignal,
+    request: () => Promise<ApiOutcome<T>>,
+  ): Promise<ApiOutcome<T> | { readonly kind: 'exhausted'; readonly retryAfterMs: number | null }> {
+    for (let attempt = 0; ; attempt++) {
+      const outcome = await request()
+      if (outcome.kind !== 'retry' || isAborted(signal)) return outcome
+      const delay = retryDelay(attempt, outcome.retryAfterMs, this.#random)
+      if (delay === null) return { kind: 'exhausted', retryAfterMs: outcome.retryAfterMs }
+      await this.#sleep(delay, signal)
+      if (isAborted(signal)) return { kind: 'aborted' }
+    }
+  }
+
+  async #recordSyncCooldown(
+    db: NonNullable<ManagedDatabase['db']>,
+    libraryId: string,
+    retryAfterMs: number | null,
+    consecutiveFailures: number,
+  ): Promise<void> {
+    const now = this.#now()
+    const computed = Math.min(
+      MAX_RETRY_COOLDOWN_MS,
+      BASE_RETRY_COOLDOWN_MS * 2 ** Math.min(consecutiveFailures, 6),
+    )
+    const cooldownMs = retryAfterMs !== null ? Math.max(retryAfterMs, 1_000) : computed
+    const nextRetryAt = now + cooldownMs
+    await writeSyncMeta(db, libraryId, {
+      lastAttemptAt: now,
+      consecutiveFailures: consecutiveFailures + 1,
+      nextRetryAt,
+    }).catch(() => undefined)
+    this.#state.syncRetryAfterAt = nextRetryAt
+    this.#state.syncPhase = 'error'
+    this.#state.syncError = 'unreachable'
+  }
+
+  async #reconcileSnapshotInCycle(
+    db: NonNullable<ManagedDatabase['db']>,
+    libraryId: string,
+    signal: AbortSignal,
+    trigger: Trigger,
+    consecutiveFailures: number,
+  ): Promise<'ok' | 'paused' | 'stopped'> {
+    if (await hasUnsettledAttemptedOutbox(db)) return 'stopped'
+    const pauseState = { paused: false, seq: this.#perfEndSeq }
+    const download = await downloadSnapshot({
+      libraryId,
+      beforePage: async () => {
+        pauseState.seq = this.#perfEndSeq
+        const probe = await this.#probePerforming()
+        if (probe === 'busy') {
+          pauseState.paused = true
+          return false
+        }
+        return !isAborted(signal)
+      },
+      getPage: (next) =>
+        this.#withRetry(signal, () =>
+          getSnapshotPage(
+            this.#deps.http,
+            { libraryId, ...(next === undefined ? {} : { next }) },
+            signal,
+          ),
+        ).then((res) =>
+          res.kind === 'exhausted' ? { kind: 'retry', retryAfterMs: res.retryAfterMs } : res,
+        ),
+    })
+    if (pauseState.paused) {
+      this.#pauseForPerforming(trigger, pauseState.seq)
+      return 'paused'
+    }
+    if (isAborted(signal)) return 'stopped'
+    if (download.kind !== 'complete') {
+      if (download.kind === 'stopped') {
+        if (download.failure.kind === 'retry') {
+          await this.#recordSyncCooldown(
+            db,
+            libraryId,
+            download.failure.retryAfterMs,
+            consecutiveFailures,
+          )
+          return 'stopped'
+        }
+        this.#applyFailure(download.failure, false)
+        this.#state.syncPhase =
+          download.failure.kind === 'server-error' ||
+          download.failure.kind === 'invalid' ||
+          download.failure.kind === 'validation'
+            ? 'error'
+            : 'idle'
+        this.#state.syncError = download.failure.kind === 'server-error' ? 'server-error' : null
+        return 'stopped'
+      }
+      await this.#recordSyncCooldown(db, libraryId, null, consecutiveFailures)
+      return 'stopped'
+    }
+    const snapshotItems = download.items.map((item) => ({
+      type: item.type,
+      id: item.id,
+      revision: item.revision,
+      updatedAt: item.updatedAt,
+      data: JSON.stringify(item.body),
+    }))
+    const seqBefore = this.#perfEndSeq
+    try {
+      const committed = await this.#commitUnderPerformingGate(() =>
+        reconcileFullSnapshot(
+          db,
+          libraryId,
+          snapshotItems,
+          download.cursor,
+          this.#now(),
+          this.#newId,
+        ),
+      )
+      if (committed.kind === 'busy') {
+        this.#pauseForPerforming(trigger, seqBefore)
+        return 'paused'
+      }
+      return committed.value.kind === 'blocked-unsettled' ? 'stopped' : 'ok'
+    } catch (error: unknown) {
+      if (isQuotaError(error)) {
+        this.#state.syncPhase = 'error'
+        this.#state.syncError = 'storage-full'
+        return 'stopped'
+      }
+      this.#library?.markUnavailable()
+      return 'stopped'
+    }
+  }
+
+  /**
+   * Bounded foreground incremental sync cycle for a complete library (C3 PLAN.md §3.3, AM8–AM15).
+   * Step order: read meta -> nextRetryAt check -> PERFORMING_LOCK probe -> #sessionCheck ->
+   * Web Locks fail-closed gate -> bounded Push -> unsettled barrier -> bounded Pull / Reconcile.
+   */
+  async #syncCycle(signal: AbortSignal, trigger: Trigger): Promise<void> {
+    const library = this.#library
+    const db = library?.db ?? null
+    const registry = this.#deps.registry.db
+    const profileSummary = this.#state.profile
+    if (library === null || db === null || registry === null || profileSummary === null) return
+
+    const libraryId = profileSummary.libraryId
+    let syncMeta = await readSyncMeta(db)
+    this.#state.lastSyncedAt = syncMeta.lastSyncedAt
+    this.#state.syncRetryAfterAt = syncMeta.nextRetryAt
+    this.#state.pullIncomplete = syncMeta.pullIncomplete
+    this.#state.resyncRequired = syncMeta.resyncRequired
+
+    // Step 2 (AM14): Respect persisted `nextRetryAt` cooldown BEFORE `#sessionCheck` for ALL triggers.
+    if (syncMeta.nextRetryAt !== null && this.#now() < syncMeta.nextRetryAt) {
+      this.#state.syncPhase = 'error'
+      this.#state.syncError = 'unreachable'
+      return
+    }
+    if (syncMeta.nextRetryAt !== null) {
+      this.#state.syncRetryAfterAt = null
+    }
+
+    // Step 3 (AM11, AM14): Probe PERFORMING_LOCK BEFORE `#sessionCheck`.
+    {
+      const seqBefore = this.#perfEndSeq
+      if ((await this.#probePerforming()) === 'busy') {
+        this.#pauseForPerforming(trigger, seqBefore)
+        return
+      }
+    }
+
+    // Step 4: Session & ownership check (`GET /api/me`).
+    const meRetryAfter = await this.#sessionCheck(signal)
+    if (isAborted(signal) || this.#storageError()) return
+    if (meRetryAfter !== undefined) {
+      if (this.#openLock.hasWebLocks() || meRetryAfter !== null) {
+        await this.#recordSyncCooldown(db, libraryId, meRetryAfter, syncMeta.consecutiveFailures)
+      }
+      return
+    }
+    if (this.#state.session !== 'signed-in' || this.#state.mismatch !== null) {
+      this.#state.syncPhase = 'idle'
+      return
+    }
+
+    // Step 5 (AM11): Fail closed if Web Locks are unavailable — ZERO push/pull calls without locks.
+    if (!this.#openLock.hasWebLocks()) {
+      this.#state.syncPhase = 'error'
+      this.#state.syncError = 'locks-unavailable'
+      return
+    }
+
+    const profile = await readProfile(registry, profileSummary.userId)
+    if (profile === null || profile.libraryId !== libraryId) return
+    if (profile.deviceRegisteredAt === null) {
+      const reg = await this.#withRetry(signal, () =>
+        registerDevice(
+          this.#deps.http,
+          { libraryId, deviceId: profile.deviceId, label: this.#deps.label },
+          signal,
+        ),
+      )
+      if (isAborted(signal)) return
+      if (reg.kind === 'exhausted') {
+        await this.#recordSyncCooldown(
+          db,
+          libraryId,
+          reg.retryAfterMs,
+          syncMeta.consecutiveFailures,
+        )
+        return
+      }
+      if (reg.kind !== 'ok') {
+        this.#applyFailure(reg, false)
+        this.#state.syncPhase = reg.kind === 'server-error' ? 'error' : 'idle'
+        this.#state.syncError = reg.kind === 'server-error' ? 'server-error' : null
+        return
+      }
+      await markDeviceRegistered(registry, profile.userId, reg.data.device.registeredAt)
+    }
+
+    // Step 6: Bounded push phase.
+    this.#state.syncPhase = 'syncing'
+    this.#state.syncError = null
+    const startedAt = this.#now()
+    const maxPushBatches = this.#deps.maxPushBatchesPerRun ?? DEFAULT_MAX_PUSH_BATCHES_PER_RUN
+    const maxPullPages = this.#deps.maxPullPagesPerRun ?? DEFAULT_MAX_PULL_PAGES_PER_RUN
+    const maxSyncMs = this.#deps.maxSyncMsPerRun ?? DEFAULT_MAX_SYNC_MS_PER_RUN
+    let hitBudgetCap = false
+
+    for (let batchIdx = 0; batchIdx < maxPushBatches; batchIdx += 1) {
+      if (isAborted(signal)) return
+      if (batchIdx > 0 && this.#now() - startedAt >= maxSyncMs) {
+        hitBudgetCap = true
+        break
+      }
+      const seqBeforeProbe = this.#perfEndSeq
+      if ((await this.#probePerforming()) === 'busy') {
+        this.#pauseForPerforming(trigger, seqBeforeProbe)
+        return
+      }
+      const seqBeforeClaim = this.#perfEndSeq
+      let claimedRes
+      try {
+        claimedRes = await this.#commitUnderPerformingGate(() => claimPushBatch(db, this.#now()))
+      } catch (error: unknown) {
+        if (isQuotaError(error)) {
+          this.#state.syncPhase = 'error'
+          this.#state.syncError = 'storage-full'
+          return
+        }
+        library.markUnavailable()
+        return
+      }
+      if (claimedRes.kind === 'busy') {
+        this.#pauseForPerforming(trigger, seqBeforeClaim)
+        return
+      }
+      const claimed = claimedRes.value
+      if (claimed.length === 0) break
+
+      const claimedSeqs = claimed.map((c) => c.seq)
+      const pushOutcome = await this.#withRetry(signal, () =>
+        pushSyncBatch(
+          this.#deps.http,
+          {
+            libraryId,
+            deviceId: profile.deviceId,
+            operations: claimed.map((c) => c.operation),
+          },
+          signal,
+        ),
+      )
+
+      if (pushOutcome.kind !== 'ok') {
+        // Unknown server outcome (AM8): release to pending while keeping attempts >= 1!
+        await releasePushBatch(db, claimedSeqs).catch(() => undefined)
+        if (isAborted(signal)) return
+        if (pushOutcome.kind === 'exhausted') {
+          await this.#recordSyncCooldown(
+            db,
+            libraryId,
+            pushOutcome.retryAfterMs,
+            syncMeta.consecutiveFailures,
+          )
+          return
+        }
+        this.#applyFailure(pushOutcome, false)
+        const isErr =
+          pushOutcome.kind === 'server-error' ||
+          pushOutcome.kind === 'validation' ||
+          pushOutcome.kind === 'invalid'
+        this.#state.syncPhase = isErr ? 'error' : 'idle'
+        this.#state.syncError = pushOutcome.kind === 'server-error' ? 'server-error' : null
+        return
+      }
+
+      const seqBeforeReceipt = this.#perfEndSeq
+      let receiptCommit
+      try {
+        receiptCommit = await this.#commitUnderPerformingGate(() =>
+          applyPushReceipts(db, libraryId, pushOutcome.data.receipts, this.#now(), this.#newId),
+        )
+      } catch (error: unknown) {
+        await releasePushBatch(db, claimedSeqs).catch(() => undefined)
+        if (isQuotaError(error)) {
+          this.#state.syncPhase = 'error'
+          this.#state.syncError = 'storage-full'
+          return
+        }
+        library.markUnavailable()
+        return
+      }
+      if (receiptCommit.kind === 'busy') {
+        // Safe: server idempotency replays `already-applied` once performance ends.
+        await releasePushBatch(db, claimedSeqs).catch(() => undefined)
+        this.#pauseForPerforming(trigger, seqBeforeReceipt)
+        return
+      }
+      if (batchIdx + 1 === maxPushBatches) {
+        const remaining = await readSyncSummary(db, libraryId).catch(() => null)
+        if (remaining !== null && remaining.pendingCount > 0) {
+          hitBudgetCap = true
+        }
+      }
+    }
+
+    if (hitBudgetCap) {
+      await this.#refreshSyncStateFromDb()
+      this.#state.syncPhase = 'idle'
+      this.#recordResume('sync-continuation')
+      return
+    }
+
+    // Step 7 (AM8): Unknown-outcome pull barrier — never pull/reconcile while any non-failed row has attempts >= 1.
+    if (await hasUnsettledAttemptedOutbox(db)) {
+      await this.#refreshSyncStateFromDb()
+      this.#state.syncPhase = 'idle'
+      return
+    }
+
+    // Step 8: Bounded incremental pull or full-snapshot reconcile.
+    syncMeta = await readSyncMeta(db)
+    if (syncMeta.cursor === null || syncMeta.resyncRequired || syncMeta.discardedKeys.length > 0) {
+      const res = await this.#reconcileSnapshotInCycle(
+        db,
+        libraryId,
+        signal,
+        trigger,
+        syncMeta.consecutiveFailures,
+      )
+      if (res !== 'ok') return
+    } else {
+      let cursor = syncMeta.cursor
+      for (let pageIdx = 0; pageIdx < maxPullPages; pageIdx += 1) {
+        if (isAborted(signal)) return
+        if (pageIdx > 0 && this.#now() - startedAt >= maxSyncMs) {
+          hitBudgetCap = true
+          break
+        }
+        const seqBeforeProbe = this.#perfEndSeq
+        if ((await this.#probePerforming()) === 'busy') {
+          this.#pauseForPerforming(trigger, seqBeforeProbe)
+          return
+        }
+        const pullOutcome = await this.#withRetry(signal, () =>
+          getSyncChanges(this.#deps.http, { libraryId, cursor }, signal),
+        )
+        if (isAborted(signal)) return
+        if (pullOutcome.kind === 'exhausted') {
+          await this.#recordSyncCooldown(
+            db,
+            libraryId,
+            pullOutcome.retryAfterMs,
+            syncMeta.consecutiveFailures,
+          )
+          return
+        }
+        if (pullOutcome.kind === 'cursor-expired') {
+          await writeSyncMeta(db, libraryId, { resyncRequired: true }).catch(() => undefined)
+          const res = await this.#reconcileSnapshotInCycle(
+            db,
+            libraryId,
+            signal,
+            trigger,
+            syncMeta.consecutiveFailures,
+          )
+          if (res !== 'ok') return
+          break
+        }
+        if (pullOutcome.kind !== 'ok') {
+          this.#applyFailure(pullOutcome, false)
+          const isErr =
+            pullOutcome.kind === 'server-error' ||
+            pullOutcome.kind === 'validation' ||
+            pullOutcome.kind === 'invalid'
+          this.#state.syncPhase = isErr ? 'error' : 'idle'
+          this.#state.syncError = pullOutcome.kind === 'server-error' ? 'server-error' : null
+          return
+        }
+
+        const seqBeforeApply = this.#perfEndSeq
+        let applyRes
+        try {
+          applyRes = await this.#commitUnderPerformingGate(() =>
+            applyPullPage(db, libraryId, pullOutcome.data, this.#now(), this.#newId),
+          )
+        } catch (error: unknown) {
+          if (isQuotaError(error)) {
+            this.#state.syncPhase = 'error'
+            this.#state.syncError = 'storage-full'
+            return
+          }
+          library.markUnavailable()
+          return
+        }
+        if (applyRes.kind === 'busy') {
+          this.#pauseForPerforming(trigger, seqBeforeApply)
+          return
+        }
+        if (applyRes.value.kind === 'blocked-unsettled') {
+          await this.#refreshSyncStateFromDb()
+          this.#state.syncPhase = 'idle'
+          return
+        }
+        cursor = pullOutcome.data.cursor
+        if (!pullOutcome.data.hasMore) break
+        if (pageIdx + 1 === maxPullPages) {
+          hitBudgetCap = true
+        }
+      }
+      if (hitBudgetCap) {
+        await this.#refreshSyncStateFromDb()
+        this.#state.syncPhase = 'idle'
+        this.#recordResume('sync-continuation')
+        return
+      }
+    }
+
+    // Step 9: Mark synced cleanly under PERFORMING_LOCK and notify sibling tabs.
+    const finishedAt = this.#now()
+    const seqBeforeFinish = this.#perfEndSeq
+    const metaCommit = await this.#commitUnderPerformingGate(() =>
+      writeSyncMeta(db, libraryId, {
+        lastSyncedAt: finishedAt,
+        lastAttemptAt: finishedAt,
+        consecutiveFailures: 0,
+        nextRetryAt: null,
+      }),
+    )
+    if (metaCommit.kind === 'busy') {
+      this.#pauseForPerforming(trigger, seqBeforeFinish)
+      return
+    }
+    await this.#refreshSyncStateFromDb()
+    this.#state.lastSyncedAt = finishedAt
+    this.#state.syncRetryAfterAt = null
+    this.#state.syncPhase = (this.#state.failedCount ?? 0) > 0 ? 'error' : 'idle'
+    this.#state.syncError = (this.#state.failedCount ?? 0) > 0 ? 'failed-items' : null
+    this.#channel.post({ type: 'sync-completed', libraryId })
   }
 
   /** A full device is the storage-full line; anything else is the registry's storage error. */
@@ -786,27 +1525,23 @@ export class AccountRuntime {
   /** `/api/me` with the bounded retry (§4.1); `exhausted` when the attempts ran out. */
   async #meWithRetry(
     signal: AbortSignal,
-  ): Promise<ApiOutcome<MeResponse> | { readonly kind: 'exhausted' }> {
-    for (let attempt = 0; ; attempt++) {
-      const outcome = await getMe(this.#deps.http, signal)
-      if (outcome.kind !== 'retry' || isAborted(signal)) return outcome
-      const delay = retryDelay(attempt, outcome.retryAfterMs, this.#random)
-      if (delay === null) return { kind: 'exhausted' }
-      await this.#sleep(delay, signal)
-      if (isAborted(signal)) return { kind: 'aborted' }
-    }
+  ): Promise<
+    ApiOutcome<MeResponse> | { readonly kind: 'exhausted'; readonly retryAfterMs: number | null }
+  > {
+    return this.#withRetry(signal, () => getMe(this.#deps.http, signal))
   }
 
-  async #sessionCheck(signal: AbortSignal): Promise<void> {
+  /** Returns `retryAfterMs` (possibly null) ONLY when `/api/me` exhausted retries / hit a long Retry-After. */
+  async #sessionCheck(signal: AbortSignal): Promise<number | null | undefined> {
     this.#state.session = 'checking'
     const outcome = await this.#meWithRetry(signal)
     if (outcome.kind === 'exhausted') {
       this.#state.session = 'unreachable'
-      return
+      return outcome.retryAfterMs
     }
     if (outcome.kind !== 'ok') {
       this.#applyFailure(outcome, false)
-      return
+      return undefined
     }
     this.#state.session = 'signed-in'
     this.#state.mismatch = this.#mismatchWith(outcome.data)
@@ -819,6 +1554,7 @@ export class AccountRuntime {
     ) {
       this.#state.bootstrap = 'idle'
     }
+    return undefined
   }
 
   #mismatchWith(me: MeResponse): Mismatch | null {
@@ -865,6 +1601,9 @@ export class AccountRuntime {
         else this.#state.session = 'unreachable'
         return false
       case 'expired':
+      case 'cursor-expired':
+      case 'conflict':
+      case 'validation':
       case 'invalid':
         if (enrolling) this.#state.bootstrap = 'failed'
         else this.#state.session = 'unreachable'

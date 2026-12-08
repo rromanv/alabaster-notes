@@ -109,6 +109,8 @@ export interface OutboxEntry {
   lastErrorCode?: string
 }
 
+export type ConflictReason = 'revision-mismatch' | 'deleted' | 'live-children' | 'parent-deleted'
+
 export interface ConflictRecord {
   readonly id: string
   readonly libraryId: string
@@ -116,10 +118,18 @@ export interface ConflictRecord {
   readonly entityId: string
   status: 'open' | 'resolved'
   readonly baseRevision: number | null
-  /** Both versions are kept until the musician chooses. */
-  readonly local: unknown
-  readonly remote: unknown
+  /** Both versions are kept as valid portable entity bodies until the musician chooses. */
+  local: unknown
+  remote: unknown
   readonly createdAt: number
+  /** Additive sync-conflict metadata (C3 PLAN.md §3.2, zero Dexie schema bump). */
+  localDeleted?: boolean
+  remoteDeleted?: boolean
+  remoteRevision?: number | null
+  remoteUpdatedAt?: number
+  remoteDeletedAt?: number | null
+  localUpdatedAt?: number
+  conflictReason?: ConflictReason
 }
 
 export interface MetaRecord {
