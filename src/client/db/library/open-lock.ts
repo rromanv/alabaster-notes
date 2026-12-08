@@ -35,7 +35,8 @@ export type ExclusiveAcquireResult<T> =
 interface SharedHold {
   release: (() => void) | null
   cancelled: boolean
-  readonly acquired: Promise<void>
+  acquiredOk: boolean
+  readonly acquired: Promise<boolean>
   readonly released: Promise<void>
 }
 
@@ -57,16 +58,19 @@ export class LibraryOpenLock {
     return this.#locks !== undefined
   }
 
-  /** Updates the tab's active library and awaits acquiring its shared hold if needed. */
-  async setActive(libraryId: string | null): Promise<void> {
+  /**
+   * Updates the tab's active library and awaits acquiring its shared hold if needed.
+   * Returns `false` if a required shared Web Lock request rejected (never pretends acquisition).
+   */
+  async setActive(libraryId: string | null): Promise<boolean> {
     this.#activeLibraryId = libraryId
-    await this.#reconcile()
+    return this.#reconcile()
   }
 
   /** Updates the set of libraries with in-memory recoveries in this tab and reconciles holds. */
-  async setRecoveryLibraries(ids: ReadonlySet<string>): Promise<void> {
+  async setRecoveryLibraries(ids: ReadonlySet<string>): Promise<boolean> {
     this.#recoveryLibraryIds = new Set(ids)
-    await this.#reconcile()
+    return this.#reconcile()
   }
 
   /**
@@ -83,10 +87,10 @@ export class LibraryOpenLock {
    * Persisted `pageshow`: re-acquires shared holds for active + recovery libraries BEFORE any
    * `refresh()` or resume runs, ensuring peer exclusion is active before UI interaction resumes.
    */
-  async resumeAfterPageShow(): Promise<void> {
+  async resumeAfterPageShow(): Promise<boolean> {
     this.#pageSuspended = false
     this.#keepWhilePageSuspended = null
-    await this.#reconcile()
+    return this.#reconcile()
   }
 
   /**
@@ -107,11 +111,11 @@ export class LibraryOpenLock {
    * Restores the shared hold for `libraryId` after a pre-commit exit (or reconciles to released
    * after a committed removal where active/recovery reasons were cleared).
    */
-  async restoreTarget(libraryId: string): Promise<void> {
+  async restoreTarget(libraryId: string): Promise<boolean> {
     if (this.#suspendedTarget === libraryId) {
       this.#suspendedTarget = null
     }
-    await this.#reconcile()
+    return this.#reconcile()
   }
 
   /**
@@ -169,9 +173,9 @@ export class LibraryOpenLock {
     return wanted
   }
 
-  async #reconcile(): Promise<void> {
+  async #reconcile(): Promise<boolean> {
     const locks = this.#locks
-    if (locks === undefined) return
+    if (locks === undefined) return true
     const wanted = this.#desiredLibraries()
 
     // Release holds no longer needed.
@@ -185,7 +189,7 @@ export class LibraryOpenLock {
     }
 
     // Acquire missing holds (one shared hold per libraryId).
-    const acquires: Promise<void>[] = []
+    const acquires: Promise<boolean>[] = []
     for (const id of wanted) {
       let hold = this.#holds.get(id)
       if (hold === undefined) {
@@ -196,13 +200,15 @@ export class LibraryOpenLock {
     }
 
     if (releases.length > 0) await Promise.all(releases)
-    if (acquires.length > 0) await Promise.all(acquires)
+    if (acquires.length === 0) return true
+    const results = await Promise.all(acquires)
+    return results.every(Boolean)
   }
 
   #startSharedHold(locks: WebLockManager, libraryId: string): SharedHold {
-    let resolveAcquired: (() => void) | null = null
+    let resolveAcquired: ((ok: boolean) => void) | null = null
     let resolveReleased: (() => void) | null = null
-    const acquired = new Promise<void>((res) => {
+    const acquired = new Promise<boolean>((res) => {
       resolveAcquired = res
     })
     const released = new Promise<void>((res) => {
@@ -211,6 +217,7 @@ export class LibraryOpenLock {
     const hold: SharedHold = {
       release: null,
       cancelled: false,
+      acquiredOk: false,
       acquired,
       released,
     }
@@ -221,7 +228,8 @@ export class LibraryOpenLock {
         () =>
           new Promise<void>((releaseLock) => {
             hold.release = releaseLock
-            resolveAcquired?.()
+            hold.acquiredOk = true
+            resolveAcquired?.(true)
             resolveAcquired = null
             if (hold.cancelled) {
               releaseLock()
@@ -229,11 +237,15 @@ export class LibraryOpenLock {
           }),
       )
       .catch(() => {
-        resolveAcquired?.()
+        if (this.#holds.get(libraryId) === hold) this.#holds.delete(libraryId)
+        resolveAcquired?.(false)
         resolveAcquired = null
       })
       .finally(() => {
-        resolveAcquired?.()
+        if (!hold.acquiredOk && this.#holds.get(libraryId) === hold) {
+          this.#holds.delete(libraryId)
+        }
+        resolveAcquired?.(hold.acquiredOk)
         resolveAcquired = null
         resolveReleased?.()
         resolveReleased = null

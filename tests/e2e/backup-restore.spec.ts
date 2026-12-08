@@ -109,6 +109,7 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
     await openSettings(page)
     await page.getByTestId('backup-restore-open').click()
     await expect(page.getByTestId('backup-restore-dialog')).toBeVisible()
+    expect(await seriousAxeViolations(page, 'BackupRestoreDialog open')).toEqual([])
     await page.getByTestId('backup-file-input').setInputFiles({
       name: download.suggestedFilename(),
       mimeType: 'application/zip',

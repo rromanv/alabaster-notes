@@ -146,9 +146,9 @@ When every step has a recorded result, record the pass in the Milestone D releas
 
 Run on a deployed build that includes Slice C2, on a physical iPhone and iPad (iOS/iPadOS 27, the installed app) and in the Mac Safari web app, signed in to a songbook with songs, arrangements, tags, and setlists. Physical hardware verification for Slice C2 is gated under Milestone D (`PRD.md` §9, §10).
 
-1. **Export full backup to Files / iCloud Drive (offline).** Turn on airplane mode, open **Settings → Backup & Restore**, tap **Export Full Backup**, then tap **Share** (or **Save**) and save the `.zip` into iCloud Drive or Files.
+1. **Export full backup to Files / iCloud Drive (offline).** Turn on airplane mode, open **Settings → Backup & Restore**, tap **Export Full Backup**, then tap **Share…** (or **Save File**) and save the `.zip` into iCloud Drive or Files.
    *Expected:* **Last backup:** updates only after the Share/Save handoff completes (cancelling Share leaves it unchanged), and unzipping the `.zip` in Files shows `backup.json` and readable `.chordpro` files under `charts/`.
-2. **Restore backup on a clean browser or after Remove Local Data.** Open the saved `.zip` from **Settings → Backup & Restore → Restore From Backup…**, inspect the preview counts, and restore (test both **Merge With Songbook** and **Replace Songbook**).
+2. **Restore backup on a clean browser or after Remove Local Data.** Sign in to an empty songbook so **Settings → Backup & Restore** is available, open **Restore From Backup…**, pick the saved `.zip`, inspect the preview counts, and restore (test both **Merge With Songbook** and **Replace Songbook**).
    *Expected:* every song, arrangement, setlist (with key/capo overrides), tag, and selected preference restores accurately offline; choosing an invalid file or setlist bundle rejects cleanly without altering existing songs.
 3. **Sign Out (online session only).** While online, open **Settings → Account**, tap **Sign Out**, and confirm.
    *Expected:* Cloudflare Access ends the browser session, while your local songbook stays on the device and continues opening in airplane mode.

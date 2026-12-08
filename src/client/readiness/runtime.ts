@@ -236,10 +236,11 @@ export function startReadiness(
   win.addEventListener('pagehide', onPageHide)
   win.addEventListener('pageshow', onPageShow)
 
-  // The active library changes with the account, so lifecycle reaches it through the runtime.
+  // Suspend the active library on persisted pagehide; NEVER resume it ahead of `pageshow` lock
+  // re-acquisition & ownership recheck (`onDatabase('open')` handles resume after lock gate).
   const activeLibrary = {
     suspend: () => account.library?.suspend(),
-    resume: () => account.library?.resume(),
+    resume: () => undefined,
   }
   const unbindLifecycle = bindPageLifecycle(win, [registry, activeLibrary])
 

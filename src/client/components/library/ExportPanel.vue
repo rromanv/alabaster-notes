@@ -131,8 +131,9 @@ async function onShare(): Promise<void> {
   ) {
     return
   }
+  const mine = run
   const shared = await download.shareFile(current.file)
-  if (!shared || props.ownerKey !== current.owner) return
+  if (!shared || mine !== run || props.ownerKey !== current.owner) return
   state.value = { kind: 'handed', file: current.file, share: current.share, owner: current.owner }
   emit('handed', current.file)
 }

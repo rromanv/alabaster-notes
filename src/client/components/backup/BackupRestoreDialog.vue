@@ -10,6 +10,7 @@ import {
   type BackupRestorePreview,
 } from '@/backup/plan'
 import type { ParsedBackup } from '@/backup/schema'
+import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -41,6 +42,8 @@ import { useOwnerSession } from '@/library/use-owner'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 
+const MAX_CONFLICT_ITEMS_SHOWN = 5
+
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ restored: [] }>()
 
@@ -59,6 +62,7 @@ const conflictStrategy = ref<BackupConflictStrategy>('keep-both')
 const restorePreferences = ref(false)
 const includeUnresolvedEdits = ref(false)
 let readGeneration = 0
+let previewOwnerKey: string | null = null
 let backupExportSession: { readonly userId: string; readonly libraryId: string } | null = null
 
 const ownerKey = computed(() => {
@@ -95,8 +99,44 @@ const isReplaceDestructive = computed(
   () => preview.value !== null && !preview.value.localEmpty && mode.value === 'replace',
 )
 
+const effectTotals = computed(() => {
+  const eff = preview.value?.effect
+  if (eff === undefined) return { added: 0, updated: 0, removed: 0 }
+  return {
+    added:
+      eff.songsAdded +
+      eff.arrangementsAdded +
+      eff.setlistsAdded +
+      eff.entriesAdded +
+      eff.tagsAdded +
+      eff.songTagsAdded,
+    updated:
+      eff.songsUpdated +
+      eff.arrangementsUpdated +
+      eff.setlistsUpdated +
+      eff.entriesUpdated +
+      eff.tagsUpdated,
+    removed:
+      eff.songsRemoved +
+      eff.arrangementsRemoved +
+      eff.setlistsRemoved +
+      eff.entriesRemoved +
+      eff.tagsRemoved +
+      eff.songTagsRemoved,
+  }
+})
+
+const visibleConflictItems = computed(
+  () => preview.value?.conflicts.items.slice(0, MAX_CONFLICT_ITEMS_SHOWN) ?? [],
+)
+const remainingConflictCount = computed(() => {
+  const total = preview.value?.conflicts.items.length ?? 0
+  return Math.max(0, total - MAX_CONFLICT_ITEMS_SHOWN)
+})
+
 function reset(): void {
   readGeneration += 1
+  previewOwnerKey = null
   reading.value = false
   committing.value = false
   errorText.value = null
@@ -134,15 +174,29 @@ function mapBackupError(error: unknown): string {
   return t('backup.restoreRejected')
 }
 
+function backupErrorCopy(error: unknown): string {
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'draftTooLarge'
+  ) {
+    return t('backup.error.draftTooLarge')
+  }
+  return t('backup.creationFailed')
+}
+
 async function readLocalSnapshot(gen: number): Promise<boolean> {
+  const originOwner = ownerKey.value
   const db = library.access()?.library()?.db ?? null
-  if (db === null) {
-    errorText.value = t(failureKey('failed'))
+  if (db === null || originOwner === null) {
+    errorText.value = t('backup.restoreRejected')
     return false
   }
   const snap = await readBackupRestoreSnapshot(db)
-  if (gen !== readGeneration) return false
+  if (gen !== readGeneration || ownerKey.value !== originOwner) return false
   snapshot.value = snap
+  previewOwnerKey = originOwner
   return true
 }
 
@@ -160,9 +214,10 @@ async function onFileChange(event: Event): Promise<void> {
     if (gen !== readGeneration) return
     parsed.value = data
     if (!(await readLocalSnapshot(gen))) return
-    // Default preferences checkbox: checked on empty library, unchecked on merge (C2 PLAN.md §3).
+    // Defaults per PLAN.md §2.4 & §3: preferences checked on empty library, unresolved drafts checked when present.
     const nextPreview = preview.value
     restorePreferences.value = nextPreview !== null && nextPreview.localEmpty
+    includeUnresolvedEdits.value = (nextPreview?.backupCounts.unresolvedEdits ?? 0) > 0
   } catch (error: unknown) {
     if (gen !== readGeneration) return
     parsed.value = null
@@ -214,8 +269,8 @@ async function onReplaceBackupHanded(): Promise<void> {
 async function onCommit(): Promise<void> {
   if (parsed.value === null || snapshot.value === null || committing.value || reading.value) return
   const deps = owner.deps()
-  if (deps === null) {
-    errorText.value = t(failureKey('stale'))
+  if (deps === null || previewOwnerKey === null || previewOwnerKey !== ownerKey.value) {
+    errorText.value = t('backup.restoreRejected')
     return
   }
   const gen = readGeneration
@@ -231,8 +286,9 @@ async function onCommit(): Promise<void> {
       return
     }
     if (result.kind === 'changed') {
-      await readLocalSnapshot(gen)
-      errorText.value = t('backup.restore.stalePreview')
+      if (await readLocalSnapshot(gen)) {
+        errorText.value = t('backup.restore.stalePreview')
+      }
       return
     }
     if (result.kind === 'storage-full') {
@@ -268,7 +324,10 @@ async function onCommit(): Promise<void> {
             ref="fileInput"
             type="file"
             accept=".zip,application/zip"
-            class="sr-only"
+            class="hidden"
+            tabindex="-1"
+            aria-hidden="true"
+            :disabled="reading || committing"
             data-testid="backup-file-input"
             @change="onFileChange"
           />
@@ -285,9 +344,16 @@ async function onCommit(): Promise<void> {
           </Button>
         </div>
 
-        <Alert v-if="errorText" role="alert" data-testid="backup-restore-error">
-          <p class="text-sm leading-relaxed">{{ errorText }}</p>
-        </Alert>
+        <LiveRegion
+          role="alert"
+          :text="errorText"
+          :class="
+            errorText
+              ? 'rounded-lg border border-destructive/50 bg-card p-3 text-sm leading-relaxed'
+              : undefined
+          "
+          data-testid="backup-restore-error"
+        />
 
         <template v-if="preview !== null">
           <div
@@ -341,26 +407,50 @@ async function onCommit(): Promise<void> {
               {{
                 format('backup.restore.replaceWarningBody', {
                   songs: preview.localCounts.songs,
+                  arrangements: preview.localCounts.arrangements,
                   setlists: preview.localCounts.setlists,
+                  tags: preview.localCounts.tags,
                 })
               }}
             </p>
             <p v-if="account.outbox > 0" class="text-sm leading-relaxed text-muted-foreground">
-              {{ format('backup.restore.replaceUnsynced', { count: account.outbox }) }}
+              {{
+                account.outbox === 1
+                  ? t('backup.restore.replaceUnsynced.one')
+                  : format('backup.restore.replaceUnsynced.other', { count: account.outbox })
+              }}
             </p>
             <ExportPanel
               :label="t('action.exportBackupFirst')"
               :prepare="prepareBackupBeforeReplace"
               :owner-key="ownerKey"
-              :error-copy="t('backup.creationFailed')"
+              :error-copy="backupErrorCopy"
               @handed="onReplaceBackupHanded"
             />
           </Alert>
 
           <Field v-if="mode === 'merge' && preview.conflicts.total > 0">
             <FieldLabel for="backup-conflict-select">
-              {{ format('backup.restore.conflictsLabel', { count: preview.conflicts.total }) }}
+              {{
+                preview.conflicts.total === 1
+                  ? t('backup.restore.conflictsLabel.one')
+                  : format('backup.restore.conflictsLabel.other', {
+                      count: preview.conflicts.total,
+                    })
+              }}
             </FieldLabel>
+            <ul
+              v-if="visibleConflictItems.length > 0"
+              class="list-disc pl-5 text-sm text-muted-foreground"
+              data-testid="backup-conflict-list"
+            >
+              <li v-for="(item, idx) in visibleConflictItems" :key="`conflict-${idx}`">
+                {{ item.label }}
+              </li>
+              <li v-if="remainingConflictCount > 0">
+                {{ format('backup.restore.conflictsMore', { count: remainingConflictCount }) }}
+              </li>
+            </ul>
             <NativeSelect
               id="backup-conflict-select"
               v-model="conflictStrategy"
@@ -389,23 +479,53 @@ async function onCommit(): Promise<void> {
               <Checkbox v-model="includeUnresolvedEdits" data-testid="backup-restore-unresolved" />
               <span>
                 {{
-                  format('backup.restore.includeUnresolved', {
-                    count: preview.backupCounts.unresolvedEdits,
-                  })
+                  preview.backupCounts.unresolvedEdits === 1
+                    ? t('backup.restore.includeUnresolved.one')
+                    : format('backup.restore.includeUnresolved.other', {
+                        count: preview.backupCounts.unresolvedEdits,
+                      })
                 }}
               </span>
             </label>
           </div>
 
-          <p class="text-sm text-muted-foreground" data-testid="backup-preview-effect">
-            {{
-              format('backup.restore.effectSummary', {
-                added: preview.effect.songsAdded + preview.effect.setlistsAdded,
-                updated: preview.effect.songsUpdated + preview.effect.setlistsUpdated,
-                removed: preview.effect.songsRemoved + preview.effect.setlistsRemoved,
-              })
-            }}
-          </p>
+          <div
+            class="flex flex-col gap-1 text-sm text-muted-foreground"
+            data-testid="backup-preview-effect"
+          >
+            <p class="font-medium text-foreground">
+              {{
+                format('backup.restore.effectSummary', {
+                  added: effectTotals.added,
+                  updated: effectTotals.updated,
+                  removed: effectTotals.removed,
+                })
+              }}
+            </p>
+            <p class="text-xs leading-relaxed">
+              {{
+                format('backup.restore.effectDetail', {
+                  songsAdded: preview.effect.songsAdded,
+                  songsUpdated: preview.effect.songsUpdated,
+                  songsRemoved: preview.effect.songsRemoved,
+                  arrAdded: preview.effect.arrangementsAdded,
+                  arrUpdated: preview.effect.arrangementsUpdated,
+                  arrRemoved: preview.effect.arrangementsRemoved,
+                  setlistsAdded: preview.effect.setlistsAdded,
+                  setlistsUpdated: preview.effect.setlistsUpdated,
+                  setlistsRemoved: preview.effect.setlistsRemoved,
+                  entriesAdded: preview.effect.entriesAdded,
+                  entriesUpdated: preview.effect.entriesUpdated,
+                  entriesRemoved: preview.effect.entriesRemoved,
+                  tagsAdded: preview.effect.tagsAdded,
+                  tagsUpdated: preview.effect.tagsUpdated,
+                  tagsRemoved: preview.effect.tagsRemoved,
+                  linksAdded: preview.effect.songTagsAdded,
+                  linksRemoved: preview.effect.songTagsRemoved,
+                })
+              }}
+            </p>
+          </div>
         </template>
       </div>
 

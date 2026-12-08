@@ -1,4 +1,5 @@
 import { foldKey } from '@/bootstrap/project'
+import { utf8Bytes } from '@/bootstrap/snapshot'
 import type { BackupRestoreSnapshot } from '@/db/library/live'
 import type { BackupPreferences } from '@/db/library/preferences'
 import { localRevOf } from '@/db/library/records'
@@ -11,6 +12,7 @@ import type {
   TagRecord,
 } from '@/db/records'
 
+import { MAX_BODY_BYTES } from '../../shared/entities'
 import { fitUtf16, LIMITS } from '../../shared/limits'
 
 import type {
@@ -31,6 +33,11 @@ export interface BackupRestoreOptions {
   readonly includeUnresolvedEdits: boolean
   readonly copySuffix: string
   readonly draftSuffix: string
+}
+
+export interface ConflictPreviewItem {
+  readonly kind: 'song' | 'arrangement' | 'setlist'
+  readonly label: string
 }
 
 export interface BackupRestorePreview {
@@ -54,6 +61,7 @@ export interface BackupRestorePreview {
     readonly arrangements: number
     readonly setlists: number
     readonly total: number
+    readonly items: readonly ConflictPreviewItem[]
   }
   readonly effect: {
     readonly songsAdded: number
@@ -65,7 +73,14 @@ export interface BackupRestorePreview {
     readonly setlistsAdded: number
     readonly setlistsUpdated: number
     readonly setlistsRemoved: number
+    readonly entriesAdded: number
+    readonly entriesUpdated: number
+    readonly entriesRemoved: number
     readonly tagsAdded: number
+    readonly tagsUpdated: number
+    readonly tagsRemoved: number
+    readonly songTagsAdded: number
+    readonly songTagsRemoved: number
     readonly unresolvedDraftsAdded: number
   }
   readonly preferenceCount: number
@@ -96,6 +111,16 @@ export interface PlannedLinkTargetCheck {
   readonly songLocalRev: number
 }
 
+export interface PlannedSetlistEntryMembershipCheck {
+  readonly setlistId: string
+  readonly entryIds: readonly string[]
+}
+
+export interface PlannedSongTagPairsCheck {
+  readonly songId: string
+  readonly tagIds: readonly string[]
+}
+
 export interface PlannedSongWrite {
   readonly kind: 'create' | 'update'
   readonly id: string
@@ -108,6 +133,8 @@ export interface PlannedSongWrite {
   readonly isFavorite: boolean
   readonly isDraft: boolean
   readonly isArchived: boolean
+  /** Original backed-up timestamp preserved on fresh creates (envelope metadata only). */
+  readonly updatedAt?: number
 }
 
 export interface PlannedArrangementWrite {
@@ -118,6 +145,7 @@ export interface PlannedArrangementWrite {
   readonly name: string
   readonly source: string
   readonly createdAt?: number
+  readonly updatedAt?: number
 }
 
 export interface PlannedSetlistWrite {
@@ -128,6 +156,7 @@ export interface PlannedSetlistWrite {
   readonly date: string | null
   readonly notes: string | null
   readonly isArchived: boolean
+  readonly updatedAt?: number
 }
 
 export interface PlannedSetlistEntryWrite {
@@ -142,6 +171,7 @@ export interface PlannedSetlistEntryWrite {
   readonly notes: string | null
   readonly arrangementName: string | null
   readonly songTitle: string | null
+  readonly updatedAt?: number
 }
 
 export interface PlannedTagWrite {
@@ -149,6 +179,7 @@ export interface PlannedTagWrite {
   readonly id: string
   readonly expectedLocalRev: number | null
   readonly label: string
+  readonly updatedAt?: number
 }
 
 export interface PlannedSongTagWrite {
@@ -156,6 +187,7 @@ export interface PlannedSongTagWrite {
   readonly id: string
   readonly songId: string
   readonly tagId: string
+  readonly updatedAt?: number
 }
 
 export interface PlannedDelete {
@@ -171,7 +203,7 @@ export interface BackupRestoreCommitPlan {
   readonly setlistEntries: readonly PlannedSetlistEntryWrite[]
   readonly tags: readonly PlannedTagWrite[]
   readonly songTags: readonly PlannedSongTagWrite[]
-  /** Unchanged live songs receiving newly attached arrangements or songTags (must bump touchRev). */
+  /** Unchanged live songs affected by child adds/deletes or tag renames (must bump touchRev). */
   readonly touchSongIds: readonly string[]
   readonly deletes: {
     readonly songs: readonly PlannedDelete[]
@@ -209,6 +241,8 @@ export interface BackupRestoreCommitPlan {
       readonly tags: readonly string[]
       readonly songTags: readonly string[]
     }
+    readonly setlistEntryIdsBySetlist: readonly PlannedSetlistEntryMembershipCheck[]
+    readonly songTagPairsBySong: readonly PlannedSongTagPairsCheck[]
     readonly linkedTargets: readonly PlannedLinkTargetCheck[]
     readonly missingTargets: readonly PlannedMissingTargetCheck[]
     /** Full live ID sets checked in Replace mode (and live tags always checked in Merge mode). */
@@ -224,7 +258,7 @@ export interface BackupRestoreCommitPlan {
   readonly preview: BackupRestorePreview
 }
 
-// Equality helpers -----------------------------------------------------------------------------
+// Equality & body-budget helpers ---------------------------------------------------------------
 
 function songMatches(local: SongRecord, backup: BackupSong): boolean {
   return (
@@ -271,6 +305,24 @@ function entryMatches(
     (local.arrangementName ?? null) === backup.arrangementName &&
     (local.songTitle ?? null) === backup.songTitle
   )
+}
+
+function fitArrangementNameForBody(
+  songId: string,
+  preferred: string,
+  fallback: string,
+  source: string,
+  createdAt?: number,
+): string {
+  const fits = (name: string): boolean => {
+    const body = { songId, name, source, ...(createdAt === undefined ? {} : { createdAt }) }
+    return utf8Bytes(JSON.stringify(body)) <= MAX_BODY_BYTES
+  }
+  const cand = fitUtf16(preferred, LIMITS.arrangementName)
+  if (cand.length > 0 && fits(cand)) return cand
+  const base = fitUtf16(fallback, LIMITS.arrangementName)
+  if (base.length > 0 && fits(base)) return base
+  return base.slice(0, 1) || '1'
 }
 
 function byEntryOrder(
@@ -355,13 +407,15 @@ export function buildBackupRestorePlan(
 
   const linkedTargets = new Map<string, PlannedLinkTargetCheck>()
   const missingTargets = new Map<string, PlannedMissingTargetCheck>()
+  const setlistEntryIdsBySetlist = new Map<string, PlannedSetlistEntryMembershipCheck>()
+  const songTagPairsBySong = new Map<string, PlannedSongTagPairsCheck>()
 
+  const conflictItems: ConflictPreviewItem[] = []
   let songConflicts = 0
   let arrConflicts = 0
   let setlistConflicts = 0
   let unresolvedDraftsAdded = 0
 
-  // Helper to allocate a fresh unused UUID for a table
   const usedSongIds = new Set(local.songs.keys())
   const usedArrIds = new Set(local.arrangements.keys())
   const usedSetlistIds = new Set(local.setlists.keys())
@@ -376,7 +430,6 @@ export function buildBackupRestorePlan(
     return candidate
   }
 
-  // Track which live IDs survive after remapping (critical for Replace soft-deletes & AM15/AM16)
   const survivingSongIds = new Set<string>()
   const survivingArrIds = new Set<string>()
   const survivingSetlistIds = new Set<string>()
@@ -390,6 +443,7 @@ export function buildBackupRestorePlan(
     liveTagByNorm.set(foldKey(tag.label), tag)
   }
   const tagIdMap = new Map<string, string>()
+  const renamedTagIds = new Set<string>()
 
   for (const bTag of manifest.tags) {
     const existingAll = local.tags.get(bTag.id)
@@ -401,6 +455,7 @@ export function buildBackupRestorePlan(
         survivingTagIds.add(existingLive.id)
         tagIdMap.set(bTag.id, existingLive.id)
         if (existingLive.label !== bTag.label) {
+          renamedTagIds.add(existingLive.id)
           tagsOut.push({
             kind: 'update',
             id: existingLive.id,
@@ -409,21 +464,31 @@ export function buildBackupRestorePlan(
           })
         }
       } else if (existingAll !== undefined) {
-        // Tombstoned ID -> never resurrect; allocate fresh UUID
         tombTags.add(bTag.id)
         const id = allocId(usedTagIds)
         survivingTagIds.add(id)
         tagIdMap.set(bTag.id, id)
-        tagsOut.push({ kind: 'create', id, expectedLocalRev: null, label: bTag.label })
+        tagsOut.push({
+          kind: 'create',
+          id,
+          expectedLocalRev: null,
+          label: bTag.label,
+          updatedAt: bTag.updatedAt,
+        })
       } else {
         absentTags.add(bTag.id)
         usedTagIds.add(bTag.id)
         survivingTagIds.add(bTag.id)
         tagIdMap.set(bTag.id, bTag.id)
-        tagsOut.push({ kind: 'create', id: bTag.id, expectedLocalRev: null, label: bTag.label })
+        tagsOut.push({
+          kind: 'create',
+          id: bTag.id,
+          expectedLocalRev: null,
+          label: bTag.label,
+          updatedAt: bTag.updatedAt,
+        })
       }
     } else {
-      // Merge mode: match live tag by ID or normalizedLabel
       if (existingLive !== undefined) {
         survivingTagIds.add(existingLive.id)
         tagIdMap.set(bTag.id, existingLive.id)
@@ -435,22 +500,33 @@ export function buildBackupRestorePlan(
         const id = allocId(usedTagIds)
         survivingTagIds.add(id)
         tagIdMap.set(bTag.id, id)
-        tagsOut.push({ kind: 'create', id, expectedLocalRev: null, label: bTag.label })
+        tagsOut.push({
+          kind: 'create',
+          id,
+          expectedLocalRev: null,
+          label: bTag.label,
+          updatedAt: bTag.updatedAt,
+        })
       } else {
         absentTags.add(bTag.id)
         usedTagIds.add(bTag.id)
         survivingTagIds.add(bTag.id)
         tagIdMap.set(bTag.id, bTag.id)
-        tagsOut.push({ kind: 'create', id: bTag.id, expectedLocalRev: null, label: bTag.label })
+        tagsOut.push({
+          kind: 'create',
+          id: bTag.id,
+          expectedLocalRev: null,
+          label: bTag.label,
+          updatedAt: bTag.updatedAt,
+        })
       }
     }
   }
 
   // 2. Songs -----------------------------------------------------------------------------------
   const songIdMap = new Map<string, string>()
-  /** True when the song was cloned under a fresh ID (conflict keep-both or top-level tombstone). */
+  const backupSongTitleById = new Map(manifest.songs.map((s) => [s.id, s.title]))
   const clonedSong = new Set<string>()
-  /** True when the song is an existing unchanged live song (so attaching children must bump touchRev). */
   const unchangedLiveSongs = new Set<string>()
 
   for (const bSong of manifest.songs) {
@@ -496,6 +572,7 @@ export function buildBackupRestorePlan(
           isFavorite: bSong.isFavorite,
           isDraft: bSong.isDraft,
           isArchived: bSong.isArchived,
+          updatedAt: bSong.updatedAt,
         })
       } else {
         absentSongs.add(bSong.id)
@@ -514,6 +591,7 @@ export function buildBackupRestorePlan(
           isFavorite: bSong.isFavorite,
           isDraft: bSong.isDraft,
           isArchived: bSong.isArchived,
+          updatedAt: bSong.updatedAt,
         })
       }
       continue
@@ -527,6 +605,7 @@ export function buildBackupRestorePlan(
         unchangedLiveSongs.add(existingLive.id)
       } else {
         songConflicts += 1
+        conflictItems.push({ kind: 'song', label: existingLive.title })
         if (strategy === 'keep-both') {
           survivingSongIds.add(existingLive.id)
           const copyId = allocId(usedSongIds)
@@ -545,6 +624,7 @@ export function buildBackupRestorePlan(
             isFavorite: bSong.isFavorite,
             isDraft: bSong.isDraft,
             isArchived: bSong.isArchived,
+            updatedAt: bSong.updatedAt,
           })
         } else if (strategy === 'keep-existing') {
           survivingSongIds.add(existingLive.id)
@@ -586,6 +666,7 @@ export function buildBackupRestorePlan(
         isFavorite: bSong.isFavorite,
         isDraft: bSong.isDraft,
         isArchived: bSong.isArchived,
+        updatedAt: bSong.updatedAt,
       })
     } else {
       absentSongs.add(bSong.id)
@@ -604,6 +685,7 @@ export function buildBackupRestorePlan(
         isFavorite: bSong.isFavorite,
         isDraft: bSong.isDraft,
         isArchived: bSong.isArchived,
+        updatedAt: bSong.updatedAt,
       })
     }
   }
@@ -630,6 +712,7 @@ export function buildBackupRestorePlan(
         name: bArr.name,
         source,
         ...(createdAt === undefined ? {} : { createdAt }),
+        updatedAt: bArr.updatedAt,
       })
       continue
     }
@@ -655,7 +738,6 @@ export function buildBackupRestorePlan(
           if (unchangedLiveSongs.has(targetSongId)) touchSongIds.add(targetSongId)
         }
       } else if (existingAll !== undefined) {
-        // Tombstoned or belonged to a different song -> fresh UUID (never resurrect/reparent)
         if (existingAll.deletedAt !== null) tombArrs.add(bArr.id)
         const id = allocId(usedArrIds)
         survivingArrIds.add(id)
@@ -668,6 +750,7 @@ export function buildBackupRestorePlan(
           name: bArr.name,
           source,
           ...(createdAt === undefined ? {} : { createdAt }),
+          updatedAt: bArr.updatedAt,
         })
         if (unchangedLiveSongs.has(targetSongId)) touchSongIds.add(targetSongId)
       } else {
@@ -683,6 +766,7 @@ export function buildBackupRestorePlan(
           name: bArr.name,
           source,
           ...(createdAt === undefined ? {} : { createdAt }),
+          updatedAt: bArr.updatedAt,
         })
         if (unchangedLiveSongs.has(targetSongId)) touchSongIds.add(targetSongId)
       }
@@ -696,6 +780,11 @@ export function buildBackupRestorePlan(
         arrIdMap.set(bArr.id, existingLive.id)
       } else {
         arrConflicts += 1
+        const songTitle = liveSongs.get(targetSongId)?.title ?? backupSongTitleById.get(bArr.songId)
+        conflictItems.push({
+          kind: 'arrangement',
+          label: songTitle === undefined ? bArr.name : `${songTitle} — ${bArr.name}`,
+        })
         if (strategy === 'keep-both') {
           survivingArrIds.add(existingLive.id)
           const copyId = allocId(usedArrIds)
@@ -706,9 +795,16 @@ export function buildBackupRestorePlan(
             id: copyId,
             expectedLocalRev: null,
             songId: targetSongId,
-            name: fitUtf16(`${bArr.name} ${options.copySuffix}`, LIMITS.arrangementName),
+            name: fitArrangementNameForBody(
+              targetSongId,
+              `${bArr.name} ${options.copySuffix}`,
+              bArr.name,
+              source,
+              createdAt,
+            ),
             source,
             ...(createdAt === undefined ? {} : { createdAt }),
+            updatedAt: bArr.updatedAt,
           })
           if (unchangedLiveSongs.has(targetSongId)) touchSongIds.add(targetSongId)
         } else if (strategy === 'keep-existing') {
@@ -744,10 +840,10 @@ export function buildBackupRestorePlan(
           name: bArr.name,
           source,
           ...(createdAt === undefined ? {} : { createdAt }),
+          updatedAt: bArr.updatedAt,
         })
       }
     } else if (existingLive !== undefined) {
-      // Same arrangement ID exists live under a different song -> fresh UUID under targetSongId
       const id = allocId(usedArrIds)
       survivingArrIds.add(id)
       arrIdMap.set(bArr.id, id)
@@ -759,6 +855,7 @@ export function buildBackupRestorePlan(
         name: bArr.name,
         source,
         ...(createdAt === undefined ? {} : { createdAt }),
+        updatedAt: bArr.updatedAt,
       })
       if (unchangedLiveSongs.has(targetSongId)) touchSongIds.add(targetSongId)
     } else {
@@ -774,6 +871,7 @@ export function buildBackupRestorePlan(
         name: bArr.name,
         source,
         ...(createdAt === undefined ? {} : { createdAt }),
+        updatedAt: bArr.updatedAt,
       })
       if (unchangedLiveSongs.has(targetSongId)) touchSongIds.add(targetSongId)
     }
@@ -781,10 +879,21 @@ export function buildBackupRestorePlan(
 
   // 4. SongTags --------------------------------------------------------------------------------
   const existingLivePairMap = new Map<string, SongTagRecord>()
+  const existingTagIdsBySong = new Map<string, string[]>()
   for (const link of liveSongTags.values()) {
     existingLivePairMap.set(`${link.songId}:${link.tagId}`, link)
+    const list = existingTagIdsBySong.get(link.songId) ?? []
+    list.push(link.tagId)
+    existingTagIdsBySong.set(link.songId, list)
   }
   const plannedPairs = new Set<string>()
+  const recordSongTagCheck = (songId: string): void => {
+    if (mode !== 'merge' || !liveSongs.has(songId) || songTagPairsBySong.has(songId)) return
+    songTagPairsBySong.set(songId, {
+      songId,
+      tagIds: [...new Set(existingTagIdsBySong.get(songId) ?? [])],
+    })
+  }
 
   for (const bLink of manifest.songTags) {
     const mappedSongId = songIdMap.get(bLink.songId)
@@ -802,7 +911,6 @@ export function buildBackupRestorePlan(
         survivingSongTagIds.add(existingPair.id)
         plannedPairs.add(pairKey)
       } else if (existingPair !== undefined && existingAll === undefined) {
-        // Keep existing live pair under its existing ID to avoid churn
         survivingSongTagIds.add(existingPair.id)
         plannedPairs.add(pairKey)
       } else if (existingAll !== undefined) {
@@ -810,20 +918,33 @@ export function buildBackupRestorePlan(
         const id = allocId(usedSongTagIds)
         survivingSongTagIds.add(id)
         plannedPairs.add(pairKey)
-        songTagsOut.push({ kind: 'create', id, songId: mappedSongId, tagId: mappedTagId })
+        songTagsOut.push({
+          kind: 'create',
+          id,
+          songId: mappedSongId,
+          tagId: mappedTagId,
+          updatedAt: bLink.updatedAt,
+        })
         if (unchangedLiveSongs.has(mappedSongId)) touchSongIds.add(mappedSongId)
       } else {
         absentSongTags.add(bLink.id)
         usedSongTagIds.add(bLink.id)
         survivingSongTagIds.add(bLink.id)
         plannedPairs.add(pairKey)
-        songTagsOut.push({ kind: 'create', id: bLink.id, songId: mappedSongId, tagId: mappedTagId })
+        songTagsOut.push({
+          kind: 'create',
+          id: bLink.id,
+          songId: mappedSongId,
+          tagId: mappedTagId,
+          updatedAt: bLink.updatedAt,
+        })
         if (unchangedLiveSongs.has(mappedSongId)) touchSongIds.add(mappedSongId)
       }
       continue
     }
 
     // Merge mode: dedupe on (mappedSongId, mappedTagId) & never resurrect child tombstones under live song
+    recordSongTagCheck(mappedSongId)
     if (existingPair !== undefined) {
       survivingSongTagIds.add(existingPair.id)
       plannedPairs.add(pairKey)
@@ -835,14 +956,26 @@ export function buildBackupRestorePlan(
       const id = allocId(usedSongTagIds)
       survivingSongTagIds.add(id)
       plannedPairs.add(pairKey)
-      songTagsOut.push({ kind: 'create', id, songId: mappedSongId, tagId: mappedTagId })
+      songTagsOut.push({
+        kind: 'create',
+        id,
+        songId: mappedSongId,
+        tagId: mappedTagId,
+        updatedAt: bLink.updatedAt,
+      })
       continue
     }
     if (existingAll !== undefined || clonedSong.has(bLink.songId)) {
       const id = allocId(usedSongTagIds)
       survivingSongTagIds.add(id)
       plannedPairs.add(pairKey)
-      songTagsOut.push({ kind: 'create', id, songId: mappedSongId, tagId: mappedTagId })
+      songTagsOut.push({
+        kind: 'create',
+        id,
+        songId: mappedSongId,
+        tagId: mappedTagId,
+        updatedAt: bLink.updatedAt,
+      })
       if (unchangedLiveSongs.has(mappedSongId)) touchSongIds.add(mappedSongId)
       continue
     }
@@ -850,11 +983,17 @@ export function buildBackupRestorePlan(
     usedSongTagIds.add(bLink.id)
     survivingSongTagIds.add(bLink.id)
     plannedPairs.add(pairKey)
-    songTagsOut.push({ kind: 'create', id: bLink.id, songId: mappedSongId, tagId: mappedTagId })
+    songTagsOut.push({
+      kind: 'create',
+      id: bLink.id,
+      songId: mappedSongId,
+      tagId: mappedTagId,
+      updatedAt: bLink.updatedAt,
+    })
     if (unchangedLiveSongs.has(mappedSongId)) touchSongIds.add(mappedSongId)
   }
 
-  // 5. Unresolved edits (opt-in separate drafts — never overwrite live arrangements) -----------
+  // 5. Unresolved edits (separate drafts — never overwrite live arrangements) ------------------
   if (options.includeUnresolvedEdits && manifest.unresolvedEdits.length > 0) {
     for (const edit of manifest.unresolvedEdits) {
       const draftText = draftsByEditId.get(edit.id)
@@ -891,9 +1030,11 @@ export function buildBackupRestorePlan(
         id: arrId,
         expectedLocalRev: null,
         songId: targetSongId,
-        name: fitUtf16(
-          options.draftSuffix.replace(/^\(|\)$/g, '') || 'Draft',
-          LIMITS.arrangementName,
+        name: fitArrangementNameForBody(
+          targetSongId,
+          `${edit.songTitle} ${options.draftSuffix}`,
+          options.draftSuffix,
+          draftText,
         ),
         source: draftText,
       })
@@ -915,7 +1056,6 @@ export function buildBackupRestorePlan(
     localEntriesBySetlist.set(entry.setlistId, list)
   }
 
-  // Compute which arrangements & songs will survive live after the selected mode (AM15, AM16)
   const finalLiveSongIds =
     mode === 'replace'
       ? survivingSongIds
@@ -926,7 +1066,6 @@ export function buildBackupRestorePlan(
   const resolveEntryArrangement = (bEntry: BackupSetlistEntry): string => {
     const mapped = arrIdMap.get(bEntry.arrangementId)
     if (mapped !== undefined) {
-      // If mapped points to an unchanged existing live arrangement, verify it at commit.
       const liveArr = liveArrs.get(mapped)
       const liveParent = liveArr === undefined ? undefined : liveSongs.get(liveArr.songId)
       if (liveArr !== undefined && liveParent !== undefined) {
@@ -958,7 +1097,6 @@ export function buildBackupRestorePlan(
       return liveArr.id
     }
 
-    // Target will be missing post-restore -> record exact preflight check for Merge vs Replace (AM16)
     if (mode === 'replace') {
       const willBeSoftDeletedLive = liveArr !== undefined && !finalLiveArrIds.has(liveArr.id)
       missingTargets.set(bEntry.arrangementId, {
@@ -1006,6 +1144,7 @@ export function buildBackupRestorePlan(
         notes: bEntry.notes,
         arrangementName: bEntry.arrangementName,
         songTitle: bEntry.songTitle,
+        updatedAt: bEntry.updatedAt,
       })
     }
   }
@@ -1040,7 +1179,6 @@ export function buildBackupRestorePlan(
           })
         }
       } else {
-        // Tombstoned or owned by another setlist -> fresh UUID (never resurrect tombstone, AM12)
         const existingAny = local.setlistEntries.get(bEntry.id)
         let id: string
         if (existingAny !== undefined) {
@@ -1064,6 +1202,7 @@ export function buildBackupRestorePlan(
           notes: bEntry.notes,
           arrangementName: bEntry.arrangementName,
           songTitle: bEntry.songTitle,
+          updatedAt: bEntry.updatedAt,
         })
       }
     }
@@ -1110,6 +1249,7 @@ export function buildBackupRestorePlan(
           date: bSl.date,
           notes: bSl.notes,
           isArchived: bSl.isArchived,
+          updatedAt: bSl.updatedAt,
         })
         writeFreshEntries(id, orderedBackup, true)
       } else {
@@ -1124,6 +1264,7 @@ export function buildBackupRestorePlan(
           date: bSl.date,
           notes: bSl.notes,
           isArchived: bSl.isArchived,
+          updatedAt: bSl.updatedAt,
         })
         writeFreshEntries(bSl.id, orderedBackup, false)
       }
@@ -1135,6 +1276,11 @@ export function buildBackupRestorePlan(
       const existingLocalEntries = [...(localEntriesBySetlist.get(existingLive.id) ?? [])].sort(
         byEntryOrder,
       )
+      // Record exact live entry membership so concurrent additions in another tab trip 'changed' (Sol R1 #2).
+      setlistEntryIdsBySetlist.set(existingLive.id, {
+        setlistId: existingLive.id,
+        entryIds: existingLocalEntries.map((e) => e.id),
+      })
       const sameLength = existingLocalEntries.length === orderedBackup.length
       const allEntriesMatch =
         sameLength &&
@@ -1148,8 +1294,11 @@ export function buildBackupRestorePlan(
       if (setlistMatches(existingLive, bSl) && allEntriesMatch) {
         survivingSetlistIds.add(existingLive.id)
         for (const e of existingLocalEntries) survivingEntryIds.add(e.id)
+        // Still record AM15 target checks for identical reused setlists (Sol R1 #2).
+        for (const bEntry of orderedBackup) resolveEntryArrangement(bEntry)
       } else {
         setlistConflicts += 1
+        conflictItems.push({ kind: 'setlist', label: existingLive.name })
         if (strategy === 'keep-both') {
           survivingSetlistIds.add(existingLive.id)
           for (const e of existingLocalEntries) survivingEntryIds.add(e.id)
@@ -1163,6 +1312,7 @@ export function buildBackupRestorePlan(
             date: bSl.date,
             notes: bSl.notes,
             isArchived: bSl.isArchived,
+            updatedAt: bSl.updatedAt,
           })
           writeFreshEntries(copyId, orderedBackup, true)
         } else if (strategy === 'keep-existing') {
@@ -1196,6 +1346,7 @@ export function buildBackupRestorePlan(
         date: bSl.date,
         notes: bSl.notes,
         isArchived: bSl.isArchived,
+        updatedAt: bSl.updatedAt,
       })
       writeFreshEntries(id, orderedBackup, true)
     } else {
@@ -1210,12 +1361,13 @@ export function buildBackupRestorePlan(
         date: bSl.date,
         notes: bSl.notes,
         isArchived: bSl.isArchived,
+        updatedAt: bSl.updatedAt,
       })
       writeFreshEntries(bSl.id, orderedBackup, false)
     }
   }
 
-  // 7. Replace mode soft-deletes across ALL 6 tables (AM4) -------------------------------------
+  // 7. Replace mode soft-deletes across ALL 6 tables + surviving parent touchRev bumps (Sol R1 #5)
   if (mode === 'replace') {
     for (const song of liveSongs.values()) {
       if (!survivingSongIds.has(song.id)) {
@@ -1225,6 +1377,7 @@ export function buildBackupRestorePlan(
     for (const arr of liveArrs.values()) {
       if (!survivingArrIds.has(arr.id)) {
         delArrs.push({ id: arr.id, expectedLocalRev: localRevOf(arr) })
+        if (unchangedLiveSongs.has(arr.songId)) touchSongIds.add(arr.songId)
       }
     }
     for (const sl of liveSetlists.values()) {
@@ -1246,6 +1399,14 @@ export function buildBackupRestorePlan(
     for (const link of liveSongTags.values()) {
       if (!survivingSongTagIds.has(link.id)) {
         delSongTags.push({ id: link.id, expectedLocalRev: localRevOf(link) })
+        if (unchangedLiveSongs.has(link.songId)) touchSongIds.add(link.songId)
+      } else if (renamedTagIds.has(link.tagId) && unchangedLiveSongs.has(link.songId)) {
+        touchSongIds.add(link.songId)
+      }
+    }
+    for (const link of songTagsOut) {
+      if (renamedTagIds.has(link.tagId) && unchangedLiveSongs.has(link.songId)) {
+        touchSongIds.add(link.songId)
       }
     }
   }
@@ -1272,6 +1433,7 @@ export function buildBackupRestorePlan(
       arrangements: arrConflicts,
       setlists: setlistConflicts,
       total: songConflicts + arrConflicts + setlistConflicts,
+      items: conflictItems,
     },
     effect: {
       songsAdded: songsOut.filter((s) => s.kind === 'create').length,
@@ -1283,7 +1445,14 @@ export function buildBackupRestorePlan(
       setlistsAdded: setlistsOut.filter((s) => s.kind === 'create').length,
       setlistsUpdated: setlistsOut.filter((s) => s.kind === 'update').length,
       setlistsRemoved: delSetlists.length,
+      entriesAdded: entriesOut.filter((e) => e.kind === 'create').length,
+      entriesUpdated: entriesOut.filter((e) => e.kind === 'update').length,
+      entriesRemoved: delEntries.length,
       tagsAdded: tagsOut.filter((t) => t.kind === 'create').length,
+      tagsUpdated: tagsOut.filter((t) => t.kind === 'update').length,
+      tagsRemoved: delTags.length,
+      songTagsAdded: songTagsOut.length,
+      songTagsRemoved: delSongTags.length,
       unresolvedDraftsAdded,
     },
     preferenceCount: prefCount,
@@ -1330,6 +1499,8 @@ export function buildBackupRestorePlan(
         tags: [...tombTags],
         songTags: [...tombSongTags],
       },
+      setlistEntryIdsBySetlist: [...setlistEntryIdsBySetlist.values()],
+      songTagPairsBySong: [...songTagPairsBySong.values()],
       linkedTargets: [...linkedTargets.values()],
       missingTargets: [...missingTargets.values()],
       fullLiveIds: {

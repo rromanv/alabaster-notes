@@ -10,9 +10,12 @@ import RemoveLocalDataDialog from '@/components/RemoveLocalDataDialog.vue'
 import SignOutDialog from '@/components/SignOutDialog.vue'
 import { t } from '@/copy/en'
 import { registerEditor, resetUnsaved, type OpenEditor } from '@/editor/unsaved'
+import AppShell from '@/layouts/AppShell.vue'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
+
+import { mountWithApp } from './mount'
 
 const ALICE = {
   userId: '10000000-0000-4000-8000-000000000001',
@@ -242,5 +245,62 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
     await flushPromises()
     expect(document.body.querySelector('[data-testid="backup-restore-dialog"]')).not.toBeNull()
     wrapper.unmount()
+  })
+
+  it('AppShell keeps RemoveLocalDataDialog mounted on blocked removal across songbookKey remount (Neon R1 #1)', async () => {
+    const mounted = await mountWithApp(AppShell, '/settings', () => {
+      const account = useAccountStore()
+      const readiness = useReadinessStore()
+      const library = useLibraryStore()
+      readiness.database = 'open'
+      readiness.library = 'complete'
+      readiness.online = true
+      account.profile = ALICE
+      account.session = 'signed-in'
+      library.session = { userId: ALICE.userId, libraryId: ALICE.libraryId }
+      account.connect({
+        tryAgain: () => Promise.resolve(),
+        signIn: () => Promise.resolve(),
+        signOut: () => undefined,
+        switchAccount: () => Promise.resolve('not-switched'),
+        removeLocalData: () => {
+          // Simulates commitRemovalIntent clearing account.profile mid-removal before blocked returns!
+          account.profile = null
+          account.pendingDeletion = true
+          return Promise.resolve('blocked')
+        },
+        readOutboxToken: () => Promise.resolve({ count: 0, token: '' }),
+        retryPendingRemovals: () => {
+          account.pendingDeletion = false
+          return Promise.resolve()
+        },
+      })
+    })
+    try {
+      await flushPromises()
+      const account = useAccountStore()
+      account.removeDialogOpen = true
+      await vi.waitFor(() => {
+        expect(
+          document.body.querySelector<HTMLButtonElement>('[data-testid="remove-local-confirm"]'),
+        ).not.toBeNull()
+      })
+      const confirmBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="remove-local-confirm"]',
+      )
+      confirmBtn?.click()
+      await flushPromises()
+
+      // Even though account.profile flipped to null (remounting SettingsView), dialog stayed mounted!
+      expect(document.body.querySelector('[data-testid="remove-local-dialog"]')).not.toBeNull()
+      expect(
+        document.body.querySelector('[data-testid="remove-local-error"]')?.textContent,
+      ).toContain(t('account.remove.error.blocked'))
+      expect(
+        document.body.querySelector('[data-testid="remove-local-retry-pending"]'),
+      ).not.toBeNull()
+    } finally {
+      mounted.wrapper.unmount()
+    }
   })
 })

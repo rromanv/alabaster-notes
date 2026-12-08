@@ -3,22 +3,19 @@ import { describe, expect, it } from 'vitest'
 
 import { buildHardenedZipBlob, MAX_ZIP_ENTRIES, readHardenedZip } from '@/archive/zip'
 import { exportFullBackup, parseBackupBytes } from '@/backup/archive'
-import {
-  buildBackupRestorePlan,
-  previewBackupRestore,
-  type BackupRestoreOptions,
-} from '@/backup/plan'
+import { buildBackupRestorePlan, type BackupRestoreOptions } from '@/backup/plan'
 import { BACKUP_FORMAT, BACKUP_SCHEMA_VERSION, BackupError } from '@/backup/schema'
 import { restoreBackup } from '@/db/library/backup-operations'
 import { readBackupRestoreSnapshot, readFullBackupSnapshot } from '@/db/library/live'
-import { createSong, deleteArrangement, deleteSong, updateSong } from '@/db/library/operations'
-import { readPreference, writePreference } from '@/db/library/preferences'
 import {
-  addSetlistEntry,
-  createSetlist,
-  deleteSetlist,
-  updateSetlistEntry,
-} from '@/db/library/setlist-operations'
+  addArrangement,
+  createSong,
+  deleteArrangement,
+  deleteSong,
+  updateSong,
+} from '@/db/library/operations'
+import { readPreference, writePreference } from '@/db/library/preferences'
+import { addSetlistEntry, createSetlist, updateSetlistEntry } from '@/db/library/setlist-operations'
 import { libraryTables } from '@/db/records'
 import { keep, resetUnsaved, snapshotUnresolvedDrafts } from '@/editor/unsaved'
 
@@ -439,35 +436,255 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       expect(staleRes).toEqual({ kind: 'changed' })
       expect((await libraryTables(db).songs.get(s1Id))?.title).toBe('Concurrent Edit')
 
-      // 4. Child tombstone under live parent & preview calculation.
-      await deleteSetlist(deps, setlistId)
-      const s4 = await createSong(deps, {
-        fields: songFields('Missing Target Check'),
-        draft: false,
-        tags: [],
-        arrangementName: 'Original',
-        source: '[C]v1',
-      })
-      expect(s4.kind).toBe('ok')
-      if (s4.kind === 'ok') {
-        const a4 = must(
-          await libraryTables(db).arrangements.where('songId').equals(s4.value).first(),
-          'a4',
-        )
-        await deleteArrangement(deps, a4.id)
-      }
-      const previewCheck = previewBackupRestore(
-        parsed,
-        await readBackupRestoreSnapshot(db),
-        DEFAULT_OPTIONS,
+      // 4. Child tombstone under live parent stays tombstoned in Merge; keep-existing & replace-existing work cleanly.
+      const extraArr = await addArrangement(deps, a1.id, 'Electric')
+      expect(extraArr.kind).toBe('ok')
+      if (extraArr.kind !== 'ok') return
+      const backupWithTwoArrs = await parseBackupBytes(
+        await blobBytes(
+          (
+            await exportFullBackup(await readFullBackupSnapshot(access, env.session), {
+              fallbackName: 'Untitled',
+              appVersion: '0.2.0',
+            })
+          ).file.blob,
+        ),
       )
-      expect(previewCheck.backupCounts.songs).toBe(2)
+      // Delete Electric (child tombstone under live s1) and mutate s1 title.
+      await deleteArrangement(deps, extraArr.value)
+      const s1BeforeKeep = must(await libraryTables(db).songs.get(s1Id), 's1BeforeKeep')
+      await updateSong(deps, {
+        songId: s1Id,
+        songRev: s1BeforeKeep.localRev ?? 1,
+        patch: { title: 'Keep Existing Winner' },
+      })
+
+      const keepExistingPlan = buildBackupRestorePlan(
+        backupWithTwoArrs,
+        await readBackupRestoreSnapshot(db),
+        { ...DEFAULT_OPTIONS, mode: 'merge', conflictStrategy: 'keep-existing' },
+      )
+      expect(keepExistingPlan.preview.conflicts.items.some((i) => i.kind === 'song')).toBe(true)
+      expect(await restoreBackup(deps, keepExistingPlan)).toEqual({ kind: 'ok', value: undefined })
+      // Child tombstone Electric stayed tombstoned and was NOT resurrected!
+      expect((await libraryTables(db).arrangements.get(extraArr.value))?.deletedAt).not.toBeNull()
+      expect((await libraryTables(db).songs.get(s1Id))?.title).toBe('Keep Existing Winner')
+
+      // Merge replace-existing overwrites title in place AND catches concurrent setlist entry addition!
+      const replaceExistingPlan = buildBackupRestorePlan(
+        backupWithTwoArrs,
+        await readBackupRestoreSnapshot(db),
+        { ...DEFAULT_OPTIONS, mode: 'merge', conflictStrategy: 'replace-existing' },
+      )
+      // Mutate setlist concurrently AFTER preview -> MUST fail with 'changed' (Sol R1 #2)!
+      await addSetlistEntry(deps, { setlistId, arrangementId: a1.id })
+      expect(await restoreBackup(deps, replaceExistingPlan)).toEqual({ kind: 'changed' })
+
+      // Fresh preview after concurrent setlist mutation succeeds and overwrites s1 title cleanly.
+      const replaceExistingPlan2 = buildBackupRestorePlan(
+        backupWithTwoArrs,
+        await readBackupRestoreSnapshot(db),
+        { ...DEFAULT_OPTIONS, mode: 'merge', conflictStrategy: 'replace-existing' },
+      )
+      expect(await restoreBackup(deps, replaceExistingPlan2)).toEqual({
+        kind: 'ok',
+        value: undefined,
+      })
+      expect((await libraryTables(db).songs.get(s1Id))?.title).toBe('Concurrent Edit')
+
+      // 5. Replace soft-deleting a child arrangement bumps surviving parent's touchRev (Sol R1 #5).
+      const tempArr = await addArrangement(deps, a1.id, 'Temporary Extra')
+      expect(tempArr.kind).toBe('ok')
+      // Match s1's exact title to backupWithTwoArrs so s1 itself is unchanged during Replace.
+      const s1Snap = must(await libraryTables(db).songs.get(s1Id), 's1Snap')
+      const touchRevBefore = s1Snap.touchRev ?? 0
+      const replaceDropChild = buildBackupRestorePlan(
+        backupWithTwoArrs,
+        await readBackupRestoreSnapshot(db),
+        { ...DEFAULT_OPTIONS, mode: 'replace', restorePreferences: false },
+      )
+      expect(replaceDropChild.preview.effect.arrangementsRemoved).toBeGreaterThanOrEqual(1)
+      expect(await restoreBackup(deps, replaceDropChild)).toEqual({ kind: 'ok', value: undefined })
+      const s1After = must(await libraryTables(db).songs.get(s1Id), 's1After')
+      expect(s1After.touchRev ?? 0).toBeGreaterThan(touchRevBefore)
     } finally {
       env.close()
     }
   })
 
-  it('rejects setlist bundles, unsupported schemaVersion > 1, zip-slip, smuggled files & oversized drafts cleanly', async () => {
+  it('preserves backed-up timestamps on fresh restore, handles AM15/AM16 missing entries, and rolls back atomically on mid-tx quota failure', async () => {
+    // 1. Fresh restore preserves backed-up updatedAt timestamps (Sol R1 #5) & AM15/AM16 missing entries (Opus B3).
+    const missingArrId = '60000000-0000-4000-8000-000000000999'
+    const songId = '50000000-0000-4000-8000-000000000888'
+    const arrId = '60000000-0000-4000-8000-000000000888'
+    const setlistId = '80000000-0000-4000-8000-000000000888'
+    const entryId = '90000000-0000-4000-8000-000000000888'
+    const manifestZip = await buildHardenedZipBlob([
+      {
+        name: 'backup.json',
+        text: JSON.stringify({
+          format: BACKUP_FORMAT,
+          schemaVersion: BACKUP_SCHEMA_VERSION,
+          exportedAt: '2026-12-08T00:00:00.000Z',
+          appVersion: '0.2.0',
+          songs: [
+            {
+              id: songId,
+              title: 'Stamped Song',
+              alternateTitle: null,
+              language: 'en',
+              notes: null,
+              sourceReference: null,
+              isFavorite: false,
+              isDraft: false,
+              isArchived: false,
+              updatedAt: 1000,
+            },
+          ],
+          arrangements: [
+            {
+              id: arrId,
+              songId,
+              name: 'Original',
+              chart: 'charts/stamped.chordpro',
+              updatedAt: 1000,
+            },
+          ],
+          setlists: [
+            {
+              id: setlistId,
+              name: 'Missing Target Set',
+              date: null,
+              notes: null,
+              isArchived: false,
+              updatedAt: 1000,
+            },
+          ],
+          setlistEntries: [
+            {
+              id: entryId,
+              setlistId,
+              position: 0,
+              arrangementId: missingArrId,
+              missing: true,
+              keyOverride: null,
+              capoOverride: null,
+              notes: null,
+              arrangementName: 'Old Chart',
+              songTitle: 'Old Song',
+              updatedAt: 1000,
+            },
+          ],
+          tags: [],
+          songTags: [],
+          preferences: { instrument: 'piano' },
+          unresolvedEdits: [],
+          openConflicts: [],
+        }),
+      },
+      { name: 'charts/stamped.chordpro', text: '[G]Stamped' },
+    ])
+    const parsed = await parseBackupBytes(await blobBytes(manifestZip))
+
+    const env = await enrolledLibrary()
+    try {
+      const { access, handle } = await env.connection()
+      const deps = { access, session: env.session, now: () => 2000 }
+      const db = must(handle.db, 'db')
+
+      // Fresh restore preserves updatedAt = 1000 (not 2000)!
+      const freshPlan = buildBackupRestorePlan(
+        parsed,
+        await readBackupRestoreSnapshot(db),
+        DEFAULT_OPTIONS,
+      )
+      expect(await restoreBackup(deps, freshPlan)).toEqual({ kind: 'ok', value: undefined })
+      expect((await libraryTables(db).songs.get(songId))?.updatedAt).toBe(1000)
+      expect(await readPreference(db, env.session.libraryId, 'instrument')).toBe('piano')
+
+      // Seed a live local arrangement matching `missingArrId` to test AM15 (Merge links) vs AM16 (Replace keeps missing).
+      const liveTargetSongId = '50000000-0000-4000-8000-000000000999'
+      await libraryTables(db).songs.put({
+        id: liveTargetSongId,
+        libraryId: env.session.libraryId,
+        revision: 1,
+        localRev: 1,
+        touchRev: 1,
+        title: 'Live Target',
+        titleSort: 'live target',
+        language: 'en',
+        isFavorite: 0,
+        isDraft: 0,
+        isArchived: 0,
+        updatedAt: 500,
+        touchedAt: 500,
+        deletedAt: null,
+      })
+      await libraryTables(db).arrangements.put({
+        id: missingArrId,
+        libraryId: env.session.libraryId,
+        songId: liveTargetSongId,
+        revision: 1,
+        localRev: 1,
+        name: 'Live Chart',
+        source: '[C]Live',
+        updatedAt: 500,
+        deletedAt: null,
+      })
+
+      // Merge mode records linkedTargets check on identical setlist (Sol R1 #2, AM15); editing target trips 'changed'!
+      const mergePlan = buildBackupRestorePlan(parsed, await readBackupRestoreSnapshot(db), {
+        ...DEFAULT_OPTIONS,
+        mode: 'merge',
+      })
+      expect(
+        mergePlan.preconditions.linkedTargets.some((l) => l.arrangementId === missingArrId),
+      ).toBe(true)
+      await libraryTables(db).arrangements.update(missingArrId, { localRev: 2 })
+      expect(await restoreBackup(deps, mergePlan)).toEqual({ kind: 'changed' })
+
+      // Replace mode marks missingArrId as 'absent-or-removed' (soft-deleted at expectedLiveRev = 2, AM16).
+      const replacePlan = buildBackupRestorePlan(parsed, await readBackupRestoreSnapshot(db), {
+        ...DEFAULT_OPTIONS,
+        mode: 'replace',
+        restorePreferences: true,
+      })
+      expect(
+        replacePlan.preconditions.missingTargets.some(
+          (m) =>
+            m.arrangementId === missingArrId &&
+            m.kind === 'absent-or-removed' &&
+            m.expectedLiveRev === 2,
+        ),
+      ).toBe(true)
+
+      // Inject a mid-transaction QuotaExceededError on preferences.put -> ENTIRE tx rolls back (entities, outbox & prefs)!
+      await writePreference(access, env.session, 'instrument', 'guitar')
+      const songsBefore = (await libraryTables(db).songs.toArray()).filter(
+        (s) => s.deletedAt === null,
+      )
+      const outboxBefore = await libraryTables(db).outbox.count()
+      const origPut = libraryTables(db).preferences.put.bind(libraryTables(db).preferences)
+      libraryTables(db).preferences.put = () =>
+        Promise.reject(new DOMException('Quota exceeded', 'QuotaExceededError')) as never
+      try {
+        const failRes = await restoreBackup(deps, replacePlan)
+        expect(failRes).toEqual({ kind: 'storage-full' })
+      } finally {
+        libraryTables(db).preferences.put = origPut
+      }
+      // Every table rolled back cleanly!
+      expect(
+        (await libraryTables(db).songs.toArray()).filter((s) => s.deletedAt === null),
+      ).toHaveLength(songsBefore.length)
+      expect(await libraryTables(db).outbox.count()).toBe(outboxBefore)
+      expect(await readPreference(db, env.session.libraryId, 'instrument')).toBe('guitar')
+    } finally {
+      env.close()
+    }
+  })
+
+  it('rejects setlist bundles, unsupported schemaVersion > 1, zip-slip, smuggled files & body-overflowing drafts cleanly', async () => {
     const setlistZip = await buildHardenedZipBlob([
       { name: 'setlist.json', text: JSON.stringify({ format: 'alabaster-setlist', version: 1 }) },
     ])
@@ -518,10 +735,13 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
     const slipBytes = await zipSlip.generateAsync({ type: 'uint8array' })
     await expect(parseBackupBytes(slipBytes)).rejects.toBeInstanceOf(BackupError)
 
+    // Draft that fits raw 65,536 bytes (<= LIMITS.chartSource) via multibyte chars/newlines,
+    // yet overflows serialized JSON arrangement MAX_BODY_BYTES -> rejected at export with draftTooLarge!
     const env = await enrolledLibrary()
     try {
       const { access } = await env.connection()
       const snapshot = await readFullBackupSnapshot(access, env.session)
+      const nearLimitMultibyteDraft = 'á'.repeat(32_730) // 65,460 UTF-8 bytes raw, overflows JSON body envelope!
       await expect(
         exportFullBackup(snapshot, {
           fallbackName: 'Untitled',
@@ -530,9 +750,9 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
             {
               kind: 'unsaved',
               songId: '50000000-0000-4000-8000-000000000001',
-              songTitle: 'Huge Draft',
+              songTitle: 'Borderline Spanish Draft',
               arrangementId: null,
-              text: 'x'.repeat(70_000),
+              text: nearLimitMultibyteDraft,
             },
           ],
         }),

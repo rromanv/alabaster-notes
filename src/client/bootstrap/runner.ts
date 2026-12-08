@@ -24,6 +24,7 @@ import {
   markDeviceRegistered,
   readActiveProfile,
   readActiveUserId,
+  readAllProfileLibraryIds,
   readEnrollmentPaused,
   readPendingLibraryDeletions,
   readProfile,
@@ -332,6 +333,46 @@ export class AccountRuntime {
       return
     }
     if (generation !== this.#generation) return
+
+    // Acquire the shared open lock FIRST when opening a library, then RE-READ active ownership
+    // and pending deletions so a peer waiting behind an exclusive removal can never reopen the
+    // deleted library (Sol R1 #1).
+    if (profile !== null && !pending.includes(profile.libraryId)) {
+      const targetId = profile.libraryId
+      const acquired = await this.#openLock.setActive(targetId)
+      if (generation !== this.#generation) return
+      if (!acquired) {
+        await this.#openLock.setActive(null)
+        this.#closeLibrary(false)
+        this.#state.libraryStorage = 'unavailable'
+        this.#state.library = 'unknown'
+        return
+      }
+      try {
+        ;[profile, paused, pending] = await Promise.all([
+          readActiveProfile(db),
+          readEnrollmentPaused(db),
+          readPendingLibraryDeletions(db),
+        ])
+      } catch {
+        if (generation === this.#generation) {
+          await this.#openLock.setActive(null)
+          this.#deps.registry.markUnavailable()
+        }
+        return
+      }
+      if (generation !== this.#generation) return
+      if (profile === null || profile.libraryId !== targetId || pending.includes(targetId)) {
+        await this.#openLock.setActive(null)
+        if (generation !== this.#generation) return
+        // Switched to another live library while waiting: follow it under its own lock.
+        if (profile !== null && !pending.includes(profile.libraryId)) {
+          await this.refresh()
+          return
+        }
+      }
+    }
+
     this.#state.enrollmentPaused = paused
     this.#state.pendingDeletion = pending.length > 0
     const previous = this.#state.profile?.userId ?? null
@@ -374,8 +415,6 @@ export class AccountRuntime {
       this.#state.library = 'unknown'
       return
     }
-    await this.#openLock.setActive(profile.libraryId)
-    if (generation !== this.#generation) return
     if (this.#libraryId !== profile.libraryId || this.#library === null) {
       this.#closeLibrary(false)
       const library = this.#openLibrary(profile.libraryId)
@@ -385,6 +424,10 @@ export class AccountRuntime {
         void this.#onLibraryState(profile, state, this.#generation)
       })
       await library.open()
+    } else if (this.#library.state === 'suspended') {
+      // Resume only AFTER shared open lock + ownership recheck succeeded (Sol R1 #1).
+      this.#library.resume()
+      await this.#library.open()
     } else if (this.#library.state !== 'open') {
       await this.#library.open()
     }
@@ -403,44 +446,63 @@ export class AccountRuntime {
   async #drainPendingDeletionsLocked(): Promise<void> {
     const registry = this.#deps.registry.db
     if (registry === null || this.#disposed) return
-    let pending: string[]
+    // Fast short-circuit without acquiring ACCOUNT_LOCK when nothing is pending (PLAN §2.5).
+    let initialPending: string[]
     try {
-      pending = await readPendingLibraryDeletions(registry)
+      initialPending = await readPendingLibraryDeletions(registry)
     } catch {
       return
     }
-    if (pending.length === 0) {
+    if (initialPending.length === 0) {
       this.#state.pendingDeletion = false
       return
     }
-    for (const libraryId of pending) {
-      // Never delete the currently active library if somehow still pointed at.
-      if (libraryId === this.#libraryId) continue
-      const res = await this.#openLock.tryAcquireExclusive(libraryId, async () => {
-        const del = await deleteLibraryDatabase(
-          this.#deps.indexedDb,
-          libraryId,
-          this.#deps.deleteBlockedTimeoutMs,
-        )
-        if (del.outcome === 'deleted') {
-          await removePendingLibraryDeletion(registry, libraryId)
-        } else if (del.outcome === 'blocked') {
-          void del.lateDeleted?.then(async (ok) => {
-            if (!ok || this.#disposed) return
-            const reg = this.#deps.registry.db
-            if (reg === null) return
-            await removePendingLibraryDeletion(reg, libraryId).catch(() => undefined)
-            await this.refresh()
-          })
-        }
-      })
-      if (res.kind === 'unavailable' || this.#isDisposed()) break
-    }
-    try {
-      this.#state.pendingDeletion = (await readPendingLibraryDeletions(registry)).length > 0
-    } catch {
-      // Ignore transient read failure; refresh() handles registry errors.
-    }
+    await this.#withAccountLock(async () => {
+      const reg = this.#deps.registry.db
+      if (reg === null || this.#disposed) return
+      let pending: string[]
+      let referenced: Set<string>
+      try {
+        ;[pending, referenced] = await Promise.all([
+          readPendingLibraryDeletions(reg),
+          readAllProfileLibraryIds(reg),
+        ])
+      } catch {
+        return
+      }
+      if (pending.length === 0) {
+        this.#state.pendingDeletion = false
+        return
+      }
+      for (const libraryId of pending) {
+        // Never delete a library referenced by ANY persisted profile (active or inactive) or open here.
+        if (libraryId === this.#libraryId || referenced.has(libraryId)) continue
+        const res = await this.#openLock.tryAcquireExclusive(libraryId, async () => {
+          const del = await deleteLibraryDatabase(
+            this.#deps.indexedDb,
+            libraryId,
+            this.#deps.deleteBlockedTimeoutMs,
+          )
+          if (del.outcome === 'deleted') {
+            await removePendingLibraryDeletion(reg, libraryId)
+          } else if (del.outcome === 'blocked') {
+            void del.lateDeleted?.then(async (ok) => {
+              if (!ok || this.#disposed) return
+              const currentReg = this.#deps.registry.db
+              if (currentReg === null) return
+              await removePendingLibraryDeletion(currentReg, libraryId).catch(() => undefined)
+              await this.refresh()
+            })
+          }
+        })
+        if (res.kind === 'unavailable' || this.#isDisposed()) break
+      }
+      try {
+        this.#state.pendingDeletion = (await readPendingLibraryDeletions(reg)).length > 0
+      } catch {
+        // Ignore transient read failure; refresh() handles registry errors.
+      }
+    })
   }
 
   /** Offline-capable retry button for blocked/failed removals (C2 AUTH-06). */

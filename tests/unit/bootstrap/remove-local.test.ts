@@ -2,10 +2,18 @@ import { describe, expect, it } from 'vitest'
 
 import { AccountRuntime, type AccountState } from '@/bootstrap/runner'
 import { createDeviceRegistry } from '@/db/device-db'
+import { deleteLibraryDatabase } from '@/db/delete-library'
 import { libraryDbName } from '@/db/names'
 import { openLibraryLockName, type WebLockManager } from '@/db/library/open-lock'
 import { createSong, updateSong } from '@/db/library/operations'
-import { readActiveProfile, readEnrollmentPaused, readPendingLibraryDeletions } from '@/db/profiles'
+import {
+  activateProfile,
+  readActiveProfile,
+  readEnrollmentPaused,
+  readPendingLibraryDeletions,
+  readProfile,
+} from '@/db/profiles'
+import { deviceTables } from '@/db/records'
 import { keep, resetUnsaved } from '@/editor/unsaved'
 import { PERFORMING_LOCK } from '@/pwa/protocol'
 
@@ -468,6 +476,162 @@ describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
     } finally {
       resetUnsaved()
       tab.close()
+      env.close()
+    }
+  })
+
+  it('late-arriving peer without BroadcastChannel re-reads ownership after shared lock and never reopens removed library (Sol R1 #1)', async () => {
+    resetUnsaved()
+    const env = await enrolledLibrary()
+    const api = fakeApi()
+    const shared = createBrowserLocks()
+
+    // Custom openLocks that pauses the peer's shared lock request while removal commits intent!
+    let releaseGate: () => void = () => undefined
+    const gateWait = new Promise<void>((res) => {
+      releaseGate = res
+    })
+    let peerWaitingResolve: () => void = () => undefined
+    const peerWaiting = new Promise<void>((res) => {
+      peerWaitingResolve = res
+    })
+    const gatedPeerLocks: WebLockManager = {
+      request: async (name, options, callback) => {
+        if (name === openLibraryLockName(ALICE.library) && options.mode === 'shared') {
+          peerWaitingResolve()
+          await gateWait
+        }
+        return shared.openLocks.request(name, options, callback)
+      },
+    }
+
+    const tab1 = await openTab(env.idb, api, { locks: shared })
+    const peerRegistry = createDeviceRegistry(env.idb.deps)
+    expect(await peerRegistry.open()).toBe('open')
+    const peerState = emptyState()
+    const peerRuntime = new AccountRuntime({
+      state: peerState,
+      registry: peerRegistry,
+      indexedDb: env.idb.deps,
+      http: api.http,
+      label: 'Peer',
+      online: () => true,
+      navigate: () => undefined,
+      locks: shared.locks,
+      openLocks: gatedPeerLocks,
+      // Explicitly NO BroadcastChannel!
+    })
+    try {
+      // Peer starts refresh(): reads Alice's profile BEFORE waiting on shared lock.
+      const peerRefresh = peerRuntime.refresh()
+      await peerWaiting
+
+      // While peer is blocked waiting for shared lock, Tab 1 commits removal!
+      const tok = must(await tab1.runtime.readCurrentOutboxToken(), 'tok')
+      expect(
+        await tab1.runtime.removeLocalData(ALICE.id, ALICE.library, tok.token, tok.count),
+      ).toBe('removed')
+
+      // Now peer acquires shared lock -> MUST re-read registry, see cleared profile, and NEVER reopen!
+      releaseGate()
+      await peerRefresh
+      expect(peerState.profile).toBeNull()
+      expect(peerState.library).toBe('absent')
+      expect(peerRuntime.library).toBeNull()
+      expect(shared.activeSharedCount(openLibraryLockName(ALICE.library))).toBe(0)
+
+      // Rejected shared-lock request must NOT count as acquisition.
+      const rejectingLocks: WebLockManager = {
+        request: () => Promise.reject(new Error('lock failed')),
+      }
+      const env2 = await enrolledLibrary()
+      const badReg = createDeviceRegistry(env2.idb.deps)
+      await badReg.open()
+      const badState = emptyState()
+      const badTab = new AccountRuntime({
+        state: badState,
+        registry: badReg,
+        indexedDb: env2.idb.deps,
+        http: api.http,
+        label: 'BadLock',
+        online: () => true,
+        navigate: () => undefined,
+        openLocks: rejectingLocks,
+      })
+      try {
+        await badTab.refresh()
+        expect(badState.library).toBe('unknown')
+        expect(badState.libraryStorage).toBe('unavailable')
+        expect(badTab.library).toBeNull()
+      } finally {
+        badTab.stop()
+        badReg.dispose()
+        env2.close()
+      }
+    } finally {
+      peerRuntime.stop()
+      peerRegistry.dispose()
+      tab1.close()
+      env.close()
+    }
+  })
+
+  it('drainPendingDeletions skips inactive persisted profile libraries, preserves Bob on Alice removal, and handles native blocked IDB deletion (Sol R1 #6)', async () => {
+    resetUnsaved()
+    const env = await enrolledLibrary()
+    // Also enroll Bob into the SAME IndexedDB instance so Bob's profile & library DB exist alongside Alice!
+    const envBob = await enrolledLibrary([], BOB, env.idb)
+    // Switch active profile back to Alice so Bob is an INACTIVE persisted profile.
+    const regDb = must(env.registry.db, 'regDb')
+    const aliceProfile = must(await readProfile(regDb, ALICE.id), 'aliceProfile')
+    await activateProfile(regDb, aliceProfile)
+
+    const api = fakeApi()
+    const shared = createBrowserLocks()
+    const tab = await openTab(env.idb, api, { locks: shared })
+    try {
+      // Queue Bob's libraryId in pendingLibraryDeletions -> drain MUST skip it because Bob has a persisted profile!
+      await deviceTables(regDb).deviceState.put({
+        key: 'pendingLibraryDeletions',
+        libraryIds: [BOB.library],
+      })
+      await tab.runtime.drainPendingDeletions()
+      expect(await databaseNames(env.idb.raw)).toContain(libraryDbName(BOB.library))
+
+      // Clear the synthetic Bob pending entry, then remove Alice -> Bob's profile & DB survive completely intact!
+      await deviceTables(regDb).deviceState.put({
+        key: 'pendingLibraryDeletions',
+        libraryIds: [],
+      })
+      const tok = must(await tab.runtime.readCurrentOutboxToken(), 'tok')
+      expect(await tab.runtime.removeLocalData(ALICE.id, ALICE.library, tok.token, tok.count)).toBe(
+        'removed',
+      )
+      expect(await readProfile(regDb, BOB.id)).not.toBeNull()
+      expect(await databaseNames(env.idb.raw)).toContain(libraryDbName(BOB.library))
+      expect(await databaseNames(env.idb.raw)).not.toContain(libraryDbName(ALICE.library))
+
+      // Real native blocked deleteDatabase: hold a raw native IDBDatabase open on Bob's library!
+      const rawDb = await new Promise<IDBDatabase>((resolve, reject) => {
+        const openReq = env.idb.raw.open(libraryDbName(BOB.library))
+        openReq.addEventListener('success', () => {
+          resolve(openReq.result)
+        })
+        openReq.addEventListener('error', () => {
+          reject(openReq.error ?? new Error('open failed'))
+        })
+      })
+      const blockedResult = await deleteLibraryDatabase(env.idb.deps, BOB.library, 30)
+      expect(blockedResult.outcome).toBe('blocked')
+      expect(blockedResult.lateDeleted).toBeDefined()
+
+      // Closing the native connection unblocks the queued native delete and resolves lateDeleted = true!
+      rawDb.close()
+      expect(await blockedResult.lateDeleted).toBe(true)
+      expect(await databaseNames(env.idb.raw)).not.toContain(libraryDbName(BOB.library))
+    } finally {
+      tab.close()
+      envBob.close()
       env.close()
     }
   })

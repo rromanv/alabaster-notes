@@ -160,8 +160,25 @@ export function extractValidBackupPreferences(
   return out
 }
 
+const DRAFT_BUDGET_UUID = '00000000-0000-4000-8000-000000000000'
+const DRAFT_BUDGET_NAME = 'x'.repeat(LIMITS.arrangementName)
+
 function fitsBackupChart(source: string): boolean {
   return source.length <= LIMITS.chartSource && utf8Bytes(source) <= MAX_BACKUP_CHART_BYTES
+}
+
+/**
+ * Validates that an unresolved draft will fit inside a full serialized `arrangement` body
+ * (`MAX_BODY_BYTES`, including JSON escaping + worst-case 120-char arrangement name) so an
+ * exported backup never contains a draft that fails atomic restore (Sol R1 #3, Opus R1 B2).
+ */
+export function draftFitsArrangementBody(source: string): boolean {
+  if (!fitsBackupChart(source)) return false
+  const body = { songId: DRAFT_BUDGET_UUID, name: DRAFT_BUDGET_NAME, source }
+  return (
+    ENTITY_BODY_SCHEMAS.arrangement.safeParse(body).success &&
+    utf8Bytes(JSON.stringify(body)) <= MAX_BODY_BYTES
+  )
 }
 
 // Export (BAK-02) ------------------------------------------------------------------------------
@@ -322,7 +339,7 @@ export async function exportFullBackup(
   const manifestUnresolved: BackupUnresolvedEdit[] = []
 
   for (const [idx, draft] of drafts.entries()) {
-    if (!fitsBackupChart(draft.text)) {
+    if (!draftFitsArrangementBody(draft.text)) {
       throw new BackupError(
         'draftTooLarge',
         `Unresolved draft "${draft.songTitle}" exceeds backup chart size limit.`,
@@ -663,7 +680,7 @@ function parseMembers(members: ReadonlyMap<string, Uint8Array>): ParsedBackup {
     if (text === null) {
       throw new BackupError('invalidChart', `Draft file ${edit.draft} is not valid UTF-8.`)
     }
-    if (!fitsBackupChart(text)) {
+    if (!draftFitsArrangementBody(text)) {
       throw new BackupError('tooLarge', `Draft file ${edit.draft} exceeds chart size limit.`)
     }
     editIds.add(edit.id)

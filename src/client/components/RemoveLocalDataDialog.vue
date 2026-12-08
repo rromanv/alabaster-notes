@@ -2,8 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 
 import type { RemoveLocalOutcome } from '@/bootstrap/runner'
+import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
-import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -35,9 +35,8 @@ import { useReadinessStore } from '@/stores/readiness'
 
 /**
  * Destructive Remove Local Data confirmation dialog (C2 PLAN.md §2.5, §3, AUTH-06).
- * Uses `Dialog` (never auto-closing `AlertDialogAction`) so preflight checks, peer-exclusion
- * outcomes (`other-tabs-open`, `locks-unavailable`, `performing`), and blocked-deletion retries
- * stay visible inline without closing.
+ * Hosted in `AppShell` outside `:key="songbookKey"` so clearing `account.profile` mid-removal
+ * never unmounts the dialog before `'blocked'` / `'failed'` / **Retry Removal** feedback renders.
  */
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ removed: [] }>()
@@ -72,6 +71,7 @@ const retrying = ref(false)
 const errorText = ref<string | null>(null)
 const draftTooLargeHit = ref(false)
 let checked = ''
+let prepareGen = 0
 let backupOrigin: { readonly userId: string; readonly libraryId: string } | null = null
 
 const ownerKey = computed(() => {
@@ -93,14 +93,32 @@ function onDismissAttempt(event: Event): void {
   if (removing.value) event.preventDefault()
 }
 
+function focusAfterRemoval(): void {
+  const target = document.getElementById('settings-heading') ?? document.getElementById('main')
+  target?.focus()
+}
+
 async function prepare(): Promise<void> {
+  const gen = ++prepareGen
   checking.value = true
   errorText.value = null
   draftTooLargeHit.value = false
+  const initialProfile = account.profile
+  shown.value = {
+    from: initialProfile?.userId ?? null,
+    libraryId: initialProfile?.libraryId ?? null,
+    email: initialProfile?.email ?? '',
+    outboxCount: 0,
+    outboxToken: '',
+    recoveryCount: 0,
+    dirtyForms: false,
+  }
   try {
     await flushAll()
+    if (gen !== prepareGen) return
     const profile = account.profile
     const tokenInfo = profile === null ? { count: 0, token: '' } : await account.readOutboxToken()
+    if (gen !== prepareGen) return
     const owner = profile === null ? null : { userId: profile.userId, libraryId: profile.libraryId }
     shown.value = {
       from: profile?.userId ?? null,
@@ -117,7 +135,7 @@ async function prepare(): Promise<void> {
     }))
     checked = checkpoint()
   } finally {
-    checking.value = false
+    if (gen === prepareGen) checking.value = false
   }
 }
 
@@ -128,9 +146,22 @@ watch(
       errorText.value = null
       draftTooLargeHit.value = false
       void prepare()
+    } else {
+      prepareGen += 1
     }
   },
   { immediate: true },
+)
+
+// Close cleanly if another tab switched or cleared the profile while the dialog was idle.
+watch(
+  () => account.profile,
+  (next) => {
+    if (!open.value || removing.value || showRetryPending.value) return
+    if (next === null || (shown.value.from !== null && next.userId !== shown.value.from)) {
+      open.value = false
+    }
+  },
 )
 
 async function prepareBackupFirst(): Promise<PreparedFile | null> {
@@ -199,6 +230,8 @@ async function onRetryPendingRemoval(): Promise<void> {
       account.removedNotice = t('account.remove.done')
       emit('removed')
       open.value = false
+      await nextTick()
+      focusAfterRemoval()
     } else {
       errorText.value = t('account.remove.error.blocked')
     }
@@ -257,6 +290,8 @@ async function onConfirm(): Promise<void> {
       account.removedNotice = t('account.remove.done')
       emit('removed')
       open.value = false
+      await nextTick()
+      focusAfterRemoval()
       return
     case 'performing':
       errorText.value = t('account.remove.error.performing')
@@ -301,28 +336,35 @@ async function onConfirm(): Promise<void> {
           {{
             showRetryPending
               ? t('account.remove.title')
-              : hasUnsyncedWork
+              : !checking && hasUnsyncedWork
                 ? t('account.remove.unsyncedHeadline')
                 : t('account.remove.title')
           }}
         </DialogTitle>
         <DialogDescription class="flex flex-col gap-2">
           <span v-if="showRetryPending">{{ t('account.pendingDeletion') }}</span>
+          <span v-else-if="checking" data-testid="remove-local-checking">{{
+            t('switch.checking')
+          }}</span>
           <span v-else-if="shown.outboxToken === null">{{ t('account.remove.unreadable') }}</span>
           <span v-else-if="hasUnsyncedWork">{{ t('account.remove.unsyncedBody') }}</span>
           <span v-else>{{ format('account.remove.cleanBody', { email: shown.email }) }}</span>
-          <span v-if="checking" data-testid="remove-local-checking">{{
-            t('switch.checking')
-          }}</span>
           <span v-for="(entry, index) in checking ? [] : unsaved" :key="`unsaved-${index}`">
             {{
-              format(entry.conflict ? 'switch.conflictChart' : 'switch.unsavedChart', {
-                title: entry.editor.title(),
-              })
+              format(
+                entry.conflict ? 'account.remove.conflictChart' : 'account.remove.unsavedChart',
+                {
+                  title: entry.editor.title(),
+                },
+              )
             }}
           </span>
           <span v-if="!checking && shown.recoveryCount > 0">
-            {{ format('account.remove.recoveriesNote', { count: shown.recoveryCount }) }}
+            {{
+              shown.recoveryCount === 1
+                ? t('account.remove.recoveriesNote.one')
+                : format('account.remove.recoveriesNote.other', { count: shown.recoveryCount })
+            }}
           </span>
           <span v-if="!checking && shown.dirtyForms">
             {{ t('account.remove.dirtyFormsNote') }}
@@ -330,12 +372,21 @@ async function onConfirm(): Promise<void> {
         </DialogDescription>
       </DialogHeader>
 
-      <Alert v-if="errorText" role="alert" data-testid="remove-local-error">
-        <p class="text-sm leading-relaxed">{{ errorText }}</p>
-      </Alert>
+      <LiveRegion
+        role="alert"
+        :text="errorText"
+        :class="
+          errorText
+            ? 'rounded-lg border border-destructive/50 bg-card p-3 text-sm leading-relaxed'
+            : undefined
+        "
+        data-testid="remove-local-error"
+      />
 
       <ExportPanel
-        v-if="!showRetryPending && shown.outboxToken !== null && library.session !== null"
+        v-if="
+          !showRetryPending && !checking && shown.outboxToken !== null && library.session !== null
+        "
         :label="t('action.exportBackupFirst')"
         :prepare="prepareBackupFirst"
         :owner-key="ownerKey"
@@ -376,7 +427,7 @@ async function onConfirm(): Promise<void> {
           {{ t('action.retryRemoval') }}
         </Button>
         <Button
-          v-else-if="shown.outboxToken === null"
+          v-else-if="!checking && shown.outboxToken === null"
           :disabled="retrying"
           :aria-busy="retrying ? 'true' : undefined"
           data-testid="remove-local-retry-storage"

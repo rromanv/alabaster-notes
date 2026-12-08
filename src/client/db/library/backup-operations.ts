@@ -162,6 +162,32 @@ export async function restoreBackup(
         throw new RestoreChanged('live songTags changed')
       }
 
+      const liveEntriesBySetlist = new Map<string, { readonly id: string }[]>()
+      for (const entry of liveEntries) {
+        const list = liveEntriesBySetlist.get(entry.setlistId) ?? []
+        list.push(entry)
+        liveEntriesBySetlist.set(entry.setlistId, list)
+      }
+      for (const check of pre.setlistEntryIdsBySetlist) {
+        const actual = liveEntriesBySetlist.get(check.setlistId) ?? []
+        if (!sameIdSet(actual, check.entryIds)) {
+          throw new RestoreChanged(`setlist entries changed: ${check.setlistId}`)
+        }
+      }
+
+      const liveTagIdsBySong = new Map<string, Set<string>>()
+      for (const link of liveSongTags) {
+        const set = liveTagIdsBySong.get(link.songId) ?? new Set<string>()
+        set.add(link.tagId)
+        liveTagIdsBySong.set(link.songId, set)
+      }
+      for (const check of pre.songTagPairsBySong) {
+        const actual = liveTagIdsBySong.get(check.songId) ?? new Set<string>()
+        if (actual.size !== check.tagIds.length || !check.tagIds.every((id) => actual.has(id))) {
+          throw new RestoreChanged(`song tag links changed: ${check.songId}`)
+        }
+      }
+
       for (const link of pre.linkedTargets) {
         const arr = arrsById.get(link.arrangementId)
         const song = songsById.get(link.songId)
@@ -240,11 +266,13 @@ export async function restoreBackup(
         type: T,
         base: RecordOfType[T],
         kind: 'put' | 'delete' | 'touch',
+        preserveUpdatedAt?: number,
       ): Promise<void> {
+        const stamp = kind === 'put' && preserveUpdatedAt !== undefined ? preserveUpdatedAt : now
         let record = {
           ...base,
           localRev: localRevOf(base) + 1,
-          ...(kind === 'touch' ? {} : { updatedAt: now }),
+          ...(kind === 'touch' ? {} : { updatedAt: stamp }),
           ...(kind === 'delete' ? { deletedAt: now } : {}),
         } as RecordOfType[T]
         if (record.libraryId !== deps.session.libraryId) {
@@ -252,7 +280,11 @@ export async function restoreBackup(
         }
         if (type === 'song') {
           const song = record as SongRecord
-          record = { ...song, touchRev: touchRevOf(song) + 1, touchedAt: now } as RecordOfType[T]
+          record = {
+            ...song,
+            touchRev: touchRevOf(song) + 1,
+            touchedAt: kind === 'put' && preserveUpdatedAt !== undefined ? preserveUpdatedAt : now,
+          } as RecordOfType[T]
         }
         if (kind !== 'touch') {
           const body = bodyOf(type, record as never)
@@ -320,6 +352,7 @@ export async function restoreBackup(
           'tag',
           existing === undefined ? rec : { ...rec, localRev: localRevOf(existing) },
           'put',
+          tag.kind === 'create' ? tag.updatedAt : undefined,
         )
       }
 
@@ -359,6 +392,7 @@ export async function restoreBackup(
             ? rec
             : { ...rec, localRev: localRevOf(existing), touchRev: touchRevOf(existing) },
           'put',
+          song.kind === 'create' ? song.updatedAt : undefined,
         )
       }
 
@@ -392,6 +426,7 @@ export async function restoreBackup(
           'arrangement',
           existing === undefined ? rec : { ...rec, localRev: localRevOf(existing) },
           'put',
+          arr.kind === 'create' ? arr.updatedAt : undefined,
         )
       }
 
@@ -407,10 +442,10 @@ export async function restoreBackup(
             deletedAt: null,
           },
         )
-        await commitEntity('songTag', rec, 'put')
+        await commitEntity('songTag', rec, 'put', link.updatedAt)
       }
 
-      // Touch unchanged live songs that received attached arrangements or tags (MiniSearch).
+      // Touch unchanged live songs affected by child adds/deletes or tag renames (MiniSearch).
       for (const songId of plan.touchSongIds) {
         const existing = songsById.get(songId)
         if (existing === undefined || existing.deletedAt !== null) {
@@ -449,6 +484,7 @@ export async function restoreBackup(
           'setlist',
           existing === undefined ? rec : { ...rec, localRev: localRevOf(existing) },
           'put',
+          sl.kind === 'create' ? sl.updatedAt : undefined,
         )
       }
 
@@ -486,6 +522,7 @@ export async function restoreBackup(
           'setlistEntry',
           existing === undefined ? rec : { ...rec, localRev: localRevOf(existing) },
           'put',
+          entry.kind === 'create' ? entry.updatedAt : undefined,
         )
       }
 

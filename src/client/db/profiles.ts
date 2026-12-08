@@ -110,6 +110,17 @@ export async function readActiveProfile(db: Dexie): Promise<Profile | null> {
   return userId === null ? null : readProfile(db, userId)
 }
 
+/** Library IDs referenced by any persisted profile (active or inactive) in `alabaster-device`. */
+export async function readAllProfileLibraryIds(db: Dexie): Promise<Set<string>> {
+  const rows: unknown[] = await deviceTables(db).profiles.toArray()
+  const ids = new Set<string>()
+  for (const raw of rows) {
+    const parsed = ProfileSchema.safeParse(raw)
+    if (parsed.success) ids.add(parsed.data.libraryId)
+  }
+  return ids
+}
+
 /**
  * Makes `profile` active: the profile and the pointer change in one transaction (A3 PLAN.md §4.3).
  * When `expectedActive` is given, nothing changes unless the pointer still names that user, so a

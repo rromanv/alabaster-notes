@@ -56,6 +56,8 @@ export const useAccountStore = defineStore('account', () => {
   const pendingDeletion = ref(false)
   /** Post-removal status text persisted across `AppShell`'s `songbookKey` remount (C2 AUTH-06). */
   const removedNotice = ref<string | null>(null)
+  /** Open state for `RemoveLocalDataDialog`, hosted in `AppShell` outside `:key="songbookKey"`. */
+  const removeDialogOpen = ref(false)
   let services: AccountServices | null = null
 
   function connect(next: AccountServices): void {
@@ -129,6 +131,7 @@ export const useAccountStore = defineStore('account', () => {
     enrollmentPaused,
     pendingDeletion,
     removedNotice,
+    removeDialogOpen,
     connect,
     tryAgain,
     signIn,

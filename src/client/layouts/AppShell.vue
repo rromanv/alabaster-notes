@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 
 import LiveRegion from '@/components/LiveRegion.vue'
@@ -10,6 +10,10 @@ import { t, type CopyKey } from '@/copy/en'
 import { currentOf, navItems } from '@/nav/items'
 import { useAccountStore } from '@/stores/account'
 import { useReadinessStore } from '@/stores/readiness'
+
+const RemoveLocalDataDialog = defineAsyncComponent(
+  () => import('@/components/RemoveLocalDataDialog.vue'),
+)
 
 const readiness = useReadinessStore()
 const route = useRoute()
@@ -154,16 +158,22 @@ function dismissUpdate(): void {
         @reload="readiness.reload()"
       />
 
+      <LiveRegion
+        v-if="route.name === 'settings'"
+        :text="account.removedNotice"
+        class="mx-auto mb-4 max-w-3xl text-sm text-muted-foreground"
+        data-testid="settings-removed-status"
+      />
+
       <!-- Every screen belongs to one account's songbook: a switch remounts it, so nothing typed
            for one account can be saved into another (B2 PLAN.md §4.1, AUTH-10). -->
       <RouterView v-slot="{ Component }">
         <component :is="Component" :key="songbookKey" />
       </RouterView>
 
-      <LiveRegion
-        :text="account.removedNotice"
-        class="mx-auto mt-4 max-w-3xl text-sm text-muted-foreground"
-        data-testid="settings-removed-status"
+      <RemoveLocalDataDialog
+        v-if="account.removeDialogOpen"
+        v-model:open="account.removeDialogOpen"
       />
     </main>
 

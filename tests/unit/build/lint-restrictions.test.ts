@@ -1,8 +1,14 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { Linter } from 'eslint'
 import tseslint from 'typescript-eslint'
 import { describe, expect, it } from 'vitest'
 
 import { ban, restrictedSyntax, type BanName } from '../../../lint/restrictions.ts'
+
+const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 
 /** Lints a snippet with exactly the selectors eslint.config.ts uses for src/client. */
 function violations(code: string, ...allowed: BanName[]): string[] {
@@ -76,5 +82,14 @@ describe('A8 and A5 syntax bans (lint/restrictions.ts)', () => {
     'const fetched = cache.fetched',
   ])('allows `%s`', (code) => {
     expect(violations(code)).toEqual([])
+  })
+
+  it('exempts deleteDatabase exclusively in src/client/db/delete-library.ts (C2 AUTH-06)', () => {
+    const config = readFileSync(join(ROOT, 'eslint.config.ts'), 'utf8')
+    const matches = [...config.matchAll(/restrictedSyntax\(([^)]*deleteDatabase[^)]*)\)/g)]
+    expect(matches).toHaveLength(1)
+    expect(config).toMatch(
+      /files:\s*\['src\/client\/db\/delete-library\.ts'\][\s\S]{0,120}restrictedSyntax\('deleteDatabase'\)/,
+    )
   })
 })

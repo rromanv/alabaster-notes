@@ -5,7 +5,6 @@ import { RouterLink } from 'vue-router'
 import AccountSection from '@/components/AccountSection.vue'
 import BackupSection from '@/components/backup/BackupSection.vue'
 import ReadinessNotice from '@/components/ReadinessNotice.vue'
-import RemoveLocalDataDialog from '@/components/RemoveLocalDataDialog.vue'
 import SignOutDialog from '@/components/SignOutDialog.vue'
 import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
 import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
@@ -26,7 +25,6 @@ const readiness = useReadinessStore()
 const library = useLibraryStore()
 const switching = ref(false)
 const signingOut = ref(false)
-const removingLocal = ref(false)
 const { signals, onSongbookAction, onStorageAction } = useSongbookNotices(() => {
   switching.value = true
 })
@@ -66,12 +64,11 @@ function onInstrumentChange(value: unknown): void {
       @remove-local="
         () => {
           account.removedNotice = null
-          removingLocal = true
+          account.removeDialogOpen = true
         }
       "
     />
     <SignOutDialog v-model:open="signingOut" />
-    <RemoveLocalDataDialog v-model:open="removingLocal" />
 
     <BackupSection />
 
