@@ -129,9 +129,10 @@ function onDisplay(val: unknown): void {
           </span>
           <ToggleGroup
             type="single"
+            variant="filter"
             :model-value="props.lineSpacing"
             aria-labelledby="perf-spacing-label"
-            class="grid grid-cols-3"
+            class="grid w-full grid-cols-3"
             @update:model-value="onLineSpacing"
           >
             <ToggleGroupItem value="compact" data-testid="perf-spacing-compact">
@@ -150,9 +151,10 @@ function onDisplay(val: unknown): void {
           <span id="perf-theme-label" class="text-sm font-medium">{{ t('perform.theme') }}</span>
           <ToggleGroup
             type="single"
+            variant="filter"
             :model-value="props.theme"
             aria-labelledby="perf-theme-label"
-            class="grid grid-cols-3"
+            class="grid w-full grid-cols-3"
             @update:model-value="onTheme"
           >
             <ToggleGroupItem value="system" data-testid="perf-theme-system">
@@ -173,9 +175,10 @@ function onDisplay(val: unknown): void {
           </span>
           <ToggleGroup
             type="single"
+            variant="filter"
             :model-value="props.contrast"
             aria-labelledby="perf-contrast-label"
-            class="grid grid-cols-2"
+            class="grid w-full grid-cols-2"
             @update:model-value="onContrast"
           >
             <ToggleGroupItem value="standard" data-testid="perf-contrast-standard">
@@ -193,9 +196,10 @@ function onDisplay(val: unknown): void {
           </span>
           <ToggleGroup
             type="single"
+            variant="filter"
             :model-value="props.chordColor"
             aria-labelledby="perf-chord-color-label"
-            class="grid grid-cols-3"
+            class="grid w-full grid-cols-3"
             @update:model-value="onChordColor"
           >
             <ToggleGroupItem value="default" data-testid="perf-chord-default">
@@ -216,9 +220,10 @@ function onDisplay(val: unknown): void {
           </span>
           <ToggleGroup
             type="single"
+            variant="filter"
             :model-value="props.display"
             aria-labelledby="perf-view-mode-label"
-            class="grid grid-cols-2"
+            class="grid w-full grid-cols-2"
             @update:model-value="onDisplay"
           >
             <ToggleGroupItem value="chordsAndLyrics" data-testid="perf-mode-chords">
@@ -230,14 +235,16 @@ function onDisplay(val: unknown): void {
           </ToggleGroup>
         </div>
 
-        <div v-if="props.hasSetlist" class="flex items-center gap-2 pt-1">
+        <div v-if="props.hasSetlist" class="flex min-h-11 items-center gap-3 pt-1">
           <Checkbox
             id="perf-swipe-nav"
             :model-value="props.swipeNav"
             data-testid="perf-swipe-toggle"
             @update:model-value="(val) => emit('update:swipeNav', val === true)"
           />
-          <Label for="perf-swipe-nav">{{ t('perform.swipeNav') }}</Label>
+          <Label for="perf-swipe-nav" class="flex min-h-11 items-center">
+            {{ t('perform.swipeNav') }}
+          </Label>
         </div>
       </div>
 

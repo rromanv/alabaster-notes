@@ -21,17 +21,26 @@ export interface SwipeOptions {
 
 const INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [role="dialog"], [role="slider"]'
 
-function isElement(node: EventTarget | null): node is HTMLElement {
-  return typeof HTMLElement !== 'undefined' && node instanceof HTMLElement
+function resolveElement(node: EventTarget | null): Element | null {
+  if (typeof Element !== 'undefined' && node instanceof Element) return node
+  if (typeof Node !== 'undefined' && node instanceof Node) return node.parentElement
+  return null
+}
+
+function hasTextSelection(): boolean {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false
+  const selection = window.getSelection()
+  return selection !== null && !selection.isCollapsed
 }
 
 function insideInteractiveOrScrollable(
   target: EventTarget | null,
   boundary: EventTarget | null,
 ): boolean {
-  if (!isElement(target)) return false
-  if (target.closest(INTERACTIVE_SELECTOR) !== null) return true
-  let node: HTMLElement | null = target
+  const el = resolveElement(target)
+  if (el === null) return false
+  if (el.closest(INTERACTIVE_SELECTOR) !== null) return true
+  let node: Element | null = el
   while (node !== null && node !== boundary) {
     if (node.tagName === 'PRE' && node.scrollWidth > node.clientWidth + 1) return true
     if (node.scrollWidth > node.clientWidth + 1) {
@@ -60,7 +69,7 @@ export function createSwipeHandler(options: SwipeOptions): SwipeHandlers {
 
   return {
     onTouchStart(event: TouchEvent): void {
-      if (!options.enabled() || event.touches.length !== 1) {
+      if (!options.enabled() || event.touches.length !== 1 || hasTextSelection()) {
         reset()
         return
       }
@@ -90,7 +99,7 @@ export function createSwipeHandler(options: SwipeOptions): SwipeHandlers {
     onTouchEnd(event: TouchEvent): void {
       if (!tracking) return
       tracking = false
-      if (!options.enabled()) return
+      if (!options.enabled() || hasTextSelection()) return
       const changed = event.changedTouches[0]
       const endX = changed?.clientX ?? lastX
       const endY = changed?.clientY ?? lastY

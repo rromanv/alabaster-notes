@@ -74,6 +74,7 @@ function onInstrumentChange(value: unknown): void {
           </div>
           <ToggleGroup
             type="single"
+            variant="filter"
             :model-value="instrument.value.value"
             aria-labelledby="settings-instrument-label"
             data-testid="settings-instrument"

@@ -127,9 +127,10 @@ const COMMENT_CLASSES = {
         <p v-else-if="line.kind === 'chorusRecall'" class="font-semibold text-muted-foreground">
           {{ line.label ?? t('chart.chorusRecall') }}
         </p>
-        <pre v-else-if="line.kind === 'literal'" class="font-mono text-sm whitespace-pre">{{
-          line.text
-        }}</pre>
+        <pre
+          v-else-if="line.kind === 'literal'"
+          class="overflow-x-auto font-mono text-sm whitespace-pre"
+          >{{ line.text }}</pre>
         <pre
           v-else-if="line.kind === 'unreadable'"
           class="whitespace-pre-wrap font-sans text-muted-foreground"

@@ -359,7 +359,7 @@ describe('SET-05 portable setlist bundle export/import & hardened ZIP security',
     const sourceCtx = await setup([])
     const songRes = await createSong(sourceCtx.deps, {
       fields: {
-        title: 'Be Thou My Vision',
+        title: 'Come... Thou Fount',
         alternateTitle: null,
         language: 'en',
         notes: null,
@@ -368,7 +368,7 @@ describe('SET-05 portable setlist bundle export/import & hardened ZIP security',
       draft: false,
       tags: [],
       arrangementName: 'Acoustic',
-      source: '{title: Be Thou My Vision}\n{key: D}\n[D]Be Thou my [G]vision',
+      source: '{title: Come... Thou Fount}\n{key: D}\n[D]Come Thou [G]Fount',
     })
     if (songRes.kind !== 'ok') throw new Error('createSong failed')
     const arr = must(

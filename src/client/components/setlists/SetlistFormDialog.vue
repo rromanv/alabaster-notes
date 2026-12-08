@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -25,25 +26,39 @@ const props = defineProps<{
   initialName?: string
   initialDate?: string | null
   initialNotes?: string | null
+  initialRevision?: number
   saving?: boolean
+  error?: string | null
 }>()
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
   submit: [
-    payload: { readonly name: string; readonly date: string | null; readonly notes: string | null },
+    payload: {
+      readonly name: string
+      readonly date: string | null
+      readonly notes: string | null
+      readonly expectedRevision?: number
+    },
   ]
 }>()
 
 const name = ref('')
 const date = ref('')
 const notes = ref('')
+const snapshot = ref({ name: '', date: '', notes: '' })
+const capturedRevision = ref<number | undefined>(undefined)
 const submitted = ref(false)
 
 function resetFromProps(): void {
-  name.value = props.initialName ?? ''
-  date.value = props.initialDate ?? ''
-  notes.value = props.initialNotes ?? ''
+  const initName = props.initialName ?? ''
+  const initDate = props.initialDate ?? ''
+  const initNotes = props.initialNotes ?? ''
+  name.value = initName
+  date.value = initDate
+  notes.value = initNotes
+  snapshot.value = { name: initName, date: initDate, notes: initNotes }
+  capturedRevision.value = props.initialRevision
   submitted.value = false
 }
 
@@ -58,9 +73,9 @@ watch(
 const dirty = computed(
   () =>
     props.open &&
-    (name.value !== (props.initialName ?? '') ||
-      date.value !== (props.initialDate ?? '') ||
-      notes.value !== (props.initialNotes ?? '')),
+    (name.value !== snapshot.value.name ||
+      date.value !== snapshot.value.date ||
+      notes.value !== snapshot.value.notes),
 )
 
 const unregister = registerDirtyForm(() => dirty.value)
@@ -96,6 +111,7 @@ function onSubmit(): void {
     name: name.value.trim(),
     date: date.value.trim() === '' ? null : date.value.trim(),
     notes: notes.value.trim() === '' ? null : notes.value.trim(),
+    ...(capturedRevision.value === undefined ? {} : { expectedRevision: capturedRevision.value }),
   })
 }
 </script>
@@ -113,6 +129,15 @@ function onSubmit(): void {
       </DialogHeader>
 
       <form class="flex flex-col gap-4" novalidate @submit.prevent="onSubmit">
+        <Alert
+          v-if="props.error"
+          role="alert"
+          variant="destructive"
+          data-testid="setlist-form-error"
+        >
+          <p>{{ props.error }}</p>
+        </Alert>
+
         <FieldGroup>
           <Field :data-invalid="submitted && nameError !== null ? '' : undefined">
             <FieldLabel for="setlist-name-input">{{ t('setlist.form.name') }}</FieldLabel>

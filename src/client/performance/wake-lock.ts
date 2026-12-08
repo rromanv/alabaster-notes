@@ -37,7 +37,10 @@ export class WakeLockController {
 
   readonly #onVisibilityChange = (): void => {
     if (!this.#active) return
-    if (this.#doc?.visibilityState === 'visible' && this.#sentinel === null) {
+    if (
+      this.#doc?.visibilityState === 'visible' &&
+      (this.#sentinel === null || this.#sentinel.released === true)
+    ) {
       void this.#acquire(this.#generation)
     }
   }

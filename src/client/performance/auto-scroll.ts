@@ -164,8 +164,13 @@ export class AutoScroller {
     target.addEventListener('touchend', this.#onTouchEnd, { passive: true })
     target.addEventListener('touchcancel', this.#onTouchEnd, { passive: true })
     target.addEventListener('pointerdown', this.#onPointerDown, { passive: true })
-    target.addEventListener('pointerup', this.#onPointerUp, { passive: true })
-    target.addEventListener('pointercancel', this.#onPointerUp, { passive: true })
+    if (this.#doc !== null) {
+      this.#doc.addEventListener('pointerup', this.#onPointerUp, { passive: true })
+      this.#doc.addEventListener('pointercancel', this.#onPointerUp, { passive: true })
+    } else {
+      target.addEventListener('pointerup', this.#onPointerUp, { passive: true })
+      target.addEventListener('pointercancel', this.#onPointerUp, { passive: true })
+    }
     target.addEventListener('keydown', this.#onKeyDown)
     target.addEventListener('scroll', this.#onScroll, { passive: true })
   }
@@ -177,6 +182,8 @@ export class AutoScroller {
   start(): void {
     if (this.#running || this.#target === null) return
     if (this.#atBottom(this.#target)) return
+    this.#touchActive = false
+    this.#pointerDown = false
     this.#running = true
     this.#lastTimestamp = null
     this.#carry = 0
@@ -225,8 +232,13 @@ export class AutoScroller {
     target.removeEventListener('touchend', this.#onTouchEnd)
     target.removeEventListener('touchcancel', this.#onTouchEnd)
     target.removeEventListener('pointerdown', this.#onPointerDown)
-    target.removeEventListener('pointerup', this.#onPointerUp)
-    target.removeEventListener('pointercancel', this.#onPointerUp)
+    if (this.#doc !== null) {
+      this.#doc.removeEventListener('pointerup', this.#onPointerUp)
+      this.#doc.removeEventListener('pointercancel', this.#onPointerUp)
+    } else {
+      target.removeEventListener('pointerup', this.#onPointerUp)
+      target.removeEventListener('pointercancel', this.#onPointerUp)
+    }
     target.removeEventListener('keydown', this.#onKeyDown)
     target.removeEventListener('scroll', this.#onScroll)
     this.#target = null

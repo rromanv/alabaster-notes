@@ -5,6 +5,7 @@ import AppShell from '@/layouts/AppShell.vue'
 import SetlistEntryRow from '@/components/setlists/SetlistEntryRow.vue'
 import { format, t } from '@/copy/en'
 import type { ResolvedSetlistEntry } from '@/db/library/live'
+import { hasDirtyForms } from '@/editor/unsaved'
 import { formatAppVersion } from '@/lib/version'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
@@ -156,7 +157,11 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
     expect(guitarRow.get('[data-testid="entry-override-note"]').text()).toBe(
       t('setlist.overrideNote'),
     )
+    expect(hasDirtyForms()).toBe(false)
+    await guitarRow.get('[data-testid="entry-notes-input"]').setValue('Unsaved rehearsal note')
+    expect(hasDirtyForms()).toBe(true)
     guitarRow.unmount()
+    expect(hasDirtyForms()).toBe(false)
 
     const pianoRow = mount(SetlistEntryRow, {
       props: { item: okEntry, index: 0, total: 1, setlistId: 'sl1', showCapo: false },

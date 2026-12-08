@@ -34,8 +34,13 @@ const LAZY = [
   ...HEAVY.filter((entry) => entry.label === PARSER || entry.label === 'JSZip'),
   ...EDITORS,
 ]
-/** Screens that must not pull the full music engine (must use `@/music/light` only). */
-const LIGHT_SCREENS = ['LibraryView', 'SetlistsView', 'SetlistDetailView'] as const
+/** Screens that must not statically pull the full music engine (`PerformanceView` loads it dynamically). */
+const LIGHT_SCREENS = [
+  'LibraryView',
+  'SetlistsView',
+  'SetlistDetailView',
+  'PerformanceView',
+] as const
 /** Screens that load no editor library until an editor opens. */
 const SCREENS = [
   'LibraryView',

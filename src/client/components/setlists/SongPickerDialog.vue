@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 
+import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -23,6 +24,8 @@ import { useLibraryStore } from '@/stores/library'
 const props = defineProps<{
   open: boolean
   mode: 'add' | 'replace'
+  error?: string | null
+  status?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -70,16 +73,16 @@ watch(
 
 const candidateSongs = computed(() => {
   const trimmed = query.value.trim()
-  const allowedIds = trimmed === '' ? null : new Set(library.search(trimmed))
+  const searchOrder = trimmed === '' ? null : library.search(trimmed)
+  const allowedIds = searchOrder === null ? null : new Set(searchOrder)
   const list = library.listSongs.filter((song) => {
     if (song.isArchived) return false
     if (!includeDrafts.value && song.isDraft) return false
     if (allowedIds !== null && !allowedIds.has(song.id)) return false
     return (arrangementsBySong.value.get(song.id)?.length ?? 0) > 0
   })
-  if (allowedIds !== null) {
-    const order = library.search(trimmed)
-    const rank = new Map(order.map((id, idx) => [id, idx]))
+  if (searchOrder !== null) {
+    const rank = new Map(searchOrder.map((id, idx) => [id, idx]))
     return [...list].sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0))
   }
   return [...list].sort((a, b) => a.title.localeCompare(b.title))
@@ -116,6 +119,23 @@ function pick(songId: string): void {
       </DialogHeader>
 
       <div class="flex flex-col gap-3">
+        <Alert
+          v-if="props.error"
+          role="alert"
+          variant="destructive"
+          data-testid="song-picker-error"
+        >
+          <p>{{ props.error }}</p>
+        </Alert>
+        <p
+          v-else-if="props.status"
+          role="status"
+          class="text-sm text-muted-foreground"
+          data-testid="song-picker-status"
+        >
+          {{ props.status }}
+        </p>
+
         <Input
           v-model="query"
           type="search"
@@ -123,14 +143,16 @@ function pick(songId: string): void {
           :aria-label="t('setlist.picker.searchPlaceholder')"
           data-testid="song-picker-search"
         />
-        <div class="flex items-center gap-2">
+        <div class="flex min-h-11 items-center gap-3">
           <Checkbox
             id="picker-include-drafts"
             :model-value="includeDrafts"
             data-testid="song-picker-include-drafts"
             @update:model-value="(val) => (includeDrafts = val === true)"
           />
-          <Label for="picker-include-drafts">{{ t('setlist.picker.includeDrafts') }}</Label>
+          <Label for="picker-include-drafts" class="flex min-h-11 items-center">
+            {{ t('setlist.picker.includeDrafts') }}
+          </Label>
         </div>
       </div>
 

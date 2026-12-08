@@ -46,8 +46,9 @@ const emit = defineEmits<{
 const capoOptions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const
 
 const canSaveTransposed = computed(() => props.soundingSemitones !== 0)
-const canApplyToSetlist = computed(
-  () => props.inSetlist && (props.soundingKeyLabel !== null || props.capoApplicable),
+const canApplyToSetlist = computed(() => props.inSetlist && props.openingKeyLabel !== null)
+const selectableKeys = computed(() =>
+  props.availableKeys.filter((k) => k !== props.openingKeyLabel),
 )
 
 const shiftLabel = computed(() => {
@@ -91,6 +92,7 @@ function onCapoSelect(val: unknown): void {
           </span>
           <ToggleGroup
             type="single"
+            variant="filter"
             :model-value="props.instrument"
             aria-labelledby="perf-instrument-label"
             data-testid="perf-instrument"
@@ -141,7 +143,9 @@ function onCapoSelect(val: unknown): void {
           </div>
 
           <Field v-if="props.openingKeyLabel !== null">
-            <FieldLabel for="perf-key-select">{{ t('perform.soundingKey') }}</FieldLabel>
+            <FieldLabel for="perf-key-select" class="sr-only">
+              {{ t('perform.soundingKey') }}
+            </FieldLabel>
             <NativeSelect
               id="perf-key-select"
               :model-value="props.selectedKey ?? ''"
@@ -151,7 +155,7 @@ function onCapoSelect(val: unknown): void {
               <option value="">
                 {{ format('setlist.entry.keyOriginal', { key: props.openingKeyLabel }) }}
               </option>
-              <option v-for="k in props.availableKeys" :key="k" :value="k">{{ k }}</option>
+              <option v-for="k in selectableKeys" :key="k" :value="k">{{ k }}</option>
             </NativeSelect>
           </Field>
           <p v-else class="text-sm text-muted-foreground">

@@ -70,10 +70,13 @@ const showCapo = computed(() => instrument.value.value === 'guitar')
 const busy = ref(false)
 const message = ref<string | null>(null)
 const editOpen = ref(false)
+const editError = ref<string | null>(null)
 const pickerOpen = ref(false)
+const pickerError = ref<string | null>(null)
+const pickerStatus = ref<string | null>(null)
 const pickerTargetEntry = ref<ResolvedSetlistEntry | null>(null)
 const deleteOpen = ref(false)
-const dragIndex = ref<number | null>(null)
+const dragState = ref<{ readonly entryId: string; readonly order: readonly string[] } | null>(null)
 const exportPanel = useTemplateRef<InstanceType<typeof ExportPanel>>('exportPanel')
 const moreTriggerRef = useTemplateRef<{ $el: HTMLElement }>('moreTriggerRef')
 const moreTrigger = (): HTMLElement | null => moreTriggerRef.value?.$el ?? null
@@ -89,13 +92,22 @@ const exportNote = computed(() => {
     : format('setlist.exportNoteWithMissing.other', { count: missingCount.value })
 })
 
+function openEditDialog(): void {
+  editError.value = null
+  editOpen.value = true
+}
+
 function openAddPicker(): void {
   pickerTargetEntry.value = null
+  pickerError.value = null
+  pickerStatus.value = null
   pickerOpen.value = true
 }
 
 function openReplacePicker(item: ResolvedSetlistEntry): void {
   pickerTargetEntry.value = item
+  pickerError.value = null
+  pickerStatus.value = null
   pickerOpen.value = true
 }
 
@@ -103,26 +115,31 @@ async function onEditSubmit(payload: {
   readonly name: string
   readonly date: string | null
   readonly notes: string | null
+  readonly expectedRevision?: number
 }): Promise<void> {
   if (setlist.value === null) return
   const deps = owner.deps()
   if (deps === null) {
-    message.value = t(failureKey('stale'))
+    editError.value = t(failureKey('stale'))
     return
   }
   busy.value = true
-  message.value = null
+  editError.value = null
   try {
     const result = await updateSetlist(deps, {
       setlistId: setlist.value.id,
-      rev: localRevOf(setlist.value),
-      patch: payload,
+      rev: payload.expectedRevision ?? localRevOf(setlist.value),
+      patch: {
+        name: payload.name,
+        date: payload.date,
+        notes: payload.notes,
+      },
     })
     if (result.kind === 'ok') {
       editOpen.value = false
       return
     }
-    message.value = t(failureKey(result.kind))
+    editError.value = t(failureKey(result.kind))
   } finally {
     busy.value = false
   }
@@ -132,11 +149,12 @@ async function onPickerSelect(arrangementId: string): Promise<void> {
   if (setlist.value === null) return
   const deps = owner.deps()
   if (deps === null) {
-    message.value = t(failureKey('stale'))
+    pickerError.value = t(failureKey('stale'))
     return
   }
   busy.value = true
-  message.value = null
+  pickerError.value = null
+  pickerStatus.value = null
   try {
     const target = pickerTargetEntry.value
     const result =
@@ -150,9 +168,10 @@ async function onPickerSelect(arrangementId: string): Promise<void> {
           })
     if (result.kind === 'ok') {
       if (target !== null) pickerOpen.value = false
+      else pickerStatus.value = t('save.saved')
       return
     }
-    message.value = t(failureKey(result.kind))
+    pickerError.value = t(failureKey(result.kind))
   } finally {
     busy.value = false
   }
@@ -205,27 +224,16 @@ async function onRemoveEntry(item: ResolvedSetlistEntry): Promise<void> {
   }
 }
 
-async function reorderByIndices(fromIndex: number, toIndex: number): Promise<void> {
-  if (setlist.value === null || fromIndex === toIndex) return
-  if (
-    fromIndex < 0 ||
-    toIndex < 0 ||
-    fromIndex >= entries.value.length ||
-    toIndex >= entries.value.length
-  ) {
-    return
-  }
+async function reorderOrder(
+  expectedOrder: readonly string[],
+  orderedIds: readonly string[],
+): Promise<void> {
+  if (setlist.value === null) return
   const deps = owner.deps()
   if (deps === null) {
     message.value = t(failureKey('stale'))
     return
   }
-  const expectedOrder = entries.value.map((item) => item.entry.id)
-  const orderedIds = [...expectedOrder]
-  const [moved] = orderedIds.splice(fromIndex, 1)
-  if (moved === undefined) return
-  orderedIds.splice(toIndex, 0, moved)
-
   busy.value = true
   message.value = null
   try {
@@ -240,17 +248,53 @@ async function reorderByIndices(fromIndex: number, toIndex: number): Promise<voi
   }
 }
 
+async function reorderByIndices(fromIndex: number, toIndex: number): Promise<void> {
+  if (setlist.value === null || fromIndex === toIndex) return
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= entries.value.length ||
+    toIndex >= entries.value.length
+  ) {
+    return
+  }
+  const expectedOrder = entries.value.map((item) => item.entry.id)
+  const orderedIds = [...expectedOrder]
+  const [moved] = orderedIds.splice(fromIndex, 1)
+  if (moved === undefined) return
+  orderedIds.splice(toIndex, 0, moved)
+  await reorderOrder(expectedOrder, orderedIds)
+}
+
 function onMoveEntry(index: number, direction: 'up' | 'down'): void {
   const next = direction === 'up' ? index - 1 : index + 1
   void reorderByIndices(index, next)
 }
 
-function onDropEntry(targetIndex: number): void {
-  const from = dragIndex.value
-  dragIndex.value = null
-  if (from !== null && from !== targetIndex) {
-    void reorderByIndices(from, targetIndex)
+function onDragStart(entryId: string): void {
+  dragState.value = {
+    entryId,
+    order: entries.value.map((item) => item.entry.id),
   }
+}
+
+function onDragEnd(): void {
+  dragState.value = null
+}
+
+function onDropEntry(targetEntryId: string): void {
+  const drag = dragState.value
+  dragState.value = null
+  if (drag === null || drag.entryId === targetEntryId) return
+  const fromIndex = drag.order.indexOf(drag.entryId)
+  const toIndex = drag.order.indexOf(targetEntryId)
+  if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return
+  const orderedIds = [...drag.order]
+  const [moved] = orderedIds.splice(fromIndex, 1)
+  if (moved === undefined) return
+  orderedIds.splice(toIndex, 0, moved)
+  // Pass the order captured at drag start so any concurrent tab reorder rejects cleanly.
+  void reorderOrder(drag.order, orderedIds)
 }
 
 async function onRestoreSong(songId: string): Promise<void> {
@@ -444,6 +488,7 @@ function onExportDismiss(): void {
                 type="button"
                 variant="outline"
                 class="min-h-11 px-3"
+                :aria-label="t('setlist.addSong')"
                 data-testid="add-song-to-setlist"
                 @click="openAddPicker"
               >
@@ -466,7 +511,7 @@ function onExportDismiss(): void {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" data-testid="setlist-menu">
                   <DropdownMenuGroup>
-                    <DropdownMenuItem @select="editOpen = true">
+                    <DropdownMenuItem @select="openEditDialog">
                       {{ t('setlist.editDetails') }}
                     </DropdownMenuItem>
                     <DropdownMenuItem @select="onDuplicate">
@@ -537,8 +582,8 @@ function onExportDismiss(): void {
             @pick-another="openReplacePicker(item)"
             @restore-song="onRestoreSong"
             @update-entry="(patch) => onUpdateEntry(item, patch)"
-            @drag-start="(i) => (dragIndex = i)"
-            @drag-over="() => undefined"
+            @drag-start="onDragStart"
+            @drag-end="onDragEnd"
             @drop-on="onDropEntry"
           />
         </ol>
@@ -549,13 +594,17 @@ function onExportDismiss(): void {
           :initial-name="setlist.name"
           :initial-date="setlist.date"
           :initial-notes="setlist.notes"
+          :initial-revision="localRevOf(setlist)"
           :saving="busy"
+          :error="editError"
           @submit="onEditSubmit"
         />
 
         <SongPickerDialog
           v-model:open="pickerOpen"
           :mode="pickerTargetEntry === null ? 'add' : 'replace'"
+          :error="pickerError"
+          :status="pickerStatus"
           @select="onPickerSelect"
         />
 

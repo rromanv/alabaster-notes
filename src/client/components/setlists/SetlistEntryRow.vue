@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowDown, ArrowUp, ChevronDown, Play, Trash2 } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import { Alert } from '@/components/ui/alert'
@@ -11,6 +11,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { format, t } from '@/copy/en'
 import type { ResolvedSetlistEntry } from '@/db/library/live'
+import { registerDirtyForm } from '@/editor/unsaved'
 import { KEYS } from '@/library/key-options'
 import { cn } from '@/lib/utils'
 import { readHeader } from '@/music/light'
@@ -40,9 +41,9 @@ const emit = defineEmits<{
       readonly notes?: string | null
     },
   ]
-  dragStart: [index: number]
-  dragOver: [index: number]
-  dropOn: [index: number]
+  dragStart: [entryId: string]
+  dragEnd: []
+  dropOn: [entryId: string]
 }>()
 
 const expanded = ref(false)
@@ -79,6 +80,8 @@ const hasOverrides = computed(
 )
 
 const notesDirty = computed(() => notesDraft.value.trim() !== (props.item.entry.notes ?? ''))
+const unregisterDirtyNotes = registerDirtyForm(() => notesDirty.value)
+onScopeDispose(unregisterDirtyNotes)
 
 const capoOptions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const
 
@@ -110,13 +113,14 @@ function saveNotes(): void {
 <template>
   <li
     class="flex flex-col gap-3 rounded-lg border bg-card p-3 sm:p-4"
-    draggable="true"
+    :draggable="!expanded && !props.busy"
     data-testid="setlist-entry-row"
     :data-entry-id="props.item.entry.id"
     :data-entry-status="props.item.status"
-    @dragstart="emit('dragStart', props.index)"
-    @dragover.prevent="emit('dragOver', props.index)"
-    @drop.prevent="emit('dropOn', props.index)"
+    @dragstart="emit('dragStart', props.item.entry.id)"
+    @dragend="emit('dragEnd')"
+    @dragover.prevent
+    @drop.prevent="emit('dropOn', props.item.entry.id)"
   >
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div class="flex min-w-0 flex-1 items-start gap-3">

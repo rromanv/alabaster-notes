@@ -38,14 +38,25 @@ export const SETLIST_BUNDLE_FORMAT = 'alabaster-setlist'
 export const SETLIST_BUNDLE_SCHEMA_VERSION = 1
 export const MAX_MANIFEST_BYTES = 1024 * 1024
 
+const CONTROL_RE = /[\u0000-\u001f\u007f]/
 const Text = (max: number) => z.string().min(1).max(max)
-const ChartPathSchema = z
-  .string()
-  .min(1)
-  .max(240)
-  .refine((p) => p.startsWith('charts/') && p.endsWith('.chordpro') && !p.includes('..'), {
-    error: 'Chart path must live under charts/*.chordpro.',
-  })
+
+function isSafeChartPath(path: string): boolean {
+  if (
+    !path.startsWith('charts/') ||
+    !path.endsWith('.chordpro') ||
+    path.includes('\\') ||
+    CONTROL_RE.test(path)
+  ) {
+    return false
+  }
+  const segments = path.split('/')
+  return segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..')
+}
+
+const ChartPathSchema = z.string().min(1).max(240).refine(isSafeChartPath, {
+  error: 'Chart path must live under charts/*.chordpro.',
+})
 
 const KeyOverrideSchema = z
   .string()

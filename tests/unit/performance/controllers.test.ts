@@ -188,7 +188,7 @@ describe('resolvePerformanceDisplay & SemVer formatting (PERF-07, MUS-07)', () =
       instrument: 'guitar',
       entryKeyOverride: 'A',
       entryCapoOverride: 2,
-      sessionKey: null,
+      sessionKey: undefined,
       sessionSemitones: 0,
       sessionCapo: null,
       display: 'chordsAndLyrics',
@@ -200,13 +200,51 @@ describe('resolvePerformanceDisplay & SemVer formatting (PERF-07, MUS-07)', () =
     expect(guitarLayout.soundingKey?.tonic).toBe('A')
     expect(guitarLayout.shapeKey?.tonic).toBe('G')
 
+    // Explicitly selecting Original (sessionKey: null) overrides entryKeyOverride back to G
+    const resetToOriginal = resolvePerformanceDisplay({
+      parsed,
+      instrument: 'guitar',
+      entryKeyOverride: 'A',
+      entryCapoOverride: null,
+      sessionKey: null,
+      sessionSemitones: 0,
+      sessionCapo: null,
+      display: 'chordsAndLyrics',
+    })
+    expect(resetToOriginal.soundingSemitones).toBe(0)
+    expect(resetToOriginal.transposeRequest).toBeNull()
+
+    // Stepping +2 from G -> A, then persisting keyOverride: 'A' with cleared session offsets stays A
+    const stepped = resolvePerformanceDisplay({
+      parsed,
+      instrument: 'guitar',
+      entryKeyOverride: null,
+      entryCapoOverride: null,
+      sessionKey: undefined,
+      sessionSemitones: 2,
+      sessionCapo: null,
+      display: 'chordsAndLyrics',
+    })
+    const rebased = resolvePerformanceDisplay({
+      parsed,
+      instrument: 'guitar',
+      entryKeyOverride: 'A',
+      entryCapoOverride: null,
+      sessionKey: undefined,
+      sessionSemitones: 0,
+      sessionCapo: null,
+      display: 'chordsAndLyrics',
+    })
+    expect(layoutChart(parsed, stepped.options).soundingKey?.tonic).toBe('A')
+    expect(layoutChart(parsed, rebased.options).soundingKey?.tonic).toBe('A')
+
     // Piano ignores capo (supportsCapo === false)
     const pianoRes = resolvePerformanceDisplay({
       parsed,
       instrument: 'piano',
       entryKeyOverride: 'A',
       entryCapoOverride: 2,
-      sessionKey: null,
+      sessionKey: undefined,
       sessionSemitones: 0,
       sessionCapo: null,
       display: 'chordsAndLyrics',
@@ -220,7 +258,7 @@ describe('resolvePerformanceDisplay & SemVer formatting (PERF-07, MUS-07)', () =
       instrument: 'guitar',
       entryKeyOverride: 'Am',
       entryCapoOverride: null,
-      sessionKey: null,
+      sessionKey: undefined,
       sessionSemitones: 0,
       sessionCapo: null,
       display: 'chordsAndLyrics',
@@ -235,7 +273,7 @@ describe('resolvePerformanceDisplay & SemVer formatting (PERF-07, MUS-07)', () =
       instrument: 'guitar',
       entryKeyOverride: 'A',
       entryCapoOverride: null,
-      sessionKey: null,
+      sessionKey: undefined,
       sessionSemitones: 2,
       sessionCapo: null,
       display: 'chordsAndLyrics',

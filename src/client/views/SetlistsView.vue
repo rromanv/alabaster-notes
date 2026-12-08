@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Download, Play, Plus } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
@@ -27,6 +27,7 @@ const createOpen = ref(false)
 const importOpen = ref(false)
 const saving = ref(false)
 const errorMessage = ref<string | null>(null)
+const createError = ref<string | null>(null)
 
 const visible = computed(() => {
   const list = items.value ?? []
@@ -47,6 +48,14 @@ const totalActive = computed(
 const totalArchived = computed(
   () => (items.value ?? []).filter((entry) => entry.setlist.isArchived === true).length,
 )
+
+watch(totalArchived, (count) => {
+  if (count === 0 && filter.value === 'archived') filter.value = 'active'
+})
+
+watch(createOpen, (isOpen) => {
+  if (isOpen) createError.value = null
+})
 
 const countText = computed(() => {
   const count = visible.value.length
@@ -70,11 +79,11 @@ async function onCreate(payload: {
 }): Promise<void> {
   const deps = owner.deps()
   if (deps === null) {
-    errorMessage.value = t(failureKey('stale'))
+    createError.value = t(failureKey('stale'))
     return
   }
   saving.value = true
-  errorMessage.value = null
+  createError.value = null
   try {
     const result = await createSetlist(deps, payload)
     if (result.kind === 'ok') {
@@ -82,7 +91,7 @@ async function onCreate(payload: {
       await router.push({ name: 'setlist', params: { setlistId: result.value } })
       return
     }
-    errorMessage.value = t(failureKey(result.kind))
+    createError.value = t(failureKey(result.kind))
   } finally {
     saving.value = false
   }
@@ -136,7 +145,9 @@ function onFilterChange(value: unknown): void {
           <ToggleGroup
             v-if="totalArchived > 0"
             type="single"
+            variant="filter"
             :model-value="filter"
+            :aria-label="t('nav.setlists')"
             data-testid="setlists-filter"
             @update:model-value="onFilterChange"
           >
@@ -177,7 +188,7 @@ function onFilterChange(value: unknown): void {
           >
             <RouterLink
               :to="{ name: 'setlist', params: { setlistId: item.setlist.id } }"
-              class="flex min-h-11 min-w-0 flex-1 flex-col justify-center gap-1 rounded-md focus-visible:outline-none"
+              class="flex min-h-11 min-w-0 flex-1 flex-col justify-center gap-1 rounded-md"
             >
               <div class="flex flex-wrap items-center gap-2">
                 <span class="font-medium wrap-anywhere">{{ item.setlist.name }}</span>
@@ -194,7 +205,7 @@ function onFilterChange(value: unknown): void {
               v-if="item.entryCount > 0"
               :to="{ name: 'perform-setlist', params: { setlistId: item.setlist.id } }"
               :class="cn(buttonVariants({ variant: 'outline', size: 'icon' }), 'size-11 shrink-0')"
-              :aria-label="t('setlist.startPerformance')"
+              :aria-label="`${t('setlist.startPerformance')}: ${item.setlist.name}`"
               data-testid="setlist-quick-perform"
             >
               <Play aria-hidden="true" />
@@ -207,6 +218,7 @@ function onFilterChange(value: unknown): void {
         v-model:open="createOpen"
         mode="create"
         :saving="saving"
+        :error="createError"
         @submit="onCreate"
       />
       <SetlistImportDialog v-model:open="importOpen" @imported="onImported" />

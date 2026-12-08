@@ -32,7 +32,8 @@ export interface PerformanceKeyInput {
   readonly instrument: InstrumentId
   readonly entryKeyOverride: string | null
   readonly entryCapoOverride: number | null
-  readonly sessionKey: string | null
+  /** `undefined` inherits `entryKeyOverride`; `null` explicitly resets to the chart's original key. */
+  readonly sessionKey: string | null | undefined
   readonly sessionSemitones: number
   readonly sessionCapo: number | null
   readonly display: 'chordsAndLyrics' | 'lyricsOnly'
@@ -89,7 +90,7 @@ export function resolvePerformanceDisplay(input: PerformanceKeyInput): ResolvedP
 
   const openingKey = input.parsed.metadata.key
   const openingKeyLabel = openingKey === null ? null : formatKey(openingKey)
-  const wantedKeyRaw = input.sessionKey ?? input.entryKeyOverride
+  const wantedKeyRaw = input.sessionKey === undefined ? input.entryKeyOverride : input.sessionKey
   const wantedKey = wantedKeyRaw === null ? null : (parseKey(wantedKeyRaw)?.key ?? null)
 
   let transposeRequest: TransposeRequest | null = null

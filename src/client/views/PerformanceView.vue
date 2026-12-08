@@ -197,14 +197,18 @@ watch(scrollAreaRef, (el) => {
 const engine = shallowRef<MusicBundle | null>(null)
 const engineLoadFailed = ref(false)
 
+let unmounted = false
+
 async function loadEngine(): Promise<void> {
   try {
     const [music, keyState] = await Promise.all([
       import('@/music'),
       import('@/performance/key-state'),
     ])
+    if (unmounted) return
     engine.value = { music, keyState }
   } catch (error: unknown) {
+    if (unmounted) return
     engineLoadFailed.value = true
     if (isChunkLoadError(error)) readiness.reportChunkFailure()
   }
@@ -213,12 +217,14 @@ async function loadEngine(): Promise<void> {
 onMounted(() => {
   void loadEngine()
   void performingLock.acquire().then(() => {
+    if (unmounted || !performingLock.active) return
     lockGranted.value = true
     void wakeLock.start()
   })
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   unsubWake()
   unsubScroll()
   autoScroller.dispose()
@@ -231,14 +237,15 @@ onBeforeUnmount(() => {
 })
 
 // Session Key / Capo State (PERF-07, resets per entryId / arrangementId) -----------------------
-const sessionKey = ref<string | null>(null)
+// `undefined` inherits `entryKeyOverride`; `null` explicitly resets to the chart's original key.
+const sessionKey = ref<string | null | undefined>(undefined)
 const sessionSemitones = ref(0)
 const sessionCapo = ref<number | null>(null)
 const applyMessage = ref<string | null>(null)
 const statusAnnouncement = ref<string | null>(null)
 
 watch(activeSessionKey, () => {
-  sessionKey.value = null
+  sessionKey.value = undefined
   sessionSemitones.value = 0
   sessionCapo.value = null
   applyMessage.value = null
@@ -300,8 +307,15 @@ const availableKeys = computed<readonly string[]>(() => {
 const capoApplicable = computed(() => resolvedDisplay.value?.capoApplicable ?? false)
 const effectiveCapo = computed(() => resolvedDisplay.value?.effectiveCapo ?? 0)
 const hasSessionChanges = computed(
-  () => sessionKey.value !== null || sessionSemitones.value !== 0 || sessionCapo.value !== null,
+  () =>
+    sessionKey.value !== undefined || sessionSemitones.value !== 0 || sessionCapo.value !== null,
 )
+const displayedSelectKey = computed(() => {
+  const opening = resolvedDisplay.value?.openingKeyLabel ?? null
+  const sounding = soundingKeyLabel.value
+  if (sounding === null || sounding === opening) return null
+  return sounding
+})
 
 const keySummaryBadge = computed(() => {
   const parts: string[] = []
@@ -334,7 +348,8 @@ const suggestedNewArrangementName = computed(() => {
 })
 
 function onSelectKey(next: string | null): void {
-  sessionKey.value = next
+  const entryKey = currentSetlistEntry.value?.entry.keyOverride ?? null
+  sessionKey.value = next === null && entryKey === null ? undefined : next
   sessionSemitones.value = 0
   applyMessage.value = null
 }
@@ -350,7 +365,7 @@ function onSelectCapo(fret: number): void {
 }
 
 function onResetKeyCapo(): void {
-  sessionKey.value = null
+  sessionKey.value = undefined
   sessionSemitones.value = 0
   sessionCapo.value = null
   applyMessage.value = null
@@ -358,7 +373,8 @@ function onResetKeyCapo(): void {
 
 async function onApplyToSetlist(): Promise<void> {
   const item = currentSetlistEntry.value
-  if (item === null || setlistId.value === '') return
+  const openingKeyLabel = resolvedDisplay.value?.openingKeyLabel ?? null
+  if (item === null || setlistId.value === '' || openingKeyLabel === null) return
   const deps = owner.deps()
   if (deps === null) {
     applyMessage.value = t(failureKey('stale'))
@@ -366,10 +382,7 @@ async function onApplyToSetlist(): Promise<void> {
   }
   const patch: { keyOverride?: string | null; capoOverride?: number | null } = {}
   if (soundingKeyLabel.value !== null) {
-    patch.keyOverride =
-      soundingKeyLabel.value === resolvedDisplay.value?.openingKeyLabel
-        ? null
-        : soundingKeyLabel.value
+    patch.keyOverride = soundingKeyLabel.value === openingKeyLabel ? null : soundingKeyLabel.value
   }
   if (capoApplicable.value) {
     patch.capoOverride = effectiveCapo.value === 0 ? null : effectiveCapo.value
@@ -380,6 +393,16 @@ async function onApplyToSetlist(): Promise<void> {
     rev: localRevOf(item.entry),
     patch,
   })
+  if (result.kind === 'ok') {
+    // Rebase session overrides onto the persisted entry so liveQuery doesn't double-apply offsets.
+    if ('keyOverride' in patch) {
+      sessionKey.value = undefined
+      sessionSemitones.value = 0
+    }
+    if ('capoOverride' in patch) {
+      sessionCapo.value = null
+    }
+  }
   applyMessage.value =
     result.kind === 'ok' ? t('perform.appliedToSetlist') : t(failureKey(result.kind))
 }
@@ -613,7 +636,7 @@ const missingEntryName = computed(() =>
     <!-- Non-disruptive Wake Lock Unavailable Banner (PERF-06, COPY.md) -->
     <div
       v-if="wakeLockState === 'unavailable' && !wakeLockDismissed"
-      class="shrink-0 border-b px-[max(0.75rem,env(safe-area-inset-left))] py-2"
+      class="shrink-0 border-b pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] py-2"
     >
       <Alert
         role="status"
@@ -640,7 +663,7 @@ const missingEntryName = computed(() =>
     <!-- Scrollable Chart Reading Surface -->
     <div
       ref="scrollAreaRef"
-      class="min-h-0 flex-1 overflow-y-auto px-[max(1rem,env(safe-area-inset-left))] py-6"
+      class="min-h-0 flex-1 overflow-y-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] py-6"
       data-testid="perf-scroll-area"
       @touchstart.passive="swipe.onTouchStart"
       @touchmove.passive="swipe.onTouchMove"
@@ -927,7 +950,7 @@ const missingEntryName = computed(() =>
       :sounding-key-label="soundingKeyLabel"
       :shape-key-label="shapeKeyLabel"
       :available-keys="availableKeys"
-      :selected-key="sessionKey ?? currentSetlistEntry?.entry.keyOverride ?? null"
+      :selected-key="displayedSelectKey"
       :sounding-semitones="resolvedDisplay?.soundingSemitones ?? 0"
       :effective-capo="effectiveCapo"
       :in-setlist="isSetlistMode && currentSetlistEntry !== null"

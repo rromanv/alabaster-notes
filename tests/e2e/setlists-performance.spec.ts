@@ -243,6 +243,8 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByRole('button', { name: t('action.done') }).click()
 
     await page.getByTestId('perf-open-key').click()
+    // Seeded song is keyless -> Save to This Setlist Entry is hidden per PLAN.md §4.
+    await expect(page.getByTestId('perf-apply-setlist')).toHaveCount(0)
     await page.getByTestId('perf-transpose-up').click()
     await page.getByTestId('perf-transpose-up').click()
     await page.getByTestId('perf-save-as-new').click()

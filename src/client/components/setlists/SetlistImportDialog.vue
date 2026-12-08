@@ -48,8 +48,10 @@ const parsed = shallowRef<ParsedSetlistBundle | null>(null)
 const snapshot = shallowRef<LocalImportSnapshot | null>(null)
 const preview = shallowRef<SetlistImportPreview | null>(null)
 const choices = ref<Record<string, ConflictChoice>>({})
+let readGeneration = 0
 
 function reset(): void {
+  readGeneration += 1
   reading.value = false
   committing.value = false
   errorText.value = null
@@ -63,6 +65,7 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) reset()
+    else readGeneration += 1
   },
 )
 
@@ -76,9 +79,10 @@ function errorMessageFor(error: unknown): string {
   return t('setlist.import.error.invalid')
 }
 
-async function refreshPreview(): Promise<boolean> {
+async function refreshPreview(gen: number): Promise<boolean> {
   if (parsed.value === null) return false
   const local = await readImportSnapshot(library)
+  if (gen !== readGeneration) return false
   if (local === null) {
     errorText.value = t(failureKey('failed'))
     return false
@@ -100,26 +104,32 @@ async function refreshPreview(): Promise<boolean> {
 async function onFileChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  if (file === undefined) return
+  input.value = ''
+  if (file === undefined || committing.value) return
   reset()
+  const gen = readGeneration
   reading.value = true
   try {
-    parsed.value = await parseSetlistBundleFile(file)
-    await refreshPreview()
+    const bundle = await parseSetlistBundleFile(file)
+    if (gen !== readGeneration) return
+    parsed.value = bundle
+    await refreshPreview(gen)
   } catch (error: unknown) {
+    if (gen !== readGeneration) return
     errorText.value = errorMessageFor(error)
   } finally {
-    reading.value = false
+    if (gen === readGeneration) reading.value = false
   }
 }
 
 async function onCommit(): Promise<void> {
-  if (parsed.value === null || snapshot.value === null || committing.value) return
+  if (parsed.value === null || snapshot.value === null || committing.value || reading.value) return
   const deps = owner.deps()
   if (deps === null) {
     errorText.value = t(failureKey('stale'))
     return
   }
+  const gen = readGeneration
   committing.value = true
   errorText.value = null
   try {
@@ -131,14 +141,15 @@ async function onCommit(): Promise<void> {
       t('setlist.importedSuffix'),
     )
     const result = await importSetlistBundle(deps, plan)
+    if (gen !== readGeneration) return
     if (result.kind === 'ok') {
       emit('imported', result.value)
       emit('update:open', false)
       return
     }
     if (result.kind === 'changed') {
-      await refreshPreview()
-      errorText.value = t('setlist.import.stale')
+      await refreshPreview(gen)
+      if (gen === readGeneration) errorText.value = t('setlist.import.stale')
       return
     }
     errorText.value = t(failureKey(result.kind))
@@ -194,7 +205,8 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
             id="setlist-bundle-file"
             type="file"
             accept=".zip,application/zip"
-            class="min-h-11 rounded-md border border-input bg-background px-3 py-2 text-sm"
+            :disabled="reading || committing"
+            class="min-h-11 rounded-md border border-input bg-background px-3 py-2 text-sm disabled:opacity-50"
             data-testid="setlist-import-input"
             @change="onFileChange"
           />
@@ -244,7 +256,7 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
               <NativeSelect
                 v-if="item.status === 'conflict'"
                 :model-value="choices[item.bundleArrangementId] ?? 'import-as-new'"
-                :aria-label="item.songTitle"
+                :aria-label="`${item.songTitle} · ${item.arrangementName}`"
                 data-testid="setlist-import-choice"
                 @update:model-value="
                   (val) => {

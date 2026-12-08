@@ -30,6 +30,8 @@ export class PerformingLock {
 
   readonly #onPageHide = (): void => {
     if (!this.#active) return
+    // Invalidate any still-pending grant so it releases immediately instead of holding across bfcache.
+    this.#generation += 1
     this.#releaseCurrent()
   }
 

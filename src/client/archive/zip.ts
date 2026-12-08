@@ -166,7 +166,17 @@ function findLastEocd(bytes: Uint8Array, view: DataView): number {
   for (let offset = bytes.length - 22; offset >= minOffset; offset--) {
     if (view.getUint32(offset, true) === SIG_EOCD) {
       const commentLen = view.getUint16(offset + 20, true)
-      if (offset + 22 + commentLen === bytes.length) return offset
+      if (offset + 22 + commentLen !== bytes.length) continue
+      // Reject any embedded EOCD signature inside the comment so preflight and JSZip cannot diverge.
+      for (let scan = offset + 22; scan + 4 <= bytes.length; scan++) {
+        if (view.getUint32(scan, true) === SIG_EOCD) {
+          throw new ZipError(
+            'corrupted',
+            'Ambiguous End of Central Directory signature in comment.',
+          )
+        }
+      }
+      return offset
     }
   }
   throw new ZipError('corrupted', 'End of Central Directory record not found.')
@@ -220,8 +230,13 @@ function preflightArchive(bytes: Uint8Array, limits: Required<ZipReadLimits>): P
     const nameLen = view.getUint16(pos + 28, true)
     const extraLen = view.getUint16(pos + 30, true)
     const commentLen = view.getUint16(pos + 32, true)
+    const diskStart = view.getUint16(pos + 34, true)
     const extAttr = view.getUint32(pos + 38, true)
     const localHeaderOffset = view.getUint32(pos + 42, true)
+
+    if (diskStart !== 0) {
+      throw new ZipError('corrupted', 'Multi-disk ZIP entries are not supported.')
+    }
 
     if ((bitFlag & 0x0001) !== 0) {
       throw new ZipError('encrypted', 'Encrypted ZIP entries are not supported.')
