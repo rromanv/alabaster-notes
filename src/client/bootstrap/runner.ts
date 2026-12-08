@@ -431,7 +431,14 @@ export class AccountRuntime {
       const library = this.#openLibrary(profile.libraryId)
       this.#library = library
       this.#libraryId = profile.libraryId
+      let lastState: DatabaseState = library.state
       this.#unsubscribeLibrary = library.subscribe((state) => {
+        const reconnected = lastState === 'reconnecting' && state === 'open'
+        lastState = state
+        if (reconnected) {
+          void this.refresh()
+          return
+        }
         void this.#onLibraryState(profile, state, this.#generation)
       })
       await library.open()

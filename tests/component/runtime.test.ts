@@ -148,6 +148,50 @@ describe('startReadiness', () => {
     )
   })
 
+  it('preserves pending pageshow download resume when visibilitychange supersedes pageshow ownership read (Sol R4)', async () => {
+    const api = fakeApi()
+    let hidden = false
+    api.faults = [
+      (path) => {
+        if (!hidden && path.includes('after=')) {
+          hidden = true
+          window.dispatchEvent(persisted('pagehide'))
+        }
+        return null
+      },
+    ]
+    window.fetch = (input: RequestInfo | URL, init?: RequestInit) =>
+      api.http.fetch(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+        init ?? {},
+      )
+    const { store } = start(freshIndexedDb().deps.indexedDB)
+    await eventually(
+      () => hidden,
+      (value) => value,
+    )
+    await eventually(
+      () => store.database,
+      (state) => state === 'suspended',
+    )
+
+    // Restore from BFCache, then immediately fire visibilitychange once the registry reopens so
+    // onVisible supersedes onDatabase('open')'s ownership read.
+    window.dispatchEvent(persisted('pageshow'))
+    await eventually(
+      () => store.database,
+      (state) => state === 'open',
+    )
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    await eventually(
+      () => store.library,
+      (library) => library === 'complete',
+    )
+    expect(store.resuming).toBe(false)
+    expect(isPageSuspended()).toBe(false)
+  })
+
   it('keeps resume gate active on failed ownership read after pageshow and clears on explicit recovery (Sol R3 #2, Opus R3 NB)', async () => {
     let failRegistryReads = false
     let failLibraryReads = false
