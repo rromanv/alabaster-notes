@@ -143,12 +143,14 @@ export function settingsReadinessView(
   }
 }
 
-/** What the songbook line and the account section read (A3 PLAN.md §4.6). */
+/** What the songbook line and the account section read (A3 PLAN.md §4.6, C2 AUTH-06). */
 export interface AccountSignals {
   readonly session: Session
   readonly bootstrap: BootstrapState
   readonly mismatch: { readonly email: string } | null
   readonly ownerEmail: string | null
+  readonly enrollmentPaused?: boolean
+  readonly pendingDeletion?: boolean
 }
 
 /** A confirmed switch the server could not check: say so, and keep Switch to try again. */
@@ -178,7 +180,15 @@ export function songbookEntry(
   account: AccountSignals,
   online: boolean,
 ): CopyEntry {
-  if (library === 'complete' || !online) return pick(songbookLineCopy[library], online)
+  if (library === 'complete') return pick(songbookLineCopy[library], online)
+  // Pending local cleanup from a blocked deletion surfaces both online and offline (C2 AM10).
+  if (account.pendingDeletion === true) {
+    return { body: 'account.pendingDeletion' }
+  }
+  if (library === 'absent' && account.enrollmentPaused === true) {
+    return { body: 'account.removedPaused', ...signInWhen(online) }
+  }
+  if (!online) return pick(songbookLineCopy[library], online)
   switch (account.session) {
     case 'denied':
       return { body: 'access.denied', action: 'try-again' }

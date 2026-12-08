@@ -59,10 +59,18 @@ async function mountWith(
       signIn: () => {
         calls.list.push('signIn')
       },
+      signOut: () => {
+        calls.list.push('signOut')
+      },
       switchAccount: (targetUserId, shownOutbox) => {
         calls.list.push(`switch ${targetUserId}`)
         return Promise.resolve(shownOutbox === account?.outbox ? 'switched' : 'ask-again')
       },
+      removeLocalData: () => {
+        calls.list.push('removeLocalData')
+        return Promise.resolve('removed')
+      },
+      readOutboxToken: () => Promise.resolve({ count: account?.outbox ?? 0, token: '' }),
     })
     setup(account, store)
   })

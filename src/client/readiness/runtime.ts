@@ -86,6 +86,18 @@ function accountState(readiness: ReadinessStore, account: AccountStore): Account
     set outbox(value) {
       account.outbox = value
     },
+    get enrollmentPaused() {
+      return account.enrollmentPaused
+    },
+    set enrollmentPaused(value) {
+      account.enrollmentPaused = value
+    },
+    get pendingDeletion() {
+      return account.pendingDeletion
+    },
+    set pendingDeletion(value) {
+      account.pendingDeletion = value
+    },
     get library() {
       return readiness.library
     },
@@ -130,6 +142,13 @@ export function startReadiness(
           locks: {
             request: <T>(name: string, callback: () => Promise<T>) => locks.request(name, callback),
           },
+          openLocks: {
+            request: <T>(
+              name: string,
+              options: { readonly mode?: 'exclusive' | 'shared'; readonly ifAvailable?: boolean },
+              callback: (lock: unknown) => Promise<T>,
+            ) => locks.request(name, options, callback),
+          },
         }),
     ...(typeof BroadcastChannel === 'function'
       ? { createChannel: (name: string) => new BroadcastChannel(name) }
@@ -145,17 +164,20 @@ export function startReadiness(
       store.library = 'unknown'
       return
     }
-    void account.refresh().then(() => {
+    void (async () => {
+      if (resumePending) await account.resumeAfterPageShow()
+      await account.drainPendingDeletions()
+      await account.refresh()
       if (!launched) {
         launched = true
-        return account.run('launch')
+        await account.run('launch')
+        return
       }
       if (resumePending) {
         resumePending = false
-        return account.run('pageshow')
+        await account.run('pageshow')
       }
-      return undefined
-    })
+    })()
   }
   const unsubscribeDatabase = registry.subscribe(onDatabase)
 
@@ -185,7 +207,7 @@ export function startReadiness(
 
   const onOnline = (): void => {
     store.online = true
-    void account.run('online')
+    void account.drainPendingDeletions().then(() => account.run('online'))
   }
   const onOffline = (): void => {
     store.online = false
@@ -193,14 +215,16 @@ export function startReadiness(
   // Another tab may have switched accounts or finished a download while this one was hidden.
   const onVisible = (): void => {
     if (win.document.visibilityState !== 'visible' || registry.state !== 'open') return
-    void account.refresh().then(() => account.run('visible'))
+    void account
+      .drainPendingDeletions()
+      .then(() => account.refresh())
+      .then(() => account.run('visible'))
   }
   const onPageHide = (event: PageTransitionEvent): void => {
     if (event.persisted) account.suspend()
   }
   const onPageShow = (event: PageTransitionEvent): void => {
-    // A restored page resumes a run the pagehide stopped; it is not throttled (§4.5). The
-    // registry reopens on pageshow too, so the resume runs once it is open again.
+    // A restored page re-acquires open locks and resumes a run the pagehide stopped (A3 §4.5, C2 AUTH-06).
     if (!event.persisted) return
     resumePending = true
     if (registry.state === 'open') onDatabase('open')
@@ -225,10 +249,11 @@ export function startReadiness(
     retryStorage: async () => {
       await registry.open()
       if (registry.state !== 'open') return
+      await account.drainPendingDeletions()
       await account.retryLibrary()
-      // Skip automatic online retry while performing (C1 PERF-08, AM5).
+      // Skip automatic online retry while performing (C1 PERF-08, AM5); never unpause enrollment (C2 AM6).
       if (!account.isPerformanceActive()) {
-        await account.run('try-again')
+        await account.run('storage-retry')
       }
     },
     reload: reloadApp,
@@ -245,11 +270,21 @@ export function startReadiness(
   })
   accountStore.connect({
     tryAgain: () => account.run('try-again'),
-    signIn: () => {
-      account.signIn()
+    signIn: () => account.signIn(),
+    signOut: () => {
+      account.signOut()
     },
     switchAccount: (targetUserId, shownOutbox, shownFrom, shownLibrary, stillAsShown) =>
       account.switchAccount(targetUserId, shownOutbox, shownFrom, shownLibrary, stillAsShown),
+    removeLocalData: (shownFrom, shownLibrary, shownOutboxToken, shownOutboxCount, stillAsShown) =>
+      account.removeLocalData(
+        shownFrom,
+        shownLibrary,
+        shownOutboxToken,
+        shownOutboxCount,
+        stillAsShown,
+      ),
+    readOutboxToken: () => account.readCurrentOutboxToken(),
   })
 
   void registry.open()

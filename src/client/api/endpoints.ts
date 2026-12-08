@@ -40,3 +40,6 @@ export function getSnapshotPage(
 
 /** The URL Sign In navigates to (A3 PLAN.md §4.6): outside the service worker, back via 303. */
 export const SIGN_IN_PATH = '/api/me'
+
+/** The URL Sign Out navigates to (C2 AUTH-06): Cloudflare Access logout, leaving local data intact. */
+export const SIGN_OUT_PATH = '/cdn-cgi/access/logout'

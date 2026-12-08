@@ -20,11 +20,13 @@ export function useSongbookNotices(openSwitch: () => void): {
     bootstrap: account.bootstrap,
     mismatch: account.mismatch,
     ownerEmail: account.profile?.email ?? null,
+    enrollmentPaused: account.enrollmentPaused,
+    pendingDeletion: account.pendingDeletion,
   }))
   return {
     signals,
     onSongbookAction: (action) => {
-      if (action === 'sign-in') account.signIn()
+      if (action === 'sign-in') void account.signIn()
       else if (action === 'switch') openSwitch()
       else void account.tryAgain()
     },

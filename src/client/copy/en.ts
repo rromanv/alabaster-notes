@@ -775,6 +775,11 @@ export const proposed = {
   'perform.saveRefused.noKey': 'This chart has no key set, so it can’t be saved to a named key.',
   'perform.saveRefused.modeMismatch':
     'The chosen key doesn’t match this chart’s major or minor mode, so nothing was saved.',
+
+  'account.pendingDeletion':
+    'Finishing cleanup of a removed songbook on this device. Close any other open tabs of Alabaster Notes to complete it.',
+  'account.removedPaused':
+    'This device’s songbook was removed. Sign in when you’re ready to bring a songbook back.',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const

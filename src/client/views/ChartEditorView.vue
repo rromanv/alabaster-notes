@@ -404,6 +404,18 @@ function bind(): void {
       applyHolds(bound)
     },
     generation: () => generation.value,
+    draftSnapshot: () => {
+      const r = riskOf(bound)
+      if (r === null) return null
+      return {
+        owner: bound.owner,
+        kind: r === 'conflict' ? 'conflict' : 'unsaved',
+        songId: bound.songId,
+        songTitle: bound.title,
+        arrangementId: bound.arrangementId,
+        text: text.value,
+      }
+    },
     stored: async () => {
       const saved = bound.autosave.target
       // A song's first chart isn't stored yet: nothing typed means nothing elsewhere to lose.
