@@ -54,6 +54,9 @@ export interface ArrangementRecord extends SyncedRecord {
 
 export interface SetlistRecord extends SyncedRecord {
   name: string
+  date?: string | null
+  notes?: string | null
+  isArchived?: boolean
 }
 
 export interface SetlistEntryRecord extends SyncedRecord {
@@ -62,6 +65,9 @@ export interface SetlistEntryRecord extends SyncedRecord {
   arrangementId: string
   keyOverride: string | null
   capoOverride: number | null
+  notes?: string | null
+  arrangementName?: string | null
+  songTitle?: string | null
 }
 
 export interface TagRecord extends SyncedRecord {

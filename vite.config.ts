@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -37,6 +38,38 @@ function resolveBuildId(): string {
 }
 
 const buildId = resolveBuildId()
+const HEX_SHA_PATTERN = /^[0-9a-f]{7,40}$/i
+
+function resolveGitSha(): string {
+  for (const key of ['GIT_SHA', 'WORKERS_CI_COMMIT_SHA', 'GITHUB_SHA'] as const) {
+    const raw = process.env[key]?.trim()
+    if (raw !== undefined && raw !== '') {
+      if (!HEX_SHA_PATTERN.test(raw)) {
+        throw new Error(`${key} "${raw}" must be a 7–40 character hex commit SHA.`)
+      }
+      return raw.slice(0, 7).toLowerCase()
+    }
+  }
+  try {
+    const out = execFileSync('git', ['rev-parse', '--short=7', 'HEAD'], {
+      cwd: root,
+      encoding: 'utf8',
+    }).trim()
+    return HEX_SHA_PATTERN.test(out) ? out.slice(0, 7).toLowerCase() : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+function resolveDeployChannel(): 'production' | 'preview' {
+  const raw = process.env.DEPLOY_CHANNEL
+  if (raw === undefined || raw === '' || raw === 'production') return 'production'
+  if (raw === 'preview') return 'preview'
+  throw new Error(`DEPLOY_CHANNEL "${raw}" must be "production" or "preview".`)
+}
+
+const gitSha = resolveGitSha()
+const deployChannel = resolveDeployChannel()
 
 /** Injects the CSP meta tag as the first child of <head> in production builds. */
 function contentSecurityPolicy(): Plugin {
@@ -78,6 +111,8 @@ export default defineConfig({
   define: {
     __BUILD_ID__: JSON.stringify(buildId),
     __APP_VERSION__: JSON.stringify(pkg.version),
+    __GIT_SHA__: JSON.stringify(gitSha),
+    __DEPLOY_CHANNEL__: JSON.stringify(deployChannel),
   },
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src/client', import.meta.url)) },

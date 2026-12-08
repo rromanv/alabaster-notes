@@ -226,7 +226,8 @@ export async function runWrite<T>(
         } as RecordOfType[EntityType]
         if (record.libraryId !== session.libraryId) throw new Invalid('library mismatch')
         if (type === 'song' && entry.touched) {
-          record = { ...record, touchRev: touchRevOf(record as SongRecord) + 1, touchedAt: now }
+          const song = record as SongRecord
+          record = { ...song, touchRev: touchRevOf(song) + 1, touchedAt: now }
         }
         if (kind !== 'touch') {
           const body = bodyOf(type, record as never)

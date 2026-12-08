@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { isRealCalendarDate } from './date'
 import { IdSchema } from './ids'
 import { LIMITS } from './limits'
 
@@ -64,8 +65,17 @@ export const ArrangementBodySchema = z
   })
   .superRefine(noReservedKeys)
 
+export const CalendarDateSchema = z
+  .string()
+  .refine(isRealCalendarDate, { error: 'Must be a valid YYYY-MM-DD calendar date.' })
+
 export const SetlistBodySchema = z
-  .looseObject({ name: Text(LIMITS.setlistName) })
+  .looseObject({
+    name: Text(LIMITS.setlistName),
+    date: CalendarDateSchema.nullable().optional(),
+    notes: Text(LIMITS.setlistNotes).nullable().optional(),
+    isArchived: z.boolean().optional(),
+  })
   .superRefine(noReservedKeys)
 
 export const SetlistEntryBodySchema = z
@@ -75,6 +85,9 @@ export const SetlistEntryBodySchema = z
     arrangementId: IdSchema,
     keyOverride: z.string().min(1).max(12).nullable(),
     capoOverride: z.number().int().min(0).max(11).nullable(),
+    notes: Text(LIMITS.entryNotes).nullable().optional(),
+    arrangementName: Text(LIMITS.arrangementName).nullable().optional(),
+    songTitle: Text(LIMITS.title).nullable().optional(),
   })
   .superRefine(noReservedKeys)
 

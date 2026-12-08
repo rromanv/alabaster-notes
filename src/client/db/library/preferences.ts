@@ -7,27 +7,64 @@ import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
 import { checkIdentity, failureOf, type WriteResult } from './writes'
 
 /**
- * Device preferences (B3 PLAN.md §6.4, MUS-07): kept in the library's own `preferences` table, so
- * each songbook on each device has its own, and never written into a chart. They aren't synced
- * entities, so a write has no outbox entry. Every value is checked when read; anything else reads
- * as the default.
+ * Device preferences (B3 PLAN.md §6.4, C1 PLAN.md §2.2, MUS-07, PERF-03): kept in the library's
+ * own `preferences` table, so each songbook on each device has its own, and never written into a
+ * chart. They aren't synced entities, so a write has no outbox entry. Every value is checked when
+ * read; anything else reads as the default.
  */
+export const PERF_FONT_SIZES = [14, 16, 18, 20, 22, 24, 26, 28, 30, 32] as const
+export type PerfFontSize = (typeof PERF_FONT_SIZES)[number]
+export type PerfLineSpacing = 'compact' | 'normal' | 'relaxed'
+export type PerfChordColor = 'default' | 'accent' | 'high-contrast'
+export type PerfContrast = 'standard' | 'high'
+export type PerfTheme = 'system' | 'light' | 'dark'
+export type PerfDisplay = 'chordsAndLyrics' | 'lyricsOnly'
+
 export interface PreferenceValues {
   instrument: 'guitar' | 'piano'
   'editor.mode': 'visual' | 'source'
+  'perf.fontSize': PerfFontSize
+  'perf.lineSpacing': PerfLineSpacing
+  'perf.chordColor': PerfChordColor
+  'perf.contrast': PerfContrast
+  'perf.theme': PerfTheme
+  'perf.display': PerfDisplay
+  'perf.scrollSpeed': number
+  'perf.swipeNav': boolean
 }
 
 export type PreferenceKey = keyof PreferenceValues
 export type PreferenceValue<K extends PreferenceKey> = PreferenceValues[K]
 
+const FontSizeSchema = z
+  .number()
+  .int()
+  .refine((n): n is PerfFontSize => (PERF_FONT_SIZES as readonly number[]).includes(n))
+
 const SCHEMAS: { readonly [K in PreferenceKey]: z.ZodType<PreferenceValues[K]> } = {
   instrument: z.enum(['guitar', 'piano']),
   'editor.mode': z.enum(['visual', 'source']),
+  'perf.fontSize': FontSizeSchema,
+  'perf.lineSpacing': z.enum(['compact', 'normal', 'relaxed']),
+  'perf.chordColor': z.enum(['default', 'accent', 'high-contrast']),
+  'perf.contrast': z.enum(['standard', 'high']),
+  'perf.theme': z.enum(['system', 'light', 'dark']),
+  'perf.display': z.enum(['chordsAndLyrics', 'lyricsOnly']),
+  'perf.scrollSpeed': z.number().int().min(1).max(10),
+  'perf.swipeNav': z.boolean(),
 }
 
 export const PREFERENCE_DEFAULTS: Readonly<PreferenceValues> = {
   instrument: 'guitar',
   'editor.mode': 'visual',
+  'perf.fontSize': 18,
+  'perf.lineSpacing': 'normal',
+  'perf.chordColor': 'default',
+  'perf.contrast': 'standard',
+  'perf.theme': 'system',
+  'perf.display': 'chordsAndLyrics',
+  'perf.scrollSpeed': 3,
+  'perf.swipeNav': true,
 }
 
 export async function readPreference<K extends PreferenceKey>(

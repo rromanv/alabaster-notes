@@ -1,0 +1,578 @@
+import { isKeyValue } from '@/music/light'
+
+import { isRealCalendarDate } from '../../../shared/date'
+import type { EntityBody } from '../../../shared/entities'
+import { LIMITS } from '../../../shared/limits'
+import type { SetlistEntryRecord, SetlistRecord } from '../records'
+
+import { byEntryOrder } from './live'
+import type { WriteDeps } from './operations'
+import { bodyOf, localRevOf, recordOf } from './records'
+import { runWrite, type WriteContext, type WriteResult } from './writes'
+
+function run<T>(
+  deps: WriteDeps,
+  operation: (context: WriteContext, newId: () => string) => Promise<T>,
+): Promise<WriteResult<T>> {
+  const newId = deps.newId ?? (() => crypto.randomUUID())
+  const now = (deps.now ?? (() => Date.now()))()
+  return runWrite(deps.access, deps.session, (context) => operation(context, newId), now, newId)
+}
+
+function envelope(
+  context: WriteContext,
+  id: string,
+): {
+  id: string
+  libraryId: string
+  revision: null
+  updatedAt: number
+  deletedAt: null
+} {
+  return {
+    id,
+    libraryId: context.libraryId,
+    revision: null,
+    updatedAt: context.now,
+    deletedAt: null,
+  }
+}
+
+function normalizeOptionalText(value: string | null | undefined, max: number): string | null {
+  if (value === undefined || value === null) return null
+  const trimmed = value.trim()
+  if (trimmed === '') return null
+  if (trimmed.length > max) return trimmed
+  return trimmed
+}
+
+function validateKeyOverride(context: WriteContext, keyOverride: string | null): string | null {
+  if (keyOverride === null) return null
+  const trimmed = keyOverride.trim()
+  if (trimmed === '') return null
+  if (!isKeyValue(trimmed)) context.invalid()
+  return trimmed
+}
+
+function validateCapoOverride(context: WriteContext, capoOverride: number | null): number | null {
+  if (capoOverride === null) return null
+  if (!Number.isInteger(capoOverride) || capoOverride < 0 || capoOverride > 11) context.invalid()
+  return capoOverride
+}
+
+function validateDate(context: WriteContext, date: string | null | undefined): string | null {
+  if (date === undefined || date === null) return null
+  const trimmed = date.trim()
+  if (trimmed === '') return null
+  if (!isRealCalendarDate(trimmed)) context.invalid()
+  return trimmed
+}
+
+function patchSetlist(
+  setlist: SetlistRecord,
+  patch: Partial<EntityBody<'setlist'>>,
+): SetlistRecord {
+  const body: EntityBody<'setlist'> = { ...bodyOf('setlist', setlist), ...patch }
+  return {
+    ...setlist,
+    ...recordOf('setlist', body, {
+      id: setlist.id,
+      libraryId: setlist.libraryId,
+      revision: setlist.revision,
+      updatedAt: setlist.updatedAt,
+      deletedAt: setlist.deletedAt,
+    }),
+  }
+}
+
+function patchEntry(
+  entry: SetlistEntryRecord,
+  patch: Partial<EntityBody<'setlistEntry'>>,
+): SetlistEntryRecord {
+  const body: EntityBody<'setlistEntry'> = { ...bodyOf('setlistEntry', entry), ...patch }
+  return {
+    ...entry,
+    ...recordOf('setlistEntry', body, {
+      id: entry.id,
+      libraryId: entry.libraryId,
+      revision: entry.revision,
+      updatedAt: entry.updatedAt,
+      deletedAt: entry.deletedAt,
+    }),
+  }
+}
+
+// Setlist CRUD (SET-01) ------------------------------------------------------------------------
+
+export interface SetlistFields {
+  readonly name: string
+  readonly date?: string | null
+  readonly notes?: string | null
+}
+
+export function createSetlist(
+  deps: WriteDeps,
+  fields: SetlistFields,
+): Promise<WriteResult<string>> {
+  return run(deps, async (context, newId) => {
+    const name = fields.name.trim()
+    if (name === '' || name.length > LIMITS.setlistName) context.invalid()
+    const date = validateDate(context, fields.date)
+    const notes = normalizeOptionalText(fields.notes, LIMITS.setlistNotes)
+    if (notes !== null && notes.length > LIMITS.setlistNotes) context.invalid()
+    const id = newId()
+    context.put(
+      'setlist',
+      recordOf('setlist', { name, date, notes, isArchived: false }, envelope(context, id)),
+    )
+    return Promise.resolve(id)
+  })
+}
+
+export interface UpdateSetlistInput {
+  readonly setlistId: string
+  readonly rev: number
+  readonly patch: Partial<SetlistFields>
+}
+
+export function updateSetlist(
+  deps: WriteDeps,
+  input: UpdateSetlistInput,
+): Promise<WriteResult<void>> {
+  return run(deps, async (context) => {
+    const setlist = await context.live('setlist', input.setlistId)
+    if (localRevOf(setlist) !== input.rev) context.changed()
+    const patch: Partial<EntityBody<'setlist'>> = {}
+    if (input.patch.name !== undefined) {
+      const name = input.patch.name.trim()
+      if (name === '' || name.length > LIMITS.setlistName) context.invalid()
+      patch.name = name
+    }
+    if ('date' in input.patch) patch.date = validateDate(context, input.patch.date)
+    if ('notes' in input.patch) {
+      const notes = normalizeOptionalText(input.patch.notes, LIMITS.setlistNotes)
+      if (notes !== null && notes.length > LIMITS.setlistNotes) context.invalid()
+      patch.notes = notes
+    }
+    if (Object.keys(patch).length === 0) return
+    context.put('setlist', patchSetlist(setlist, patch))
+  })
+}
+
+export function setSetlistArchived(
+  deps: WriteDeps,
+  setlistId: string,
+  isArchived: boolean,
+): Promise<WriteResult<void>> {
+  return run(deps, async (context) => {
+    const setlist = await context.live('setlist', setlistId)
+    if ((setlist.isArchived ?? false) === isArchived) return
+    context.put('setlist', patchSetlist(setlist, { isArchived }))
+  })
+}
+
+export function duplicateSetlist(
+  deps: WriteDeps,
+  setlistId: string,
+  name: string,
+): Promise<WriteResult<string>> {
+  return run(deps, async (context, newId) => {
+    const trimmed = name.trim()
+    if (trimmed === '' || trimmed.length > LIMITS.setlistName) context.invalid()
+    const setlist = await context.live('setlist', setlistId)
+    const entries = (await context.liveBy('setlistEntry', 'setlistId', setlist.id)).sort(
+      byEntryOrder,
+    )
+    const copyId = newId()
+    const copyBody: EntityBody<'setlist'> = {
+      ...bodyOf('setlist', setlist),
+      name: trimmed,
+      isArchived: false,
+    }
+    context.put('setlist', recordOf('setlist', copyBody, envelope(context, copyId)))
+    for (const [position, entry] of entries.entries()) {
+      const entryBody: EntityBody<'setlistEntry'> = {
+        ...bodyOf('setlistEntry', entry),
+        setlistId: copyId,
+        position,
+      }
+      context.put('setlistEntry', recordOf('setlistEntry', entryBody, envelope(context, newId())))
+    }
+    return copyId
+  })
+}
+
+export function deleteSetlist(deps: WriteDeps, setlistId: string): Promise<WriteResult<void>> {
+  return run(deps, async (context) => {
+    const setlist = await context.live('setlist', setlistId)
+    const entries = await context.liveBy('setlistEntry', 'setlistId', setlist.id)
+    for (const entry of entries) context.remove('setlistEntry', entry)
+    context.remove('setlist', setlist)
+  })
+}
+
+// Entry Operations (SET-02, SET-03, SET-04) ----------------------------------------------------
+
+export interface AddSetlistEntryInput {
+  readonly setlistId: string
+  readonly arrangementId: string
+  readonly keyOverride?: string | null
+  readonly capoOverride?: number | null
+  readonly notes?: string | null
+}
+
+export function addSetlistEntry(
+  deps: WriteDeps,
+  input: AddSetlistEntryInput,
+): Promise<WriteResult<string>> {
+  return run(deps, async (context, newId) => {
+    const setlist = await context.live('setlist', input.setlistId)
+    const arrangement = await context.live('arrangement', input.arrangementId)
+    const song = await context.live('song', arrangement.songId)
+    const keyOverride = validateKeyOverride(context, input.keyOverride ?? null)
+    const capoOverride = validateCapoOverride(context, input.capoOverride ?? null)
+    const notes = normalizeOptionalText(input.notes, LIMITS.entryNotes)
+    if (notes !== null && notes.length > LIMITS.entryNotes) context.invalid()
+
+    const existing = await context.liveBy('setlistEntry', 'setlistId', setlist.id)
+    const maxPos = existing.reduce((max, item) => Math.max(max, item.position), -1)
+    const id = newId()
+    context.put(
+      'setlistEntry',
+      recordOf(
+        'setlistEntry',
+        {
+          setlistId: setlist.id,
+          position: maxPos + 1,
+          arrangementId: arrangement.id,
+          keyOverride,
+          capoOverride,
+          notes,
+          arrangementName: arrangement.name,
+          songTitle: song.title,
+        },
+        envelope(context, id),
+      ),
+    )
+    return id
+  })
+}
+
+export interface UpdateSetlistEntryInput {
+  readonly setlistId: string
+  readonly entryId: string
+  readonly rev: number
+  readonly patch: {
+    readonly arrangementId?: string
+    readonly keyOverride?: string | null
+    readonly capoOverride?: number | null
+    readonly notes?: string | null
+  }
+}
+
+export function updateSetlistEntry(
+  deps: WriteDeps,
+  input: UpdateSetlistEntryInput,
+): Promise<WriteResult<void>> {
+  return run(deps, async (context) => {
+    await context.live('setlist', input.setlistId)
+    const entry = await context.live('setlistEntry', input.entryId)
+    if (entry.setlistId !== input.setlistId || localRevOf(entry) !== input.rev) context.changed()
+
+    const patch: Partial<EntityBody<'setlistEntry'>> = {}
+    if (input.patch.arrangementId !== undefined) {
+      const arrangement = await context.live('arrangement', input.patch.arrangementId)
+      const song = await context.live('song', arrangement.songId)
+      patch.arrangementId = arrangement.id
+      patch.arrangementName = arrangement.name
+      patch.songTitle = song.title
+    }
+    if ('keyOverride' in input.patch) {
+      patch.keyOverride = validateKeyOverride(context, input.patch.keyOverride ?? null)
+    }
+    if ('capoOverride' in input.patch) {
+      patch.capoOverride = validateCapoOverride(context, input.patch.capoOverride ?? null)
+    }
+    if ('notes' in input.patch) {
+      const notes = normalizeOptionalText(input.patch.notes, LIMITS.entryNotes)
+      if (notes !== null && notes.length > LIMITS.entryNotes) context.invalid()
+      patch.notes = notes
+    }
+    if (Object.keys(patch).length === 0) return
+    context.put('setlistEntry', patchEntry(entry, patch))
+  })
+}
+
+export function removeSetlistEntry(
+  deps: WriteDeps,
+  setlistId: string,
+  entryId: string,
+): Promise<WriteResult<void>> {
+  return run(deps, async (context) => {
+    await context.live('setlist', setlistId)
+    const entry = await context.live('setlistEntry', entryId)
+    if (entry.setlistId !== setlistId) context.changed()
+    context.remove('setlistEntry', entry)
+    const remaining = (await context.liveBy('setlistEntry', 'setlistId', setlistId))
+      .filter((item) => item.id !== entryId)
+      .sort(byEntryOrder)
+    for (const [position, item] of remaining.entries()) {
+      if (item.position !== position) {
+        context.put('setlistEntry', patchEntry(item, { position }))
+      }
+    }
+  })
+}
+
+export interface ReorderSetlistEntriesInput {
+  readonly setlistId: string
+  readonly expectedOrder: readonly string[]
+  readonly orderedIds: readonly string[]
+}
+
+export function reorderSetlistEntries(
+  deps: WriteDeps,
+  input: ReorderSetlistEntriesInput,
+): Promise<WriteResult<void>> {
+  return run(deps, async (context) => {
+    await context.live('setlist', input.setlistId)
+    const live = (await context.liveBy('setlistEntry', 'setlistId', input.setlistId)).sort(
+      byEntryOrder,
+    )
+    const currentOrder = live.map((entry) => entry.id)
+    if (
+      currentOrder.length !== input.expectedOrder.length ||
+      currentOrder.some((id, index) => id !== input.expectedOrder[index])
+    ) {
+      context.changed()
+    }
+    if (input.orderedIds.length !== currentOrder.length) context.invalid()
+    const byId = new Map(live.map((entry) => [entry.id, entry]))
+    const seen = new Set<string>()
+    for (const id of input.orderedIds) {
+      if (!byId.has(id) || seen.has(id)) context.invalid()
+      seen.add(id)
+    }
+    for (const [position, id] of input.orderedIds.entries()) {
+      const entry = byId.get(id)
+      if (entry !== undefined && entry.position !== position) {
+        context.put('setlistEntry', patchEntry(entry, { position }))
+      }
+    }
+  })
+}
+
+// Atomic Setlist Bundle Import (SET-05, AM4) ---------------------------------------------------
+
+export interface PlannedNewSong {
+  readonly kind: 'create'
+  readonly bundleSongId: string
+  /** Target ID to write; when `preserveId` is true, must still be absent in DB. */
+  readonly targetId: string
+  readonly preserveId: boolean
+  readonly body: EntityBody<'song'>
+}
+
+export interface PlannedExistingSong {
+  readonly kind: 'existing'
+  readonly bundleSongId: string
+  readonly songId: string
+  readonly expectedLocalRev: number
+}
+
+export type PlannedSong = PlannedNewSong | PlannedExistingSong
+
+export type PlannedArrangement =
+  | {
+      readonly kind: 'reuse' | 'use-existing'
+      readonly bundleArrangementId: string
+      readonly arrangementId: string
+      readonly expectedSongId: string
+      readonly expectedLocalRev: number
+      readonly expectedSource: string
+    }
+  | {
+      readonly kind: 'create'
+      readonly bundleArrangementId: string
+      readonly bundleSongId: string
+      readonly targetId: string
+      readonly preserveId: boolean
+      readonly name: string
+      readonly source: string
+    }
+
+export type PlannedMissingCheck =
+  | {
+      readonly kind: 'link-existing'
+      readonly arrangementId: string
+      readonly expectedSongId: string
+      readonly expectedLocalRev: number
+    }
+  | {
+      readonly kind: 'keep-missing'
+      readonly arrangementId: string
+    }
+
+export interface PlannedBundleEntry {
+  readonly targetId: string
+  readonly preserveId: boolean
+  readonly position: number
+  /** Points into `arrangements` by `bundleArrangementId`, or null for `missing: true` entries. */
+  readonly bundleArrangementId: string | null
+  readonly missingCheck: PlannedMissingCheck | null
+  readonly keyOverride: string | null
+  readonly capoOverride: number | null
+  readonly notes: string | null
+  readonly arrangementName: string | null
+  readonly songTitle: string | null
+}
+
+export interface SetlistImportCommitPlan {
+  readonly setlistTargetId: string
+  readonly preserveSetlistId: boolean
+  readonly setlistBody: EntityBody<'setlist'>
+  readonly songs: readonly PlannedSong[]
+  readonly arrangements: readonly PlannedArrangement[]
+  readonly entries: readonly PlannedBundleEntry[]
+}
+
+/**
+ * Commits a validated setlist bundle import in one atomic `runWrite` transaction (C1 PLAN.md §3.3,
+ * AM4). Re-verifies every reused record, target song, absent preserved ID, and bidirectional
+ * missing-entry expectation inside the transaction so stale previews roll back cleanly.
+ */
+export function importSetlistBundle(
+  deps: WriteDeps,
+  plan: SetlistImportCommitPlan,
+): Promise<WriteResult<string>> {
+  return run(deps, async (context) => {
+    if (plan.preserveSetlistId) {
+      if ((await context.get('setlist', plan.setlistTargetId)) !== undefined) context.changed()
+    }
+
+    const songIdByBundle = new Map<string, string>()
+    const existingSongsTouched = new Set<string>()
+
+    for (const song of plan.songs) {
+      if (song.kind === 'existing') {
+        const liveSong = await context.live('song', song.songId)
+        if (localRevOf(liveSong) !== song.expectedLocalRev) context.changed()
+        songIdByBundle.set(song.bundleSongId, liveSong.id)
+      } else {
+        if (song.preserveId && (await context.get('song', song.targetId)) !== undefined) {
+          context.changed()
+        }
+        context.put('song', recordOf('song', song.body, envelope(context, song.targetId)))
+        songIdByBundle.set(song.bundleSongId, song.targetId)
+      }
+    }
+
+    const arrangementIdByBundle = new Map<string, string>()
+    for (const arr of plan.arrangements) {
+      if (arr.kind === 'create') {
+        const targetSongId = songIdByBundle.get(arr.bundleSongId)
+        if (targetSongId === undefined) return context.invalid()
+        if (arr.preserveId && (await context.get('arrangement', arr.targetId)) !== undefined) {
+          context.changed()
+        }
+        const liveSong = await context.live('song', targetSongId)
+        context.put(
+          'arrangement',
+          recordOf(
+            'arrangement',
+            {
+              songId: targetSongId,
+              name: arr.name,
+              source: arr.source,
+              createdAt: context.now,
+            },
+            envelope(context, arr.targetId),
+          ),
+        )
+        if (
+          plan.songs.some((s) => s.kind === 'existing' && s.songId === targetSongId) &&
+          !existingSongsTouched.has(targetSongId)
+        ) {
+          context.touch(liveSong)
+          existingSongsTouched.add(targetSongId)
+        }
+        arrangementIdByBundle.set(arr.bundleArrangementId, arr.targetId)
+      } else {
+        const liveArr = await context.live('arrangement', arr.arrangementId)
+        await context.live('song', arr.expectedSongId)
+        if (
+          liveArr.songId !== arr.expectedSongId ||
+          localRevOf(liveArr) !== arr.expectedLocalRev ||
+          liveArr.source !== arr.expectedSource
+        ) {
+          context.changed()
+        }
+        arrangementIdByBundle.set(arr.bundleArrangementId, liveArr.id)
+      }
+    }
+
+    context.put(
+      'setlist',
+      recordOf('setlist', plan.setlistBody, envelope(context, plan.setlistTargetId)),
+    )
+
+    for (const entry of plan.entries) {
+      if (entry.preserveId && (await context.get('setlistEntry', entry.targetId)) !== undefined) {
+        context.changed()
+      }
+      let resolvedArrangementId: string
+      if (entry.missingCheck !== null) {
+        if (entry.missingCheck.kind === 'link-existing') {
+          const liveArr = await context.live('arrangement', entry.missingCheck.arrangementId)
+          const liveSong = await context.live('song', entry.missingCheck.expectedSongId)
+          if (
+            liveArr.songId !== liveSong.id ||
+            localRevOf(liveArr) !== entry.missingCheck.expectedLocalRev
+          ) {
+            context.changed()
+          }
+          resolvedArrangementId = liveArr.id
+        } else {
+          // Exact negation of link-existing: not live with a live parent song.
+          const maybeArr = await context.get('arrangement', entry.missingCheck.arrangementId)
+          if (maybeArr !== undefined && maybeArr.deletedAt === null) {
+            const maybeSong = await context.get('song', maybeArr.songId)
+            if (maybeSong !== undefined && maybeSong.deletedAt === null) {
+              context.changed()
+            }
+          }
+          resolvedArrangementId = entry.missingCheck.arrangementId
+        }
+      } else {
+        const mapped =
+          entry.bundleArrangementId === null
+            ? undefined
+            : arrangementIdByBundle.get(entry.bundleArrangementId)
+        if (mapped === undefined) return context.invalid()
+        resolvedArrangementId = mapped
+      }
+
+      const keyOverride = validateKeyOverride(context, entry.keyOverride)
+      const capoOverride = validateCapoOverride(context, entry.capoOverride)
+      context.put(
+        'setlistEntry',
+        recordOf(
+          'setlistEntry',
+          {
+            setlistId: plan.setlistTargetId,
+            position: entry.position,
+            arrangementId: resolvedArrangementId,
+            keyOverride,
+            capoOverride,
+            notes: entry.notes,
+            arrangementName: entry.arrangementName,
+            songTitle: entry.songTitle,
+          },
+          envelope(context, entry.targetId),
+        ),
+      )
+    }
+
+    return plan.setlistTargetId
+  })
+}
