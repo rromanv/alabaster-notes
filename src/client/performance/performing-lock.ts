@@ -26,6 +26,7 @@ export class PerformingLock {
 
   #active = false
   #generation = 0
+  #locksFailed = false
   #releaseHold: (() => void) | null = null
 
   readonly #onPageHide = (): void => {
@@ -62,7 +63,7 @@ export class PerformingLock {
 
   /** True only while performing AND the current shared Web Lock is actually held (or Web Locks unavailable). */
   get held(): boolean {
-    return this.#active && (this.#locks === null || this.#releaseHold !== null)
+    return this.#active && (this.#locks === null || this.#locksFailed || this.#releaseHold !== null)
   }
 
   /**
@@ -74,6 +75,7 @@ export class PerformingLock {
     const start = !this.#active
     if (start) {
       this.#active = true
+      this.#locksFailed = false
       this.#win?.addEventListener('pagehide', this.#onPageHide)
       this.#win?.addEventListener('pageshow', this.#onPageShow)
       if (this.#locks === null) return Promise.resolve(true)
@@ -88,6 +90,7 @@ export class PerformingLock {
   release(): void {
     if (!this.#active) return
     this.#active = false
+    this.#locksFailed = false
     this.#generation += 1
     this.#win?.removeEventListener('pagehide', this.#onPageHide)
     this.#win?.removeEventListener('pageshow', this.#onPageShow)
@@ -104,14 +107,17 @@ export class PerformingLock {
     void this.#locks
       .request(PERFORMING_LOCK, { mode: 'shared' }, async () => {
         if (!this.#active || gen !== this.#generation) return
+        this.#locksFailed = false
         await new Promise<void>((resolveRelease) => {
           this.#releaseHold = resolveRelease
           this.#flushWaiters(true)
         })
       })
       .catch(() => {
+        // Degrade to window-message fallback rather than blanking the chart if Web Locks fail.
         if (this.#active && gen === this.#generation) {
-          this.#flushWaiters(false)
+          this.#locksFailed = true
+          this.#flushWaiters(true)
         }
       })
   }
