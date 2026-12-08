@@ -55,7 +55,9 @@ const shiftLabel = computed(() => {
   const signed =
     props.soundingSemitones > 6 ? props.soundingSemitones - 12 : props.soundingSemitones
   const text = signed > 0 ? `+${signed}` : String(signed)
-  return format('perform.semitoneShift', { delta: text })
+  return Math.abs(signed) === 1
+    ? format('perform.halfStepShift.one', { delta: text })
+    : format('perform.halfStepShift.other', { delta: text })
 })
 
 function onInstrumentChange(val: unknown): void {

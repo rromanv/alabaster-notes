@@ -82,11 +82,12 @@ const missingCount = computed(
   () => entries.value.filter((item) => item.status === 'missing').length,
 )
 
-const exportNote = computed(() =>
-  missingCount.value > 0
-    ? format('setlist.exportNoteWithMissing', { count: missingCount.value })
-    : t('setlist.exportNote'),
-)
+const exportNote = computed(() => {
+  if (missingCount.value === 0) return t('setlist.exportNote')
+  return missingCount.value === 1
+    ? t('setlist.exportNoteWithMissing.one')
+    : format('setlist.exportNoteWithMissing.other', { count: missingCount.value })
+})
 
 function openAddPicker(): void {
   pickerTargetEntry.value = null

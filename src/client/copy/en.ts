@@ -565,14 +565,15 @@ export const proposed = {
   'settings.build': 'Build',
   'settings.preferencesHeading': 'Preferences',
   'settings.instrumentHelp':
-    'Guitar shows capo controls and chord shapes; piano shows sounding chords only.',
+    'Guitar shows capo controls and fret shapes; piano hides capo and shows sounding chords.',
 
   'update.refresh': 'Refresh',
   'update.later': 'Later',
-  'update.blocked.unsaved': 'Save or export your changes, then refresh.',
-  'update.blocked.performing': 'Finish performance in your other window, then refresh.',
+  'update.blocked.unsaved':
+    'Your unsaved changes are still here. Save or export a copy, then refresh.',
+  'update.blocked.performing': 'Another window is in Performance Mode. Finish there, then refresh.',
   'update.blocked.busy': 'Another action is finishing. Try refreshing again in a moment.',
-  'update.blocked.unavailable': 'That update is no longer waiting to be applied.',
+  'update.blocked.unavailable': 'That update isn’t waiting anymore.',
 
   'setlists.count.one': '1 setlist',
   'setlists.count.other': '{count} setlists',
@@ -588,14 +589,15 @@ export const proposed = {
 
   'setlist.form.createTitle': 'Create Setlist',
   'setlist.form.editTitle': 'Edit Setlist Details',
-  'setlist.form.description': 'Name this setlist and add an optional date or notes for rehearsal.',
+  'setlist.form.description':
+    'Name this setlist and add an optional date or notes for rehearsal or service.',
   'setlist.form.name': 'Setlist name',
   'setlist.form.nameRequired': 'Give this setlist a name.',
-  'setlist.form.nameTooLong': 'Keep the name under {max} characters.',
+  'setlist.form.nameTooLong': 'Keep the name to {max} characters or fewer.',
   'setlist.form.date': 'Date (optional)',
   'setlist.form.dateInvalid': 'Enter a valid calendar date.',
   'setlist.form.notes': 'Notes (optional)',
-  'setlist.form.notesTooLong': 'Keep notes under {max} characters.',
+  'setlist.form.notesTooLong': 'Keep notes to {max} characters or fewer.',
   'setlist.form.save': 'Save Setlist',
 
   'setlist.actions': 'Setlist actions',
@@ -609,9 +611,11 @@ export const proposed = {
   'setlist.delete': 'Delete Setlist',
   'setlist.exportBundle': 'Export Setlist Bundle',
   'setlist.exportNote':
-    'Exports this setlist and its charts as a portable setlist bundle. This is not a full library backup.',
-  'setlist.exportNoteWithMissing':
-    'Exports this setlist as a portable bundle (not a full library backup). {count} missing entries have no chart file included.',
+    'Exports this setlist and its charts as a portable bundle. This isn’t a full library backup.',
+  'setlist.exportNoteWithMissing.one':
+    'Exports this setlist as a portable bundle, not a full library backup. 1 missing entry has no chart file included.',
+  'setlist.exportNoteWithMissing.other':
+    'Exports this setlist as a portable bundle, not a full library backup. {count} missing entries have no chart file included.',
   'setlist.exportTooLarge': 'This setlist is too large to export as one bundle.',
   'setlist.copySuffix': '(copy)',
   'setlist.importedSuffix': '(imported)',
@@ -620,12 +624,12 @@ export const proposed = {
     'No songs in this setlist yet. Add songs from your library to build the order.',
   'setlist.confirmDelete.title': 'Delete “{name}”?',
   'setlist.confirmDelete.body':
-    'This setlist and its order will be removed. Your songs and arrangements stay in your library.',
+    'Your songs and arrangements stay in your library. Only this setlist and its order will be removed.',
   'setlist.unnamedArrangement': 'Untitled arrangement',
 
   'setlist.entry.songNumber': 'Song {n}',
   'setlist.entry.arrangement': 'Arrangement',
-  'setlist.entry.key': 'Key override',
+  'setlist.entry.key': 'Key for this setlist',
   'setlist.entry.keyOriginal': 'Original ({key})',
   'setlist.entry.keyOriginalUnset': 'Original key',
   'setlist.entry.capo': 'Capo',
@@ -656,20 +660,25 @@ export const proposed = {
     'Choose a setlist bundle (.zip) to preview its songs and arrangements before adding them to your songbook.',
   'setlist.import.chooseFile': 'Choose a .zip bundle',
   'setlist.import.reading': 'Checking setlist bundle…',
-  'setlist.import.summary': '{entries} entries · {songs} songs',
+  'setlist.import.entryCount.one': '1 entry',
+  'setlist.import.entryCount.other': '{count} entries',
+  'setlist.import.chartCount.one': '1 chart',
+  'setlist.import.chartCount.other': '{count} charts',
   'setlist.import.copyNotice':
-    'A setlist with this reference already exists, so it will be added as a separate copy.',
-  'setlist.import.missingNotice':
-    '{count} entries refer to charts not included in this bundle and will appear as missing until resolved.',
+    'This setlist is already in your songbook, so it will be added as a separate copy.',
+  'setlist.import.missingNotice.one':
+    '1 entry has no chart in this bundle and will show as missing until you pick an arrangement or remove it.',
+  'setlist.import.missingNotice.other':
+    '{count} entries have no chart in this bundle and will show as missing until you pick an arrangement or remove them.',
   'setlist.import.status.reuse': 'Matches your songbook',
   'setlist.import.status.attach': 'Adds arrangement to existing song',
   'setlist.import.status.new': 'New song',
-  'setlist.import.status.conflict': 'Different chart with the same reference',
+  'setlist.import.status.conflict': 'Differs from the version in your songbook',
   'setlist.import.choice.new': 'Import as new arrangement',
   'setlist.import.choice.existing': 'Use existing arrangement',
   'setlist.import.confirm': 'Import Setlist',
   'setlist.import.stale':
-    'Your songbook changed while this preview was open. Review the updated summary before importing.',
+    'Your songbook changed while this preview was open, so nothing was imported yet. Review the updated summary before importing.',
   'setlist.import.error.notZip': 'Choose a .zip setlist bundle.',
   'setlist.import.error.tooLarge': 'This bundle is too large to import safely.',
   'setlist.import.error.invalid':
@@ -726,22 +735,23 @@ export const proposed = {
   'perform.transposeUp': 'Up half step',
   'perform.soundingKey': 'Sounding key',
   'perform.shapeKey': 'Playing shapes in {key}',
-  'perform.semitoneShift': '{delta} semitones',
+  'perform.halfStepShift.one': '{delta} half step',
+  'perform.halfStepShift.other': '{delta} half steps',
   'perform.resetKeyCapo': 'Reset to Default',
   'perform.applyToSetlist': 'Save to This Setlist Entry',
   'perform.appliedToSetlist': 'Updated for this setlist entry.',
   'perform.saveAsArrangement': 'Save as New Arrangement',
   'perform.saveAsArrangementDescription':
-    'Creates a new arrangement transposed to the current sounding key. Your original arrangement stays untouched.',
+    'Creates a new transposed arrangement without changing the original. Capo stays a display setting.',
   'perform.saveAsArrangementNoTranspose':
     'Transpose the sounding key first to save a transposed arrangement. Capo stays a display setting.',
   'perform.saveAsArrangementName': 'New arrangement name',
   'perform.saveAsArrangementConfirm': 'Save Arrangement',
   'perform.savedArrangement': 'Saved as “{name}”.',
   'perform.modeMismatchNotice':
-    'This setlist’s saved key no longer matches the chart’s major or minor mode, so chords were shifted by semitones.',
+    'This setlist’s saved key no longer matches the chart’s major or minor mode, so chords were shifted by half steps.',
   'perform.keylessNotice':
-    'This chart has no key set yet. Use half-step buttons to transpose during performance.',
+    'This chart has no key set yet. Use the half-step buttons to transpose during performance.',
   'perform.archivedNotice': 'This song is archived in your library.',
   'perform.emptySetlist': 'This setlist has no songs yet.',
   'perform.notReady': 'Your songbook isn’t ready on this device yet.',
@@ -755,16 +765,16 @@ export const proposed = {
   'perform.saveRefused.ambiguousChord':
     'One of the transposed chords would read ambiguously, so nothing was saved.',
   'perform.saveRefused.transposeInstruction':
-    'This chart contains an inline transpose directive, so it can’t be saved transposed automatically.',
+    'This chart includes a transpose instruction, so it can’t be saved transposed automatically.',
   'perform.saveRefused.chordGrid':
-    'This chart includes a chord grid that can’t be rewritten automatically.',
+    'This chart includes a chord grid that can’t be saved transposed automatically.',
   'perform.saveRefused.conditionalKey':
-    'This chart uses a conditional key directive that can’t be rewritten automatically.',
+    'This chart uses a conditional key line that can’t be saved transposed automatically.',
   'perform.saveRefused.invalidKey':
     'This chart’s key line couldn’t be read, so it can’t be saved transposed automatically.',
   'perform.saveRefused.noKey': 'This chart has no key set, so it can’t be saved to a named key.',
   'perform.saveRefused.modeMismatch':
-    'The target key’s major or minor mode doesn’t match this chart.',
+    'The chosen key doesn’t match this chart’s major or minor mode, so nothing was saved.',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const

@@ -147,6 +147,24 @@ async function onCommit(): Promise<void> {
   }
 }
 
+function summaryText(info: SetlistImportPreview): string {
+  const entries =
+    info.entryCount === 1
+      ? t('setlist.import.entryCount.one')
+      : format('setlist.import.entryCount.other', { count: info.entryCount })
+  const charts =
+    info.items.length === 1
+      ? t('setlist.import.chartCount.one')
+      : format('setlist.import.chartCount.other', { count: info.items.length })
+  return `${entries} · ${charts}`
+}
+
+function missingText(count: number): string {
+  return count === 1
+    ? t('setlist.import.missingNotice.one')
+    : format('setlist.import.missingNotice.other', { count })
+}
+
 function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'): string {
   switch (status) {
     case 'reuse':
@@ -200,18 +218,13 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
           <div class="flex flex-col gap-1 rounded-lg border bg-card p-3">
             <p class="font-semibold">{{ preview.setlistName }}</p>
             <p class="text-sm text-muted-foreground">
-              {{
-                format('setlist.import.summary', {
-                  entries: preview.entryCount,
-                  songs: preview.items.length,
-                })
-              }}
+              {{ summaryText(preview) }}
             </p>
             <p v-if="preview.importedCopy" class="text-sm text-muted-foreground">
               {{ t('setlist.import.copyNotice') }}
             </p>
             <p v-if="preview.missingEntries > 0" class="text-sm text-muted-foreground">
-              {{ format('setlist.import.missingNotice', { count: preview.missingEntries }) }}
+              {{ missingText(preview.missingEntries) }}
             </p>
           </div>
 
