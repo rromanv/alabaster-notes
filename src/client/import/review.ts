@@ -1,4 +1,4 @@
-import { foldKey } from '@/bootstrap/project'
+import { titleKey } from '@/bootstrap/project'
 import { utf8Bytes } from '@/bootstrap/snapshot'
 import type { ExpectedStoredCount, ImportItem } from '@/db/library/operations'
 import { sanitizeFilename } from '@/export/filename'
@@ -120,7 +120,7 @@ export interface Described {
   readonly flags: readonly Flag[]
   /** A typed title or key couldn't be written into the chart cleanly (shown on the card). */
   readonly invalidEdit: boolean
-  /** Serialized arrangement body would exceed `MAX_BODY_BYTES` (AM6). */
+  /** Source exceeds `LIMITS.chartSource` (60,000 chars) or serialized body exceeds `MAX_BODY_BYTES` (AM6). */
   readonly tooLarge: boolean
 }
 
@@ -144,22 +144,25 @@ export function arrangementBodyFits(name: string, source: string): boolean {
 function stripTitlePrefix(stem: string, titles: readonly (string | null | undefined)[]): string {
   const cleanStem = stem.normalize('NFC').trim()
   if (cleanStem === '') return ''
+  const normalizedVariants = new Set<string>()
   for (const rawTitle of titles) {
     const trimmed = rawTitle?.normalize('NFC').trim() ?? ''
     if (trimmed === '') continue
-    const variants = [trimmed, sanitizeFilename(trimmed, '')]
-    for (const variant of variants) {
-      if (variant === '') continue
-      const prefixLen = variant.length + 3
-      if (cleanStem.length <= prefixLen) continue
-      if (
-        cleanStem.slice(0, prefixLen).toLocaleLowerCase('en') ===
-        `${variant} - `.toLocaleLowerCase('en')
-      ) {
-        const rest = cleanStem.slice(prefixLen).trim()
-        if (rest !== '') return rest
-      }
+    normalizedVariants.add(trimmed.toLocaleLowerCase('en'))
+    const sanitized = sanitizeFilename(trimmed, '')
+    if (sanitized !== '') normalizedVariants.add(sanitized.toLocaleLowerCase('en'))
+  }
+  if (normalizedVariants.size === 0) return cleanStem
+  // Walk actual ` - ` separator boundaries in `cleanStem` so Unicode case-folding length changes
+  // (e.g. `İ` <-> `i\u0307`) never shift the slice index.
+  let pos = cleanStem.indexOf(' - ')
+  while (pos !== -1) {
+    const candidatePrefix = cleanStem.slice(0, pos).toLocaleLowerCase('en')
+    if (normalizedVariants.has(candidatePrefix)) {
+      const rest = cleanStem.slice(pos + 3).trim()
+      if (rest !== '') return rest
     }
+    pos = cleanStem.indexOf(' - ', pos + 3)
   }
   return cleanStem
 }
@@ -294,12 +297,7 @@ export function describe(
 
 // Duplicate detection (IMP-03, B2 PLAN.md §7.4) -------------------------------------------------
 
-/** Title match key: folded, punctuation removed, spaces collapsed. */
-export function titleKey(title: string): string {
-  return foldKey(title.normalize('NFC'))
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
-}
+export { titleKey }
 
 export interface StoredArrangementSummary {
   readonly songId: string
@@ -410,7 +408,6 @@ export interface GroupMemberInput {
 /** Evidence-only record of a skipped member removed via Remove Skipped (Sol B1 / Opus B1). */
 export interface RemovedGroupEvidence {
   readonly source: string
-  readonly title: string
   readonly suggestedArrangementName?: string
   readonly songTitleHint?: string
 }
@@ -421,6 +418,7 @@ export interface GroupMemberDefault {
   /** Populated for auto-linked songbook arrangements for transaction-level recheck (AM1/AM2). */
   readonly expectedCounts?: readonly ExpectedStoredCount[]
   readonly expectedMatchSources?: readonly string[]
+  readonly expectedUnmatchedSources?: readonly string[]
   readonly expectedTitleKey?: string
 }
 
@@ -458,9 +456,13 @@ export function resolveGroupDefaults(
 
   const allMatchedSongs = new Set<string>()
   const matchedSourcesSet = new Set<string>()
+  const unmatchedSourcesSet = new Set<string>()
   for (const member of members) {
     if (member.duplicates.sameChart.length > 0) {
       matchedSourcesSet.add(member.described.source)
+      unmatchedSourcesSet.delete(member.described.source)
+    } else if (!matchedSourcesSet.has(member.described.source)) {
+      unmatchedSourcesSet.add(member.described.source)
     }
     for (const songId of member.duplicates.sameChart) {
       allMatchedSongs.add(songId)
@@ -470,7 +472,12 @@ export function resolveGroupDefaults(
     const hits = (index.sourcesByLength.get(ev.source.length) ?? []).filter(
       (entry) => entry.source === ev.source,
     )
-    if (hits.length > 0) matchedSourcesSet.add(ev.source)
+    if (hits.length > 0) {
+      matchedSourcesSet.add(ev.source)
+      unmatchedSourcesSet.delete(ev.source)
+    } else if (!matchedSourcesSet.has(ev.source)) {
+      unmatchedSourcesSet.add(ev.source)
+    }
     for (const hit of hits) allMatchedSongs.add(hit.songId)
   }
 
@@ -566,12 +573,14 @@ export function resolveGroupDefaults(
   // Freeze reviewedCounts snapshot after loop completion (Opus NB7).
   const frozenCounts: readonly ExpectedStoredCount[] = [...reviewedCounts]
   const matchedSources: readonly string[] = [...matchedSourcesSet]
+  const unmatchedSources: readonly string[] = [...unmatchedSourcesSet]
   for (const key of pendingAttachKeys) {
     defaultsByKey.set(key, {
       choice: 'arrangement',
       target: { kind: 'song', songId: candidateSongId },
       expectedCounts: frozenCounts,
       expectedMatchSources: matchedSources,
+      expectedUnmatchedSources: unmatchedSources,
       expectedTitleKey: groupTitleKey,
     })
   }
@@ -590,6 +599,7 @@ export interface ImportItemOptions {
   readonly targetTitle?: string | null
   readonly expectedCounts?: readonly ExpectedStoredCount[]
   readonly expectedMatchSources?: readonly string[]
+  readonly expectedUnmatchedSources?: readonly string[]
   readonly expectedTitleKey?: string
 }
 
@@ -620,6 +630,9 @@ export function importItem(
       ...(options.expectedMatchSources === undefined
         ? {}
         : { expectedMatchSources: options.expectedMatchSources }),
+      ...(options.expectedUnmatchedSources === undefined
+        ? {}
+        : { expectedUnmatchedSources: options.expectedUnmatchedSources }),
       ...(options.expectedTitleKey === undefined
         ? {}
         : { expectedTitleKey: options.expectedTitleKey }),

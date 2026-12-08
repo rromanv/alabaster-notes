@@ -159,6 +159,7 @@ interface AutoLinkMeta {
   readonly kind: 'import' | 'songbook'
   readonly expectedCounts?: readonly ExpectedStoredCount[]
   readonly expectedMatchSources?: readonly string[]
+  readonly expectedUnmatchedSources?: readonly string[]
   readonly expectedTitleKey?: string
 }
 const autoLinkMeta = reactive(new Map<string, AutoLinkMeta>())
@@ -293,6 +294,9 @@ function applyDefaults(): void {
           ...(def.expectedMatchSources === undefined
             ? {}
             : { expectedMatchSources: def.expectedMatchSources }),
+          ...(def.expectedUnmatchedSources === undefined
+            ? {}
+            : { expectedUnmatchedSources: def.expectedUnmatchedSources }),
           ...(def.expectedTitleKey === undefined ? {} : { expectedTitleKey: def.expectedTitleKey }),
         })
       } else {
@@ -608,13 +612,12 @@ async function clearSkipped(): Promise<void> {
       const desc = described.value[i]
       if (candidate.groupKey !== undefined) {
         affectedGroups.add(candidate.groupKey)
-        // Preserve match evidence when removing a skipped card so songbook-matched siblings stay
-        // attached across Remove Skipped and later refreshes (Sol B1 / Opus B1).
-        if (desc !== undefined && (duplicates.value[i]?.sameChart.length ?? 0) > 0) {
+        // Preserve match and unmatched source evidence when removing a skipped card so songbook-matched
+        // siblings stay attached and every reviewed group source is rechecked on commit (Sol B1/B2, Opus B1).
+        if (desc !== undefined) {
           const list = removedGroupEvidence.get(candidate.groupKey) ?? []
           list.push({
             source: desc.source,
-            title: desc.title,
             ...(candidate.suggestedArrangementName === undefined
               ? {}
               : { suggestedArrangementName: candidate.suggestedArrangementName }),
@@ -852,6 +855,9 @@ function itemsOf(shown?: ReadonlyMap<string, Shown>): ImportItem[] {
         ...(meta?.expectedMatchSources === undefined
           ? {}
           : { expectedMatchSources: meta.expectedMatchSources }),
+        ...(meta?.expectedUnmatchedSources === undefined
+          ? {}
+          : { expectedUnmatchedSources: meta.expectedUnmatchedSources }),
         ...(meta?.expectedTitleKey === undefined
           ? {}
           : { expectedTitleKey: meta.expectedTitleKey }),

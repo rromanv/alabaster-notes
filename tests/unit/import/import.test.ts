@@ -1194,7 +1194,7 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
     )
     expect(wrongTitleRes.matchKind).toBe('ambiguous')
 
-    // Smart filename prefix stripping when no manifest is present.
+    // Smart filename prefix stripping when no manifest is present (including Unicode İ <-> i̇ length changes).
     const looseSibling = candidateFrom(
       'l1',
       'Battle Belongs - Original (copy).chordpro',
@@ -1210,6 +1210,16 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
         'Battle Belongs',
       ),
     ).toBe('Original (copy)')
+    const unicodeSibling = candidateFrom('l2', 'i\u0307 - Acoustic.chordpro', '.chordpro', '[G]Hi')
+    unicodeSibling.choice = 'arrangement'
+    expect(
+      defaultArrangementNameOf(
+        unicodeSibling,
+        describeCandidate(unicodeSibling, 'Untitled'),
+        { original: 'Original', imported: 'Imported' },
+        'İ',
+      ),
+    ).toBe('Acoustic')
 
     // Manifest failure & partial-group edge cases:
     // (1) Foreign charts.json -> ordinary type rejection.

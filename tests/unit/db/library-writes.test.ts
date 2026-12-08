@@ -599,6 +599,59 @@ describe('runWrite guards', () => {
     )
     expect(missingSource.kind).toBe('changed')
 
+    // Sol R2 B2 (1): deleting one of TWO previously matched sources still returns `changed` (per-source check!).
+    const oneOfTwoDeleted = await importBatch(
+      deps,
+      [
+        {
+          kind: 'arrangement',
+          songId: FIRST,
+          name: 'Acoustic',
+          source: '[D]New',
+          expectedMatchSources: [firstArr.source, '[G]Deleted second match'],
+        },
+      ],
+      false,
+    )
+    expect(oneOfTwoDeleted.kind).toBe('changed')
+
+    // Sol R2 B2 (2): adding a previously unmatched group source (e.g. from a skipped card) to another song returns `changed`!
+    const skippedSourceNowStored = '[E]Skipped card chart'
+    const otherWithSkipped = await importBatch(
+      deps,
+      [
+        {
+          kind: 'song',
+          fields: {
+            title: 'Unrelated Song',
+            alternateTitle: null,
+            language: null,
+            notes: null,
+            sourceReference: null,
+          },
+          arrangementName: 'Original',
+          source: skippedSourceNowStored,
+        },
+      ],
+      false,
+    )
+    expect(otherWithSkipped.kind).toBe('ok')
+    const skippedBecameAmbiguous = await importBatch(
+      deps,
+      [
+        {
+          kind: 'arrangement',
+          songId: FIRST,
+          name: 'Acoustic',
+          source: '[D]New',
+          expectedMatchSources: [firstArr.source],
+          expectedUnmatchedSources: [skippedSourceNowStored],
+        },
+      ],
+      false,
+    )
+    expect(skippedBecameAmbiguous.kind).toBe('changed')
+
     // Add a second song holding firstArr.source -> uniqueness predicate now fails as `changed` (Sol B2).
     const secondSong = await importBatch(
       deps,

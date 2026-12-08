@@ -1,4 +1,4 @@
-import { foldKey } from '@/bootstrap/project'
+import { foldKey, titleKey } from '@/bootstrap/project'
 import { updateDirectives, type DirectiveChange } from '@/music/light'
 
 import { normalizeArrangementKey } from '../../../shared/charts-manifest'
@@ -360,8 +360,10 @@ export type ImportItem = { readonly unmatched?: boolean } & (
       readonly source: string
       /** Reviewed stored counts for auto-linked manifest items; rechecked inside the write (AM2). */
       readonly expectedCounts?: readonly ExpectedStoredCount[]
-      /** Matched sources from the manifest group that justified unique auto-linking to `songId`. */
+      /** Matched sources from the manifest group; each must still belong exclusively to `songId`. */
       readonly expectedMatchSources?: readonly string[]
+      /** Previously unmatched sources in the manifest group; none may now exist on any live song. */
+      readonly expectedUnmatchedSources?: readonly string[]
       /** Folded group title key that `songId` (primary or alternate title) must still match. */
       readonly expectedTitleKey?: string
     }
@@ -372,12 +374,6 @@ export type ImportItem = { readonly unmatched?: boolean } & (
       readonly source: string
     }
 )
-
-function foldedTitleKey(title: string): string {
-  return foldKey(title.normalize('NFC'))
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
-}
 
 /** The whole import in one transaction: all of it is saved, or none (B2 PLAN.md §7.4). */
 export function importBatch(
@@ -406,6 +402,7 @@ export function importBatch(
         item.kind === 'arrangement' &&
         (item.expectedCounts !== undefined ||
           item.expectedMatchSources !== undefined ||
+          item.expectedUnmatchedSources !== undefined ||
           item.expectedTitleKey !== undefined),
     )
     let allLiveArrangements: ArrangementRecord[] | null = null
@@ -419,8 +416,8 @@ export function importBatch(
       }
     }
 
-    // 3. Recheck auto-linked songbook destinations (live, title parity, uniqueness across all live
-    //    songs, and reviewed multiset counts) inside the transaction (AM1/AM2, IMP-03).
+    // 3. Recheck auto-linked songbook destinations (live, title parity, per-source ownership across
+    //    every reviewed group source, and reviewed multiset counts) inside the transaction (AM1/AM2).
     if (hasAutoLinkedChecks && allLiveArrangements !== null) {
       const liveArrsBySong = new Map<string, ArrangementRecord[]>()
       const songIdsBySource = new Map<string, Set<string>>()
@@ -438,27 +435,35 @@ export function importBatch(
           item.kind !== 'arrangement' ||
           (item.expectedCounts === undefined &&
             item.expectedMatchSources === undefined &&
+            item.expectedUnmatchedSources === undefined &&
             item.expectedTitleKey === undefined)
         ) {
           continue
         }
         const liveSong = await context.live('song', item.songId)
         if (item.expectedTitleKey !== undefined) {
-          const matchesPrimary = foldedTitleKey(liveSong.title) === item.expectedTitleKey
+          const matchesPrimary = titleKey(liveSong.title) === item.expectedTitleKey
           const matchesAlternate =
             typeof liveSong.alternateTitle === 'string' &&
-            foldedTitleKey(liveSong.alternateTitle) === item.expectedTitleKey
+            titleKey(liveSong.alternateTitle) === item.expectedTitleKey
           if (!matchesPrimary && !matchesAlternate) context.changed()
         }
-        if (item.expectedMatchSources !== undefined && item.expectedMatchSources.length > 0) {
-          const matchedSongIds = new Set<string>()
+        // Every previously matched source must still exist and belong exclusively to `item.songId`.
+        if (item.expectedMatchSources !== undefined) {
           for (const source of item.expectedMatchSources) {
             const owners = songIdsBySource.get(source)
-            if (owners === undefined) continue
-            for (const ownerSongId of owners) matchedSongIds.add(ownerSongId)
+            if (owners === undefined || owners.size !== 1 || !owners.has(item.songId)) {
+              context.changed()
+            }
           }
-          if (matchedSongIds.size !== 1 || !matchedSongIds.has(item.songId)) {
-            context.changed()
+        }
+        // Every previously unmatched source in the group (including skipped cards) must still be absent.
+        if (item.expectedUnmatchedSources !== undefined) {
+          for (const source of item.expectedUnmatchedSources) {
+            const owners = songIdsBySource.get(source)
+            if (owners !== undefined && owners.size > 0) {
+              context.changed()
+            }
           }
         }
         if (item.expectedCounts !== undefined) {
