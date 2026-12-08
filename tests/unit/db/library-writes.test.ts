@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { titleKey } from '@/bootstrap/project'
 import type { LockRequester } from '@/db/library/access'
 import {
   addArrangement,
@@ -541,57 +542,106 @@ describe('runWrite guards', () => {
     expect(await tables.songs.count()).toBe(songsBefore)
     expect(await tables.outbox.count()).toBe(outboxBefore)
 
-    // 4. AM1/AM2 transaction rechecks: multiset count mismatch, concurrent rename (expectedTitleKey),
-    //    missing match source, and concurrent second song making match ambiguous all return `changed`.
-    const firstSong = must(await tables.songs.get(FIRST))
-    const firstArr = must(await tables.arrangements.where('songId').equals(FIRST).first())
+    // 4. AM1/AM2 transaction rechecks on a song with unique charts: happy path passes (`ok`), while
+    //    multiset count mismatch, concurrent rename (expectedTitleKey), missing/deleted match source,
+    //    previously unmatched skipped source appearing, and concurrent second-song ambiguity all return `changed`.
+    const uniqueSong = await createSong(deps, {
+      fields: {
+        title: 'Unique Anthem',
+        alternateTitle: null,
+        language: 'en',
+        notes: null,
+        sourceReference: null,
+      },
+      draft: false,
+      tags: [],
+      arrangementName: 'Original',
+      source: '{title: Unique Anthem}\n[G]Exclusive chart 1',
+    })
+    expect(uniqueSong.kind).toBe('ok')
+    const targetSongId = uniqueSong.kind === 'ok' ? uniqueSong.value : ''
+    const uniqueMatch1 = '{title: Unique Anthem}\n[G]Exclusive chart 1'
+    const uniqueMatch2 = '{title: Unique Anthem}\n[C]Exclusive chart 2'
+    const secondOnTarget = await importBatch(
+      deps,
+      [
+        {
+          kind: 'arrangement',
+          songId: targetSongId,
+          name: 'Second Stored',
+          source: uniqueMatch2,
+        },
+      ],
+      false,
+    )
+    expect(secondOnTarget.kind).toBe('ok')
+
+    // (a) Happy path: both matched sources exclusively on targetSongId + absent unmatched sources + matching title/counts -> ok!
+    const happyAutoLink = await importBatch(
+      deps,
+      [
+        {
+          kind: 'arrangement',
+          songId: targetSongId,
+          name: 'Acoustic',
+          source: '[D]Brand new acoustic',
+          expectedTitleKey: titleKey('Unique Anthem'),
+          expectedMatchSources: [uniqueMatch1, uniqueMatch2],
+          expectedUnmatchedSources: ['[D]Brand new acoustic', '[F]Still absent skipped chart'],
+          expectedCounts: [
+            { arrangementKey: 'original', source: uniqueMatch1, count: 1 },
+            { arrangementKey: 'acoustic', source: '[D]Brand new acoustic', count: 0 },
+          ],
+        },
+      ],
+      false,
+    )
+    expect(happyAutoLink.kind).toBe('ok')
+
+    // (b) Multiset count mismatch (reviewed saw 0 copies of Original, but 1 is stored) -> changed.
     const staleCount = await importBatch(
       deps,
       [
         {
           kind: 'arrangement',
-          songId: FIRST,
-          name: firstArr.name,
-          source: firstArr.source,
-          expectedMatchSources: [firstArr.source],
-          expectedTitleKey: firstSong.title.toLowerCase(),
-          expectedCounts: [
-            {
-              arrangementKey: firstArr.name.toLowerCase(),
-              source: firstArr.source,
-              count: 0, // Reviewed saw 0 copies, but 1 copy is now stored!
-            },
-          ],
+          songId: targetSongId,
+          name: 'Original',
+          source: uniqueMatch1,
+          expectedTitleKey: titleKey('Unique Anthem'),
+          expectedMatchSources: [uniqueMatch1],
+          expectedCounts: [{ arrangementKey: 'original', source: uniqueMatch1, count: 0 }],
         },
       ],
       false,
     )
     expect(staleCount.kind).toBe('changed')
 
+    // (c) Concurrent rename (expectedTitleKey mismatch) -> changed.
     const renamedTitle = await importBatch(
       deps,
       [
         {
           kind: 'arrangement',
-          songId: FIRST,
-          name: 'Acoustic',
-          source: '[D]New',
-          expectedMatchSources: [firstArr.source],
-          expectedTitleKey: 'different title after rename',
+          songId: targetSongId,
+          name: 'Bridge',
+          source: '[D]New bridge',
+          expectedMatchSources: [uniqueMatch1],
+          expectedTitleKey: titleKey('Different Title After Rename'),
         },
       ],
       false,
     )
     expect(renamedTitle.kind).toBe('changed')
 
+    // (d) Missing match source & deleting 1 of 2 matched sources (per-source check!) -> changed.
     const missingSource = await importBatch(
       deps,
       [
         {
           kind: 'arrangement',
-          songId: FIRST,
-          name: 'Acoustic',
-          source: '[D]New',
+          songId: targetSongId,
+          name: 'Bridge',
+          source: '[D]New bridge',
           expectedMatchSources: ['[G]No longer stored'],
         },
       ],
@@ -599,23 +649,22 @@ describe('runWrite guards', () => {
     )
     expect(missingSource.kind).toBe('changed')
 
-    // Sol R2 B2 (1): deleting one of TWO previously matched sources still returns `changed` (per-source check!).
     const oneOfTwoDeleted = await importBatch(
       deps,
       [
         {
           kind: 'arrangement',
-          songId: FIRST,
-          name: 'Acoustic',
-          source: '[D]New',
-          expectedMatchSources: [firstArr.source, '[G]Deleted second match'],
+          songId: targetSongId,
+          name: 'Bridge',
+          source: '[D]New bridge',
+          expectedMatchSources: [uniqueMatch1, '[G]Deleted second match'],
         },
       ],
       false,
     )
     expect(oneOfTwoDeleted.kind).toBe('changed')
 
-    // Sol R2 B2 (2): adding a previously unmatched group source (e.g. from a skipped card) to another song returns `changed`!
+    // (e) Previously unmatched group source (e.g. skipped card) added to another song -> changed.
     const skippedSourceNowStored = '[E]Skipped card chart'
     const otherWithSkipped = await importBatch(
       deps,
@@ -641,10 +690,11 @@ describe('runWrite guards', () => {
       [
         {
           kind: 'arrangement',
-          songId: FIRST,
-          name: 'Acoustic',
-          source: '[D]New',
-          expectedMatchSources: [firstArr.source],
+          songId: targetSongId,
+          name: 'Bridge',
+          source: '[D]New bridge',
+          expectedTitleKey: titleKey('Unique Anthem'),
+          expectedMatchSources: [uniqueMatch1],
           expectedUnmatchedSources: [skippedSourceNowStored],
         },
       ],
@@ -652,7 +702,7 @@ describe('runWrite guards', () => {
     )
     expect(skippedBecameAmbiguous.kind).toBe('changed')
 
-    // Add a second song holding firstArr.source -> uniqueness predicate now fails as `changed` (Sol B2).
+    // (f) Concurrent second song storing uniqueMatch1 makes destination ambiguous -> changed.
     const secondSong = await importBatch(
       deps,
       [
@@ -666,7 +716,7 @@ describe('runWrite guards', () => {
             sourceReference: null,
           },
           arrangementName: 'Original',
-          source: firstArr.source,
+          source: uniqueMatch1,
         },
       ],
       false,
@@ -678,10 +728,11 @@ describe('runWrite guards', () => {
       [
         {
           kind: 'arrangement',
-          songId: FIRST,
-          name: 'Acoustic',
-          source: '[D]New',
-          expectedMatchSources: [firstArr.source],
+          songId: targetSongId,
+          name: 'Bridge',
+          source: '[D]New bridge',
+          expectedTitleKey: titleKey('Unique Anthem'),
+          expectedMatchSources: [uniqueMatch1],
         },
       ],
       false,

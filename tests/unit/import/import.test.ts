@@ -1220,6 +1220,82 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
         'İ',
       ),
     ).toBe('Acoustic')
+    // Target title priority beats shorter chart title prefix (`Grace - Live` over `Grace`).
+    const multiDash = candidateFrom(
+      'l3',
+      'Grace - Live - Acoustic.chordpro',
+      '.chordpro',
+      '{title: Grace}\n[G]Hi',
+    )
+    multiDash.choice = 'arrangement'
+    expect(
+      defaultArrangementNameOf(
+        multiDash,
+        describeCandidate(multiDash, 'Untitled'),
+        { original: 'Original', imported: 'Imported' },
+        'Grace - Live',
+      ),
+    ).toBe('Acoustic')
+    // Overlapping ` - - ` separator (`Grace -` target title).
+    const overlapDash = candidateFrom(
+      'l4',
+      'Grace - - Acoustic.chordpro',
+      '.chordpro',
+      '{title: Grace -}\n[G]Hi',
+    )
+    overlapDash.choice = 'arrangement'
+    expect(
+      defaultArrangementNameOf(
+        overlapDash,
+        describeCandidate(overlapDash, 'Untitled'),
+        { original: 'Original', imported: 'Imported' },
+        'Grace -',
+      ),
+    ).toBe('Acoustic')
+
+    // resolveGroupDefaults emits expectedUnmatchedSources (including removed evidence with no hits).
+    const cNewBridge = candidateFrom(
+      'c3',
+      'Battle Belongs - Bridge.chordpro',
+      '.chordpro',
+      '{title: Battle Belongs}\n[A]Bridge',
+      {
+        groupKey: 'g-unmatched',
+        suggestedArrangementName: 'Bridge',
+        songTitleHint: 'Battle Belongs',
+      },
+    )
+    const dBridge = describeCandidate(cNewBridge, 'Untitled')
+    const withRemovedUnmatched = resolveGroupDefaults(
+      [
+        {
+          candidate: cNewBridge,
+          described: dBridge,
+          duplicates: findDuplicates(dBridge, oneSongIdx, [], 'c3'),
+        },
+      ],
+      oneSongIdx,
+      new Set(['s1']),
+      [
+        {
+          source: sameChart,
+          suggestedArrangementName: 'Original',
+          songTitleHint: 'Battle Belongs',
+        },
+        {
+          source: '[D]Removed unmatched skipped card',
+          suggestedArrangementName: 'Skipped Solo',
+          songTitleHint: 'Battle Belongs',
+        },
+      ],
+    )
+    expect(withRemovedUnmatched.matchKind).toBe('unique')
+    expect(withRemovedUnmatched.defaultsByKey.get('c3')).toMatchObject({
+      choice: 'arrangement',
+      target: { kind: 'song', songId: 's1' },
+      expectedMatchSources: [sameChart],
+      expectedUnmatchedSources: [dBridge.source, '[D]Removed unmatched skipped card'],
+    })
 
     // Manifest failure & partial-group edge cases:
     // (1) Foreign charts.json -> ordinary type rejection.

@@ -144,25 +144,24 @@ export function arrangementBodyFits(name: string, source: string): boolean {
 function stripTitlePrefix(stem: string, titles: readonly (string | null | undefined)[]): string {
   const cleanStem = stem.normalize('NFC').trim()
   if (cleanStem === '') return ''
-  const normalizedVariants = new Set<string>()
+  // Check titles in caller priority order (targetTitle first), walking every ` - ` boundary
+  // advancing by +1 so overlapping ` - - ` separators and Unicode case-folding length changes
+  // (e.g. `İ` <-> `i\u0307`) are all handled cleanly.
   for (const rawTitle of titles) {
     const trimmed = rawTitle?.normalize('NFC').trim() ?? ''
     if (trimmed === '') continue
-    normalizedVariants.add(trimmed.toLocaleLowerCase('en'))
-    const sanitized = sanitizeFilename(trimmed, '')
-    if (sanitized !== '') normalizedVariants.add(sanitized.toLocaleLowerCase('en'))
-  }
-  if (normalizedVariants.size === 0) return cleanStem
-  // Walk actual ` - ` separator boundaries in `cleanStem` so Unicode case-folding length changes
-  // (e.g. `İ` <-> `i\u0307`) never shift the slice index.
-  let pos = cleanStem.indexOf(' - ')
-  while (pos !== -1) {
-    const candidatePrefix = cleanStem.slice(0, pos).toLocaleLowerCase('en')
-    if (normalizedVariants.has(candidatePrefix)) {
-      const rest = cleanStem.slice(pos + 3).trim()
-      if (rest !== '') return rest
+    const variants = [trimmed, sanitizeFilename(trimmed, '')].filter((v) => v !== '')
+    for (const variant of variants) {
+      const normalizedVariant = variant.toLocaleLowerCase('en')
+      let pos = cleanStem.indexOf(' - ')
+      while (pos !== -1) {
+        if (cleanStem.slice(0, pos).toLocaleLowerCase('en') === normalizedVariant) {
+          const rest = cleanStem.slice(pos + 3).trim()
+          if (rest !== '') return rest
+        }
+        pos = cleanStem.indexOf(' - ', pos + 1)
+      }
     }
-    pos = cleanStem.indexOf(' - ', pos + 3)
   }
   return cleanStem
 }
