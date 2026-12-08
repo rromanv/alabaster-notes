@@ -498,13 +498,34 @@ export async function readHardenedZipFile(
   return readHardenedZip(new Uint8Array(buffer), limits)
 }
 
+export interface ZipWriteLimits {
+  readonly maxArchiveBytes?: number
+  readonly maxEntries?: number
+  readonly maxExpandedBytes?: number
+}
+
+const utf8Encoder = new TextEncoder()
+
 /** Creates a ZIP archive with `createFolders: false` so member count equals file count exactly. */
 export async function buildHardenedZipBlob(
   files: readonly { readonly name: string; readonly text: string }[],
-  maxArchiveBytes: number = MAX_ZIP_BYTES,
+  limits: number | ZipWriteLimits = MAX_ZIP_BYTES,
 ): Promise<Blob> {
-  if (files.length > MAX_ZIP_ENTRIES) {
+  const maxArchiveBytes =
+    typeof limits === 'number' ? limits : (limits.maxArchiveBytes ?? MAX_ZIP_BYTES)
+  const maxEntries = typeof limits === 'number' ? MAX_ZIP_ENTRIES : (limits.maxEntries ?? MAX_ZIP_ENTRIES)
+  const maxExpandedBytes =
+    typeof limits === 'number' ? MAX_EXPANDED_BYTES : (limits.maxExpandedBytes ?? MAX_EXPANDED_BYTES)
+
+  if (files.length > maxEntries) {
     throw new ZipError('tooManyEntries', 'Export exceeds maximum archive entry count.')
+  }
+  let expandedBytes = 0
+  for (const file of files) {
+    expandedBytes += utf8Encoder.encode(file.text).byteLength
+    if (expandedBytes > maxExpandedBytes) {
+      throw new ZipError('tooLarge', 'Export exceeds maximum expanded archive size.')
+    }
   }
   const { default: JSZip } = await import('jszip')
   const zip = new JSZip()

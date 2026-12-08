@@ -10,7 +10,8 @@ import { declareSchema, nativeVersionOf, type SchemaVersion } from './schema/typ
  * - `open(name, version)` first requires the single expected native version, then a
  *   live one-time permit. Dexie's unversioned VersionError retry, its `+1` schema
  *   patch and its InvalidStateError reopen therefore reject without touching storage.
- * - `deleteDatabase` always throws.
+ * - `deleteDatabase` always throws on guarded Dexie handles; explicit user-confirmed removal
+ *   of one library database is confined strictly to `src/client/db/delete-library.ts` (C2 AUTH-06).
  * - `databases` and `cmp` pass through.
  */
 

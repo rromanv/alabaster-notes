@@ -43,7 +43,8 @@ export const ban = {
   },
   deleteDatabase: {
     selector: memberCall('deleteDatabase'),
-    message: 'Deleting a database is forbidden (PLAN.md §5.3).',
+    message:
+      'Deleting a database is allowed only in src/client/db/delete-library.ts for explicit user-confirmed local removal (C2 AUTH-06).',
   },
   swRegister: {
     selector: `${memberCall('register', "[callee.object.property.name='serviceWorker']")}, CallExpression[callee.property.name='register'][arguments.0.value=/sw\\.js$/]`,

@@ -4,12 +4,16 @@ import type { ManagedDatabase } from '../open'
 import {
   libraryTables,
   type ArrangementRecord,
+  type ConflictRecord,
+  type PreferenceRecord,
   type SetlistEntryRecord,
   type SetlistRecord,
   type SongRecord,
   type SongTagRecord,
   type TagRecord,
 } from '../records'
+import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
+import { checkIdentity } from './writes'
 
 /**
  * Live reads for library screens (B2 PLAN.md §4.5, §17 AM8). A query follows its handle: while
@@ -304,4 +308,132 @@ export async function readLocalImportSnapshot(db: Dexie): Promise<LocalImportSna
     setlists: new Map(setlists.map((row) => [row.id, row])),
     setlistEntries: new Map(setlistEntries.map((row) => [row.id, row])),
   }
+}
+
+export interface OutboxToken {
+  readonly count: number
+  /** Canonical digest of `(seq, opId)` pairs so coalesced edits to the same row change the token. */
+  readonly token: string
+}
+
+export async function readOutboxToken(db: Dexie): Promise<OutboxToken> {
+  const rows = await libraryTables(db).outbox.toArray()
+  rows.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+  const token = rows.map((row) => `${row.seq ?? 0}:${row.opId}`).join('|')
+  return { count: rows.length, token }
+}
+
+export interface BackupRestoreSnapshot {
+  readonly songs: ReadonlyMap<string, SongRecord>
+  readonly arrangements: ReadonlyMap<string, ArrangementRecord>
+  readonly setlists: ReadonlyMap<string, SetlistRecord>
+  readonly setlistEntries: ReadonlyMap<string, SetlistEntryRecord>
+  readonly tags: ReadonlyMap<string, TagRecord>
+  readonly songTags: ReadonlyMap<string, SongTagRecord>
+  readonly preferences: readonly PreferenceRecord[]
+}
+
+export interface FullBackupSnapshot extends BackupRestoreSnapshot {
+  readonly openConflicts: readonly ConflictRecord[]
+}
+
+/** Reads all 6 entity tables (including tombstones) + preferences in one consistent read-only tx. */
+export async function readBackupRestoreSnapshot(db: Dexie): Promise<BackupRestoreSnapshot> {
+  const tables = libraryTables(db)
+  return db.transaction(
+    'r',
+    [
+      tables.songs,
+      tables.arrangements,
+      tables.setlists,
+      tables.setlistEntries,
+      tables.tags,
+      tables.songTags,
+      tables.preferences,
+    ],
+    async () => {
+      const [songs, arrangements, setlists, setlistEntries, tags, songTags, preferences] =
+        await Promise.all([
+          tables.songs.toArray(),
+          tables.arrangements.toArray(),
+          tables.setlists.toArray(),
+          tables.setlistEntries.toArray(),
+          tables.tags.toArray(),
+          tables.songTags.toArray(),
+          tables.preferences.toArray(),
+        ])
+      return {
+        songs: new Map(songs.map((row) => [row.id, row])),
+        arrangements: new Map(arrangements.map((row) => [row.id, row])),
+        setlists: new Map(setlists.map((row) => [row.id, row])),
+        setlistEntries: new Map(setlistEntries.map((row) => [row.id, row])),
+        tags: new Map(tags.map((row) => [row.id, row])),
+        songTags: new Map(songTags.map((row) => [row.id, row])),
+        preferences,
+      }
+    },
+  )
+}
+
+/**
+ * Point-in-time consistent snapshot for full backup export under shared `ACCOUNT_LOCK` +
+ * active-profile verification (C2 PLAN.md §1, BAK-02).
+ */
+export async function readFullBackupSnapshot(
+  access: LibraryAccess,
+  session: LibrarySession,
+): Promise<FullBackupSnapshot> {
+  const work = async (): Promise<FullBackupSnapshot> => {
+    const db = await checkIdentity(access, session)
+    const tables = libraryTables(db)
+    return db.transaction(
+      'r',
+      [
+        tables.songs,
+        tables.arrangements,
+        tables.setlists,
+        tables.setlistEntries,
+        tables.tags,
+        tables.songTags,
+        tables.preferences,
+        tables.conflicts,
+      ],
+      async () => {
+        const [
+          songs,
+          arrangements,
+          setlists,
+          setlistEntries,
+          tags,
+          songTags,
+          preferences,
+          conflicts,
+        ] = await Promise.all([
+          tables.songs.toArray(),
+          tables.arrangements.toArray(),
+          tables.setlists.toArray(),
+          tables.setlistEntries.toArray(),
+          tables.tags.toArray(),
+          tables.songTags.toArray(),
+          tables.preferences.toArray(),
+          tables.conflicts.toArray(),
+        ])
+        return {
+          songs: new Map(songs.map((row) => [row.id, row])),
+          arrangements: new Map(arrangements.map((row) => [row.id, row])),
+          setlists: new Map(setlists.map((row) => [row.id, row])),
+          setlistEntries: new Map(setlistEntries.map((row) => [row.id, row])),
+          tags: new Map(tags.map((row) => [row.id, row])),
+          songTags: new Map(songTags.map((row) => [row.id, row])),
+          preferences: preferences.filter((pref) => pref.libraryId === session.libraryId),
+          openConflicts: conflicts.filter(
+            (conflict) =>
+              conflict.libraryId === session.libraryId && conflict.status === 'open',
+          ),
+        }
+      },
+    )
+  }
+  const locks = access.locks
+  return locks === undefined ? work() : locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work)
 }
