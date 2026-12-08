@@ -58,9 +58,13 @@ watch(
 )
 
 watch(
-  () => account.profile,
-  (next) => {
-    if (next !== null) account.removedNotice = null
+  () =>
+    account.profile === null ? null : `${account.profile.userId}:${account.profile.libraryId}`,
+  (nextKey, prevKey) => {
+    // Opus R3 B1: only clear announcements & close review dialog on an actual account/library
+    // change — never when `refresh()` reassigns an identical profile object during sync!
+    if (nextKey === prevKey) return
+    if (nextKey !== null) account.removedNotice = null
     account.syncAnnouncement = null
     account.closeConflictDialog()
   },

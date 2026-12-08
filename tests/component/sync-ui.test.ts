@@ -359,11 +359,31 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
     expect(mounted.wrapper.find('[data-testid="sync-conflict-banner"]').exists()).toBe(true)
     expect(account.conflictDialogOpen).toBe(true)
 
+    // Opus R3 B1: reassigning an identical profile object during `refresh()` / `syncNow()` MUST NOT
+    // wipe `syncAnnouncement` or close `ConflictReviewDialog`, while switching accounts DOES clear both!
+    account.announceSync(t('sync.conflict.resolved'))
+    await flushPromises()
+    account.profile = { ...ALICE }
+    await flushPromises()
+    expect(mounted.wrapper.find('[data-testid="sync-global-announcement"]').text()).toBe(
+      t('sync.conflict.resolved'),
+    )
+    expect(account.conflictDialogOpen).toBe(true)
+
     // Entering Performance Mode hides the banner AND immediately auto-closes ConflictReviewDialog!
     await mounted.router.push(`/perform/song/${SONG_ID}`)
     await flushPromises()
     expect(mounted.wrapper.find('[data-testid="sync-conflict-banner"]').exists()).toBe(false)
     expect(account.conflictDialogOpen).toBe(false)
+
+    // Switching to another account clears `syncAnnouncement`.
+    account.profile = {
+      userId: '10000000-0000-4000-8000-000000000099',
+      email: 'bob@example.test',
+      libraryId: '20000000-0000-4000-8000-000000000099',
+    }
+    await flushPromises()
+    expect(account.syncAnnouncement).toBeNull()
     mounted.wrapper.unmount()
   })
 

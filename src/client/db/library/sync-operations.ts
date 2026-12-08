@@ -1096,6 +1096,27 @@ export async function applyPullPage(
           continue
         }
 
+        // Sol R3: An open `localDeleted` conflict whose entity was also deleted remotely has converged -> resolve & clear!
+        if (
+          openConflict !== undefined &&
+          openConflict.localDeleted === true &&
+          item.changeType === 'delete'
+        ) {
+          await tables.conflicts.put({ ...openConflict, status: 'resolved' })
+          for (const row of rows) {
+            if (row.seq !== undefined) await tables.outbox.delete(row.seq)
+          }
+          if (existing !== undefined) {
+            await entityTable.put({
+              ...existing,
+              revision: item.revision,
+              deletedAt: existing.deletedAt ?? item.deletedAt,
+            })
+          }
+          appliedCount += 1
+          continue
+        }
+
         // Already identical base revision (e.g. pull echoes our already-accepted revision before local edit).
         if (
           openConflict === undefined &&
@@ -1537,6 +1558,18 @@ export async function reconcileFullSnapshot(
         }
       }
 
+      // 3. Sol R3: Converge any open `localDeleted` conflicts whose entity is absent from the remote snapshot
+      //    (both local and cloud deleted it -> never leave a stale conflict that could resurrect an orphan!).
+      for (const [key, conflict] of openConflictByKey) {
+        if (remoteByKey.has(key)) continue
+        if (conflict.localDeleted !== true) continue
+        await tables.conflicts.put({ ...conflict, status: 'resolved' })
+        for (const row of outboxByKey.get(key) ?? []) {
+          if (row.seq !== undefined) await tables.outbox.delete(row.seq)
+        }
+        appliedCount += 1
+      }
+
       await writeSyncMetaInTx(db, libraryId, {
         cursor: snapshotCursor,
         resyncRequired: false,
@@ -1928,6 +1961,36 @@ export async function resolveConflict(
           }
           const parsedRemote = ENTITY_BODY_SCHEMAS[type].safeParse(conflict.remote)
           if (!parsedRemote.success) throw new ResolutionInvalid('remote body')
+          // Defense-in-depth (Sol R3): never resurrect a child entity under a deleted local parent.
+          if (type === 'arrangement') {
+            const parent = await tables.songs.get(
+              (parsedRemote.data as EntityBody<'arrangement'>).songId,
+            )
+            if (parent === undefined || parent.deletedAt !== null) {
+              throw new ResolutionInvalid('parent song deleted')
+            }
+          } else if (type === 'setlistEntry') {
+            const parent = await tables.setlists.get(
+              (parsedRemote.data as EntityBody<'setlistEntry'>).setlistId,
+            )
+            if (parent === undefined || parent.deletedAt !== null) {
+              throw new ResolutionInvalid('parent setlist deleted')
+            }
+          } else if (type === 'songTag') {
+            const body = parsedRemote.data as EntityBody<'songTag'>
+            const [song, tag] = await Promise.all([
+              tables.songs.get(body.songId),
+              tables.tags.get(body.tagId),
+            ])
+            if (
+              song === undefined ||
+              song.deletedAt !== null ||
+              tag === undefined ||
+              tag.deletedAt !== null
+            ) {
+              throw new ResolutionInvalid('parent deleted')
+            }
+          }
           const next = buildRemoteRecord(type, parsedRemote.data as never, live, {
             id: conflict.entityId,
             libraryId: deps.session.libraryId,
