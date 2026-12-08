@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { batchFiles } from '@/export/batch'
 import { zipFile } from '@/export/download'
 import { format, t } from '@/copy/en'
+import { MAX_REJECTION_ITEMS } from '@/import/read-files'
 import { libraryTables } from '@/db/records'
 import { failureKey } from '@/library/messages'
 import { LIMITS } from '../../src/shared/limits'
@@ -1127,10 +1128,13 @@ describe('multi-file ZIP chart import in ImportView', () => {
       'subset.zip / notes.pdf',
     )
 
-    // Remove Skipped drops the duplicate card and keeps the new song ready to import.
+    // Remove Skipped drops the duplicate card, preserves rejected notices, and keeps the new song ready to import.
     await app.wrapper.get('[data-testid="import-clear-skipped"]').trigger('click')
     await app.settle()
     expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(1)
+    expect(app.wrapper.get('[data-testid="import-rejected"]').text()).toContain(
+      'subset.zip / notes.pdf',
+    )
 
     await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
     await app.settle()
@@ -1170,5 +1174,56 @@ describe('multi-file ZIP chart import in ImportView', () => {
     await app.settle()
     expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(0)
     expect(document.activeElement).toBe(input.element)
+
+    // Overflowing archive rejections render cleanly without format() parameter errors (25 individual + 1 summary).
+    const manyPdfsZip = await zipFile(
+      'pdfs.zip',
+      Array.from({ length: MAX_REJECTION_ITEMS + 5 }, (_, i) => ({
+        name: `doc-${String(i).padStart(2, '0')}.pdf`,
+        text: '%PDF',
+      })),
+    )
+    const manyPdfsBuf = await manyPdfsZip.blob.arrayBuffer()
+    const manyPdfsFile = new File([manyPdfsBuf], 'pdfs.zip', { type: 'application/zip' })
+    Object.defineProperty(manyPdfsFile, 'arrayBuffer', {
+      value: () => Promise.resolve(manyPdfsBuf),
+    })
+    Object.defineProperty(input.element, 'files', { value: [manyPdfsFile], configurable: true })
+    await input.trigger('change')
+    await app.settle()
+    const summaryRows = app.wrapper.findAll('[data-testid="import-rejected"] li')
+    expect(summaryRows).toHaveLength(MAX_REJECTION_ITEMS + 1)
+    expect(summaryRows.at(-1)?.text()).toBe(
+      format('import.rejectMore.type', { name: 'pdfs.zip', count: 5 }),
+    )
+
+    // Overflowing zipLoadFailed rejections preserve diagnosis and recovery guidance.
+    const zipMod = await import('@/archive/zip')
+    const openSpy = vi
+      .spyOn(zipMod, 'openHardenedZipFile')
+      .mockRejectedValue(new zipMod.ZipChunkLoadError())
+    try {
+      const loosePdfs = Array.from(
+        { length: MAX_REJECTION_ITEMS },
+        (_, i) => new File(['%PDF'], `loose-${i}.pdf`, { type: 'application/pdf' }),
+      )
+      const failingZips = [
+        new File([manyPdfsBuf], 'fail-1.zip', { type: 'application/zip' }),
+        new File([manyPdfsBuf], 'fail-2.zip', { type: 'application/zip' }),
+      ]
+      Object.defineProperty(input.element, 'files', {
+        value: [...loosePdfs, ...failingZips],
+        configurable: true,
+      })
+      await input.trigger('change')
+      await app.settle()
+      const loadRows = app.wrapper.findAll('[data-testid="import-rejected"] li')
+      expect(loadRows).toHaveLength(MAX_REJECTION_ITEMS + 1)
+      expect(loadRows.at(-1)?.text()).toBe(
+        format('import.rejectMore.looseZipLoadFailed', { count: 2 }),
+      )
+    } finally {
+      openSpy.mockRestore()
+    }
   })
 })

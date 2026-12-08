@@ -418,7 +418,6 @@ async function clearSkipped(): Promise<void> {
       cards.delete(candidate.key)
     }
   }
-  rejected.value = []
   readingStatus.value = null
   await nextTick()
   if (candidates.length === 0) fileInput.value?.focus()
@@ -433,6 +432,7 @@ async function clearAll(): Promise<void> {
   cards.clear()
   rejected.value = []
   readingStatus.value = null
+  readFailed.value = false
   outcome.value = { kind: 'idle' }
   await nextTick()
   fileInput.value?.focus()
@@ -580,40 +580,64 @@ const skippedCount = computed(
   () => candidates.filter((candidate) => candidate.choice === 'skip').length,
 )
 
-const rejectedLines = computed(() =>
-  rejected.value.map((entry) => {
+const rejectedLines = computed(() => {
+  const lines: string[] = []
+  let looseOtherCount = 0
+  let looseTooManyCount = 0
+
+  for (const entry of rejected.value) {
     if (entry.count !== undefined) {
       if (entry.name === '') {
         if (entry.reason === 'tooMany') {
-          return format('import.rejectMore.looseTooMany', {
-            count: entry.count,
-            max: MAX_IMPORT_FILES,
-          })
+          looseTooManyCount += entry.count
+          continue
         }
         if (entry.reason === 'tooManyZips') {
-          return format('import.rejectMore.looseTooManyZips', {
-            count: entry.count,
-            max: MAX_IMPORT_ZIPS,
-          })
+          lines.push(
+            format('import.rejectMore.looseTooManyZips', {
+              count: entry.count,
+              max: MAX_IMPORT_ZIPS,
+            }),
+          )
+          continue
         }
-        return format('import.rejectMore.loose', { count: entry.count })
+        if (entry.reason === 'zipLoadFailed') {
+          lines.push(format('import.rejectMore.looseZipLoadFailed', { count: entry.count }))
+          continue
+        }
+        looseOtherCount += entry.count
+        continue
       }
       const key = ARCHIVE_MORE_KEYS[entry.reason] ?? 'import.rejectMore.other'
-      return format(key, {
-        name: entry.name,
-        count: entry.count,
-        max: MAX_IMPORT_FILES,
-      })
+      lines.push(
+        key === 'import.rejectMore.tooMany'
+          ? format(key, { name: entry.name, count: entry.count, max: MAX_IMPORT_FILES })
+          : format(key, { name: entry.name, count: entry.count }),
+      )
+      continue
     }
     if (entry.reason === 'tooMany') {
-      return format(REJECT_KEYS[entry.reason], { name: entry.name, max: MAX_IMPORT_FILES })
+      lines.push(format(REJECT_KEYS[entry.reason], { name: entry.name, max: MAX_IMPORT_FILES }))
+    } else if (entry.reason === 'tooManyZips') {
+      lines.push(format(REJECT_KEYS[entry.reason], { name: entry.name, max: MAX_IMPORT_ZIPS }))
+    } else {
+      lines.push(format(REJECT_KEYS[entry.reason], { name: entry.name }))
     }
-    if (entry.reason === 'tooManyZips') {
-      return format(REJECT_KEYS[entry.reason], { name: entry.name, max: MAX_IMPORT_ZIPS })
-    }
-    return format(REJECT_KEYS[entry.reason], { name: entry.name })
-  }),
-)
+  }
+
+  if (looseTooManyCount > 0) {
+    lines.push(
+      format('import.rejectMore.looseTooMany', {
+        count: looseTooManyCount,
+        max: MAX_IMPORT_FILES,
+      }),
+    )
+  }
+  if (looseOtherCount > 0) {
+    lines.push(format('import.rejectMore.loose', { count: looseOtherCount }))
+  }
+  return lines
+})
 const doneLine = computed(() =>
   outcome.value.kind !== 'done'
     ? null

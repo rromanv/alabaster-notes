@@ -416,6 +416,8 @@ export const proposed = {
   'import.rejectMore.loose': '{count} more files weren’t imported.',
   'import.rejectMore.looseTooMany': '{count} more charts are over the {max}-chart limit.',
   'import.rejectMore.looseTooManyZips': '{count} more ZIP files are over the {max}-ZIP limit.',
+  'import.rejectMore.looseZipLoadFailed':
+    '{count} more ZIP files couldn’t be opened because ZIP support couldn’t be loaded right now. Reload the page while online, or import individual chart files.',
   'import.done.one': '1 chart imported.',
   'import.done.other': '{count} charts imported.',
   'import.failed': 'Nothing was imported, so your songbook hasn’t changed. Try again.',
