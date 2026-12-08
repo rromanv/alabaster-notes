@@ -86,6 +86,11 @@
     @apply border-border;
   }
 
+  html,
+  body {
+    overscroll-behavior-x: none;
+  }
+
   body {
     @apply bg-background text-foreground antialiased;
   }
@@ -93,6 +98,12 @@
   :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
+  }
+
+  /* Programmatic heading & landmark focus targets keep screen-reader position without a visible ring. */
+  :is(h1, h2, h3, main)[tabindex='-1']:focus,
+  :is(h1, h2, h3, main)[tabindex='-1']:focus-visible {
+    outline: none;
   }
 
   /* Browser-drawn surfaces take the palette too (native radios, file buttons, selection). */

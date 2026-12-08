@@ -446,7 +446,7 @@ async function write(): Promise<void> {
   status.value = { kind: 'saved' }
   leaving = true
   const target = isNew.value && typeof result.value === 'string' ? result.value : songId.value
-  void router.push({ name: 'song', params: { songId: target } })
+  void router.replace({ name: 'song', params: { songId: target } })
 }
 
 /** Load Latest: keep what the musician changed, refresh the rest, flag fields changed in both. */
@@ -528,7 +528,7 @@ onBeforeRouteLeave((to) => {
   if (leaving || !dirty.value) return true
   pendingLeave = () => {
     leaving = true
-    void router.push(to)
+    void router.replace(to)
   }
   leaveOpen.value = true
   return false
@@ -866,6 +866,7 @@ const failureLine = computed(() => {
             </Button>
             <RouterLink
               :to="isNew ? { name: 'library' } : { name: 'song', params: { songId } }"
+              replace
               :class="buttonVariants({ variant: 'outline' })"
             >
               {{ t('action.cancel') }}
