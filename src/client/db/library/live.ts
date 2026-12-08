@@ -15,7 +15,7 @@ import {
 } from '../records'
 import { EntityTypeSchema } from '../../../shared/entities'
 import { localRevOf, TABLE_OF } from './records'
-import { readSyncMeta, type SyncMeta } from './sync-operations'
+import { computeDependentFingerprintInTx, readSyncMeta, type SyncMeta } from './sync-operations'
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
 import { checkIdentity } from './writes'
 
@@ -444,6 +444,8 @@ export async function readFullBackupSnapshot(
 export interface ConflictLocalSnapshot {
   readonly localRev: number | null
   readonly localDeleted: boolean
+  /** Deterministic child-state fingerprint for parent conflicts (empty string for leaf entities). */
+  readonly dependentToken: string
 }
 
 export interface SyncSummary {
@@ -502,9 +504,15 @@ export async function readSyncSummary(db: Dexie, libraryId: string): Promise<Syn
             TABLE_OF[parsed.data],
           )
           .get(conflict.entityId)
+        const dependentToken = await computeDependentFingerprintInTx(
+          db,
+          parsed.data,
+          conflict.entityId,
+        )
         openConflictSnapshots.set(conflict.id, {
           localRev: rec === undefined ? null : localRevOf(rec),
           localDeleted: rec === undefined ? true : rec.deletedAt !== null,
+          dependentToken,
         })
       }
       const setlistsById = new Map(

@@ -363,13 +363,14 @@ export class AccountRuntime {
     if (remaining <= 0 || remaining > MAX_RETRY_COOLDOWN_MS) return
     this.#retryTimer = setTimeout(() => {
       this.#retryTimer = null
-      if (
-        !this.#disposed &&
-        !this.#performanceActive &&
-        this.#autoSyncPauses === 0 &&
-        this.#deps.online() &&
-        this.#deps.registry.state === 'open'
-      ) {
+      if (this.#disposed) return
+      // Sol R2 #4: If a modal pause or Performance Mode is active when the cooldown timer expires,
+      // preserve `'retry-timer'` as deferred work so releasing the pause/mode wakes sync cleanly!
+      if (this.#performanceActive || this.#autoSyncPauses > 0) {
+        this.#deferredTrigger = this.#higherPriority(this.#deferredTrigger, 'retry-timer')
+        return
+      }
+      if (this.#deps.online() && this.#deps.registry.state === 'open') {
         void this.run('retry-timer')
       }
     }, remaining + 25)
@@ -415,11 +416,17 @@ export class AccountRuntime {
     this.#performanceActive = active
     if (active) {
       this.#clearEditDebounce()
-      this.#clearRetryTimer()
+      // Sol R2 #4: Preserve an armed cooldown wake-up before clearing `#retryTimer` so exiting
+      // Performance Mode replays `'retry-timer'` (either running immediately or re-arming).
+      if (this.#retryTimer !== null) {
+        this.#deferredTrigger = this.#higherPriority(this.#deferredTrigger, 'retry-timer')
+        this.#clearRetryTimer()
+      }
       this.#resume = null
       if (this.#runKind === 'auto') {
         this.#abort?.abort()
-        this.#deferredTrigger ??= 'visible'
+        // Never fall back to throttled `'visible'` on active-run interruption (Sol R2 #4).
+        this.#deferredTrigger = this.#higherPriority(this.#deferredTrigger, 'sync-continuation')
       }
       if (this.#state.library === 'complete') {
         this.#state.syncPhase = 'paused'
@@ -1211,7 +1218,7 @@ export class AccountRuntime {
     signal: AbortSignal,
     trigger: Trigger,
     consecutiveFailures: number,
-  ): Promise<'ok' | 'paused' | 'stopped'> {
+  ): Promise<'ok' | 'continue' | 'paused' | 'stopped'> {
     if (await hasUnsettledAttemptedOutbox(db)) return 'stopped'
     const pauseState = { paused: false, seq: this.#perfEndSeq }
     const download = await downloadSnapshot({
@@ -1308,7 +1315,9 @@ export class AccountRuntime {
         return 'paused'
       }
       if (committed.kind === 'aborted') return 'stopped'
-      return committed.value.kind === 'blocked-unsettled' ? 'stopped' : 'ok'
+      if (committed.value.kind === 'blocked-unsettled') return 'stopped'
+      // Sol R2 #3: If a post-discard edit was rebased and unblocked, schedule an immediate push continuation!
+      return committed.value.rebasedCount > 0 ? 'continue' : 'ok'
     } catch (error: unknown) {
       if (isQuotaError(error)) {
         this.#state.syncPhase = 'error'
@@ -1599,9 +1608,16 @@ export class AccountRuntime {
         trigger,
         syncMeta.consecutiveFailures,
       )
+      if (res === 'continue') {
+        await this.#refreshSyncStateFromDb()
+        this.#state.syncPhase = 'idle'
+        this.#recordResume('sync-continuation')
+        return
+      }
       if (res !== 'ok') return
     } else {
       let cursor = syncMeta.cursor
+      let rebasedDuringPull = false
       for (let pageIdx = 0; pageIdx < maxPullPages; pageIdx += 1) {
         if (isAborted(signal)) return
         if (pageIdx > 0 && this.#now() - startedAt >= maxSyncMs) {
@@ -1636,6 +1652,10 @@ export class AccountRuntime {
             trigger,
             syncMeta.consecutiveFailures,
           )
+          if (res === 'continue') {
+            rebasedDuringPull = true
+            break
+          }
           if (res !== 'ok') return
           break
         }
@@ -1680,13 +1700,14 @@ export class AccountRuntime {
           this.#state.syncPhase = 'idle'
           return
         }
+        if (applyRes.value.rebasedCount > 0) rebasedDuringPull = true
         cursor = pullOutcome.data.cursor
         if (!pullOutcome.data.hasMore) break
         if (pageIdx + 1 === maxPullPages) {
           hitBudgetCap = true
         }
       }
-      if (hitBudgetCap) {
+      if (hitBudgetCap || rebasedDuringPull) {
         await this.#refreshSyncStateFromDb()
         this.#state.syncPhase = 'idle'
         this.#recordResume('sync-continuation')

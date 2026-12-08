@@ -48,6 +48,7 @@ interface ShownPrecondition {
   readonly expectedLocalRev: number | null
   readonly expectedLocalDeleted: boolean
   readonly expectedRemoteRevision: number | null
+  readonly expectedDependentToken: string
 }
 
 /** Frozen precondition captured from the exact version rendered on screen (Sol #8, Neon #5). */
@@ -97,6 +98,7 @@ function captureShownForActive(): void {
     expectedLocalRev: snap?.localRev ?? null,
     expectedLocalDeleted: snap?.localDeleted ?? c.localDeleted === true,
     expectedRemoteRevision: c.remoteRevision ?? null,
+    expectedDependentToken: snap?.dependentToken ?? '',
   }
 }
 
@@ -200,6 +202,7 @@ async function choose(choice: ConflictResolutionChoice): Promise<void> {
       expectedLocalRev: shown.expectedLocalRev,
       expectedLocalDeleted: shown.expectedLocalDeleted,
       expectedRemoteRevision: shown.expectedRemoteRevision,
+      expectedDependentToken: shown.expectedDependentToken,
       copySuffix: t('sync.conflict.copySuffix'),
       fallbackSongTitle: t('sync.entity.song'),
       fallbackSetlistName: t('sync.entity.setlist'),
@@ -215,7 +218,7 @@ async function choose(choice: ConflictResolutionChoice): Promise<void> {
         result.kind === 'storage-full' ? t('storage.full') : t('sync.conflict.failed')
       return
     }
-    account.syncAnnouncement = t('sync.conflict.resolved')
+    account.announceSync(t('sync.conflict.resolved'))
     if (readiness.online) void account.syncNow()
 
     // Close and restore focus cleanly once the final conflict resolves.

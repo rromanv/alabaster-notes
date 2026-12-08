@@ -74,12 +74,14 @@ export interface PullApplyResult {
   readonly kind: 'ok' | 'blocked-unsettled'
   readonly appliedCount: number
   readonly conflictCount: number
+  readonly rebasedCount: number
 }
 
 export interface ReconcileResult {
   readonly kind: 'ok' | 'blocked-unsettled'
   readonly appliedCount: number
   readonly conflictCount: number
+  readonly rebasedCount: number
 }
 
 export type ConflictResolutionChoice =
@@ -91,6 +93,8 @@ export interface ResolveConflictInput {
   readonly expectedLocalRev: number | null
   readonly expectedLocalDeleted: boolean
   readonly expectedRemoteRevision: number | null
+  /** Deterministic child-state fingerprint for parent conflicts so sibling-tab child edits trigger `changed` (Sol R2 #2). */
+  readonly expectedDependentToken?: string
   readonly copySuffix?: string
   readonly fallbackSongTitle?: string
   readonly fallbackSetlistName?: string
@@ -598,6 +602,7 @@ export async function applyPushReceipts(
     claimed !== undefined ? new Map(claimed.map((c) => [c.operation.opId, c])) : null
   const seenOpIds = new Set<string>()
   if (claimedByOpId !== null) {
+    // Reject duplicate, mismatched, or incomplete receipt batches atomically BEFORE mutating any row (Sol R2 / Opus NB #1).
     for (const receipt of receipts) {
       if (seenOpIds.has(receipt.opId)) {
         return {
@@ -622,6 +627,15 @@ export async function applyPushReceipts(
           invalidBatch: true,
           missingSeqs: claimed?.map((c) => c.seq) ?? [],
         }
+      }
+    }
+    if (claimed !== undefined && seenOpIds.size !== claimed.length) {
+      return {
+        acceptedCount: 0,
+        conflictCount: 0,
+        rejectedCount: 0,
+        invalidBatch: true,
+        missingSeqs: claimed.map((c) => c.seq),
       }
     }
   }
@@ -849,10 +863,13 @@ async function parentsWithDependentWorkInTx(
   for (const row of allOutbox) {
     if (row.libraryId !== libraryId) continue
     const mut = parseMutation(row.mutation)
+    // Only live child edits/creates protect a remotely deleted parent; tombstoned child deletes do not (Opus R2 NB #3).
+    if (mut?.op === 'delete') continue
     addChildParents(row.entityType, row.entityId, mut?.op === 'put' ? mut.body : undefined)
   }
   for (const conflict of allConflicts) {
     if (conflict.libraryId !== libraryId || conflict.status !== 'open') continue
+    if (conflict.localDeleted === true) continue
     addChildParents(conflict.entityType, conflict.entityId, conflict.local)
   }
   for (const r of arrangements) {
@@ -899,7 +916,7 @@ export async function applyPullPage(
       ])
 
       if (allOutbox.some((row) => row.status !== 'failed' && row.attempts >= 1)) {
-        return { kind: 'blocked-unsettled', appliedCount: 0, conflictCount: 0 }
+        return { kind: 'blocked-unsettled', appliedCount: 0, conflictCount: 0, rebasedCount: 0 }
       }
 
       const parentsWithChildWork = await parentsWithDependentWorkInTx(
@@ -925,6 +942,7 @@ export async function applyPullPage(
 
       let appliedCount = 0
       let conflictCount = 0
+      let rebasedCount = 0
 
       for (const item of page.items) {
         const type = item.type
@@ -948,6 +966,7 @@ export async function applyPullPage(
             }
             await rebaseUnsentFollowUps(tables.outbox, type, item.id, item.revision)
             appliedCount += 1
+            rebasedCount += 1
             continue
           }
           // Discarded key was deleted remotely while a newer edit exists locally -> preserve as conflict!
@@ -1130,9 +1149,87 @@ export async function applyPullPage(
         resyncRequired: false,
       })
 
-      return { kind: 'ok', appliedCount, conflictCount }
+      return { kind: 'ok', appliedCount, conflictCount, rebasedCount }
     },
   )
+}
+
+/**
+ * Computes a deterministic child-state token for a parent entity (`song`, `setlist`, `tag`) inside
+ * an active Dexie transaction so parent conflict resolution detects any sibling-tab child edits,
+ * outbox rows, or child conflicts that appeared after the user started reviewing (Sol R2 #2).
+ */
+export async function computeDependentFingerprintInTx(
+  db: Dexie,
+  parentType: EntityType,
+  parentId: string,
+): Promise<string> {
+  if (!isParentType(parentType)) return ''
+  const tables = libraryTables(db)
+  const children: Array<{
+    readonly type: EntityType
+    readonly id: string
+    readonly rev: number
+    readonly del: boolean
+  }> = []
+
+  if (parentType === 'song') {
+    const [arrs, links] = await Promise.all([
+      tables.arrangements.where('songId').equals(parentId).toArray(),
+      tables.songTags.where('songId').equals(parentId).toArray(),
+    ])
+    for (const a of arrs) {
+      children.push({
+        type: 'arrangement',
+        id: a.id,
+        rev: localRevOf(a),
+        del: a.deletedAt !== null,
+      })
+    }
+    for (const l of links) {
+      children.push({ type: 'songTag', id: l.id, rev: localRevOf(l), del: l.deletedAt !== null })
+    }
+  } else if (parentType === 'setlist') {
+    const entries = await tables.setlistEntries.where('setlistId').equals(parentId).toArray()
+    for (const e of entries) {
+      children.push({
+        type: 'setlistEntry',
+        id: e.id,
+        rev: localRevOf(e),
+        del: e.deletedAt !== null,
+      })
+    }
+  } else {
+    const links = await tables.songTags.where('tagId').equals(parentId).toArray()
+    for (const l of links) {
+      children.push({ type: 'songTag', id: l.id, rev: localRevOf(l), del: l.deletedAt !== null })
+    }
+  }
+
+  children.sort((a, b) =>
+    a.type !== b.type ? a.type.localeCompare(b.type) : a.id.localeCompare(b.id),
+  )
+
+  const parts: string[] = []
+  for (const child of children) {
+    const [outboxRows, conflictRows] = await Promise.all([
+      tables.outbox.where('[entityType+entityId]').equals([child.type, child.id]).toArray(),
+      tables.conflicts.where('[entityType+entityId]').equals([child.type, child.id]).toArray(),
+    ])
+    const outboxSig = outboxRows
+      .map((r) => `${r.opId}:${r.status}`)
+      .sort()
+      .join(',')
+    const conflictSig = conflictRows
+      .filter((c) => c.status === 'open')
+      .map((c) => `${c.id}:${String(c.remoteRevision ?? '')}:${String(c.remoteDeleted ?? false)}`)
+      .sort()
+      .join(',')
+    parts.push(
+      `${child.type}:${child.id}:${child.rev}:${child.del ? '1' : '0'}:${outboxSig}:${conflictSig}`,
+    )
+  }
+  return parts.join('|')
 }
 
 /**
@@ -1162,7 +1259,7 @@ export async function reconcileFullSnapshot(
       ])
 
       if (allOutbox.some((row) => row.status !== 'failed' && row.attempts >= 1)) {
-        return { kind: 'blocked-unsettled', appliedCount: 0, conflictCount: 0 }
+        return { kind: 'blocked-unsettled', appliedCount: 0, conflictCount: 0, rebasedCount: 0 }
       }
 
       const parentsWithChildWork = await parentsWithDependentWorkInTx(
@@ -1193,6 +1290,7 @@ export async function reconcileFullSnapshot(
 
       let appliedCount = 0
       let conflictCount = 0
+      let rebasedCount = 0
 
       // 1. Reconcile all live remote items.
       for (const item of items) {
@@ -1216,6 +1314,7 @@ export async function reconcileFullSnapshot(
           await rebaseUnsentFollowUps(tables.outbox, type, item.id, item.revision)
           discarded.delete(key)
           appliedCount += 1
+          rebasedCount += 1
           continue
         }
 
@@ -1445,7 +1544,7 @@ export async function reconcileFullSnapshot(
         discardedKeys: [],
       })
 
-      return { kind: 'ok', appliedCount, conflictCount }
+      return { kind: 'ok', appliedCount, conflictCount, rebasedCount }
     },
   )
 }
@@ -1501,6 +1600,17 @@ export async function resolveConflict(
           actualRemoteRev !== input.expectedRemoteRevision
         ) {
           throw new ResolutionChanged()
+        }
+        // Sol R2 #2: For parent conflicts, verify dependent child work did not change since review began!
+        if (input.expectedDependentToken !== undefined && isParentType(type)) {
+          const actualDependentToken = await computeDependentFingerprintInTx(
+            db,
+            type,
+            conflict.entityId,
+          )
+          if (actualDependentToken !== input.expectedDependentToken) {
+            throw new ResolutionChanged()
+          }
         }
 
         const clearEntityOutbox = async (t: EntityType, id: string): Promise<void> => {
@@ -1576,20 +1686,40 @@ export async function resolveConflict(
             childType: K,
             child: RecordOfType[K],
           ): Promise<void> => {
-            if (child.deletedAt === null) {
+            const [existingOutbox, existingConflicts] = await Promise.all([
+              tables.outbox.where('[entityType+entityId]').equals([childType, child.id]).toArray(),
+              tables.conflicts
+                .where('[entityType+entityId]')
+                .equals([childType, child.id])
+                .toArray(),
+            ])
+            const openConflict = existingConflicts.find((c) => c.status === 'open')
+            const hadOutbox = existingOutbox.length > 0
+            const alreadyDeletedRemotely = openConflict?.remoteDeleted === true
+            const targetRev = openConflict?.remoteRevision ?? child.revision
+
+            if (child.deletedAt === null || (targetRev !== null && targetRev !== child.revision)) {
               const tTable = db.table<RecordOfType[K], string>(TABLE_OF[childType])
               await tTable.put({
                 ...child,
-                deletedAt: now,
+                ...(targetRev !== null ? { revision: targetRev } : {}),
+                deletedAt: child.deletedAt ?? now,
                 updatedAt: now,
                 localRev: localRevOf(child) + 1,
               })
             }
-            // Always clear queued outbox rows and open conflicts even if child was already tombstoned (Sol #2).
+            // Always clear queued outbox rows and open conflicts even if child was already tombstoned.
             await clearEntityOutbox(childType, child.id)
             await resolveEntityConflicts(childType, child.id)
-            if (enqueueDeletes && child.deletedAt === null && child.revision !== null) {
-              await enqueueOp(childType, child.id, child.revision, { op: 'delete' })
+            // Sol R2 #1: Re-enqueue child delete at authoritative remote revision when child is still live in the cloud
+            // (including an already-tombstoned child whose earlier delete conflicted with a remote child edit)!
+            if (
+              enqueueDeletes &&
+              !alreadyDeletedRemotely &&
+              targetRev !== null &&
+              (child.deletedAt === null || openConflict !== undefined || hadOutbox)
+            ) {
+              await enqueueOp(childType, child.id, targetRev, { op: 'delete' })
             }
           }
 

@@ -1198,4 +1198,401 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
     runtime2.stop()
     env.registry.dispose()
   })
+
+  it('closes Sol R2 #1–#4 & incomplete-receipt batch validation cleanly', async () => {
+    const deps = makeIndexedDb()
+    const SETLIST_ID = '10000000-0000-4000-8000-000000000201'
+    const ENTRY_ID = '10000000-0000-4000-8000-000000000202'
+    const env = await seedLibrary(deps, '10', {
+      songs: [
+        {
+          id: SONG_ID,
+          libraryId: LIBRARY,
+          title: 'Local Delete Song',
+          titleSort: 'local delete song',
+          language: 'en',
+          isFavorite: 0,
+          isDraft: 0,
+          isArchived: 0,
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: 1500,
+          localRev: 2,
+        },
+      ],
+      arrangements: [
+        {
+          id: ARR_ID,
+          libraryId: LIBRARY,
+          songId: SONG_ID,
+          name: 'Acoustic',
+          source: '[G]Old',
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: 1500,
+          localRev: 2,
+        },
+      ],
+      setlists: [
+        {
+          id: SETLIST_ID,
+          libraryId: LIBRARY,
+          name: 'Sunday Set',
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: null,
+          localRev: 1,
+        },
+      ],
+      setlistEntries: [
+        {
+          id: ENTRY_ID,
+          libraryId: LIBRARY,
+          setlistId: SETLIST_ID,
+          arrangementId: ARR_ID,
+          position: 0,
+          keyOverride: null,
+          capoOverride: null,
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: null,
+          localRev: 1,
+        },
+      ],
+      tags: [],
+      songTags: [],
+    })
+    const db = env.library.db
+    if (db === null) throw new Error('db missing')
+    const tables = libraryTables(db)
+
+    // Sol R2 #1: Local song + arrangement delete conflicted with cloud edits on BOTH ->
+    // Keep Deleted on Song re-enqueues child delete at authoritative remoteRevision 2!
+    const songConflictId = '80000000-0000-4000-8000-000000000001'
+    const arrConflictId = '80000000-0000-4000-8000-000000000002'
+    await tables.conflicts.bulkPut([
+      {
+        id: songConflictId,
+        libraryId: LIBRARY,
+        entityType: 'song',
+        entityId: SONG_ID,
+        baseRevision: 1,
+        local: {
+          title: 'Local Delete Song',
+          language: 'en',
+          isFavorite: false,
+          isDraft: false,
+          isArchived: false,
+        },
+        remote: {
+          title: 'Cloud Edited Song',
+          language: 'en',
+          isFavorite: false,
+          isDraft: false,
+          isArchived: false,
+        },
+        localDeleted: true,
+        remoteDeleted: false,
+        remoteRevision: 2,
+        conflictReason: 'revision-mismatch',
+        status: 'open',
+        createdAt: 1600,
+      },
+      {
+        id: arrConflictId,
+        libraryId: LIBRARY,
+        entityType: 'arrangement',
+        entityId: ARR_ID,
+        baseRevision: 1,
+        local: { songId: SONG_ID, name: 'Acoustic', source: '[G]Old' },
+        remote: { songId: SONG_ID, name: 'Acoustic', source: '[G]Cloud Edit' },
+        localDeleted: true,
+        remoteDeleted: false,
+        remoteRevision: 2,
+        conflictReason: 'revision-mismatch',
+        status: 'open',
+        createdAt: 1601,
+      },
+    ])
+    const snapBeforeDel = (await readSyncSummary(db, LIBRARY)).openConflictSnapshots.get(
+      songConflictId,
+    )
+    const keepDelRes = await resolveConflict(
+      { access: env.access, session: env.session, now: () => 2000 },
+      {
+        conflictId: songConflictId,
+        choice: 'keep-deleted',
+        expectedLocalRev: snapBeforeDel?.localRev ?? null,
+        expectedLocalDeleted: snapBeforeDel?.localDeleted ?? true,
+        expectedRemoteRevision: 2,
+        expectedDependentToken: snapBeforeDel?.dependentToken,
+      },
+    )
+    expect(keepDelRes.kind).toBe('ok')
+    const queuedDeletes = await tables.outbox.orderBy('seq').toArray()
+    expect(
+      queuedDeletes.map((r) => {
+        const op = (r.mutation as { op: string }).op
+        return `${r.entityType}:${String(r.baseRevision)}:${op}`
+      }),
+    ).toEqual(['arrangement:2:delete', 'song:2:delete'])
+    expect((await tables.conflicts.get(arrConflictId))?.status).toBe('resolved')
+
+    // Sol R2 #2: Parent conflict kept live -> sibling tab edits child entry (setlist localRev unchanged) ->
+    // Keep Deleted with stale dependentToken MUST reject with `changed` and preserve the child edit!
+    await tables.outbox.clear()
+    await tables.conflicts.clear()
+    const setlistConflictId = '80000000-0000-4000-8000-000000000003'
+    await tables.conflicts.put({
+      id: setlistConflictId,
+      libraryId: LIBRARY,
+      entityType: 'setlist',
+      entityId: SETLIST_ID,
+      baseRevision: 1,
+      local: { name: 'Sunday Set' },
+      remote: { name: 'Sunday Set' },
+      localDeleted: false,
+      remoteDeleted: true,
+      remoteRevision: 2,
+      conflictReason: 'deleted',
+      status: 'open',
+      createdAt: 2100,
+    })
+    const setlistSnap = (await readSyncSummary(db, LIBRARY)).openConflictSnapshots.get(
+      setlistConflictId,
+    )
+    // Sibling tab edits the setlist entry WITHOUT changing the setlist record's localRev!
+    await tables.setlistEntries.update(ENTRY_ID, { localRev: 2, notes: 'Fresh sibling edit' })
+    const staleParentRes = await resolveConflict(
+      { access: env.access, session: env.session, now: () => 2200 },
+      {
+        conflictId: setlistConflictId,
+        choice: 'use-server',
+        expectedLocalRev: setlistSnap?.localRev ?? null,
+        expectedLocalDeleted: setlistSnap?.localDeleted ?? false,
+        expectedRemoteRevision: 2,
+        expectedDependentToken: setlistSnap?.dependentToken,
+      },
+    )
+    expect(staleParentRes.kind).toBe('changed')
+    expect((await tables.setlistEntries.get(ENTRY_ID))?.deletedAt).toBeNull()
+
+    // Incomplete receipt batch (1 receipt for 2 claimed ops) rejects atomically with invalidBatch=true!
+    await tables.conflicts.clear()
+    await tables.outbox.bulkAdd([
+      {
+        opId: '99000000-0000-4000-8000-000000000011',
+        userId: ALICE,
+        libraryId: LIBRARY,
+        entityType: 'setlist',
+        entityId: SETLIST_ID,
+        baseRevision: 1,
+        mutation: { op: 'put', body: { name: 'Sunday Set A' } },
+        status: 'pending',
+        attempts: 0,
+        createdAt: 2300,
+      },
+      {
+        opId: '99000000-0000-4000-8000-000000000012',
+        userId: ALICE,
+        libraryId: LIBRARY,
+        entityType: 'song',
+        entityId: SONG_ID,
+        baseRevision: 1,
+        mutation: { op: 'delete' },
+        status: 'pending',
+        attempts: 0,
+        createdAt: 2301,
+      },
+    ])
+    const twoClaimed = await claimPushBatch(db, 2310)
+    expect(twoClaimed).toHaveLength(2)
+    const firstClaim = twoClaimed[0]
+    if (firstClaim === undefined) throw new Error('expected first claimed op')
+    const partialRes = await applyPushReceipts(
+      db,
+      LIBRARY,
+      [
+        {
+          opId: firstClaim.operation.opId,
+          status: 'accepted',
+          entityType: firstClaim.operation.entityType,
+          entityId: firstClaim.operation.entityId,
+          revision: 2,
+          seq: '20',
+          updatedAt: 2315,
+          deletedAt: null,
+        },
+      ],
+      2320,
+      undefined,
+      twoClaimed,
+    )
+    expect(partialRes.invalidBatch).toBe(true)
+    expect(await tables.outbox.count()).toBe(2)
+
+    // Sol R2 #3 + #4: Discard & Reload with post-discard edit pushes automatically via continuation,
+    // AND armed retry timer preserved across Performance Mode & modal pauses wakes sync cleanly!
+    await tables.outbox.clear()
+    await tables.songs.update(SONG_ID, { deletedAt: null, title: 'Post-Discard Edit', revision: 1 })
+    await writeSyncMeta(db, LIBRARY, { discardedKeys: [`song:${SONG_ID}`], resyncRequired: true })
+    await tables.outbox.add({
+      opId: '99000000-0000-4000-8000-000000000021',
+      userId: ALICE,
+      libraryId: LIBRARY,
+      entityType: 'song',
+      entityId: SONG_ID,
+      baseRevision: 1,
+      mutation: {
+        op: 'put',
+        body: {
+          title: 'Post-Discard Edit',
+          language: 'en',
+          isFavorite: false,
+          isDraft: false,
+          isArchived: false,
+        },
+      },
+      status: 'pending',
+      attempts: 0,
+      createdAt: 2400,
+    })
+
+    const pool = createLockPool()
+    const pushedOpIds: string[] = []
+    let nowMs = 80_000
+    let failMe = true
+    const state: AccountState = {
+      profile: null,
+      session: 'unknown',
+      bootstrap: 'idle',
+      progress: null,
+      mismatch: null,
+      counts: null,
+      outbox: 0,
+      library: 'unknown',
+      libraryStorage: null,
+    }
+    const runtime = new AccountRuntime({
+      state,
+      registry: env.registry,
+      indexedDb: deps,
+      http: {
+        online: () => true,
+        now: () => nowMs,
+        fetch: (input, init) => {
+          if (input.startsWith('/api/me')) {
+            if (failMe) {
+              return Promise.resolve(
+                new Response(
+                  JSON.stringify({ error: { code: 'SERVICE_UNAVAILABLE', message: 'busy' } }),
+                  {
+                    status: 503,
+                    headers: { 'Content-Type': 'application/json', 'Retry-After': '2' },
+                  },
+                ),
+              )
+            }
+            return Promise.resolve(
+              Response.json({
+                user: { id: ALICE, email: 'alice@example.test' },
+                libraries: [{ id: LIBRARY, name: 'Songbook' }],
+              }),
+            )
+          }
+          if (input.startsWith('/api/sync/snapshot')) {
+            return Promise.resolve(
+              Response.json({
+                libraryId: LIBRARY,
+                cursor: '25',
+                totals: {
+                  song: 1,
+                  arrangement: 0,
+                  setlist: 0,
+                  setlistEntry: 0,
+                  tag: 0,
+                  songTag: 0,
+                },
+                items: [
+                  {
+                    type: 'song',
+                    id: SONG_ID,
+                    revision: 4,
+                    updatedAt: 2350,
+                    data: JSON.stringify({
+                      title: 'Old Cloud Title',
+                      language: 'en',
+                      isFavorite: false,
+                      isDraft: false,
+                      isArchived: false,
+                    }),
+                  },
+                ],
+                next: null,
+              }),
+            )
+          }
+          if (input.startsWith('/api/sync/push')) {
+            const parsed = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as {
+              operations: Array<{ opId: string; entityType: string; entityId: string }>
+            }
+            for (const op of parsed.operations) pushedOpIds.push(op.opId)
+            return Promise.resolve(
+              Response.json({
+                libraryId: LIBRARY,
+                serverTime: nowMs,
+                head: '26',
+                receipts: parsed.operations.map((op) => ({
+                  opId: op.opId,
+                  status: 'accepted',
+                  entityType: op.entityType,
+                  entityId: op.entityId,
+                  revision: 5,
+                  seq: '26',
+                  updatedAt: nowMs,
+                  deletedAt: null,
+                })),
+              }),
+            )
+          }
+          return Promise.resolve(
+            Response.json({
+              libraryId: LIBRARY,
+              cursor: '26',
+              head: '26',
+              hasMore: false,
+              items: [],
+            } satisfies ChangesResponse),
+          )
+        },
+      },
+      label: 'Test Device',
+      online: () => true,
+      navigate: () => undefined,
+      locks: pool.locks,
+      openLocks: pool.openLocks,
+      now: () => nowMs,
+      sleep: () => Promise.resolve(),
+      openLibrary: () => env.library,
+    })
+
+    // First run exhausts 503 Retry-After: 2s (arms `#retryTimer`) -> enter Performance Mode (preserves
+    // `'retry-timer'` before clearing timer) -> advance past deadline & open modal -> exit Performance Mode ->
+    // close modal -> Sol R2 #4 replays `'retry-timer'`, AND Sol R2 #3 reconciles + pushes the post-discard edit!
+    await runtime.run('online')
+    failMe = false
+    runtime.setPerformanceActive(true)
+    nowMs += 3_000
+    const releaseModal = runtime.pauseAutoSync()
+    runtime.setPerformanceActive(false)
+    // Modal still open -> held cleanly until modal closes!
+    expect(pushedOpIds).toEqual([])
+    releaseModal()
+    await new Promise((r) => setTimeout(r, 120))
+    expect(pushedOpIds).toEqual(['99000000-0000-4000-8000-000000000021'])
+    expect(await tables.outbox.count()).toBe(0)
+
+    runtime.stop()
+    env.registry.dispose()
+  })
 })

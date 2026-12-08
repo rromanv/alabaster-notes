@@ -61,6 +61,7 @@ watch(
   () => account.profile,
   (next) => {
     if (next !== null) account.removedNotice = null
+    account.syncAnnouncement = null
     account.closeConflictDialog()
   },
 )
@@ -171,7 +172,7 @@ async function onQuickKeepBoth(): Promise<void> {
         res.kind === 'storage-full' ? t('storage.full') : t('sync.conflict.failed')
       return
     }
-    account.syncAnnouncement = t('sync.conflict.resolved')
+    account.announceSync(t('sync.conflict.resolved'))
     if (readiness.online) void account.syncNow()
   } finally {
     quickResolving.value = false

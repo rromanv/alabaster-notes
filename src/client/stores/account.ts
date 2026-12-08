@@ -160,6 +160,14 @@ export const useAccountStore = defineStore('account', () => {
     conflictDialogOpen.value = true
   }
 
+  function announceSync(message: string): void {
+    // Clear first so consecutive resolutions with the same text reliably re-announce to screen readers.
+    syncAnnouncement.value = null
+    queueMicrotask(() => {
+      syncAnnouncement.value = message
+    })
+  }
+
   function closeConflictDialog(): void {
     conflictDialogOpen.value = false
     focusedConflictId.value = null
@@ -245,6 +253,7 @@ export const useAccountStore = defineStore('account', () => {
     broadcastPerformanceEnded,
     openConflictDialog,
     closeConflictDialog,
+    announceSync,
     switchAccount,
     removeLocalData,
     readOutboxToken,

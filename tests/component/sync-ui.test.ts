@@ -110,7 +110,7 @@ function seedStores(
   const openConflictSnapshots = new Map(
     (options.conflicts ?? []).map((c) => [
       c.id,
-      { localRev: 1, localDeleted: c.localDeleted === true },
+      { localRev: 1, localDeleted: c.localDeleted === true, dependentToken: '' },
     ]),
   )
   library.syncSummary = {
@@ -335,7 +335,10 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
       failedEntries: [],
       openConflicts: [makeConflict()],
       openConflictSnapshots: new Map([
-        ['40000000-0000-4000-8000-000000000001', { localRev: 1, localDeleted: false }],
+        [
+          '40000000-0000-4000-8000-000000000001',
+          { localRev: 1, localDeleted: false, dependentToken: '' },
+        ],
       ]),
       setlistsById: new Map(),
       syncMeta: {

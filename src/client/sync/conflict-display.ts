@@ -155,7 +155,10 @@ export function conflictSummaryCopy(
   if (first.remoteDeleted === true || first.conflictReason === 'parent-deleted') {
     return {
       headline: format('sync.conflict.remoteDeletedHeadline', { title }),
-      body: t('sync.conflict.remoteDeletedBody'),
+      body:
+        first.entityType === 'songTag' && first.conflictReason === 'parent-deleted'
+          ? t('sync.conflict.songTagParentDeletedBody')
+          : t('sync.conflict.remoteDeletedBody'),
     }
   }
   if (first.localDeleted === true) {

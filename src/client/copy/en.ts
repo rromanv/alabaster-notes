@@ -967,6 +967,8 @@ export const proposed = {
   'sync.conflict.remoteDeletedHeadline': '“{title}” was deleted on another device.',
   'sync.conflict.remoteDeletedBody':
     'You edited this item while offline, and it was removed on another device. Restore your version as a new copy, or keep it deleted.',
+  'sync.conflict.songTagParentDeletedBody':
+    'The song or tag was removed on another device. Keep it deleted to clear this conflict.',
   'sync.conflict.localDeletedHeadline': '“{title}” was edited on another device.',
   'sync.conflict.localDeletedBody':
     'You deleted this item on this device, while another device saved newer changes. Choose whether to keep the other device’s version or delete it.',

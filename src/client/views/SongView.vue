@@ -134,7 +134,7 @@ async function onSongQuickKeepBoth(): Promise<void> {
         res.kind === 'storage-full' ? t('storage.full') : t('sync.conflict.failed')
       return
     }
-    account.syncAnnouncement = t('sync.conflict.resolved')
+    account.announceSync(t('sync.conflict.resolved'))
     if (readiness.online) void account.syncNow()
   } finally {
     songQuickResolving.value = false
