@@ -469,6 +469,7 @@ function onExportDismiss(): void {
               <RouterLink
                 v-if="entries.length > 0"
                 :to="{ name: 'perform-setlist', params: { setlistId: setlist.id } }"
+                replace
                 :class="cn(buttonVariants(), 'min-h-11 px-3')"
                 data-testid="start-performance"
               >

@@ -1,8 +1,9 @@
 import { flushPromises } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { documentTitle, t } from '@/copy/en'
 import AppShell from '@/layouts/AppShell.vue'
+import { createAppRouter, createStandaloneWebHistory, isStandalonePwa } from '@/router'
 
 import { mountWithApp, type Mounted } from './mount'
 
@@ -102,5 +103,44 @@ describe('router focus and titles', () => {
   it('never repeats the app name in the document title', () => {
     expect(documentTitle('app.name')).toBe('Alabaster Notes')
     expect(documentTitle('nav.drafts')).toBe('Drafts · Alabaster Notes')
+  })
+
+  it('detects standalone PWAs and keeps history replaceState-only to disable edge-swipe back/forward', async () => {
+    expect(
+      isStandalonePwa({
+        navigator: { standalone: true } as unknown as Navigator,
+      } as unknown as Window),
+    ).toBe(true)
+    expect(
+      isStandalonePwa({
+        navigator: {} as Navigator,
+        matchMedia: (query: string) => ({ matches: query === '(display-mode: standalone)' }),
+      } as unknown as Window),
+    ).toBe(true)
+    expect(
+      isStandalonePwa({
+        navigator: {} as Navigator,
+        matchMedia: () => ({ matches: false }),
+      } as unknown as Window),
+    ).toBe(false)
+
+    const pushSpy = vi.spyOn(window.history, 'pushState')
+    const replaceSpy = vi.spyOn(window.history, 'replaceState')
+    const history = createStandaloneWebHistory()
+    const router = createAppRouter(history)
+    try {
+      await router.push('/library')
+      await router.isReady()
+      await router.push('/settings')
+      await router.push('/drafts')
+      expect(router.currentRoute.value.path).toBe('/drafts')
+      expect(window.location.pathname).toBe('/drafts')
+      expect(pushSpy).not.toHaveBeenCalled()
+      expect(replaceSpy).toHaveBeenCalled()
+    } finally {
+      history.destroy()
+      pushSpy.mockRestore()
+      replaceSpy.mockRestore()
+    }
   })
 })

@@ -1252,7 +1252,7 @@ async function chooseArrangement(id: string): Promise<void> {
                   >
                     <DropdownMenuItem
                       @select="
-                        void router.push({
+                        void router.replace({
                           name: 'song-edit',
                           params: { songId },
                           query: binding.arrangementId
@@ -1279,6 +1279,7 @@ async function chooseArrangement(id: string): Promise<void> {
                     params: { songId },
                     query: binding.arrangementId ? { arrangement: binding.arrangementId } : {},
                   }"
+                  replace
                   :class="buttonVariants()"
                   data-testid="editor-done"
                 >

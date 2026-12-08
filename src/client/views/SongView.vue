@@ -396,7 +396,7 @@ function onConfirm(): void {
         return d === null ? null : deleteSong(d, songId.value)
       },
       () => {
-        void router.push({ name: 'library' })
+        void router.replace({ name: 'library' })
       },
     )
   }
@@ -534,6 +534,7 @@ function prepareActive() {
                     params: { songId: song.id },
                     query: selectedId ? { arrangement: selectedId } : {},
                   }"
+                  replace
                   :class="cn(buttonVariants({ variant: 'outline' }), 'px-3')"
                   :aria-label="t('action.perform')"
                   data-testid="perform-song"
@@ -547,6 +548,7 @@ function prepareActive() {
                     params: { songId: song.id },
                     query: selectedId ? { arrangement: selectedId } : {},
                   }"
+                  replace
                   :class="cn(buttonVariants(), 'px-3')"
                   :aria-label="t('action.editChart')"
                   data-testid="edit-chart"
@@ -583,7 +585,7 @@ function prepareActive() {
                       <DropdownMenuLabel>{{ t('song.group.song') }}</DropdownMenuLabel>
                       <DropdownMenuItem
                         @select="
-                          void router.push({
+                          void router.replace({
                             name: 'song-edit',
                             params: { songId: song.id },
                             query: selectedId ? { arrangement: selectedId } : {},
