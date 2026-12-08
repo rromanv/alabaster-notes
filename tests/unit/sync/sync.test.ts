@@ -1592,9 +1592,10 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
     expect(pushedOpIds).toEqual(['99000000-0000-4000-8000-000000000021'])
     expect(await tables.outbox.count()).toBe(0)
 
-    // Sol R3 regression test: local setlistEntry delete conflicted with a cloud edit -> then cloud
-    // deleted BOTH setlistEntry & parent setlist -> full snapshot omits both -> reconcileFullSnapshot
-    // converges the stale `localDeleted` conflict to resolved & clears its failed outbox row!
+    // Sol R3/R4 regression test: local setlistEntry delete conflicted with a cloud edit -> then cloud
+    // deleted BOTH setlistEntry & parent setlist -> full snapshot & incremental pull MUST mark the
+    // stale `localDeleted` conflict `remoteDeleted: true` WITHOUT auto-deleting outbox rows (AGENTS.md:66);
+    // explicit user Keep Deleted (`use-server`) then resolves the conflict & clears the outbox!
     await tables.setlists.update(SETLIST_ID, { deletedAt: null, revision: 1 })
     await tables.setlistEntries.update(ENTRY_ID, { deletedAt: 2500, revision: 1 })
     await tables.outbox.add({
@@ -1638,13 +1639,76 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
       status: 'open',
       createdAt: 2510,
     })
+
+    // 1. Incremental pull remote delete preserves outbox & marks conflict `remoteDeleted: true`.
+    await applyPullPage(
+      db,
+      LIBRARY,
+      {
+        libraryId: LIBRARY,
+        cursor: '29',
+        head: '29',
+        hasMore: false,
+        items: [
+          {
+            type: 'setlistEntry',
+            id: ENTRY_ID,
+            revision: 3,
+            seq: '29',
+            updatedAt: 2550,
+            deletedAt: 2550,
+            changeType: 'delete',
+            data: JSON.stringify({
+              setlistId: SETLIST_ID,
+              arrangementId: ARR_ID,
+              position: 0,
+              keyOverride: 'G',
+              capoOverride: null,
+            }),
+            lastOpId: null,
+          },
+        ],
+      },
+      2560,
+    )
+    const afterPullConflict = await tables.conflicts.get(staleEntryConflictId)
+    expect(afterPullConflict?.status).toBe('open')
+    expect(afterPullConflict?.remoteDeleted).toBe(true)
+    expect(await tables.outbox.count()).toBe(1)
+
+    // 2. Full snapshot omitting both parent & child tombstones parent and marks conflict `remoteDeleted: true` without deleting outbox.
+    await tables.conflicts.update(staleEntryConflictId, {
+      remoteDeleted: false,
+      remoteRevision: 2,
+      conflictReason: 'revision-mismatch',
+    })
     await reconcileFullSnapshot(db, LIBRARY, [], '30', 2600)
     expect((await tables.setlists.get(SETLIST_ID))?.deletedAt).not.toBeNull()
+    const afterSnapConflict = await tables.conflicts.get(staleEntryConflictId)
+    expect(afterSnapConflict?.status).toBe('open')
+    expect(afterSnapConflict?.remoteDeleted).toBe(true)
+    expect(afterSnapConflict?.conflictReason).toBe('deleted')
+    expect(await tables.outbox.count()).toBe(1)
+
+    // 3. Explicit Keep Deleted (`use-server` on `remoteDeleted: true`) clears outbox & resolves cleanly!
+    const entryRecBeforeClear = await tables.setlistEntries.get(ENTRY_ID)
+    const explicitClear = await resolveConflict(
+      { access: env.access, session: env.session, now: () => 2610 },
+      {
+        conflictId: staleEntryConflictId,
+        choice: 'use-server',
+        expectedLocalRev:
+          entryRecBeforeClear !== undefined ? localRevOf(entryRecBeforeClear) : null,
+        expectedLocalDeleted: true,
+        expectedRemoteRevision: null,
+      },
+    )
+    expect(explicitClear.kind).toBe('ok')
     expect((await tables.conflicts.get(staleEntryConflictId))?.status).toBe('resolved')
     expect(await tables.outbox.count()).toBe(0)
 
-    // Defense-in-depth: even if an open child conflict existed under a tombstoned parent,
-    // `use-server` refuses to resurrect an orphan (`invalid`).
+    // 4. Defense-in-depth: even if an open live-remote child conflict existed under a tombstoned parent,
+    //    `use-server` refuses to resurrect an orphan (`invalid`).
     await tables.conflicts.put({
       id: staleEntryConflictId,
       libraryId: LIBRARY,
@@ -1670,7 +1734,7 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
       remoteRevision: 2,
       conflictReason: 'revision-mismatch',
       status: 'open',
-      createdAt: 2610,
+      createdAt: 2615,
     })
     const entryRec = await tables.setlistEntries.get(ENTRY_ID)
     const orphanRes = await resolveConflict(

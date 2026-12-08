@@ -206,6 +206,11 @@ function isAborted(signal: AbortSignal): boolean {
   return signal.aborted
 }
 
+/** Reads live `ManagedDatabase.state` without TypeScript falsely narrowing across `await` boundaries. */
+function isLibraryOpen(lib: ManagedDatabase | null): boolean {
+  return lib?.state === 'open'
+}
+
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms)
@@ -380,8 +385,9 @@ export class AccountRuntime {
     return this.#disposed
   }
 
-  /** Persisted pagehide: aborts in-flight work and drops clean non-recovery open locks. */
+  /** Persisted pagehide: invalidates in-flight refreshes, aborts sync work, and drops clean open locks. */
   suspend(): void {
+    this.#generation += 1
     this.#clearEditDebounce()
     this.#clearRetryTimer()
     this.#abort?.abort()
@@ -812,8 +818,9 @@ export class AccountRuntime {
       }
       this.#state.library = record === null ? 'incomplete' : 'complete'
     } catch {
-      // A read that fails while open is a storage error with Try Again, never "not downloaded".
-      if (generation === this.#generation) library.markUnavailable()
+      // A read that fails while open is a storage error with Try Again, never "not downloaded" —
+      // ignore rejections caused by pagehide suspending/closing the database handle.
+      if (generation === this.#generation && isLibraryOpen(library)) library.markUnavailable()
     }
   }
 
@@ -1219,7 +1226,12 @@ export class AccountRuntime {
     trigger: Trigger,
     consecutiveFailures: number,
   ): Promise<'ok' | 'continue' | 'paused' | 'stopped'> {
-    if (await hasUnsettledAttemptedOutbox(db)) return 'stopped'
+    try {
+      if (await hasUnsettledAttemptedOutbox(db)) return 'stopped'
+    } catch {
+      if (!isAborted(signal) && isLibraryOpen(this.#library)) this.#library?.markUnavailable()
+      return 'stopped'
+    }
     const pauseState = { paused: false, seq: this.#perfEndSeq }
     const download = await downloadSnapshot({
       libraryId,
@@ -1319,6 +1331,7 @@ export class AccountRuntime {
       // Sol R2 #3: If a post-discard edit was rebased and unblocked, schedule an immediate push continuation!
       return committed.value.rebasedCount > 0 ? 'continue' : 'ok'
     } catch (error: unknown) {
+      if (isAborted(signal) || !isLibraryOpen(this.#library)) return 'stopped'
       if (isQuotaError(error)) {
         this.#state.syncPhase = 'error'
         this.#state.syncError = 'storage-full'
@@ -1342,7 +1355,14 @@ export class AccountRuntime {
     if (library === null || db === null || registry === null || profileSummary === null) return
 
     const libraryId = profileSummary.libraryId
-    let syncMeta = await readSyncMeta(db)
+    let syncMeta
+    try {
+      syncMeta = await readSyncMeta(db)
+    } catch {
+      if (!isAborted(signal) && isLibraryOpen(library)) library.markUnavailable()
+      return
+    }
+    if (isAborted(signal) || !isLibraryOpen(library)) return
     this.#state.lastSyncedAt = syncMeta.lastSyncedAt
     this.#state.syncRetryAfterAt = syncMeta.nextRetryAt
     this.#state.pullIncomplete = syncMeta.pullIncomplete
@@ -1467,6 +1487,7 @@ export class AccountRuntime {
           claimPushBatch(db, this.#now()),
         )
       } catch (error: unknown) {
+        if (isAborted(signal) || !isLibraryOpen(library)) return
         if (isQuotaError(error)) {
           this.#state.syncPhase = 'error'
           this.#state.syncError = 'storage-full'
@@ -1552,6 +1573,7 @@ export class AccountRuntime {
         )
       } catch (error: unknown) {
         await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
+        if (isAborted(signal) || !isLibraryOpen(library)) return
         if (isQuotaError(error)) {
           this.#state.syncPhase = 'error'
           this.#state.syncError = 'storage-full'
@@ -1592,14 +1614,19 @@ export class AccountRuntime {
     }
 
     // Step 7 (AM8): Unknown-outcome pull barrier — never pull/reconcile while any non-failed row has attempts >= 1.
-    if (await hasUnsettledAttemptedOutbox(db)) {
-      await this.#refreshSyncStateFromDb()
-      this.#state.syncPhase = 'idle'
+    try {
+      if (await hasUnsettledAttemptedOutbox(db)) {
+        await this.#refreshSyncStateFromDb()
+        this.#state.syncPhase = 'idle'
+        return
+      }
+      // Step 8: Bounded incremental pull or full-snapshot reconcile.
+      syncMeta = await readSyncMeta(db)
+    } catch {
+      if (!isAborted(signal) && isLibraryOpen(library)) library.markUnavailable()
       return
     }
-
-    // Step 8: Bounded incremental pull or full-snapshot reconcile.
-    syncMeta = await readSyncMeta(db)
+    if (isAborted(signal) || !isLibraryOpen(library)) return
     if (syncMeta.cursor === null || syncMeta.resyncRequired || syncMeta.discardedKeys.length > 0) {
       const res = await this.#reconcileSnapshotInCycle(
         db,
@@ -1682,6 +1709,7 @@ export class AccountRuntime {
             applyPullPage(db, libraryId, pullOutcome.data, this.#now(), this.#newId),
           )
         } catch (error: unknown) {
+          if (isAborted(signal) || !isLibraryOpen(library)) return
           if (isQuotaError(error)) {
             this.#state.syncPhase = 'error'
             this.#state.syncError = 'storage-full'

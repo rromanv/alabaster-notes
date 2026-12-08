@@ -1096,24 +1096,24 @@ export async function applyPullPage(
           continue
         }
 
-        // Sol R3: An open `localDeleted` conflict whose entity was also deleted remotely has converged -> resolve & clear!
+        // Sol R4 (AGENTS.md §Local Data Integrity): Never delete outbox rows without a receipt or
+        // explicit user resolution — update an open `localDeleted` conflict to `remoteDeleted: true`
+        // so the user finishes clearing it explicitly with Keep Deleted (preventing orphan restore).
         if (
           openConflict !== undefined &&
           openConflict.localDeleted === true &&
           item.changeType === 'delete'
         ) {
-          await tables.conflicts.put({ ...openConflict, status: 'resolved' })
-          for (const row of rows) {
-            if (row.seq !== undefined) await tables.outbox.delete(row.seq)
-          }
-          if (existing !== undefined) {
-            await entityTable.put({
-              ...existing,
-              revision: item.revision,
-              deletedAt: existing.deletedAt ?? item.deletedAt,
-            })
-          }
-          appliedCount += 1
+          await tables.conflicts.put({
+            ...openConflict,
+            remote: parsedBody,
+            remoteDeleted: true,
+            remoteRevision: item.revision,
+            remoteUpdatedAt: item.updatedAt,
+            remoteDeletedAt: item.deletedAt,
+            conflictReason: 'deleted',
+          })
+          conflictCount += 1
           continue
         }
 
@@ -1558,16 +1558,21 @@ export async function reconcileFullSnapshot(
         }
       }
 
-      // 3. Sol R3: Converge any open `localDeleted` conflicts whose entity is absent from the remote snapshot
-      //    (both local and cloud deleted it -> never leave a stale conflict that could resurrect an orphan!).
+      // 3. Sol R3/R4 (AGENTS.md §Local Data Integrity): For any open `localDeleted` conflict whose
+      //    entity is absent from the remote snapshot, mark `remoteDeleted: true` WITHOUT auto-deleting
+      //    outbox rows so the user clears it explicitly with Keep Deleted (never offering orphan restore).
       for (const [key, conflict] of openConflictByKey) {
         if (remoteByKey.has(key)) continue
         if (conflict.localDeleted !== true) continue
-        await tables.conflicts.put({ ...conflict, status: 'resolved' })
-        for (const row of outboxByKey.get(key) ?? []) {
-          if (row.seq !== undefined) await tables.outbox.delete(row.seq)
-        }
-        appliedCount += 1
+        await tables.conflicts.put({
+          ...conflict,
+          remoteDeleted: true,
+          remoteRevision: null,
+          remoteUpdatedAt: now,
+          remoteDeletedAt: now,
+          conflictReason: 'deleted',
+        })
+        conflictCount += 1
       }
 
       await writeSyncMetaInTx(db, libraryId, {

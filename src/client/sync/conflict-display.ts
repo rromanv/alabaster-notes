@@ -156,9 +156,11 @@ export function conflictSummaryCopy(
     return {
       headline: format('sync.conflict.remoteDeletedHeadline', { title }),
       body:
-        first.entityType === 'songTag' && first.conflictReason === 'parent-deleted'
-          ? t('sync.conflict.songTagParentDeletedBody')
-          : t('sync.conflict.remoteDeletedBody'),
+        first.localDeleted === true
+          ? t('sync.conflict.bothDeletedBody')
+          : first.entityType === 'songTag' && first.conflictReason === 'parent-deleted'
+            ? t('sync.conflict.songTagParentDeletedBody')
+            : t('sync.conflict.remoteDeletedBody'),
     }
   }
   if (first.localDeleted === true) {
