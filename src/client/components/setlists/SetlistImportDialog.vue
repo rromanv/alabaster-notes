@@ -141,12 +141,12 @@ async function onCommit(): Promise<void> {
       t('setlist.importedSuffix'),
     )
     const result = await importSetlistBundle(deps, plan)
-    if (gen !== readGeneration) return
     if (result.kind === 'ok') {
       emit('imported', result.value)
       emit('update:open', false)
       return
     }
+    if (gen !== readGeneration) return
     if (result.kind === 'changed') {
       await refreshPreview(gen)
       if (gen === readGeneration) errorText.value = t('setlist.import.stale')
@@ -156,6 +156,15 @@ async function onCommit(): Promise<void> {
   } finally {
     committing.value = false
   }
+}
+
+function onDialogOpenChange(value: boolean): void {
+  if (committing.value && !value) return
+  emit('update:open', value)
+}
+
+function preventWhileCommitting(event: Event): void {
+  if (committing.value) event.preventDefault()
 }
 
 function summaryText(info: SetlistImportPreview): string {
@@ -191,8 +200,14 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
 </script>
 
 <template>
-  <Dialog :open="props.open" @update:open="(value) => emit('update:open', value)">
-    <DialogContent class="max-h-[85dvh] flex flex-col" data-testid="setlist-import-dialog">
+  <Dialog :open="props.open" @update:open="onDialogOpenChange">
+    <DialogContent
+      class="max-h-[85dvh] flex flex-col"
+      data-testid="setlist-import-dialog"
+      @escape-key-down="preventWhileCommitting"
+      @pointer-down-outside="preventWhileCommitting"
+      @interact-outside="preventWhileCommitting"
+    >
       <DialogHeader>
         <DialogTitle>{{ t('setlist.import.title') }}</DialogTitle>
         <DialogDescription>{{ t('setlist.import.description') }}</DialogDescription>

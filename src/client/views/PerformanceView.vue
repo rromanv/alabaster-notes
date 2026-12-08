@@ -216,8 +216,8 @@ async function loadEngine(): Promise<void> {
 
 onMounted(() => {
   void loadEngine()
-  void performingLock.acquire().then(() => {
-    if (unmounted || !performingLock.active) return
+  void performingLock.acquire().then((granted) => {
+    if (!granted || unmounted || !performingLock.held) return
     lockGranted.value = true
     void wakeLock.start()
   })
@@ -241,6 +241,12 @@ onBeforeUnmount(() => {
 const sessionKey = ref<string | null | undefined>(undefined)
 const sessionSemitones = ref(0)
 const sessionCapo = ref<number | null>(null)
+const applying = ref(false)
+const pendingRebase = ref<{
+  readonly entryId: string
+  readonly keyOverride?: string | null
+  readonly capoOverride?: number | null
+} | null>(null)
 const applyMessage = ref<string | null>(null)
 const statusAnnouncement = ref<string | null>(null)
 
@@ -248,9 +254,33 @@ watch(activeSessionKey, () => {
   sessionKey.value = undefined
   sessionSemitones.value = 0
   sessionCapo.value = null
+  pendingRebase.value = null
   applyMessage.value = null
   autoScroller.reset()
   if (scrollAreaRef.value !== null) scrollAreaRef.value.scrollTop = 0
+})
+
+watch(currentSetlistEntry, (item) => {
+  const pending = pendingRebase.value
+  if (pending === null || item === null || item.entry.id !== pending.entryId) return
+  let keyDone = true
+  let capoDone = true
+  if ('keyOverride' in pending) {
+    if (item.entry.keyOverride === pending.keyOverride) {
+      sessionKey.value = undefined
+      sessionSemitones.value = 0
+    } else {
+      keyDone = false
+    }
+  }
+  if ('capoOverride' in pending) {
+    if ((item.entry.capoOverride ?? null) === (pending.capoOverride ?? null)) {
+      sessionCapo.value = null
+    } else {
+      capoDone = false
+    }
+  }
+  if (keyDone && capoDone) pendingRebase.value = null
 })
 
 const parsedChart = computed<ParsedChart | null>(() => {
@@ -348,6 +378,8 @@ const suggestedNewArrangementName = computed(() => {
 })
 
 function onSelectKey(next: string | null): void {
+  if (applying.value) return
+  pendingRebase.value = null
   const entryKey = currentSetlistEntry.value?.entry.keyOverride ?? null
   sessionKey.value = next === null && entryKey === null ? undefined : next
   sessionSemitones.value = 0
@@ -355,16 +387,22 @@ function onSelectKey(next: string | null): void {
 }
 
 function onStepSemitone(delta: -1 | 1): void {
+  if (applying.value) return
+  pendingRebase.value = null
   sessionSemitones.value += delta
   applyMessage.value = null
 }
 
 function onSelectCapo(fret: number): void {
+  if (applying.value) return
+  pendingRebase.value = null
   sessionCapo.value = fret
   applyMessage.value = null
 }
 
 function onResetKeyCapo(): void {
+  if (applying.value) return
+  pendingRebase.value = null
   sessionKey.value = undefined
   sessionSemitones.value = 0
   sessionCapo.value = null
@@ -372,6 +410,7 @@ function onResetKeyCapo(): void {
 }
 
 async function onApplyToSetlist(): Promise<void> {
+  if (applying.value) return
   const item = currentSetlistEntry.value
   const openingKeyLabel = resolvedDisplay.value?.openingKeyLabel ?? null
   if (item === null || setlistId.value === '' || openingKeyLabel === null) return
@@ -387,24 +426,49 @@ async function onApplyToSetlist(): Promise<void> {
   if (capoApplicable.value) {
     patch.capoOverride = effectiveCapo.value === 0 ? null : effectiveCapo.value
   }
-  const result = await updateSetlistEntry(deps, {
-    setlistId: setlistId.value,
-    entryId: item.entry.id,
-    rev: localRevOf(item.entry),
-    patch,
-  })
-  if (result.kind === 'ok') {
-    // Rebase session overrides onto the persisted entry so liveQuery doesn't double-apply offsets.
-    if ('keyOverride' in patch) {
-      sessionKey.value = undefined
-      sessionSemitones.value = 0
+  applying.value = true
+  try {
+    const result = await updateSetlistEntry(deps, {
+      setlistId: setlistId.value,
+      entryId: item.entry.id,
+      rev: localRevOf(item.entry),
+      patch,
+    })
+    if (result.kind === 'ok' && currentSetlistEntry.value?.entry.id === item.entry.id) {
+      // Pin session to the saved absolute values until liveQuery reflects them (no flash or double-shift).
+      const live = currentSetlistEntry.value.entry
+      const waiting: {
+        entryId: string
+        keyOverride?: string | null
+        capoOverride?: number | null
+      } = { entryId: item.entry.id }
+      let needRebaseWatch = false
+      if ('keyOverride' in patch) {
+        sessionSemitones.value = 0
+        if (live.keyOverride === patch.keyOverride) {
+          sessionKey.value = undefined
+        } else {
+          sessionKey.value = patch.keyOverride
+          waiting.keyOverride = patch.keyOverride
+          needRebaseWatch = true
+        }
+      }
+      if ('capoOverride' in patch) {
+        if ((live.capoOverride ?? null) === (patch.capoOverride ?? null)) {
+          sessionCapo.value = null
+        } else {
+          sessionCapo.value = patch.capoOverride ?? 0
+          waiting.capoOverride = patch.capoOverride
+          needRebaseWatch = true
+        }
+      }
+      pendingRebase.value = needRebaseWatch ? waiting : null
     }
-    if ('capoOverride' in patch) {
-      sessionCapo.value = null
-    }
+    applyMessage.value =
+      result.kind === 'ok' ? t('perform.appliedToSetlist') : t(failureKey(result.kind))
+  } finally {
+    applying.value = false
   }
-  applyMessage.value =
-    result.kind === 'ok' ? t('perform.appliedToSetlist') : t(failureKey(result.kind))
 }
 
 function openSaveAsNew(): void {
@@ -955,6 +1019,7 @@ const missingEntryName = computed(() =>
       :effective-capo="effectiveCapo"
       :in-setlist="isSetlistMode && currentSetlistEntry !== null"
       :has-session-changes="hasSessionChanges"
+      :applying="applying"
       :apply-message="applyMessage"
       @update:instrument="(v) => void instrument.set(v)"
       @select-key="onSelectKey"

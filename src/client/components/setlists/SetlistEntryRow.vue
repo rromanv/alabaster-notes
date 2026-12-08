@@ -79,7 +79,7 @@ const hasOverrides = computed(
     (props.showCapo && props.item.entry.capoOverride !== null && props.item.entry.capoOverride > 0),
 )
 
-const notesDirty = computed(() => notesDraft.value.trim() !== (props.item.entry.notes ?? ''))
+const notesDirty = computed(() => notesDraft.value.trim() !== (props.item.entry.notes ?? '').trim())
 const unregisterDirtyNotes = registerDirtyForm(() => notesDirty.value)
 onScopeDispose(unregisterDirtyNotes)
 

@@ -167,12 +167,12 @@ function findLastEocd(bytes: Uint8Array, view: DataView): number {
     if (view.getUint32(offset, true) === SIG_EOCD) {
       const commentLen = view.getUint16(offset + 20, true)
       if (offset + 22 + commentLen !== bytes.length) continue
-      // Reject any embedded EOCD signature inside the comment so preflight and JSZip cannot diverge.
-      for (let scan = offset + 22; scan + 4 <= bytes.length; scan++) {
+      // Reject any later EOCD signature anywhere after offset so preflight and JSZip cannot diverge.
+      for (let scan = offset + 1; scan + 4 <= bytes.length; scan++) {
         if (view.getUint32(scan, true) === SIG_EOCD) {
           throw new ZipError(
             'corrupted',
-            'Ambiguous End of Central Directory signature in comment.',
+            'Ambiguous End of Central Directory signature in archive.',
           )
         }
       }

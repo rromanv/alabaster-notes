@@ -22,11 +22,11 @@ export interface PerformingLockDeps {
 export class PerformingLock {
   readonly #locks: LockManagerLike | null
   readonly #win: Pick<Window, 'addEventListener' | 'removeEventListener'> | null
+  readonly #waiters: Array<(granted: boolean) => void> = []
 
   #active = false
   #generation = 0
   #releaseHold: (() => void) | null = null
-  #grantedPromise: Promise<void> | null = null
 
   readonly #onPageHide = (): void => {
     if (!this.#active) return
@@ -37,7 +37,7 @@ export class PerformingLock {
 
   readonly #onPageShow = (): void => {
     if (!this.#active || this.#releaseHold !== null) return
-    void this.#requestShared()
+    this.#requestShared()
   }
 
   constructor(deps: PerformingLockDeps = {}) {
@@ -60,13 +60,29 @@ export class PerformingLock {
     return this.#active
   }
 
-  /** Enters performing state and resolves once the shared Web Lock is granted (or immediately if unsupported). */
-  acquire(): Promise<void> {
-    if (this.#active && this.#grantedPromise !== null) return this.#grantedPromise
-    this.#active = true
-    this.#win?.addEventListener('pagehide', this.#onPageHide)
-    this.#win?.addEventListener('pageshow', this.#onPageShow)
-    return this.#requestShared()
+  /** True only while performing AND the current shared Web Lock is actually held (or Web Locks unavailable). */
+  get held(): boolean {
+    return this.#active && (this.#locks === null || this.#releaseHold !== null)
+  }
+
+  /**
+   * Enters performing state and resolves `true` only once a live shared Web Lock is actually granted
+   * (or immediately if Web Locks are unsupported). Resolves `false` if released before grant.
+   */
+  acquire(): Promise<boolean> {
+    if (this.held) return Promise.resolve(true)
+    const start = !this.#active
+    if (start) {
+      this.#active = true
+      this.#win?.addEventListener('pagehide', this.#onPageHide)
+      this.#win?.addEventListener('pageshow', this.#onPageShow)
+      if (this.#locks === null) return Promise.resolve(true)
+    }
+    const promise = new Promise<boolean>((resolve) => {
+      this.#waiters.push(resolve)
+    })
+    if (start) this.#requestShared()
+    return promise
   }
 
   release(): void {
@@ -76,42 +92,38 @@ export class PerformingLock {
     this.#win?.removeEventListener('pagehide', this.#onPageHide)
     this.#win?.removeEventListener('pageshow', this.#onPageShow)
     this.#releaseCurrent()
+    this.#flushWaiters(false)
   }
 
-  #requestShared(): Promise<void> {
+  #requestShared(): void {
     const gen = ++this.#generation
     if (this.#locks === null) {
-      this.#grantedPromise = Promise.resolve()
-      return this.#grantedPromise
+      this.#flushWaiters(true)
+      return
     }
-    let resolveGranted!: () => void
-    const granted = new Promise<void>((resolve) => {
-      resolveGranted = resolve
-    })
-    this.#grantedPromise = granted
-
     void this.#locks
       .request(PERFORMING_LOCK, { mode: 'shared' }, async () => {
-        if (!this.#active || gen !== this.#generation) {
-          resolveGranted()
-          return
-        }
+        if (!this.#active || gen !== this.#generation) return
         await new Promise<void>((resolveRelease) => {
           this.#releaseHold = resolveRelease
-          resolveGranted()
+          this.#flushWaiters(true)
         })
       })
       .catch(() => {
-        resolveGranted()
+        if (this.#active && gen === this.#generation) {
+          this.#flushWaiters(false)
+        }
       })
-
-    return granted
   }
 
   #releaseCurrent(): void {
     const release = this.#releaseHold
     this.#releaseHold = null
-    this.#grantedPromise = null
     release?.()
+  }
+
+  #flushWaiters(granted: boolean): void {
+    const pending = this.#waiters.splice(0, this.#waiters.length)
+    for (const resolve of pending) resolve(granted)
   }
 }

@@ -29,6 +29,7 @@ const props = defineProps<{
   effectiveCapo: number
   inSetlist: boolean
   hasSessionChanges: boolean
+  applying?: boolean
   applyMessage: string | null
 }>()
 
@@ -116,6 +117,7 @@ function onCapoSelect(val: unknown): void {
                 variant="outline"
                 size="icon"
                 class="size-11"
+                :disabled="props.applying"
                 :aria-label="t('perform.transposeDown')"
                 data-testid="perf-transpose-down"
                 @click="emit('stepSemitone', -1)"
@@ -133,6 +135,7 @@ function onCapoSelect(val: unknown): void {
                 variant="outline"
                 size="icon"
                 class="size-11"
+                :disabled="props.applying"
                 :aria-label="t('perform.transposeUp')"
                 data-testid="perf-transpose-up"
                 @click="emit('stepSemitone', 1)"
@@ -149,6 +152,7 @@ function onCapoSelect(val: unknown): void {
             <NativeSelect
               id="perf-key-select"
               :model-value="props.selectedKey ?? ''"
+              :disabled="props.applying"
               data-testid="perf-key-select"
               @update:model-value="onKeySelect"
             >
@@ -168,6 +172,7 @@ function onCapoSelect(val: unknown): void {
           <NativeSelect
             id="perf-capo-select"
             :model-value="String(props.effectiveCapo)"
+            :disabled="props.applying"
             data-testid="perf-capo-select"
             @update:model-value="onCapoSelect"
           >
@@ -194,6 +199,7 @@ function onCapoSelect(val: unknown): void {
             type="button"
             variant="outline"
             class="min-h-11"
+            :disabled="props.applying"
             data-testid="perf-reset-key"
             @click="emit('reset')"
           >
@@ -206,6 +212,7 @@ function onCapoSelect(val: unknown): void {
             type="button"
             variant="outline"
             class="min-h-11"
+            :disabled="props.applying"
             data-testid="perf-apply-setlist"
             @click="emit('applyToSetlist')"
           >

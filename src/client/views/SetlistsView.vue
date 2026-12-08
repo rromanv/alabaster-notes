@@ -5,7 +5,6 @@ import { RouterLink, useRouter } from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
 import LibraryGate from '@/components/LibraryGate.vue'
-import LiveRegion from '@/components/LiveRegion.vue'
 import SetlistFormDialog from '@/components/setlists/SetlistFormDialog.vue'
 import SetlistImportDialog from '@/components/setlists/SetlistImportDialog.vue'
 import { Badge } from '@/components/ui/badge'
@@ -26,7 +25,6 @@ const filter = ref<'active' | 'archived'>('active')
 const createOpen = ref(false)
 const importOpen = ref(false)
 const saving = ref(false)
-const errorMessage = ref<string | null>(null)
 const createError = ref<string | null>(null)
 
 const visible = computed(() => {
@@ -159,8 +157,6 @@ function onFilterChange(value: unknown): void {
             </ToggleGroupItem>
           </ToggleGroup>
         </div>
-
-        <LiveRegion role="alert" :text="errorMessage" class="text-destructive" />
 
         <EmptyState
           v-if="items !== null && visible.length === 0 && filter === 'active'"

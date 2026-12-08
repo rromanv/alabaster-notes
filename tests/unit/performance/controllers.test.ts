@@ -375,6 +375,43 @@ describe('PERF-08 non-disruptive SW updates, Web-Lock guard, and AccountRuntime 
       expect(heldCount).toBe(0)
     })
     expect(requests).toEqual([`${PERFORMING_LOCK}:shared`, `${PERFORMING_LOCK}:shared`])
+
+    // Stale grant invalidated by pagehide before grant must NOT resolve acquire() before pageshow grant.
+    const pendingCallbacks: Array<() => void> = []
+    const delayedLocks = {
+      request<T>(
+        name: string,
+        _options: { mode?: 'exclusive' | 'shared' },
+        cb: (lock: unknown) => Promise<T>,
+      ): Promise<T> {
+        return new Promise<T>((resolve, reject) => {
+          pendingCallbacks.push(() => {
+            cb({ name }).then(resolve, reject)
+          })
+        })
+      },
+    }
+    const win2 = new EventTarget()
+    const lock2 = new PerformingLock({ locks: delayedLocks, win: win2 })
+    let resolvedWith: boolean | null = null
+    void lock2.acquire().then((granted) => {
+      resolvedWith = granted
+    })
+    win2.dispatchEvent(new Event('pagehide'))
+    win2.dispatchEvent(new Event('pageshow'))
+    // Resolve stale first request -> must NOT mark held or resolve acquire()
+    pendingCallbacks[0]?.()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(lock2.held).toBe(false)
+    expect(resolvedWith).toBeNull()
+    // Resolve replacement pageshow request -> NOW held and resolved true
+    pendingCallbacks[1]?.()
+    await vi.waitFor(() => {
+      expect(resolvedWith).toBe(true)
+    })
+    expect(lock2.held).toBe(true)
+    lock2.release()
   })
 
   it('SW handleApplyUpdate rejects when shared lock is held or pending, and falls back to window messaging', async () => {
