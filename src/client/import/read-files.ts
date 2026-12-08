@@ -20,6 +20,7 @@ export type ImportExtension = (typeof IMPORT_EXTENSIONS)[number]
 
 export const MAX_IMPORT_FILES = 100
 export const MAX_IMPORT_ZIPS = 20
+export const MAX_REJECTION_ITEMS = 25
 export const MAX_FILE_BYTES = 256 * 1024
 export const MAX_CHART_CHARS = LIMITS.chartSource
 /** The synced body limit, less room for the arrangement's other fields (64,512 bytes). */
@@ -34,6 +35,7 @@ export type RejectReason =
   | 'tooLarge'
   | 'empty'
   | 'tooMany'
+  | 'tooManyZips'
   | 'nestedZip'
   | 'zipEmpty'
   | 'zipTooLarge'
@@ -45,6 +47,14 @@ export type RejectReason =
   | 'backupManifest'
   | 'setlistManifest'
 
+export interface RejectedResult {
+  readonly kind: 'rejected'
+  readonly name: string
+  readonly reason: RejectReason
+  /** Present (>= 2) when additional rejections for this archive/reason were summarized. */
+  readonly count?: number
+}
+
 export type ReadResult =
   | {
       readonly kind: 'text'
@@ -55,7 +65,7 @@ export type ReadResult =
       readonly extension: ImportExtension | null
       readonly text: string
     }
-  | { readonly kind: 'rejected'; readonly name: string; readonly reason: RejectReason }
+  | RejectedResult
 
 export function extensionOf(name: string): ImportExtension | null {
   const lower = name.toLowerCase()
@@ -145,6 +155,34 @@ interface SelectedZipChart {
   readonly extension: ImportExtension
 }
 
+interface OmittedBucket {
+  readonly first: RejectedResult
+  count: number
+}
+
+function addOmitted(buckets: Map<RejectReason, OmittedBucket>, entry: RejectedResult): void {
+  const existing = buckets.get(entry.reason)
+  if (existing !== undefined) {
+    existing.count += 1
+  } else {
+    buckets.set(entry.reason, { first: entry, count: 1 })
+  }
+}
+
+function flushOmitted(
+  target: ReadResult[],
+  summaryName: string,
+  buckets: Map<RejectReason, OmittedBucket>,
+): void {
+  for (const [reason, bucket] of buckets) {
+    if (bucket.count === 1) {
+      target.push(bucket.first)
+    } else {
+      target.push({ kind: 'rejected', name: summaryName, reason, count: bucket.count })
+    }
+  }
+}
+
 export async function readFiles(
   files: readonly FileLike[],
   options: ReadFilesOptions = {},
@@ -152,13 +190,29 @@ export async function readFiles(
   const maxItems = Math.max(0, options.maxItems ?? MAX_IMPORT_FILES)
   const loadArchive = options.loadArchive ?? (() => import('@/archive/zip'))
   const results: ReadResult[] = []
+  const looseOmitted = new Map<RejectReason, OmittedBucket>()
   let processed = 0
   let zipCount = 0
+  let shownRejections = 0
+
+  const pushLooseRejection = (name: string, reason: RejectReason): void => {
+    const entry: RejectedResult = { kind: 'rejected', name, reason }
+    if (shownRejections < MAX_REJECTION_ITEMS) {
+      shownRejections += 1
+      results.push(entry)
+    } else {
+      addOmitted(looseOmitted, entry)
+    }
+  }
 
   for (const file of files) {
     if (isZipFile(file.name)) {
-      if (processed >= maxItems || zipCount >= MAX_IMPORT_ZIPS) {
-        results.push({ kind: 'rejected', name: file.name, reason: 'tooMany' })
+      if (processed >= maxItems) {
+        pushLooseRejection(file.name, 'tooMany')
+        continue
+      }
+      if (zipCount >= MAX_IMPORT_ZIPS) {
+        pushLooseRejection(file.name, 'tooManyZips')
         continue
       }
       zipCount += 1
@@ -167,7 +221,7 @@ export async function readFiles(
       try {
         archiveMod = await loadArchive()
       } catch {
-        results.push({ kind: 'rejected', name: file.name, reason: 'zipLoadFailed' })
+        pushLooseRejection(file.name, 'zipLoadFailed')
         continue
       }
 
@@ -179,11 +233,11 @@ export async function readFiles(
         })
       } catch (error: unknown) {
         if (error instanceof archiveMod.ZipError) {
-          results.push({ kind: 'rejected', name: file.name, reason: mapZipErrorCode(error.code) })
+          pushLooseRejection(file.name, mapZipErrorCode(error.code))
         } else if (error instanceof archiveMod.ZipChunkLoadError) {
-          results.push({ kind: 'rejected', name: file.name, reason: 'zipLoadFailed' })
+          pushLooseRejection(file.name, 'zipLoadFailed')
         } else {
-          results.push({ kind: 'rejected', name: file.name, reason: 'zipCorrupted' })
+          pushLooseRejection(file.name, 'zipCorrupted')
         }
         continue
       }
@@ -199,16 +253,28 @@ export async function readFiles(
         : fileEntries
 
       if (filtered.length === 0) {
-        results.push({ kind: 'rejected', name: file.name, reason: 'zipEmpty' })
+        pushLooseRejection(file.name, 'zipEmpty')
         continue
       }
 
       // Deterministic UTF-16 code-unit sort across devices and locales.
       const sorted = [...filtered].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 
-      const preflightRejections: ReadResult[] = []
+      const archiveRejections: ReadResult[] = []
+      const archiveOmitted = new Map<RejectReason, OmittedBucket>()
       const selected: SelectedZipChart[] = []
       const processedBeforeZip = processed
+      const shownBeforeZip = shownRejections
+
+      const pushArchiveRejection = (name: string, reason: RejectReason): void => {
+        const entry: RejectedResult = { kind: 'rejected', name, reason }
+        if (shownRejections < MAX_REJECTION_ITEMS) {
+          shownRejections += 1
+          archiveRejections.push(entry)
+        } else {
+          addOmitted(archiveOmitted, entry)
+        }
+      }
 
       for (const entry of sorted) {
         const displayPath = entry.name.normalize('NFC')
@@ -217,38 +283,30 @@ export async function readFiles(
         const lowerPath = entry.name.toLowerCase()
 
         if (lowerPath === 'backup.json') {
-          preflightRejections.push({
-            kind: 'rejected',
-            name: displayName,
-            reason: 'backupManifest',
-          })
+          pushArchiveRejection(displayName, 'backupManifest')
           continue
         }
         if (lowerPath === 'setlist.json') {
-          preflightRejections.push({
-            kind: 'rejected',
-            name: displayName,
-            reason: 'setlistManifest',
-          })
+          pushArchiveRejection(displayName, 'setlistManifest')
           continue
         }
         if (isZipFile(basename)) {
-          preflightRejections.push({ kind: 'rejected', name: displayName, reason: 'nestedZip' })
+          pushArchiveRejection(displayName, 'nestedZip')
           continue
         }
         const extension = extensionOf(basename)
         if (extension === null) {
-          preflightRejections.push({ kind: 'rejected', name: displayName, reason: 'type' })
+          pushArchiveRejection(displayName, 'type')
           continue
         }
         if (processed >= maxItems) {
-          preflightRejections.push({ kind: 'rejected', name: displayName, reason: 'tooMany' })
+          pushArchiveRejection(displayName, 'tooMany')
           continue
         }
         processed += 1
         // Strict UTF-8 decoding keeps byte length unchanged, so header > MAX_SOURCE_BYTES can never fit.
         if (entry.uncompressedSize > MAX_SOURCE_BYTES) {
-          preflightRejections.push({ kind: 'rejected', name: displayName, reason: 'tooLarge' })
+          pushArchiveRejection(displayName, 'tooLarge')
           continue
         }
         selected.push({
@@ -260,7 +318,8 @@ export async function readFiles(
       }
 
       if (selected.length === 0) {
-        results.push(...preflightRejections)
+        results.push(...archiveRejections)
+        flushOmitted(results, file.name, archiveOmitted)
         continue
       }
 
@@ -272,30 +331,31 @@ export async function readFiles(
         })
       } catch (error: unknown) {
         // Phase 2 failure (e.g. forged ZIP bomb or JSZip load failure): reject the whole archive cleanly
-        // and refund slots that were tentatively claimed by this failed archive.
+        // and refund slots and rejection-row budget claimed by this failed archive.
         processed = processedBeforeZip
+        shownRejections = shownBeforeZip
         if (error instanceof archiveMod.ZipError) {
-          results.push({ kind: 'rejected', name: file.name, reason: mapZipErrorCode(error.code) })
+          pushLooseRejection(file.name, mapZipErrorCode(error.code))
         } else if (error instanceof archiveMod.ZipChunkLoadError) {
-          results.push({ kind: 'rejected', name: file.name, reason: 'zipLoadFailed' })
+          pushLooseRejection(file.name, 'zipLoadFailed')
         } else {
-          results.push({ kind: 'rejected', name: file.name, reason: 'zipCorrupted' })
+          pushLooseRejection(file.name, 'zipCorrupted')
         }
         continue
       }
 
-      results.push(...preflightRejections)
+      const decodedTexts: ReadResult[] = []
       for (const item of selected) {
         const bytes = extracted.get(item.rawName) ?? null
         const text = bytes === null ? null : decodeText(bytes)
         if (text === null) {
-          results.push({ kind: 'rejected', name: item.displayName, reason: 'unreadable' })
+          pushArchiveRejection(item.displayName, 'unreadable')
         } else if (isEmptyChart(text)) {
-          results.push({ kind: 'rejected', name: item.displayName, reason: 'empty' })
+          pushArchiveRejection(item.displayName, 'empty')
         } else if (!fitsLimits(text)) {
-          results.push({ kind: 'rejected', name: item.displayName, reason: 'tooLarge' })
+          pushArchiveRejection(item.displayName, 'tooLarge')
         } else {
-          results.push({
+          decodedTexts.push({
             kind: 'text',
             name: item.displayName,
             sourceName: item.sourceName,
@@ -304,23 +364,26 @@ export async function readFiles(
           })
         }
       }
+      results.push(...archiveRejections)
+      flushOmitted(results, file.name, archiveOmitted)
+      results.push(...decodedTexts)
       continue
     }
 
     // Loose non-ZIP file (preserves exact existing slot accounting & checks).
     if (processed >= maxItems) {
-      results.push({ kind: 'rejected', name: file.name, reason: 'tooMany' })
+      pushLooseRejection(file.name, 'tooMany')
       continue
     }
     processed += 1
     const extension = extensionOf(file.name)
     if (extension === null) {
-      results.push({ kind: 'rejected', name: file.name, reason: 'type' })
+      pushLooseRejection(file.name, 'type')
       continue
     }
     // Checked before reading, so a huge file is never loaded.
     if (file.size > MAX_FILE_BYTES) {
-      results.push({ kind: 'rejected', name: file.name, reason: 'tooLarge' })
+      pushLooseRejection(file.name, 'tooLarge')
       continue
     }
     // One file the browser can't read is that file's problem, not the whole selection's (MR F4).
@@ -330,15 +393,16 @@ export async function readFiles(
     )
     const text = bytes === null ? null : decodeText(bytes)
     if (text === null) {
-      results.push({ kind: 'rejected', name: file.name, reason: 'unreadable' })
+      pushLooseRejection(file.name, 'unreadable')
     } else if (isEmptyChart(text)) {
-      results.push({ kind: 'rejected', name: file.name, reason: 'empty' })
+      pushLooseRejection(file.name, 'empty')
     } else if (!fitsLimits(text)) {
-      results.push({ kind: 'rejected', name: file.name, reason: 'tooLarge' })
+      pushLooseRejection(file.name, 'tooLarge')
     } else {
       results.push({ kind: 'text', name: file.name, extension, text })
     }
   }
 
+  flushOmitted(results, '', looseOmitted)
   return results
 }

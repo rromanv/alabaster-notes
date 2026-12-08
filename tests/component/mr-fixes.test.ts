@@ -1082,7 +1082,7 @@ describe('copies are named without splitting a character (F30)', () => {
 })
 
 describe('multi-file ZIP chart import in ImportView', () => {
-  it('accepts a subset export ZIP, marks duplicates as skip, shows rejected lines, commits atomically, and enforces cumulative queue cap', async () => {
+  it('imports a subset export ZIP, announces ready count alongside rejections, supports Remove Skipped and Clear List, and enforces cumulative queue cap', async () => {
     const existingSource = '{title: Existing Song}\n[G]Already here'
     app = await libraryApp(
       [song(1, { title: 'Existing Song' }), chart(1, 1, existingSource)],
@@ -1120,29 +1120,44 @@ describe('multi-file ZIP chart import in ImportView', () => {
     const cards = app.wrapper.findAll('[data-testid="import-card"]')
     expect(cards).toHaveLength(2)
     expect(cards.map((card) => card.attributes('data-choice')).sort()).toEqual(['new', 'skip'])
+    expect(app.wrapper.get('[data-testid="import-reading-status"]').text()).toContain(
+      format('import.readyCount.other', { count: 2 }),
+    )
     expect(app.wrapper.get('[data-testid="import-rejected"]').text()).toContain(
       'subset.zip / notes.pdf',
     )
+
+    // Remove Skipped drops the duplicate card and keeps the new song ready to import.
+    await app.wrapper.get('[data-testid="import-clear-skipped"]').trigger('click')
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(1)
 
     await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
     await app.settle()
     const titles = (await tables().songs.toArray()).map((row) => row.title).sort()
     expect(titles).toEqual(['Brand New Anthem', 'Existing Song'])
 
-    // Cumulative 100-card cap: filling the queue via files blocks pasting a 101st chart.
-    const bulkFiles = Array.from({ length: 100 }, (_, i) => {
-      const f = new File([`{title: Bulk ${i}}\n[G]Line ${i}`], `b${i}.chordpro`, {
-        type: 'text/plain',
-      })
-      const buf = new TextEncoder().encode(`{title: Bulk ${i}}\n[G]Line ${i}`).buffer
+    // Cumulative 100-card cap across picks (98 duplicates + 5 files -> 2 added, 3 rejected) + Clear List frees a full skipped queue.
+    const makeDupFile = (i: number) => {
+      const f = new File([existingSource], `dup${i}.chordpro`, { type: 'text/plain' })
+      const buf = new TextEncoder().encode(existingSource).buffer
       Object.defineProperty(f, 'arrayBuffer', { value: () => Promise.resolve(buf) })
       return f
-    })
-    Object.defineProperty(input.element, 'files', { value: bulkFiles, configurable: true })
+    }
+    const firstBatch = Array.from({ length: 98 }, (_, i) => makeDupFile(i))
+    Object.defineProperty(input.element, 'files', { value: firstBatch, configurable: true })
+    await input.trigger('change')
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(98)
+
+    const secondBatch = Array.from({ length: 5 }, (_, i) => makeDupFile(98 + i))
+    Object.defineProperty(input.element, 'files', { value: secondBatch, configurable: true })
     await input.trigger('change')
     await app.settle()
     expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(100)
+    expect(app.wrapper.findAll('[data-testid="import-rejected"] li')).toHaveLength(3)
 
+    // Pasting while full is rejected; Clear List clears all 100 skipped cards in place without writing to the songbook.
     await app.wrapper.get('[data-testid="import-paste"]').setValue('{title: Overflow}\n[C]Nope')
     buttonNamed(t('action.reviewPaste')).click()
     await app.settle()
@@ -1150,5 +1165,10 @@ describe('multi-file ZIP chart import in ImportView', () => {
     expect(app.wrapper.get('[data-testid="import-rejected"]').text()).toContain(
       t('import.pastedName'),
     )
+
+    await app.wrapper.get('[data-testid="import-clear-all"]').trigger('click')
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(0)
+    expect(document.activeElement).toBe(input.element)
   })
 })

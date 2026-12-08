@@ -327,6 +327,8 @@ export const proposed = {
 
   'action.import': 'Import {count} Charts',
   'action.importOne': 'Import 1 Chart',
+  'action.clearSkipped': 'Remove Skipped',
+  'action.clearList': 'Clear List',
   'action.reviewPaste': 'Review Pasted Text',
   'action.showChart': 'Show Chart',
   'action.hideChart': 'Hide Chart',
@@ -383,7 +385,8 @@ export const proposed = {
     '{name}: this file couldn’t be read as text. Save it as UTF-8 text and try again.',
   'import.reject.tooLarge': '{name}: this chart is too large to import.',
   'import.reject.empty': '{name}: this file is empty.',
-  'import.reject.tooMany': '{name}: only {max} files can be imported at once.',
+  'import.reject.tooMany': '{name}: only {max} charts can be imported at once.',
+  'import.reject.tooManyZips': '{name}: only {max} ZIP files can be opened at once.',
   'import.reject.nestedZip':
     '{name}: ZIP files inside another ZIP aren’t opened automatically. Unzip it first to import the charts inside.',
   'import.reject.zipEmpty': '{name}: this ZIP file doesn’t contain any chart files.',
@@ -394,15 +397,25 @@ export const proposed = {
   'import.reject.zipEncrypted':
     '{name}: password-protected ZIP files can’t be imported. Unzip it first to import the charts inside.',
   'import.reject.zipUnsafe':
-    '{name}: this ZIP file has file names or links that can’t be opened here. Unzip it first and import the chart files directly.',
+    '{name}: this ZIP file has unsafe file names or links and can’t be opened. Export a fresh ZIP or import the original chart files instead.',
   'import.reject.zipCorrupted':
     '{name}: this ZIP file couldn’t be opened. Try exporting or zipping it again.',
   'import.reject.zipLoadFailed':
-    'ZIP support couldn’t be loaded right now. Reload the page while online, or import individual chart files.',
+    '{name}: ZIP support couldn’t be loaded right now. Reload the page while online, or import individual chart files.',
   'import.reject.backupManifest':
     '{name}: backup details aren’t imported here, only individual chart files. Use Settings → Backup & Restore to restore your full songbook.',
   'import.reject.setlistManifest':
     '{name}: setlist order isn’t imported here, only individual chart files. Use Setlists to import a setlist bundle.',
+  'import.rejectMore.type': '{name}: {count} more unsupported files weren’t imported.',
+  'import.rejectMore.tooLarge': '{name}: {count} more charts are too large to import.',
+  'import.rejectMore.tooMany': '{name}: {count} more charts are over the {max}-chart limit.',
+  'import.rejectMore.nestedZip': '{name}: {count} more ZIP files inside this ZIP weren’t opened.',
+  'import.rejectMore.unreadable': '{name}: {count} more files couldn’t be read as UTF-8 text.',
+  'import.rejectMore.empty': '{name}: {count} more files are empty.',
+  'import.rejectMore.other': '{name}: {count} more files weren’t imported.',
+  'import.rejectMore.loose': '{count} more files weren’t imported.',
+  'import.rejectMore.looseTooMany': '{count} more charts are over the {max}-chart limit.',
+  'import.rejectMore.looseTooManyZips': '{count} more ZIP files are over the {max}-ZIP limit.',
   'import.done.one': '1 chart imported.',
   'import.done.other': '{count} charts imported.',
   'import.failed': 'Nothing was imported, so your songbook hasn’t changed. Try again.',

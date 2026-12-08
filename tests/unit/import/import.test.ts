@@ -7,6 +7,7 @@ import {
   openHardenedZip,
   readHardenedZip,
   ZipChunkLoadError,
+  ZipError,
 } from '@/archive/zip'
 import { exportFullBackup } from '@/backup/archive'
 import { batchFiles } from '@/export/batch'
@@ -17,6 +18,7 @@ import { classifyLine, detectFormat } from '@/import/detect'
 import {
   decodeText,
   MAX_IMPORT_ZIPS,
+  MAX_REJECTION_ITEMS,
   MAX_SOURCE_BYTES,
   readFiles,
   stemOf,
@@ -825,7 +827,7 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
       loadSpy.mockRestore()
     }
 
-    // Empty ZIP -> zipEmpty, MAX_IMPORT_ZIPS cap (21st ZIP rejected as tooMany), and chunk-load failure -> zipLoadFailed.
+    // Empty ZIP -> zipEmpty, MAX_IMPORT_ZIPS cap (21st ZIP rejected as tooManyZips), and chunk-load failure -> zipLoadFailed.
     const emptyBlob = await buildHardenedZipBlob([{ name: '__MACOSX/._ghost.cho', text: 'x' }])
     const emptyBytes = new Uint8Array(await emptyBlob.arrayBuffer())
     const emptyMany = Array.from({ length: MAX_IMPORT_ZIPS + 1 }, (_, i) =>
@@ -838,13 +840,87 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
     expect(emptyRes.at(-1)).toEqual({
       kind: 'rejected',
       name: `e${MAX_IMPORT_ZIPS}.zip`,
-      reason: 'tooMany',
+      reason: 'tooManyZips',
     })
 
     const chunkFail = await readFiles([file('a.zip', emptyBytes)], {
       loadArchive: () => Promise.reject(new ZipChunkLoadError()),
     })
     expect(chunkFail).toEqual([{ kind: 'rejected', name: 'a.zip', reason: 'zipLoadFailed' }])
+
+    // Bounded rejections: 40 unsupported files inside one ZIP produce MAX_REJECTION_ITEMS individual rows + 1 summary row.
+    const manyPdfsBlob = await buildHardenedZipBlob(
+      Array.from({ length: MAX_REJECTION_ITEMS + 15 }, (_, i) => ({
+        name: `doc-${String(i).padStart(2, '0')}.pdf`,
+        text: '%PDF',
+      })),
+    )
+    const manyPdfsBytes = new Uint8Array(await manyPdfsBlob.arrayBuffer())
+    const manyPdfRes = await readFiles([file('pdfs.zip', manyPdfsBytes)])
+    expect(manyPdfRes).toHaveLength(MAX_REJECTION_ITEMS + 1)
+    expect(manyPdfRes.at(-1)).toEqual({
+      kind: 'rejected',
+      name: 'pdfs.zip',
+      reason: 'type',
+      count: 15,
+    })
+
+    // Phase 2 failure (forged ZIP bomb or chunk load error) leaks zero partial results and refunds its claimed slot.
+    const realZipMod = await import('@/archive/zip')
+    for (const err of [
+      new ZipError('tooLarge', 'Expanded beyond limit.'),
+      new ZipChunkLoadError(),
+    ]) {
+      const expectedReason = err instanceof ZipChunkLoadError ? 'zipLoadFailed' : 'zipTooLarge'
+      const refundRes = await readFiles(
+        [file('bomb.zip', mixedBytes), file('after.chordpro', '{title: After}\n[G]Saved')],
+        {
+          maxItems: 1,
+          loadArchive: () =>
+            Promise.resolve({
+              ...realZipMod,
+              openHardenedZipFile: () =>
+                Promise.resolve({
+                  entries: [
+                    { name: 'skip.pdf', isDir: false, uncompressedSize: 4 },
+                    { name: 'claimed.chordpro', isDir: false, uncompressedSize: 20 },
+                  ],
+                  extractSelected: () => Promise.reject(err),
+                }),
+            }),
+        },
+      )
+      expect(refundRes).toEqual([
+        { kind: 'rejected', name: 'bomb.zip', reason: expectedReason },
+        {
+          kind: 'text',
+          name: 'after.chordpro',
+          extension: '.chordpro',
+          text: '{title: After}\n[G]Saved',
+        },
+      ])
+    }
+
+    // ZipError code mapping through readFiles.
+    const mappedCodes = [
+      ['corrupted', 'zipCorrupted'],
+      ['unsafePath', 'zipUnsafe'],
+      ['symlink', 'zipUnsafe'],
+      ['duplicatePath', 'zipUnsafe'],
+      ['encrypted', 'zipEncrypted'],
+      ['tooLarge', 'zipTooLarge'],
+      ['tooManyEntries', 'zipTooManyEntries'],
+    ] as const
+    for (const [code, reason] of mappedCodes) {
+      const mapped = await readFiles([file(`${code}.zip`, emptyBytes)], {
+        loadArchive: () =>
+          Promise.resolve({
+            ...realZipMod,
+            openHardenedZipFile: () => Promise.reject(new ZipError(code, 'injected')),
+          }),
+      })
+      expect(mapped).toEqual([{ kind: 'rejected', name: `${code}.zip`, reason }])
+    }
   })
 
   it('enforces bit-3 agreement, 12/16-byte data descriptors, non-overlapping records, and strict vs selective directory rules', async () => {
@@ -880,12 +956,18 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
     ])
     await expect(readHardenedZip(lhCrcMismatch)).rejects.toMatchObject({ code: 'corrupted' })
 
-    // 5. Overlapping local member ranges -> corrupted.
+    // 5. Overlapping local member ranges: entry `a` claims a compressedSize extending into `b`'s valid LH.
     const overlapping = buildCustomZip([
-      { name: 'a.chordpro', data: payload },
-      { name: 'b.chordpro', data: payload, extraLocalOffsetShift: -10 },
+      {
+        name: 'a.chordpro',
+        data: payload,
+        cdCompressedSize: payload.length + 10,
+        lhCompressedSize: payload.length + 10,
+      },
+      { name: 'b.chordpro', data: payload },
     ])
-    await expect(readHardenedZip(overlapping)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(readHardenedZip(overlapping)).rejects.toThrow(/Overlapping/)
+    expect(() => openHardenedZip(overlapping)).toThrow(/Overlapping/)
 
     // 6. Canonical empty DEFLATE directory (Python zipfile): rejected by strict readHardenedZip,
     //    accepted by selective openHardenedZip!

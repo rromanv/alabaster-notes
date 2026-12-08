@@ -80,6 +80,11 @@ describe('build checks', () => {
       'SettingsView loads JSZip; it must stay lazy.',
       'ImportView loads JSZip; it must stay lazy.',
     ])
+
+    const withoutImport = chunks.filter((c) => c.fileName !== 'assets/ImportView.js')
+    expect(checkPlacement(withoutImport, new Set(LAZY))).toContain(
+      'No chunk holds ImportView for JSZip check.',
+    )
   })
 
   it('fails when a screen loads an editor library, or an editor chunk isn’t precached (B3 §2.3)', () => {
