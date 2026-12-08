@@ -28,6 +28,7 @@ export function useSongbookNotices(openSwitch: () => void): {
     onSongbookAction: (action) => {
       if (action === 'sign-in') void account.signIn()
       else if (action === 'switch') openSwitch()
+      else if (action === 'retry-removal') void account.retryPendingRemovals()
       else void account.tryAgain()
     },
     onStorageAction: (action) => {

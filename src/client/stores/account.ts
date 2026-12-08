@@ -40,6 +40,7 @@ export interface AccountServices {
     stillAsShown: () => Promise<boolean>,
   ): Promise<RemoveLocalOutcome>
   readOutboxToken(): Promise<OutboxToken | null>
+  retryPendingRemovals(): Promise<void>
 }
 
 /** Transient account and enrollment state (A3 PLAN.md §4.5, C2 AUTH-06). Nothing here is persisted. */
@@ -111,6 +112,10 @@ export const useAccountStore = defineStore('account', () => {
     return (await services?.readOutboxToken()) ?? null
   }
 
+  async function retryPendingRemovals(): Promise<void> {
+    await services?.retryPendingRemovals()
+  }
+
   return {
     profile,
     session,
@@ -128,6 +133,7 @@ export const useAccountStore = defineStore('account', () => {
     switchAccount,
     removeLocalData,
     readOutboxToken,
+    retryPendingRemovals,
   }
 })
 

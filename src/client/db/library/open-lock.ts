@@ -115,25 +115,31 @@ export class LibraryOpenLock {
   }
 
   /**
-   * Non-blocking exclusive lock probe for `openLibraryLockName(libraryId)`. Returns `'unavailable'`
-   * when Web Locks are absent, `'busy'` when any peer holds a shared/exclusive lock, or runs
-   * `work` exclusively and returns `{ kind: 'acquired', value }`.
+   * Non-blocking exclusive lock probe for an arbitrary Web Lock name (e.g. `PERFORMING_LOCK`).
    */
-  async tryAcquireExclusive<T>(
-    libraryId: string,
+  async tryAcquireExclusiveNamed<T>(
+    name: string,
     work: () => Promise<T>,
   ): Promise<ExclusiveAcquireResult<T>> {
     const locks = this.#locks
     if (locks === undefined) return { kind: 'unavailable' }
-    return locks.request(
-      openLibraryLockName(libraryId),
-      { mode: 'exclusive', ifAvailable: true },
-      async (lock) => {
-        if (lock === null) return { kind: 'busy' } as const
-        const value = await work()
-        return { kind: 'acquired', value } as const
-      },
-    )
+    return locks.request(name, { mode: 'exclusive', ifAvailable: true }, async (lock) => {
+      if (lock === null) return { kind: 'busy' } as const
+      const value = await work()
+      return { kind: 'acquired', value } as const
+    })
+  }
+
+  /**
+   * Non-blocking exclusive lock probe for `openLibraryLockName(libraryId)`. Returns `'unavailable'`
+   * when Web Locks are absent, `'busy'` when any peer holds a shared/exclusive lock, or runs
+   * `work` exclusively and returns `{ kind: 'acquired', value }`.
+   */
+  tryAcquireExclusive<T>(
+    libraryId: string,
+    work: () => Promise<T>,
+  ): Promise<ExclusiveAcquireResult<T>> {
+    return this.tryAcquireExclusiveNamed(openLibraryLockName(libraryId), work)
   }
 
   dispose(): void {

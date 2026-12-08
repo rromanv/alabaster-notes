@@ -38,6 +38,7 @@ import {
   subscribeRecoveries,
   unsavedEditors,
 } from '@/editor/unsaved'
+import { PERFORMING_LOCK } from '@/pwa/protocol'
 import type { LibraryState, StorageErrorReason } from '@/readiness/derive'
 
 import { decideAccount, profileFor } from './account'
@@ -145,6 +146,7 @@ export type SwitchOutcome = 'switched' | 'ask-again' | 'not-switched' | 'unreada
 export type RemoveLocalOutcome =
   | 'removed'
   | 'blocked'
+  | 'performing'
   | 'other-tabs-open'
   | 'locks-unavailable'
   | 'ask-again'
@@ -363,6 +365,17 @@ export class AccountRuntime {
       this.#state.libraryStorage = null
       this.#state.counts = null
       this.#state.outbox = 0
+      if (paused && pending.length === 0) {
+        this.#state.session = 'signed-out'
+        this.#state.bootstrap = 'idle'
+        this.#state.mismatch = null
+      }
+      return
+    }
+    // Never open a library queued for pending local deletion (C2 AUTH-06).
+    if (pending.includes(profile.libraryId)) {
+      this.#closeLibrary()
+      this.#state.library = 'unknown'
       return
     }
     await this.#openLock.setActive(profile.libraryId)
@@ -428,6 +441,12 @@ export class AccountRuntime {
     } catch {
       // Ignore transient read failure; refresh() handles registry errors.
     }
+  }
+
+  /** Offline-capable retry button for blocked/failed removals (C2 AUTH-06). */
+  async retryPendingRemovals(): Promise<void> {
+    await this.drainPendingDeletions()
+    await this.refresh()
   }
 
   /** Storage Try Again for the library (§15 C5): reopen it if it is not open. */
@@ -575,7 +594,8 @@ export class AccountRuntime {
 
   /**
    * Sign In: top-level navigation to `/api/me` (Access fronts and answers with 303). When local
-   * removal paused enrollment or left a pending deletion, clears pause and drains first (AUTH-06).
+   * removal paused enrollment or left a pending deletion, drains first and stops cleanly if a
+   * removal is still pending before unpausing and navigating (C2 AUTH-06).
    */
   signIn(): Promise<void> {
     this.#stopped = false
@@ -584,13 +604,17 @@ export class AccountRuntime {
       return Promise.resolve()
     }
     return (async () => {
+      await this.drainPendingDeletions()
+      if (this.#disposed || this.#state.pendingDeletion) {
+        await this.refresh()
+        return
+      }
       const registry = this.#deps.registry.db
       if (registry !== null) {
         await setEnrollmentPaused(registry, false).catch(() => undefined)
         this.#state.enrollmentPaused = false
       }
-      await this.drainPendingDeletions()
-      if (!this.#disposed) this.#deps.navigate(SIGN_IN_PATH)
+      if (!this.#isDisposed()) this.#deps.navigate(SIGN_IN_PATH)
     })()
   }
 
@@ -614,6 +638,10 @@ export class AccountRuntime {
       // Performance may have begun while waiting on LOCK_NAME or refresh() (C1 AM5).
       if (this.#performanceActive) {
         this.#deferredTrigger ??= 'visible'
+        return
+      }
+      if (this.#state.pendingDeletion) {
+        this.#state.bootstrap = 'idle'
         return
       }
       if (this.#state.library === 'unknown') return
@@ -1215,81 +1243,91 @@ export class AccountRuntime {
   ): Promise<RemoveLocalOutcome> {
     return this.#withLock(() =>
       this.#withAccountLock(async (): Promise<RemoveLocalOutcome> => {
-        let outcome: RemoveLocalOutcome = 'not-removed'
-        try {
-          await this.#openLock.suspendTarget(shownLibrary)
-          const res = await this.#openLock.tryAcquireExclusive(
-            shownLibrary,
-            async (): Promise<RemoveLocalOutcome> => {
-              const registry = this.#deps.registry.db
-              if (registry === null) return 'not-removed'
-              const active = await readActiveProfile(registry)
-              if (
-                active === null ||
-                active.userId !== shownFrom ||
-                active.libraryId !== shownLibrary ||
-                !this.#isOutgoing(active.userId, shownFrom, shownLibrary)
-              ) {
-                return 'not-removed'
-              }
-              const outbox = await this.#outgoingOutboxToken()
-              if (outbox === null) return 'unreadable'
-              if (outbox.token !== shownOutboxToken || outbox.count !== shownOutboxCount) {
-                this.#state.outbox = outbox.count
-                return 'ask-again'
-              }
-              if (!(await stillAsShown().catch(() => false))) return 'ask-again'
-              if (!(await commitRemovalIntent(registry, shownFrom, shownLibrary))) {
-                return 'not-removed'
-              }
+        if (this.#performanceActive) return 'performing'
+        const perf = await this.#openLock.tryAcquireExclusiveNamed(
+          PERFORMING_LOCK,
+          async (): Promise<RemoveLocalOutcome> => {
+            if (this.#performanceActive) return 'performing'
+            let outcome: RemoveLocalOutcome = 'not-removed'
+            try {
+              await this.#openLock.suspendTarget(shownLibrary)
+              const res = await this.#openLock.tryAcquireExclusive(
+                shownLibrary,
+                async (): Promise<RemoveLocalOutcome> => {
+                  const registry = this.#deps.registry.db
+                  if (registry === null) return 'not-removed'
+                  const active = await readActiveProfile(registry)
+                  if (
+                    active === null ||
+                    active.userId !== shownFrom ||
+                    active.libraryId !== shownLibrary ||
+                    !this.#isOutgoing(active.userId, shownFrom, shownLibrary)
+                  ) {
+                    return 'not-removed'
+                  }
+                  const outbox = await this.#outgoingOutboxToken()
+                  if (outbox === null) return 'unreadable'
+                  if (outbox.token !== shownOutboxToken || outbox.count !== shownOutboxCount) {
+                    this.#state.outbox = outbox.count
+                    return 'ask-again'
+                  }
+                  if (!(await stillAsShown().catch(() => false))) return 'ask-again'
+                  if (!(await commitRemovalIntent(registry, shownFrom, shownLibrary))) {
+                    return 'not-removed'
+                  }
 
-              // Durable removal intent is now committed — clear local session & delete library DB.
-              this.#generation++
-              this.#closeLibrary()
-              forgetOwner({ userId: shownFrom, libraryId: shownLibrary })
-              this.#stopped = false
-              this.#state.profile = null
-              this.#state.library = 'absent'
-              this.#state.libraryStorage = null
-              this.#state.counts = null
-              this.#state.outbox = 0
-              this.#state.mismatch = null
-              this.#state.bootstrap = 'idle'
-              this.#state.progress = null
-              this.#state.enrollmentPaused = true
-              this.#state.pendingDeletion = true
-              this.#channel.post({ type: 'library-removal-started', libraryId: shownLibrary })
-              this.#channel.post({ type: 'active-profile-changed' })
+                  // Durable removal intent is now committed — clear local session & delete library DB.
+                  this.#generation++
+                  this.#closeLibrary()
+                  forgetOwner({ userId: shownFrom, libraryId: shownLibrary })
+                  this.#stopped = false
+                  this.#state.profile = null
+                  this.#state.library = 'absent'
+                  this.#state.libraryStorage = null
+                  this.#state.counts = null
+                  this.#state.outbox = 0
+                  this.#state.mismatch = null
+                  this.#state.bootstrap = 'idle'
+                  this.#state.progress = null
+                  this.#state.enrollmentPaused = true
+                  this.#state.pendingDeletion = true
+                  this.#channel.post({ type: 'library-removal-started', libraryId: shownLibrary })
+                  this.#channel.post({ type: 'active-profile-changed' })
 
-              const del = await deleteLibraryDatabase(this.#deps.indexedDb, shownLibrary)
-              if (del.outcome === 'deleted') {
-                await removePendingLibraryDeletion(registry, shownLibrary)
-                this.#state.pendingDeletion =
-                  (await readPendingLibraryDeletions(registry)).length > 0
-                return 'removed'
-              }
-              if (del.outcome === 'blocked') {
-                void del.lateDeleted?.then(async (ok) => {
-                  if (!ok || this.#disposed) return
-                  const reg = this.#deps.registry.db
-                  if (reg === null) return
-                  await removePendingLibraryDeletion(reg, shownLibrary).catch(() => undefined)
-                  await this.refresh()
-                })
-                return 'blocked'
-              }
-              return 'failed'
-            },
-          )
-          if (res.kind === 'unavailable') outcome = 'locks-unavailable'
-          else if (res.kind === 'busy') outcome = 'other-tabs-open'
-          else outcome = res.value
-        } finally {
-          // Exclusive lock has already exited; restore shared hold (if still owned) and refresh.
-          await this.#openLock.restoreTarget(shownLibrary)
-          await this.refresh()
-        }
-        return outcome
+                  const del = await deleteLibraryDatabase(this.#deps.indexedDb, shownLibrary)
+                  if (del.outcome === 'deleted') {
+                    await removePendingLibraryDeletion(registry, shownLibrary)
+                    this.#state.pendingDeletion =
+                      (await readPendingLibraryDeletions(registry)).length > 0
+                    return 'removed'
+                  }
+                  if (del.outcome === 'blocked') {
+                    void del.lateDeleted?.then(async (ok) => {
+                      if (!ok || this.#disposed) return
+                      const reg = this.#deps.registry.db
+                      if (reg === null) return
+                      await removePendingLibraryDeletion(reg, shownLibrary).catch(() => undefined)
+                      await this.refresh()
+                    })
+                    return 'blocked'
+                  }
+                  return 'failed'
+                },
+              )
+              if (res.kind === 'unavailable') outcome = 'locks-unavailable'
+              else if (res.kind === 'busy') outcome = 'other-tabs-open'
+              else outcome = res.value
+            } finally {
+              // Exclusive lock has already exited; restore shared hold (if still owned) and refresh.
+              await this.#openLock.restoreTarget(shownLibrary)
+              await this.refresh()
+            }
+            return outcome
+          },
+        )
+        if (perf.kind === 'unavailable') return 'locks-unavailable'
+        if (perf.kind === 'busy') return 'performing'
+        return perf.value
       }),
     ).catch((error: unknown): RemoveLocalOutcome => {
       this.#onRegistryFailure(error)

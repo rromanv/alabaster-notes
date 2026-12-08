@@ -71,6 +71,10 @@ async function mountWith(
         return Promise.resolve('removed')
       },
       readOutboxToken: () => Promise.resolve({ count: account?.outbox ?? 0, token: '' }),
+      retryPendingRemovals: () => {
+        calls.list.push('retryPendingRemovals')
+        return Promise.resolve()
+      },
     })
     setup(account, store)
   })

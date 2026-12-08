@@ -26,6 +26,7 @@ describe('copy catalog', () => {
     query: '[query]',
     key: '[G]',
     name: '[Name]',
+    date: '[Date]',
   }
 
   it.each(Object.entries(approved))('approved %s appears verbatim in COPY.md', (_key, value) => {

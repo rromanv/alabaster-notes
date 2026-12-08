@@ -285,6 +285,7 @@ export function startReadiness(
         stillAsShown,
       ),
     readOutboxToken: () => account.readCurrentOutboxToken(),
+    retryPendingRemovals: () => account.retryPendingRemovals(),
   })
 
   void registry.open()

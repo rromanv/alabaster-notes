@@ -14,7 +14,7 @@ import type {
  * extra state fails typecheck. COPY.md's Incomplete Setup text appears only offline,
  * and only where connecting is actually the next step.
  */
-export type RecoveryAction = 'reload' | 'try-again' | 'sign-in' | 'switch'
+export type RecoveryAction = 'reload' | 'try-again' | 'sign-in' | 'switch' | 'retry-removal'
 
 export interface CopyEntry {
   readonly title?: CopyKey
@@ -183,7 +183,7 @@ export function songbookEntry(
   if (library === 'complete') return pick(songbookLineCopy[library], online)
   // Pending local cleanup from a blocked deletion surfaces both online and offline (C2 AM10).
   if (account.pendingDeletion === true) {
-    return { body: 'account.pendingDeletion' }
+    return { body: 'account.pendingDeletion', action: 'retry-removal' }
   }
   if (library === 'absent' && account.enrollmentPaused === true) {
     return { body: 'account.removedPaused', ...signInWhen(online) }

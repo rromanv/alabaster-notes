@@ -20,6 +20,8 @@ const actionLabel = computed<string | null>(() => {
       return t('action.signIn')
     case 'switch':
       return format('account.switchAction', props.entry.actionParams)
+    case 'retry-removal':
+      return t('action.retryRemoval')
     case undefined:
       return null
   }

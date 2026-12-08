@@ -3,7 +3,11 @@ import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import AccountSection from '@/components/AccountSection.vue'
+import BackupSection from '@/components/backup/BackupSection.vue'
+import LiveRegion from '@/components/LiveRegion.vue'
 import ReadinessNotice from '@/components/ReadinessNotice.vue'
+import RemoveLocalDataDialog from '@/components/RemoveLocalDataDialog.vue'
+import SignOutDialog from '@/components/SignOutDialog.vue'
 import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
 import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -20,6 +24,9 @@ import { useReadinessStore } from '@/stores/readiness'
 const readiness = useReadinessStore()
 const library = useLibraryStore()
 const switching = ref(false)
+const signingOut = ref(false)
+const removingLocal = ref(false)
+const removedAnnouncement = ref<string | null>(null)
 const { signals, onSongbookAction, onStorageAction } = useSongbookNotices(() => {
   switching.value = true
 })
@@ -45,6 +52,10 @@ function onInstrumentChange(value: unknown): void {
     void instrument.set(value)
   }
 }
+
+function onLocalRemoved(): void {
+  removedAnnouncement.value = t('account.remove.done')
+}
 </script>
 
 <template>
@@ -53,7 +64,22 @@ function onInstrumentChange(value: unknown): void {
       {{ t('nav.settings') }}
     </h1>
 
-    <AccountSection @switch="switching = true" />
+    <LiveRegion :text="removedAnnouncement" data-testid="settings-removed-status" />
+
+    <AccountSection
+      @switch="switching = true"
+      @sign-out="signingOut = true"
+      @remove-local="
+        () => {
+          removedAnnouncement = null
+          removingLocal = true
+        }
+      "
+    />
+    <SignOutDialog v-model:open="signingOut" />
+    <RemoveLocalDataDialog v-model:open="removingLocal" @removed="onLocalRemoved" />
+
+    <BackupSection />
 
     <section
       v-if="library.session !== null"

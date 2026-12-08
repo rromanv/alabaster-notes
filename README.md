@@ -160,6 +160,17 @@ Slice C1 brings setlists, distraction-free performance mode, and non-disruptive 
 
 What C1 does not do yet: full-library backup/restore and device removal arrive in Slice C2, and multi-device sync arrives in Slice C3. Physical iOS/iPadOS 27 hardware verification for Slice C1 is tracked in section F of [`docs/device-verification.md`](docs/device-verification.md) (gated under Milestone D).
 
+## What Slice C2 adds (`v0.2.0`)
+
+Slice C2 adds full offline backup and restore, keeps your backup status truthful, and separates signing out online from erasing a device’s local songbook.
+
+- **Full-library backup export:** From **Settings → Backup & Restore**, export your entire songbook offline as a portable `.zip` containing a versioned `backup.json` manifest, readable UTF-8 `.chordpro` chart files, setlists (including overrides and missing-arrangement placeholders), tags, display and instrument preferences, and any unresolved local drafts or open conflicts—never sign-in credentials, tokens, or account identifiers. **Last backup:** updates only after you actually hand the file off via **Save** or **Share**.
+- **Validated preview & atomic restore:** Open **Restore From Backup…** offline to inspect any `.zip` backup before anything changes on your device. Choose **Merge With Songbook** (with conflict handling: keep both, keep existing, or replace existing) or **Replace Songbook** (with an explicit warning and an inline **Export Backup First** option), plus opt-in checkboxes for preferences and unresolved drafts. Restores run atomically—if validation fails or the songbook changes underneath, nothing is half-written.
+- **Separate online Sign Out:** From **Settings → Account**, **Sign Out** (when online) ends your Cloudflare Access browser session while leaving your local songbook, setlists, and unsynced edits intact on the device.
+- **Guarded Remove Local Data:** **Remove Local Data** works online or offline, warns when unsynced edits, open editor drafts, or recovered drafts exist (offering **Export Backup First** and **Export a Copy**), checks that no other tab is open or performing so nothing is erased unseen, clears this device’s local songbook, and pauses automatic re-download until you choose **Sign In** again.
+
+What C2 does not do yet: incremental multi-device sync and two-version conflict resolution arrive in Slice C3. Physical iOS/iPadOS 27 hardware verification for Slice C2 (Files/iCloud Drive Share handoff and Cloudflare Access logout) is tracked in section G of [`docs/device-verification.md`](docs/device-verification.md) (gated under Milestone D).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -231,7 +242,7 @@ pnpm exec playwright install chromium
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for Slice C1
+- `PLAN.md` — approved technical implementation plan for Slice C2
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate] A3`, B3 in section E, and C1 pending Milestone D checks in section F)
+- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate] A3`, B3 in section E, and C1/C2 pending Milestone D checks in sections F and G)
