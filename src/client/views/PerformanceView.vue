@@ -640,6 +640,7 @@ const missingEntryName = computed(() =>
       <div class="flex min-w-0 flex-1 items-center gap-2">
         <RouterLink
           :to="backLocation"
+          replace
           :class="cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'size-11 shrink-0')"
           :aria-label="t('perform.exit')"
           data-testid="perf-exit"
@@ -790,7 +791,11 @@ const missingEntryName = computed(() =>
         >
           <p class="text-muted-foreground">{{ t('perform.notReady') }}</p>
           <div>
-            <RouterLink :to="{ name: 'library' }" :class="buttonVariants({ variant: 'outline' })">
+            <RouterLink
+              :to="{ name: 'library' }"
+              replace
+              :class="buttonVariants({ variant: 'outline' })"
+            >
               {{ t('perform.backToLibrary') }}
             </RouterLink>
           </div>
@@ -804,7 +809,7 @@ const missingEntryName = computed(() =>
           <p class="text-muted-foreground">{{ t('perform.notReady') }}</p>
           <div class="flex flex-wrap gap-2">
             <Button type="button" @click="retryLock">{{ t('action.tryAgain') }}</Button>
-            <RouterLink :to="backLocation" :class="buttonVariants({ variant: 'outline' })">
+            <RouterLink :to="backLocation" replace :class="buttonVariants({ variant: 'outline' })">
               {{ isSetlistMode ? t('perform.backToSetlist') : t('perform.backToLibrary') }}
             </RouterLink>
           </div>
@@ -821,6 +826,7 @@ const missingEntryName = computed(() =>
             <div>
               <RouterLink
                 :to="{ name: 'setlists' }"
+                replace
                 :class="buttonVariants({ variant: 'outline' })"
               >
                 {{ t('setlists.backToList') }}
@@ -835,7 +841,11 @@ const missingEntryName = computed(() =>
           >
             <p class="text-muted-foreground">{{ t('perform.emptySetlist') }}</p>
             <div>
-              <RouterLink :to="backLocation" :class="buttonVariants({ variant: 'outline' })">
+              <RouterLink
+                :to="backLocation"
+                replace
+                :class="buttonVariants({ variant: 'outline' })"
+              >
                 {{ t('perform.backToSetlist') }}
               </RouterLink>
             </div>
@@ -850,7 +860,11 @@ const missingEntryName = computed(() =>
           >
             <p>{{ format('setlist.missingArrangement', { name: missingEntryName }) }}</p>
             <div>
-              <RouterLink :to="backLocation" :class="buttonVariants({ variant: 'outline' })">
+              <RouterLink
+                :to="backLocation"
+                replace
+                :class="buttonVariants({ variant: 'outline' })"
+              >
                 {{ t('perform.backToSetlist') }}
               </RouterLink>
             </div>
@@ -864,7 +878,11 @@ const missingEntryName = computed(() =>
           >
             <p class="text-muted-foreground">{{ t('perform.notFound') }}</p>
             <div>
-              <RouterLink :to="backLocation" :class="buttonVariants({ variant: 'outline' })">
+              <RouterLink
+                :to="backLocation"
+                replace
+                :class="buttonVariants({ variant: 'outline' })"
+              >
                 {{ t('perform.backToLibrary') }}
               </RouterLink>
             </div>

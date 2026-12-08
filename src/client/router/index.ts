@@ -17,7 +17,67 @@ declare module 'vue-router' {
   }
 }
 
-export function createAppRouter(history: RouterHistory = createWebHistory()): Router {
+/**
+ * Detects an installed standalone Home Screen PWA (iOS/iPadOS `navigator.standalone` or CSS
+ * `display-mode: standalone` / `fullscreen`).
+ */
+export function isStandalonePwa(
+  win: Window | undefined = typeof window === 'undefined' ? undefined : window,
+): boolean {
+  if (win === undefined) return false
+  const nav = win.navigator as Navigator & { readonly standalone?: boolean }
+  if (nav.standalone === true) return true
+  if (typeof win.matchMedia === 'function') {
+    return (
+      win.matchMedia('(display-mode: standalone)').matches ||
+      win.matchMedia('(display-mode: fullscreen)').matches
+    )
+  }
+  return false
+}
+
+/**
+ * Wraps HTML5 web history so `push` delegates to `replace`, keeping `window.history.length` at 1
+ * inside an installed standalone PWA. That natively disables iOS WebKit's edge-swipe back/forward
+ * gesture without interfering with touch scrolling or text selection, while still updating the URL
+ * via `replaceState` so reloads return to the current screen.
+ */
+export function createStandaloneWebHistory(base?: string): RouterHistory {
+  const web = createWebHistory(base)
+  return {
+    get base() {
+      return web.base
+    },
+    get location() {
+      return web.location
+    },
+    get state() {
+      return web.state
+    },
+    push(to, data) {
+      web.replace(to, data)
+    },
+    replace(to, data) {
+      web.replace(to, data)
+    },
+    go(delta, triggerListeners) {
+      web.go(delta, triggerListeners)
+    },
+    listen(callback) {
+      return web.listen(callback)
+    },
+    createHref(location) {
+      return web.createHref(location)
+    },
+    destroy() {
+      web.destroy()
+    },
+  }
+}
+
+export function createAppRouter(
+  history: RouterHistory = isStandalonePwa() ? createStandaloneWebHistory() : createWebHistory(),
+): Router {
   const router = createRouter({
     history,
     routes: [
