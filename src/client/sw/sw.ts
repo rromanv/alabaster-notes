@@ -1,5 +1,7 @@
 import { PrecacheController } from 'workbox-precaching'
 
+import { APPLY_UPDATE } from '@/pwa/protocol'
+
 import { precacheIndexFrom, type WorkerContext } from './context'
 import {
   activateAndClaim,
@@ -8,7 +10,7 @@ import {
   type AttemptReason,
 } from './install'
 import { checkManifest } from './manifest-check'
-import { acceptMessage, respond } from './messages'
+import { acceptMessage, handleApplyUpdate, respond, type UpdateGuardDeps } from './messages'
 import { routeFetch } from './routing'
 
 declare const self: ServiceWorkerGlobalScope & { readonly __WB_MANIFEST: unknown }
@@ -50,11 +52,22 @@ const ctx: WorkerContext = {
   },
 }
 
+const workerLocks =
+  'locks' in self.navigator && typeof self.navigator.locks.query === 'function'
+    ? () => self.navigator.locks.query()
+    : null
+
+const updateGuard: UpdateGuardDeps = {
+  queryLocks: workerLocks,
+  matchWindows: () => self.clients.matchAll({ type: 'window', includeUncontrolled: true }),
+  activateWaiting: () => self.skipWaiting(),
+}
+
+// Install never calls skipWaiting(); activation is browser-default unless the user clicks Refresh.
 self.addEventListener('install', (event) => {
   event.waitUntil(install('install'))
 })
 
-// Browser-default activation only: once no window is controlled by the old worker.
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     activateAndClaim({ buildId, origin, caches: self.caches }, () => self.clients.claim()),
@@ -69,6 +82,16 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('message', (event) => {
   const accepted = acceptMessage(event, origin, (source) => source instanceof WindowClient)
   if (accepted === null) return
+  if (accepted.request.type === APPLY_UPDATE) {
+    const req = accepted.request
+    event.waitUntil(
+      handleApplyUpdate(req, accepted.sourceId, ctx, updateGuard).then(async (verdict) => {
+        accepted.port.postMessage(verdict.reply)
+        if (verdict.activate) await self.skipWaiting()
+      }),
+    )
+    return
+  }
   event.waitUntil(
     respond(accepted.request, ctx).then((reply) => {
       accepted.port.postMessage(reply)

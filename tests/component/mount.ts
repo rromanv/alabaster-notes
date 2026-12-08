@@ -35,6 +35,11 @@ export function fakeServices(): FakeServices {
     reload: () => {
       services.calls.push('reload')
     },
+    applyUpdate: () => {
+      services.calls.push('applyUpdate')
+      return Promise.resolve({ kind: 'reloading' })
+    },
+    setPerformanceActive: () => undefined,
   }
   return services
 }

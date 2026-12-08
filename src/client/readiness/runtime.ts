@@ -7,6 +7,8 @@ import type { IndexedDbDeps } from '@/db/factory'
 import type { DatabaseState, ManagedDatabase } from '@/db/open'
 import { bindPageLifecycle } from '@/db/page-lifecycle'
 import { reloadApp } from '@/lib/reload'
+import { applyWaitingUpdate } from '@/pwa/apply-update'
+import { parseCheckPerforming, performingStatusMessage } from '@/pwa/protocol'
 import { registerServiceWorker } from '@/pwa/register'
 import type { AccountStore } from '@/stores/account'
 import type { ReadinessStore } from '@/stores/readiness'
@@ -30,6 +32,8 @@ export interface ReadinessEnvironment {
   /** False in dev builds, where no worker is built (shell reads `unsupported`). */
   readonly serviceWorkerEnabled: boolean
   readonly buildId: string
+  /** True when the page initially loaded onto a `/perform/*` route (C1 PERF-08). */
+  readonly initialPerformance?: boolean
 }
 
 function asDeviceState(state: DatabaseState): DeviceDatabaseState {
@@ -107,6 +111,8 @@ export function startReadiness(
   const registry = createDeviceRegistry(env.deps)
   // Web Locks are missing in some older browsers; the commit precondition covers them (§4.5).
   const locks = (win.navigator as Partial<Pick<Navigator, 'locks'>>).locks
+  const initialPerformance = env.initialPerformance ?? false
+  store.performanceActive = initialPerformance
   const account = new AccountRuntime({
     state: accountState(store, accountStore),
     registry,
@@ -117,6 +123,7 @@ export function startReadiness(
     navigate: (path) => {
       win.location.assign(path)
     },
+    initialPerformance,
     ...(locks === undefined
       ? {}
       : {
@@ -152,8 +159,9 @@ export function startReadiness(
   }
   const unsubscribeDatabase = registry.subscribe(onDatabase)
 
+  const swContainer = 'serviceWorker' in win.navigator ? win.navigator.serviceWorker : undefined
   const shell = new ShellTracker({
-    container: 'serviceWorker' in win.navigator ? win.navigator.serviceWorker : undefined,
+    container: swContainer,
     enabled: env.serviceWorkerEnabled,
     buildId: env.buildId,
     register: registerServiceWorker,
@@ -161,6 +169,19 @@ export function startReadiness(
   const unsubscribeShell = shell.subscribe((state) => {
     store.shell = state
   })
+  const unsubscribeUpdateReady = shell.subscribeUpdateReady((info) => {
+    store.updateReady = info.ready
+    store.waitingBuildId = info.buildId
+  })
+
+  // Fallback for environments without Web Locks: answer waiting-worker CHECK_PERFORMING probes.
+  const onSwMessage = (event: MessageEvent<unknown>): void => {
+    const req = parseCheckPerforming(event.data)
+    const port = event.ports[0]
+    if (req === null || port === undefined) return
+    port.postMessage(performingStatusMessage(req.nonce, account.isPerformanceActive()))
+  }
+  swContainer?.addEventListener('message', onSwMessage)
 
   const onOnline = (): void => {
     store.online = true
@@ -205,10 +226,22 @@ export function startReadiness(
       await registry.open()
       if (registry.state !== 'open') return
       await account.retryLibrary()
-      // Storage was what stopped enrollment: once it is back, carry on (PR #5 review).
-      await account.run('try-again')
+      // Skip automatic online retry while performing (C1 PERF-08, AM5).
+      if (!account.isPerformanceActive()) {
+        await account.run('try-again')
+      }
     },
     reload: reloadApp,
+    applyUpdate: () =>
+      applyWaitingUpdate({
+        container: swContainer,
+        waiting: () => shell.waitingWorker(),
+        isPerformanceRoute: () => account.isPerformanceActive(),
+        reload: reloadApp,
+      }),
+    setPerformanceActive: (active) => {
+      account.setPerformanceActive(active)
+    },
   })
   accountStore.connect({
     tryAgain: () => account.run('try-again'),
@@ -247,6 +280,8 @@ export function startReadiness(
     stop(): void {
       unsubscribeDatabase()
       unsubscribeShell()
+      unsubscribeUpdateReady()
+      swContainer?.removeEventListener('message', onSwMessage)
       unbindLifecycle()
       win.removeEventListener('online', onOnline)
       win.removeEventListener('offline', onOffline)

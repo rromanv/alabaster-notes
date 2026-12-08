@@ -55,7 +55,7 @@ export const ban = {
   },
   skipWaiting: {
     selector: `Identifier[name='skipWaiting'], ${member('skipWaiting')}, Literal[value='skipWaiting']`,
-    message: 'A1 never calls skipWaiting(); activation is browser-default (C1 lifts this).',
+    message: 'skipWaiting() is allowed only in src/client/sw/sw.ts for explicit user-triggered updates (C1).',
   },
   workboxLifecycle: {
     selector: `Identifier[name=${String(WORKBOX_LIFECYCLE)}], ${member(WORKBOX_LIFECYCLE)}`,

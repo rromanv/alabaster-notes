@@ -96,6 +96,8 @@ export interface AccountRuntimeDeps {
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   /** Opens the active library; tests substitute their own. */
   readonly openLibrary?: (libraryId: string) => ManagedDatabase
+  /** True when the app cold-launches directly onto a `/perform/*` route (C1 PERF-08). */
+  readonly initialPerformance?: boolean
 }
 
 export const LOCK_NAME = 'alabaster-enrollment'
@@ -131,6 +133,13 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 
 /** Triggers that denied/blocked stop (§15 C4). Only `visible` is throttled (§4.5). */
 const AUTOMATIC: ReadonlySet<Trigger> = new Set(['online', 'visible', 'pageshow'])
+/** Triggers suppressed during Performance Mode (C1 PERF-08, AM5). */
+const PERFORMANCE_SUPPRESSED: ReadonlySet<Trigger> = new Set([
+  'launch',
+  'online',
+  'visible',
+  'pageshow',
+])
 
 /** What the person saw when they confirmed a switch, rechecked before it happens. */
 interface Shown {
@@ -156,17 +165,22 @@ export class AccountRuntime {
   /** Bumped by every profile refresh and switch: older reads are discarded. */
   #generation = 0
   #running: Promise<void> | null = null
+  #runKind: 'auto' | 'switch' | null = null
   #abort: AbortController | null = null
   #lastAuto = 0
   /** Set by denied/blocked: only Try Again, Sign In or a relaunch run again (§15 C4). */
   #stopped = false
   /** A reconnect or restored page that arrived while a run was settling: run it afterwards. */
   #resume: Trigger | null = null
+  #performanceActive = false
+  /** Suppressed automatic check to run once Performance Mode ends while online. */
+  #deferredTrigger: Trigger | null = null
   #disposed = false
 
   constructor(deps: AccountRuntimeDeps) {
     this.#deps = deps
     this.#state = deps.state
+    this.#performanceActive = deps.initialPerformance ?? false
     this.#now = deps.now ?? (() => Date.now())
     this.#random = deps.random ?? Math.random
     this.#newId = deps.newId ?? (() => crypto.randomUUID())
@@ -193,6 +207,38 @@ export class AccountRuntime {
   /** Persisted pagehide: an in-flight run stops and never commits; pageshow runs again. */
   suspend(): void {
     this.#abort?.abort()
+  }
+
+  /** Whether a `/perform/*` route is active (C1 PERF-08, AM5). */
+  isPerformanceActive(): boolean {
+    return this.#performanceActive
+  }
+
+  /**
+   * Suppresses automatic network checks during Performance Mode and aborts any in-flight
+   * automatic check (never a confirmed account switch). Resumes deferred checks on exit.
+   */
+  setPerformanceActive(active: boolean): void {
+    if (this.#performanceActive === active) return
+    this.#performanceActive = active
+    if (active) {
+      this.#resume = null
+      if (this.#runKind === 'auto') {
+        this.#abort?.abort()
+        this.#deferredTrigger ??= 'visible'
+      }
+      return
+    }
+    const deferred = this.#deferredTrigger
+    this.#deferredTrigger = null
+    if (
+      deferred !== null &&
+      !this.#disposed &&
+      this.#deps.online() &&
+      this.#deps.registry.state === 'open'
+    ) {
+      void this.run(deferred)
+    }
   }
 
   /** Re-reads the active profile and (re)opens its library. Resolves once the status is known. */
@@ -331,6 +377,11 @@ export class AccountRuntime {
   /** Starts a run for a trigger, unless one is running or the trigger is throttled or blocked. */
   run(trigger: Trigger): Promise<void> {
     if (this.#disposed) return Promise.resolve()
+    if (this.#performanceActive && PERFORMANCE_SUPPRESSED.has(trigger)) {
+      this.#deferredTrigger =
+        trigger === 'launch' ? 'launch' : (this.#deferredTrigger ?? trigger)
+      return Promise.resolve()
+    }
     if (!this.#deps.online()) {
       // Denied and blocked outlast going offline: back online, their line and Try Again or
       // Sign In must still be there, because the stop keeps automatic runs from replacing them.
@@ -354,12 +405,19 @@ export class AccountRuntime {
     this.#lastAuto = this.#now()
     const abort = new AbortController()
     this.#abort = abort
+    this.#runKind = 'auto'
     const run = this.#withLock(() => this.#run(abort.signal)).finally(() => {
-      if (this.#running === run) this.#running = null
+      if (this.#running === run) {
+        this.#running = null
+        this.#runKind = null
+      }
       if (this.#abort === abort) this.#abort = null
       const resume = this.#takeResume()
       // run() re-checks the connection and the denied/blocked stop before it starts.
-      if (resume !== null && this.#running === null) void this.run(resume)
+      if (resume !== null && this.#running === null) {
+        if (this.#performanceActive) this.#deferredTrigger ??= resume
+        else void this.run(resume)
+      }
     })
     this.#running = run
     return run
@@ -388,6 +446,11 @@ export class AccountRuntime {
       // Under the lock, re-read everything first (§15 C1): another tab may have finished already.
       await this.refresh()
       if (isAborted(signal) || this.#storageError()) return
+      // Performance may have begun while waiting on LOCK_NAME or refresh() (C1 AM5).
+      if (this.#performanceActive) {
+        this.#deferredTrigger ??= 'visible'
+        return
+      }
       if (this.#state.library === 'unknown') return
       if (this.#state.library === 'complete') {
         await this.#sessionCheck(signal)
@@ -739,11 +802,15 @@ export class AccountRuntime {
       () => undefined,
     )
     this.#running = settled
+    this.#runKind = 'switch'
     let outcome: SwitchOutcome = 'not-switched'
     try {
       outcome = await switching
     } finally {
-      if (this.#running === settled) this.#running = null
+      if (this.#running === settled) {
+        this.#running = null
+        this.#runKind = null
+      }
       if (this.#abort === abort) this.#abort = null
     }
     // A reconnect or restored page may have arrived while the switch ran.

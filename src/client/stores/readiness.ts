@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
+import type { ApplyUpdateOutcome } from '@/pwa/apply-update'
 import {
   deriveLibraryGate,
   deriveReadiness,
@@ -18,6 +19,8 @@ export interface ReadinessServices {
   recheckShell(): Promise<void>
   retryStorage(): Promise<void>
   reload(): void
+  applyUpdate(): Promise<ApplyUpdateOutcome>
+  setPerformanceActive(active: boolean): void
 }
 
 export type RecoveryState = 'chunk-failed' | null
@@ -31,6 +34,10 @@ export const useReadinessStore = defineStore('readiness', () => {
   const libraryStorage = ref<StorageErrorReason | null>(null)
   const online = ref(true)
   const recovery = ref<RecoveryState>(null)
+  /** Verified newer build waiting for explicit Refresh outside performance mode (C1 PERF-08). */
+  const updateReady = ref(false)
+  const waitingBuildId = ref<string | null>(null)
+  const performanceActive = ref(false)
   /** Informational only (PLAN.md §6.1): never a gate, and not shown in A1. */
   const persisted = ref<boolean | null>(null)
   const storageEstimate = ref<StorageEstimateResult | null>(null)
@@ -68,6 +75,16 @@ export const useReadinessStore = defineStore('readiness', () => {
     services?.reload()
   }
 
+  async function applyUpdate(): Promise<ApplyUpdateOutcome> {
+    if (services === null) return { kind: 'unavailable' }
+    return services.applyUpdate()
+  }
+
+  function setPerformanceActive(active: boolean): void {
+    performanceActive.value = active
+    services?.setPerformanceActive(active)
+  }
+
   /**
    * A missing app file: show Reload, and re-check the app line rather than trust it (PLAN.md §8).
    * Reported once while the notice stands, however many imports fail.
@@ -85,6 +102,9 @@ export const useReadinessStore = defineStore('readiness', () => {
     libraryStorage,
     online,
     recovery,
+    updateReady,
+    waitingBuildId,
+    performanceActive,
     persisted,
     storageEstimate,
     readiness,
@@ -94,6 +114,8 @@ export const useReadinessStore = defineStore('readiness', () => {
     recheckShell,
     retryStorage,
     reload,
+    applyUpdate,
+    setPerformanceActive,
     reportChunkFailure,
   }
 })

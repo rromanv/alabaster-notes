@@ -13,6 +13,7 @@ import { focusHeading, requestHeadingFocus } from '@/lib/route-focus'
 declare module 'vue-router' {
   interface RouteMeta {
     titleKey?: CopyKey
+    performance?: boolean
   }
 }
 
