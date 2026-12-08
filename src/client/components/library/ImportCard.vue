@@ -147,7 +147,7 @@ const targets = computed(() => {
 
 <template>
   <article
-    class="flex flex-col gap-3 rounded-lg border p-4"
+    class="flex min-w-0 flex-col gap-3 rounded-lg border p-4"
     data-testid="import-card"
     :data-choice="c.choice"
   >

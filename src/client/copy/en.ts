@@ -334,8 +334,11 @@ export const proposed = {
   'action.useSuggestion': 'Use “{value}” as the {field}',
   'import.title': 'Import Charts',
   'import.intro':
-    'Choose chart files or paste a chart. You’ll review each one before anything is saved.',
-  'import.filesLabel': 'Chart files',
+    'Choose chart files or ZIP files, or paste a chart. You’ll review each one before anything is saved.',
+  'import.filesLabel': 'Chart files or ZIP files',
+  'import.reading': 'Reading files…',
+  'import.readyCount.one': '1 chart ready to review.',
+  'import.readyCount.other': '{count} charts ready to review.',
   'import.pasteLabel': 'Paste a chart',
   'import.pastedName': 'Pasted text',
   'import.format': 'Format',
@@ -381,6 +384,25 @@ export const proposed = {
   'import.reject.tooLarge': '{name}: this chart is too large to import.',
   'import.reject.empty': '{name}: this file is empty.',
   'import.reject.tooMany': '{name}: only {max} files can be imported at once.',
+  'import.reject.nestedZip':
+    '{name}: ZIP files inside another ZIP aren’t opened automatically. Unzip it first to import the charts inside.',
+  'import.reject.zipEmpty': '{name}: this ZIP file doesn’t contain any chart files.',
+  'import.reject.zipTooLarge':
+    '{name}: this ZIP file is too large to open. Split it into smaller ZIP files or import the charts directly.',
+  'import.reject.zipTooManyEntries':
+    '{name}: this ZIP file has too many files to open at once. Import them in smaller batches.',
+  'import.reject.zipEncrypted':
+    '{name}: password-protected ZIP files can’t be imported. Unzip it first to import the charts inside.',
+  'import.reject.zipUnsafe':
+    '{name}: this ZIP file has file names or links that can’t be opened here. Unzip it first and import the chart files directly.',
+  'import.reject.zipCorrupted':
+    '{name}: this ZIP file couldn’t be opened. Try exporting or zipping it again.',
+  'import.reject.zipLoadFailed':
+    'ZIP support couldn’t be loaded right now. Reload the page while online, or import individual chart files.',
+  'import.reject.backupManifest':
+    '{name}: backup details aren’t imported here, only individual chart files. Use Settings → Backup & Restore to restore your full songbook.',
+  'import.reject.setlistManifest':
+    '{name}: setlist order isn’t imported here, only individual chart files. Use Setlists to import a setlist bundle.',
   'import.done.one': '1 chart imported.',
   'import.done.other': '{count} charts imported.',
   'import.failed': 'Nothing was imported, so your songbook hasn’t changed. Try again.',

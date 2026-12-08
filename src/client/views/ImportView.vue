@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onUnmounted,
+  reactive,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { RouterLink } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -45,6 +54,16 @@ const REJECT_KEYS: Record<RejectReason, CopyKey> = {
   tooLarge: 'import.reject.tooLarge',
   empty: 'import.reject.empty',
   tooMany: 'import.reject.tooMany',
+  nestedZip: 'import.reject.nestedZip',
+  zipEmpty: 'import.reject.zipEmpty',
+  zipTooLarge: 'import.reject.zipTooLarge',
+  zipTooManyEntries: 'import.reject.zipTooManyEntries',
+  zipEncrypted: 'import.reject.zipEncrypted',
+  zipUnsafe: 'import.reject.zipUnsafe',
+  zipCorrupted: 'import.reject.zipCorrupted',
+  zipLoadFailed: 'import.reject.zipLoadFailed',
+  backupManifest: 'import.reject.backupManifest',
+  setlistManifest: 'import.reject.setlistManifest',
 }
 
 const candidates = reactive<Candidate[]>([])
@@ -53,6 +72,28 @@ const pasted = ref('')
 const drafts = ref(false)
 const index = shallowRef<DuplicateIndex | null>(null)
 let counter = 0
+/** True while reading loose files or extracting a `.zip` archive (distinct from `let reading`). */
+const readingFiles = ref(false)
+const readingStatus = ref<string | null>(null)
+let viewMounted = true
+let sessionGeneration = 0
+
+function isSessionCurrent(gen: number): boolean {
+  return viewMounted && gen === sessionGeneration
+}
+
+onUnmounted(() => {
+  viewMounted = false
+  sessionGeneration += 1
+})
+
+watch(
+  () =>
+    library.session === null ? null : `${library.session.userId}:${library.session.libraryId}`,
+  () => {
+    sessionGeneration += 1
+  },
+)
 
 type Outcome =
   | { kind: 'idle' }
@@ -225,46 +266,118 @@ async function indexed(): Promise<boolean> {
   }
 }
 
-/** Adds review cards; false when the library couldn't be read, so nothing was added. */
+/** Adds review cards up to the cumulative queue cap; returns number added, or -1 if library read failed. */
 async function addTexts(
-  entries: { name: string | null; extension: Candidate['extension']; text: string }[],
-): Promise<boolean> {
-  if (entries.length === 0) return true
-  if (!(await indexed())) return false
+  entries: {
+    name: string | null
+    sourceName?: string
+    extension: Candidate['extension']
+    text: string
+  }[],
+  gen: number,
+): Promise<{
+  readonly added: number
+  readonly overflow: Extract<ReadResult, { kind: 'rejected' }>[]
+}> {
+  if (entries.length === 0) return { added: 0, overflow: [] }
+  if (!(await indexed())) return { added: -1, overflow: [] }
+  if (!isSessionCurrent(gen)) return { added: 0, overflow: [] }
+  const overflow: Extract<ReadResult, { kind: 'rejected' }>[] = []
+  let added = 0
   for (const entry of entries) {
-    const candidate = candidateFrom(`c${++counter}`, entry.name, entry.extension, entry.text)
+    if (candidates.length >= MAX_IMPORT_FILES) {
+      overflow.push({
+        kind: 'rejected',
+        name: entry.name ?? t('import.pastedName'),
+        reason: 'tooMany',
+      })
+      continue
+    }
+    const candidate = candidateFrom(
+      `c${++counter}`,
+      entry.name,
+      entry.extension,
+      entry.text,
+      entry.sourceName,
+    )
     candidates.push(candidate)
+    added += 1
   }
   applyDefaults()
   // What the last Import said (imported, or nothing imported) stays true when cards are added, so it
   // stays; Import clears it when pressed again.
-  return true
+  return { added, overflow }
 }
 
 async function onFiles(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const files = [...(input.files ?? [])]
   input.value = ''
-  const results = await readFiles(files)
-  rejected.value = results.filter((result) => result.kind === 'rejected')
-  await addTexts(
-    results.flatMap((result) =>
+  if (files.length === 0 || readingFiles.value || importing.value) return
+  const gen = sessionGeneration
+  const remaining = Math.max(0, MAX_IMPORT_FILES - candidates.length)
+  readingFiles.value = true
+  readingStatus.value = t('import.reading')
+  try {
+    const results = await readFiles(files, { maxItems: remaining })
+    if (!isSessionCurrent(gen)) return
+    const nextRejected = results.filter((result) => result.kind === 'rejected')
+    rejected.value = nextRejected
+    const texts = results.flatMap((result) =>
       result.kind === 'text'
-        ? [{ name: result.name, extension: result.extension, text: result.text }]
+        ? [
+            {
+              name: result.name,
+              ...(result.sourceName === undefined ? {} : { sourceName: result.sourceName }),
+              extension: result.extension,
+              text: result.text,
+            },
+          ]
         : [],
-    ),
-  )
+    )
+    const { added, overflow } = await addTexts(texts, gen)
+    if (!isSessionCurrent(gen)) return
+    if (overflow.length > 0) {
+      rejected.value = [...nextRejected, ...overflow]
+    }
+    if (added > 0 && rejected.value.length === 0) {
+      readingStatus.value =
+        added === 1
+          ? t('import.readyCount.one')
+          : format('import.readyCount.other', { count: added })
+    } else {
+      readingStatus.value = null
+    }
+  } catch {
+    if (!isSessionCurrent(gen)) return
+    readingStatus.value = null
+    rejected.value = [{ kind: 'rejected', name: '', reason: 'zipLoadFailed' }]
+  } finally {
+    if (viewMounted) readingFiles.value = false
+  }
 }
 
 async function onPaste(): Promise<void> {
+  if (readingFiles.value || importing.value) return
   const text = decodeText(new TextEncoder().encode(pasted.value))
   if (text === null || isEmptyChart(text)) return
+  if (candidates.length >= MAX_IMPORT_FILES) {
+    rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'tooMany' }]
+    return
+  }
   if (!fitsLimits(text)) {
     rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'tooLarge' }]
     return
   }
+  const gen = sessionGeneration
+  const { added, overflow } = await addTexts([{ name: null, extension: null, text }], gen)
+  if (!isSessionCurrent(gen)) return
+  if (overflow.length > 0) {
+    rejected.value = overflow
+    return
+  }
   // The pasted text stays in the box unless its card was added.
-  if (await addTexts([{ name: null, extension: null, text }])) pasted.value = ''
+  if (added > 0) pasted.value = ''
 }
 
 /** What Import writes for these cards (all of them by default), in order, skipping Skip. */
@@ -406,11 +519,13 @@ async function runImport(): Promise<void> {
 const titleOf = (songId: string) => library.songsById.get(songId)?.title ?? ''
 
 const rejectedLines = computed(() =>
-  rejected.value.map((entry) =>
-    entry.reason === 'tooMany'
-      ? format(REJECT_KEYS[entry.reason], { name: entry.name, max: MAX_IMPORT_FILES })
-      : format(REJECT_KEYS[entry.reason], { name: entry.name }),
-  ),
+  rejected.value.map((entry) => {
+    if (entry.reason === 'zipLoadFailed') return t(REJECT_KEYS[entry.reason])
+    if (entry.reason === 'tooMany') {
+      return format(REJECT_KEYS[entry.reason], { name: entry.name, max: MAX_IMPORT_FILES })
+    }
+    return format(REJECT_KEYS[entry.reason], { name: entry.name })
+  }),
 )
 const doneLine = computed(() =>
   outcome.value.kind !== 'done'
@@ -456,18 +571,30 @@ const importLabel = computed(() =>
         <p>{{ t('import.intro') }}</p>
         <!-- Frozen while an import runs, so nothing added or edited meanwhile is lost (F11). -->
         <FieldSet :disabled="importing" class="min-w-0 gap-8">
-          <Field>
+          <Field :aria-busy="readingFiles ? 'true' : undefined">
             <FieldLabel for="import-files">{{ t('import.filesLabel') }}</FieldLabel>
             <!-- Native on purpose: a file input can't take a v-model value (MR F18). -->
             <input
               id="import-files"
               type="file"
               multiple
+              :disabled="readingFiles || importing"
               data-testid="import-files"
-              accept=".chordpro,.cho,.chopro,.crd,.txt,.onsong,text/plain"
-              class="min-h-11 w-full rounded-md border border-input bg-background text-base file:mr-3 file:min-h-11 file:border-0 file:border-r file:border-input file:bg-secondary file:px-4 file:font-medium file:text-secondary-foreground"
+              accept=".chordpro,.cho,.chopro,.crd,.txt,.onsong,.zip,text/plain,application/zip,application/x-zip-compressed"
+              class="min-h-11 w-full rounded-md border border-input bg-background text-base disabled:opacity-50 file:mr-3 file:min-h-11 file:border-0 file:border-r file:border-input file:bg-secondary file:px-4 file:font-medium file:text-secondary-foreground"
               @change="onFiles"
             />
+            <div
+              role="status"
+              aria-atomic="true"
+              data-testid="import-reading-status"
+              :class="
+                readingFiles ? 'flex items-center gap-2 text-sm text-muted-foreground' : 'sr-only'
+              "
+            >
+              <Spinner v-if="readingFiles" class="size-4 shrink-0" aria-hidden="true" />
+              <span v-if="readingStatus !== null">{{ readingStatus }}</span>
+            </div>
           </Field>
           <Field>
             <FieldLabel for="import-paste">{{ t('import.pasteLabel') }}</FieldLabel>
@@ -496,7 +623,9 @@ const importLabel = computed(() =>
             <template v-if="rejected.length > 0">
               <h2 id="rejected-heading" class="font-semibold">{{ t('import.rejected') }}</h2>
               <ul class="list-disc pl-5" data-testid="import-rejected">
-                <li v-for="(line, position) in rejectedLines" :key="position">{{ line }}</li>
+                <li v-for="(line, position) in rejectedLines" :key="position" class="break-words">
+                  {{ line }}
+                </li>
               </ul>
             </template>
           </div>

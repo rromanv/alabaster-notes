@@ -1,6 +1,8 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { batchFiles } from '@/export/batch'
+import { zipFile } from '@/export/download'
 import { format, t } from '@/copy/en'
 import { libraryTables } from '@/db/records'
 import { failureKey } from '@/library/messages'
@@ -1076,5 +1078,77 @@ describe('copies are named without splitting a character (F30)', () => {
       expect(name.length).toBeLessThanOrEqual(120)
       expect(/[\uD800-\uDBFF]$/.test(name)).toBe(false)
     }
+  })
+})
+
+describe('multi-file ZIP chart import in ImportView', () => {
+  it('accepts a subset export ZIP, marks duplicates as skip, shows rejected lines, commits atomically, and enforces cumulative queue cap', async () => {
+    const existingSource = '{title: Existing Song}\n[G]Already here'
+    app = await libraryApp(
+      [song(1, { title: 'Existing Song' }), chart(1, 1, existingSource)],
+      '/import',
+    )
+    const input = app.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    expect(input.attributes('accept')).toContain('.zip')
+    expect(input.attributes('accept')).toContain('application/zip')
+    expect(app.wrapper.find('[data-testid="import-reading-status"]').exists()).toBe(true)
+
+    const exported = await batchFiles(
+      [
+        { id: '1', title: 'Existing Song' },
+        { id: '2', title: 'Brand New Anthem' },
+      ],
+      [
+        { songId: '1', name: 'Original', source: existingSource },
+        { songId: '2', name: 'Original', source: '{title: Brand New Anthem}\n[D]Sing aloud' },
+      ],
+      'chordpro',
+      'Untitled',
+    )
+    const prepared = await zipFile('subset.zip', [
+      ...exported.files,
+      { name: 'notes.pdf', text: '%PDF-1.4' },
+    ])
+    const zipBytes = await prepared.blob.arrayBuffer()
+    const picked = new File([zipBytes], 'subset.zip', { type: 'application/zip' })
+    Object.defineProperty(picked, 'arrayBuffer', { value: () => Promise.resolve(zipBytes) })
+    Object.defineProperty(input.element, 'files', { value: [picked], configurable: true })
+
+    await input.trigger('change')
+    await app.settle()
+
+    const cards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards).toHaveLength(2)
+    expect(cards.map((card) => card.attributes('data-choice')).sort()).toEqual(['new', 'skip'])
+    expect(app.wrapper.get('[data-testid="import-rejected"]').text()).toContain(
+      'subset.zip / notes.pdf',
+    )
+
+    await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await app.settle()
+    const titles = (await tables().songs.toArray()).map((row) => row.title).sort()
+    expect(titles).toEqual(['Brand New Anthem', 'Existing Song'])
+
+    // Cumulative 100-card cap: filling the queue via files blocks pasting a 101st chart.
+    const bulkFiles = Array.from({ length: 100 }, (_, i) => {
+      const f = new File([`{title: Bulk ${i}}\n[G]Line ${i}`], `b${i}.chordpro`, {
+        type: 'text/plain',
+      })
+      const buf = new TextEncoder().encode(`{title: Bulk ${i}}\n[G]Line ${i}`).buffer
+      Object.defineProperty(f, 'arrayBuffer', { value: () => Promise.resolve(buf) })
+      return f
+    })
+    Object.defineProperty(input.element, 'files', { value: bulkFiles, configurable: true })
+    await input.trigger('change')
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(100)
+
+    await app.wrapper.get('[data-testid="import-paste"]').setValue('{title: Overflow}\n[C]Nope')
+    buttonNamed(t('action.reviewPaste')).click()
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(100)
+    expect(app.wrapper.get('[data-testid="import-rejected"]').text()).toContain(
+      t('import.pastedName'),
+    )
   })
 })

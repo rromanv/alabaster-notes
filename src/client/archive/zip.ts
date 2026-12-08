@@ -30,12 +30,43 @@ export class ZipError extends Error {
   }
 }
 
+export class ZipChunkLoadError extends Error {
+  override readonly name = 'ZipChunkLoadError'
+  constructor(cause?: unknown) {
+    super('Could not load ZIP support.', { cause })
+  }
+}
+
 export interface ZipReadLimits {
   readonly maxArchiveBytes?: number
   readonly maxEntries?: number
   readonly maxExpandedBytes?: number
   /** Per-entry uncompressed byte cap, keyed by validated raw entry name. */
   readonly maxEntryBytes?: (name: string) => number
+}
+
+export interface ZipOpenLimits {
+  readonly maxArchiveBytes?: number
+  readonly maxEntries?: number
+}
+
+export interface ZipPreflightEntry {
+  readonly name: string
+  readonly isDir: boolean
+  readonly uncompressedSize: number
+}
+
+export interface ZipExtractLimits {
+  readonly maxEntryBytes: number
+  readonly maxExpandedBytes: number
+}
+
+export interface HardenedZipHandle {
+  readonly entries: readonly ZipPreflightEntry[]
+  extractSelected(
+    selectedNames: ReadonlySet<string>,
+    limits: ZipExtractLimits,
+  ): Promise<Map<string, Uint8Array>>
 }
 
 export interface ZipMember {
@@ -72,6 +103,9 @@ export function crc32Of(bytes: Uint8Array): number {
 const SIG_EOCD = 0x06054b50
 const SIG_CD = 0x02014b50
 const SIG_LH = 0x04034b50
+const SIG_DD = 0x08074b50
+const GPB_ENCRYPTED = 0x0001
+const GPB_DATA_DESCRIPTOR = 0x0008
 const EXTRA_ZIP64 = 0x0001
 const EXTRA_UNICODE_PATH = 0x7075
 const MODE_SYMLINK = 0o120000
@@ -159,6 +193,13 @@ interface PreflightEntry {
   readonly compressedSize: number
   readonly uncompressedSize: number
   readonly maxBytes: number
+  readonly localHeaderOffset: number
+  readonly recordEnd: number
+}
+
+interface PreflightMode {
+  readonly strictPerEntryLimits: boolean
+  readonly allowDeflateEmptyDir: boolean
 }
 
 function findLastEocd(bytes: Uint8Array, view: DataView): number {
@@ -182,7 +223,11 @@ function findLastEocd(bytes: Uint8Array, view: DataView): number {
   throw new ZipError('corrupted', 'End of Central Directory record not found.')
 }
 
-function preflightArchive(bytes: Uint8Array, limits: Required<ZipReadLimits>): PreflightEntry[] {
+function preflightArchive(
+  bytes: Uint8Array,
+  limits: Required<ZipReadLimits>,
+  mode: PreflightMode = { strictPerEntryLimits: true, allowDeflateEmptyDir: false },
+): PreflightEntry[] {
   if (bytes.length < 22) throw new ZipError('corrupted', 'Archive is too small to be a valid ZIP.')
   if (bytes.length > limits.maxArchiveBytes) {
     throw new ZipError('tooLarge', 'Archive exceeds maximum size.')
@@ -215,7 +260,6 @@ function preflightArchive(bytes: Uint8Array, limits: Required<ZipReadLimits>): P
   const seenRaw = new Set<string>()
   const seenCanonical = new Set<string>()
   let declaredTotal = 0
-  let minLocalHeaderOffset = Number.POSITIVE_INFINITY
   let pos = cdOffset
 
   for (let index = 0; index < totalEntries; index++) {
@@ -238,7 +282,7 @@ function preflightArchive(bytes: Uint8Array, limits: Required<ZipReadLimits>): P
       throw new ZipError('corrupted', 'Multi-disk ZIP entries are not supported.')
     }
 
-    if ((bitFlag & 0x0001) !== 0) {
+    if ((bitFlag & GPB_ENCRYPTED) !== 0) {
       throw new ZipError('encrypted', 'Encrypted ZIP entries are not supported.')
     }
     if (
@@ -271,17 +315,22 @@ function preflightArchive(bytes: Uint8Array, limits: Required<ZipReadLimits>): P
     seenRaw.add(rawName)
     seenCanonical.add(canonicalKey)
 
-    // Verify Local File Header parity (AM3).
-    if (localHeaderOffset < minLocalHeaderOffset) minLocalHeaderOffset = localHeaderOffset
+    // Verify Local File Header parity, GPB bit-3 agreement, and complete local record bounds.
     if (localHeaderOffset + 30 > cdOffset || view.getUint32(localHeaderOffset, true) !== SIG_LH) {
       throw new ZipError('corrupted', `Invalid Local File Header for ${rawName}.`)
     }
     const lhBitFlag = view.getUint16(localHeaderOffset + 6, true)
     const lhMethod = view.getUint16(localHeaderOffset + 8, true)
+    const lhCrc32 = view.getUint32(localHeaderOffset + 14, true)
+    const lhCompressedSize = view.getUint32(localHeaderOffset + 18, true)
+    const lhUncompressedSize = view.getUint32(localHeaderOffset + 22, true)
     const lhNameLen = view.getUint16(localHeaderOffset + 26, true)
     const lhExtraLen = view.getUint16(localHeaderOffset + 28, true)
-    if ((lhBitFlag & 0x0001) !== 0) {
+    if ((lhBitFlag & GPB_ENCRYPTED) !== 0) {
       throw new ZipError('encrypted', 'Encrypted Local File Header.')
+    }
+    if ((bitFlag & GPB_DATA_DESCRIPTOR) !== (lhBitFlag & GPB_DATA_DESCRIPTOR)) {
+      throw new ZipError('corrupted', `Data descriptor flag mismatch for ${rawName}.`)
     }
     if (lhMethod !== method) {
       throw new ZipError('corrupted', `Compression method mismatch for ${rawName}.`)
@@ -297,30 +346,68 @@ function preflightArchive(bytes: Uint8Array, limits: Required<ZipReadLimits>): P
     }
     checkExtraFields(lhExtra, lhNameBytes, rawName)
 
+    let recordEnd = dataStart + compressedSize
+    if ((bitFlag & GPB_DATA_DESCRIPTOR) === 0) {
+      if (
+        lhCrc32 !== crc32 ||
+        lhCompressedSize !== compressedSize ||
+        lhUncompressedSize !== uncompressedSize
+      ) {
+        throw new ZipError('corrupted', `Local and Central sizes/CRC mismatch for ${rawName}.`)
+      }
+    } else {
+      if (lhCrc32 !== 0 || lhCompressedSize !== 0 || lhUncompressedSize !== 0) {
+        throw new ZipError('corrupted', `Non-zero local sizes/CRC with bit-3 set for ${rawName}.`)
+      }
+      const ddStart = dataStart + compressedSize
+      const hasSigDescriptor =
+        ddStart + 16 <= cdOffset &&
+        view.getUint32(ddStart, true) === SIG_DD &&
+        view.getUint32(ddStart + 4, true) === crc32 &&
+        view.getUint32(ddStart + 8, true) === compressedSize &&
+        view.getUint32(ddStart + 12, true) === uncompressedSize
+      const hasRawDescriptor =
+        !hasSigDescriptor &&
+        ddStart + 12 <= cdOffset &&
+        view.getUint32(ddStart, true) === crc32 &&
+        view.getUint32(ddStart + 4, true) === compressedSize &&
+        view.getUint32(ddStart + 8, true) === uncompressedSize
+      if (!hasSigDescriptor && !hasRawDescriptor) {
+        throw new ZipError('corrupted', `Invalid or missing data descriptor for ${rawName}.`)
+      }
+      recordEnd = ddStart + (hasSigDescriptor ? 16 : 12)
+    }
+
+    const validEmptyStore = method === 0 && compressedSize === 0 && crc32 === 0
+    const validEmptyDeflate =
+      method === 8 &&
+      compressedSize === 2 &&
+      crc32 === 0 &&
+      bytes[dataStart] === 0x03 &&
+      bytes[dataStart + 1] === 0x00
+
     const maxBytes = isDir ? 0 : limits.maxEntryBytes(rawName)
     if (!isDir) {
-      if (uncompressedSize > maxBytes) {
-        throw new ZipError('tooLarge', `Entry ${rawName} exceeds size limit.`)
-      }
-      declaredTotal += uncompressedSize
-      if (declaredTotal > limits.maxExpandedBytes) {
-        throw new ZipError('tooLarge', 'Archive uncompressed size exceeds limit.')
-      }
-      // Canonical empty-file verification so JSZip's 0-byte substitution cannot mask bad payloads.
-      if (uncompressedSize === 0) {
-        const validEmptyStore = method === 0 && compressedSize === 0 && crc32 === 0
-        const validEmptyDeflate =
-          method === 8 &&
-          compressedSize === 2 &&
-          crc32 === 0 &&
-          bytes[dataStart] === 0x03 &&
-          bytes[dataStart + 1] === 0x00
-        if (!validEmptyStore && !validEmptyDeflate) {
-          throw new ZipError('corrupted', `Malformed zero-byte entry ${rawName}.`)
+      if (mode.strictPerEntryLimits) {
+        if (uncompressedSize > maxBytes) {
+          throw new ZipError('tooLarge', `Entry ${rawName} exceeds size limit.`)
+        }
+        declaredTotal += uncompressedSize
+        if (declaredTotal > limits.maxExpandedBytes) {
+          throw new ZipError('tooLarge', 'Archive uncompressed size exceeds limit.')
         }
       }
-    } else if (uncompressedSize !== 0 || compressedSize !== 0) {
-      throw new ZipError('corrupted', `Directory entry ${rawName} carries unexpected data.`)
+      // Canonical empty-file verification so JSZip's 0-byte substitution cannot mask bad payloads.
+      if (uncompressedSize === 0 && !validEmptyStore && !validEmptyDeflate) {
+        throw new ZipError('corrupted', `Malformed zero-byte entry ${rawName}.`)
+      }
+    } else {
+      const validDir =
+        uncompressedSize === 0 &&
+        ((compressedSize === 0 && crc32 === 0) || (mode.allowDeflateEmptyDir && validEmptyDeflate))
+      if (!validDir) {
+        throw new ZipError('corrupted', `Directory entry ${rawName} carries unexpected data.`)
+      }
     }
 
     entries.push({
@@ -331,6 +418,8 @@ function preflightArchive(bytes: Uint8Array, limits: Required<ZipReadLimits>): P
       compressedSize,
       uncompressedSize,
       maxBytes,
+      localHeaderOffset,
+      recordEnd,
     })
     pos = headerEnd
   }
@@ -338,8 +427,22 @@ function preflightArchive(bytes: Uint8Array, limits: Required<ZipReadLimits>): P
   if (pos !== eocdOffset) {
     throw new ZipError('corrupted', 'Trailing data inside Central Directory.')
   }
-  if (entries.length > 0 && minLocalHeaderOffset !== 0) {
-    throw new ZipError('corrupted', 'Unexpected prepended bytes before first ZIP member.')
+  if (entries.length > 0) {
+    const byOffset = [...entries].sort((a, b) => a.localHeaderOffset - b.localHeaderOffset)
+    if (byOffset[0]?.localHeaderOffset !== 0) {
+      throw new ZipError('corrupted', 'Unexpected prepended bytes before first ZIP member.')
+    }
+    for (let i = 0; i < byOffset.length - 1; i++) {
+      const curr = byOffset[i]
+      const next = byOffset[i + 1]
+      if (curr !== undefined && next !== undefined && curr.recordEnd > next.localHeaderOffset) {
+        throw new ZipError('corrupted', 'Overlapping local ZIP member ranges.')
+      }
+    }
+    const last = byOffset.at(-1)
+    if (last !== undefined && last.recordEnd > cdOffset) {
+      throw new ZipError('corrupted', 'Local ZIP member extends into Central Directory.')
+    }
   }
   return entries
 }
@@ -420,20 +523,21 @@ function extractBounded(
   })
 }
 
-export async function readHardenedZip(
-  bytes: Uint8Array,
-  limits: ZipReadLimits = {},
-): Promise<Map<string, Uint8Array>> {
-  const resolved: Required<ZipReadLimits> = {
-    maxArchiveBytes: limits.maxArchiveBytes ?? MAX_ZIP_BYTES,
-    maxEntries: limits.maxEntries ?? MAX_ZIP_ENTRIES,
-    maxExpandedBytes: limits.maxExpandedBytes ?? MAX_EXPANDED_BYTES,
-    maxEntryBytes: limits.maxEntryBytes ?? (() => limits.maxExpandedBytes ?? MAX_EXPANDED_BYTES),
+async function loadJsZip() {
+  try {
+    const { default: JSZip } = await import('jszip')
+    return JSZip
+  } catch (error: unknown) {
+    throw new ZipChunkLoadError(error)
   }
-  const preflight = preflightArchive(bytes, resolved)
-  const expectedByName = new Map(preflight.map((item) => [item.name, item]))
+}
 
-  const { default: JSZip } = await import('jszip')
+async function loadAndVerifyJsZip(
+  bytes: Uint8Array,
+  preflight: readonly PreflightEntry[],
+): Promise<Record<string, JsZipEntryLike>> {
+  const expectedByName = new Map(preflight.map((item) => [item.name, item]))
+  const JSZip = await loadJsZip()
   let zip
   try {
     zip = await JSZip.loadAsync(bytes, { checkCRC32: false, createFolders: false })
@@ -455,12 +559,30 @@ export async function readHardenedZip(
       throw new ZipError('unsafePath', `Archive entry name mismatch: ${loaded.name}`)
     }
   }
+  return zip.files as unknown as Record<string, JsZipEntryLike>
+}
+
+export async function readHardenedZip(
+  bytes: Uint8Array,
+  limits: ZipReadLimits = {},
+): Promise<Map<string, Uint8Array>> {
+  const resolved: Required<ZipReadLimits> = {
+    maxArchiveBytes: limits.maxArchiveBytes ?? MAX_ZIP_BYTES,
+    maxEntries: limits.maxEntries ?? MAX_ZIP_ENTRIES,
+    maxExpandedBytes: limits.maxExpandedBytes ?? MAX_EXPANDED_BYTES,
+    maxEntryBytes: limits.maxEntryBytes ?? (() => limits.maxExpandedBytes ?? MAX_EXPANDED_BYTES),
+  }
+  const preflight = preflightArchive(bytes, resolved, {
+    strictPerEntryLimits: true,
+    allowDeflateEmptyDir: false,
+  })
+  const zipFiles = await loadAndVerifyJsZip(bytes, preflight)
 
   const out = new Map<string, Uint8Array>()
   let totalRead = 0
   for (const meta of preflight) {
     if (meta.isDir) continue
-    const loaded = zip.files[meta.name] as unknown as JsZipEntryLike | undefined
+    const loaded = zipFiles[meta.name]
     if (loaded === undefined) {
       throw new ZipError('corrupted', `Missing archive entry ${meta.name}.`)
     }
@@ -472,17 +594,72 @@ export async function readHardenedZip(
   return out
 }
 
+/**
+ * Two-phase selective hardened ZIP inspector for chart import.
+ *
+ * Phase 1 runs the full binary structural preflight (EOCD, Central Directory, Local File Header
+ * parity, bit-3 data descriptors, non-overlapping record bounds, UTF-8 path safety, symlink and
+ * encryption bans) with ZERO decompression and without failing the whole archive on oversized or
+ * non-chart entries. Phase 2 (`extractSelected`) loads JSZip lazily, cross-checks all entries, and
+ * streams ONLY the caller-selected names through bounded CRC-32-verified extraction.
+ */
+export function openHardenedZip(bytes: Uint8Array, limits: ZipOpenLimits = {}): HardenedZipHandle {
+  const resolved: Required<ZipReadLimits> = {
+    maxArchiveBytes: limits.maxArchiveBytes ?? MAX_ZIP_BYTES,
+    maxEntries: limits.maxEntries ?? MAX_ZIP_ENTRIES,
+    maxExpandedBytes: Number.MAX_SAFE_INTEGER,
+    maxEntryBytes: () => Number.MAX_SAFE_INTEGER,
+  }
+  const preflight = preflightArchive(bytes, resolved, {
+    strictPerEntryLimits: false,
+    allowDeflateEmptyDir: true,
+  })
+  const entries: readonly ZipPreflightEntry[] = preflight.map((item) => ({
+    name: item.name,
+    isDir: item.isDir,
+    uncompressedSize: item.uncompressedSize,
+  }))
+
+  return {
+    entries,
+    async extractSelected(
+      selectedNames: ReadonlySet<string>,
+      extractLimits: ZipExtractLimits,
+    ): Promise<Map<string, Uint8Array>> {
+      if (selectedNames.size === 0) return new Map()
+      const zipFiles = await loadAndVerifyJsZip(bytes, preflight)
+      const out = new Map<string, Uint8Array>()
+      let totalRead = 0
+      for (const meta of preflight) {
+        if (meta.isDir || !selectedNames.has(meta.name)) continue
+        const loaded = zipFiles[meta.name]
+        if (loaded === undefined) {
+          throw new ZipError('corrupted', `Missing archive entry ${meta.name}.`)
+        }
+        const remaining = extractLimits.maxExpandedBytes - totalRead
+        const data = await extractBounded(
+          loaded,
+          { ...meta, maxBytes: extractLimits.maxEntryBytes },
+          remaining,
+        )
+        totalRead += data.byteLength
+        out.set(meta.name, data)
+      }
+      return out
+    },
+  }
+}
+
 export interface FileLikeForZip {
   readonly name: string
   readonly size: number
   arrayBuffer(): Promise<ArrayBuffer>
 }
 
-export async function readHardenedZipFile(
+async function readZipFileBytes(
   file: FileLikeForZip,
-  limits: ZipReadLimits = {},
-): Promise<Map<string, Uint8Array>> {
-  const maxArchiveBytes = limits.maxArchiveBytes ?? MAX_ZIP_BYTES
+  maxArchiveBytes: number,
+): Promise<Uint8Array> {
   if (!file.name.toLowerCase().endsWith('.zip')) {
     throw new ZipError('notZip', 'File does not have a .zip extension.')
   }
@@ -495,7 +672,23 @@ export async function readHardenedZipFile(
   } catch {
     throw new ZipError('corrupted', 'Could not read archive file.')
   }
-  return readHardenedZip(new Uint8Array(buffer), limits)
+  return new Uint8Array(buffer)
+}
+
+export async function readHardenedZipFile(
+  file: FileLikeForZip,
+  limits: ZipReadLimits = {},
+): Promise<Map<string, Uint8Array>> {
+  const bytes = await readZipFileBytes(file, limits.maxArchiveBytes ?? MAX_ZIP_BYTES)
+  return readHardenedZip(bytes, limits)
+}
+
+export async function openHardenedZipFile(
+  file: FileLikeForZip,
+  limits: ZipOpenLimits = {},
+): Promise<HardenedZipHandle> {
+  const bytes = await readZipFileBytes(file, limits.maxArchiveBytes ?? MAX_ZIP_BYTES)
+  return openHardenedZip(bytes, limits)
 }
 
 export interface ZipWriteLimits {
