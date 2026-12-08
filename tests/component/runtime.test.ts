@@ -175,14 +175,25 @@ describe('startReadiness', () => {
       (state) => state === 'suspended',
     )
 
-    // Restore from BFCache, then immediately fire visibilitychange once the registry reopens so
-    // onVisible supersedes onDatabase('open')'s ownership read.
-    window.dispatchEvent(persisted('pageshow'))
-    await eventually(
-      () => store.database,
-      (state) => state === 'open',
-    )
-    document.dispatchEvent(new Event('visibilitychange'))
+    // Fire visibilitychange in the same task that reopens the registry, so onVisible's ownership
+    // read starts while onDatabase('open')'s is still in flight and supersedes it.
+    const runtime = runtimes.at(-1)
+    if (runtime === undefined) throw new Error('expected active readiness runtime')
+    let fired = false
+    const unsubscribe = runtime.registry.subscribe((state) => {
+      if (state !== 'open' || fired) return
+      fired = true
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    try {
+      window.dispatchEvent(persisted('pageshow'))
+      await eventually(
+        () => fired,
+        (value) => value,
+      )
+    } finally {
+      unsubscribe()
+    }
 
     await eventually(
       () => store.library,
