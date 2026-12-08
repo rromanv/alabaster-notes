@@ -465,6 +465,12 @@ function parseMembers(members: ReadonlyMap<string, Uint8Array>): ParsedBackup {
         'This file is a portable setlist bundle, not a full library backup.',
       )
     }
+    if (members.has('charts.json')) {
+      throw new BackupError(
+        'chartsExport',
+        'This file is a set of exported charts, not a full library backup.',
+      )
+    }
     throw new BackupError('invalidManifest', 'Backup is missing backup.json.')
   }
   if (manifestBytes.byteLength > MAX_BACKUP_MANIFEST_BYTES) {

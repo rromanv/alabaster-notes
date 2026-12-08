@@ -13,14 +13,17 @@ import { RouterLink } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
-import ImportCard from '@/components/library/ImportCard.vue'
+import ImportCard, {
+  type BatchTargetOption,
+  type TargetStatus,
+} from '@/components/library/ImportCard.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldLabel, FieldSet } from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { format, t, type CopyKey } from '@/copy/en'
-import { importBatch, type ImportItem } from '@/db/library/operations'
+import { importBatch, type ExpectedStoredCount, type ImportItem } from '@/db/library/operations'
 import {
   decodeText,
   fitsLimits,
@@ -29,25 +32,34 @@ import {
   MAX_IMPORT_ZIPS,
   MAX_REJECTION_ITEMS,
   readFiles,
+  stemOf,
   type RejectedResult,
   type RejectReason,
 } from '@/import/read-files'
 import {
   candidateFrom,
+  defaultArrangementNameOf,
   defaultChoice,
   describe,
   duplicateIndex,
+  effectiveArrangementNameOf,
   findDuplicates,
   importItem,
+  resolveGroupDefaults,
+  serializeTarget,
+  titleKey,
   type Candidate,
+  type CandidateHints,
   type DuplicateIndex,
+  type PlanNames,
 } from '@/import/review'
 import { useOwnerSession } from '@/library/use-owner'
 import { LibraryReadError, useLibraryStore } from '@/stores/library'
 
 /**
- * Import Charts (B2 PLAN.md §7, IMP-01–04). Files are read on this device; nothing is saved until
- * the musician chooses Import, and then everything chosen is saved together, or nothing is.
+ * Import Charts (B2 PLAN.md §7, IMP-01–04; v0.5.0 multi-arrangement round-trip).
+ * Files are read on this device; nothing is saved until the musician chooses Import, and then
+ * everything chosen is saved together, or nothing is.
  */
 const library = useLibraryStore()
 const owner = useOwnerSession()
@@ -69,6 +81,8 @@ const REJECT_KEYS: Record<RejectReason, CopyKey> = {
   zipLoadFailed: 'import.reject.zipLoadFailed',
   backupManifest: 'import.reject.backupManifest',
   setlistManifest: 'import.reject.setlistManifest',
+  chartsManifest: 'import.reject.chartsManifest',
+  chartsManifestVersion: 'import.reject.chartsManifestVersion',
 }
 
 const ARCHIVE_MORE_KEYS: Partial<Record<RejectReason, CopyKey>> = {
@@ -121,7 +135,7 @@ const outcome = ref<Outcome>({ kind: 'idle' })
  * adds its card and resets the outcome, but never unlocks the cards being imported (MR F11).
  */
 const importing = ref(false)
-/** The songbook couldn't be read to review new charts; a storage error says so when it was one. */
+/** True when reading the songbook to check new charts failed (other than storage closing). */
 const readFailed = ref(false)
 
 /**
@@ -136,8 +150,20 @@ let reading: Promise<void> | null = null
 let indexRev = 0
 /** The index and the chart text each card was last checked against. */
 const checkedAt = new Map<string, { readonly rev: number; readonly source: string }>()
-/** Cards whose choice the musician set; a fresh check never changes those. */
-const chosen = new Set<string>()
+/** Cards whose choice or target the musician explicitly set; a fresh check leaves those alone. */
+const chosen = reactive(new Set<string>())
+/** Auto-link provenance from `charts.json` for unchosen cards (cleared when user edits choice/target). */
+interface AutoLinkMeta {
+  readonly kind: 'import' | 'songbook'
+  readonly expectedCounts?: readonly ExpectedStoredCount[]
+  readonly expectedMatchSource?: string
+}
+const autoLinkMeta = reactive(new Map<string, AutoLinkMeta>())
+
+const planNames = computed<PlanNames>(() => ({
+  original: t('name.original'),
+  imported: t('name.imported'),
+}))
 
 async function readIndex(): Promise<void> {
   const at = invalidations
@@ -151,7 +177,11 @@ async function readIndex(): Promise<void> {
       title: song.title,
       alternateTitle: song.alternateTitle ?? null,
     })),
-    arrangements,
+    arrangements.map((arrangement) => ({
+      songId: arrangement.songId,
+      name: arrangement.name,
+      source: arrangement.source,
+    })),
   )
   readAt = at
   indexRev++
@@ -171,64 +201,148 @@ async function ensureIndex(fresh = false): Promise<DuplicateIndex> {
 
 /**
  * Gives every card not yet checked against the current index its default choice (B2 PLAN.md §13
- * D2): an identical chart is skipped. A choice the musician set stays.
+ * D2; v0.5.0 AM1, AM2, AM4): manifest groups evaluate as a whole when any member is stale; an
+ * identical chart is skipped; a choice or target the musician set stays.
  */
 function applyDefaults(): void {
+  const currentIndex = index.value
+  if (currentIndex === null) return
+
+  const byGroup = new Map<string, number[]>()
+  const ungrouped: number[] = []
   candidates.forEach((candidate, position) => {
+    if (candidate.groupKey !== undefined) {
+      const list = byGroup.get(candidate.groupKey) ?? []
+      list.push(position)
+      byGroup.set(candidate.groupKey, list)
+    } else {
+      ungrouped.push(position)
+    }
+  })
+
+  // 1. Ungrouped cards: exact per-card duplicate default.
+  for (const position of ungrouped) {
+    const candidate = candidates[position]
     const dup = duplicates.value[position]
     const source = described.value[position]?.source
+    if (candidate === undefined || dup === undefined || source === undefined) continue
     const last = checkedAt.get(candidate.key)
-    if (dup === undefined || source === undefined) return
-    if (last?.rev === indexRev && last.source === source) return
+    if (last?.rev === indexRev && last.source === source) continue
     checkedAt.set(candidate.key, { rev: indexRev, source })
-    if (!chosen.has(candidate.key)) candidate.choice = defaultChoice(dup)
-  })
+    if (!chosen.has(candidate.key)) {
+      candidate.choice = defaultChoice(dup)
+      candidate.target = null
+      autoLinkMeta.delete(candidate.key)
+    }
+  }
+
+  // 2. Manifest-grouped cards: re-evaluate the whole group whenever any member is stale (AM1/Opus B3).
+  const liveSongIds = new Set(library.songsById.keys())
+  for (const positions of byGroup.values()) {
+    const anyStale = positions.some((position) => {
+      const candidate = candidates[position]
+      const source = described.value[position]?.source
+      if (candidate === undefined || source === undefined) return false
+      const last = checkedAt.get(candidate.key)
+      return last?.rev !== indexRev || last.source !== source
+    })
+    if (!anyStale) continue
+
+    const members = positions.flatMap((position) => {
+      const candidate = candidates[position]
+      const desc = described.value[position]
+      const dup = duplicates.value[position]
+      if (candidate === undefined || desc === undefined || dup === undefined) return []
+      checkedAt.set(candidate.key, { rev: indexRev, source: desc.source })
+      return [{ candidate, described: desc, duplicates: dup }]
+    })
+    if (members.length === 0) continue
+
+    const resolved = resolveGroupDefaults(members, currentIndex, liveSongIds)
+    for (const member of members) {
+      if (chosen.has(member.candidate.key)) continue
+      const def = resolved.defaultsByKey.get(member.candidate.key)
+      if (def === undefined) continue
+      member.candidate.choice = def.choice
+      member.candidate.target = def.target
+      if (def.choice === 'arrangement' && def.target !== null) {
+        autoLinkMeta.set(member.candidate.key, {
+          kind: def.target.kind === 'candidate' ? 'import' : 'songbook',
+          ...(def.expectedCounts === undefined ? {} : { expectedCounts: def.expectedCounts }),
+          ...(def.expectedMatchSource === undefined
+            ? {}
+            : { expectedMatchSource: def.expectedMatchSource }),
+        })
+      } else {
+        autoLinkMeta.delete(member.candidate.key)
+      }
+    }
+  }
 }
 
-/** What a card showed: its choice, and whether it said the chart is already in the songbook. */
+/** What a card showed: its choice, destination, effective arrangement name, and chart-match badge. */
 interface Shown {
   readonly choice: Candidate['choice']
+  readonly targetKey: string
+  readonly arrangementName: string
   readonly matched: boolean
 }
 function shownNow(): Map<string, Shown> {
   return new Map(
-    candidates.map((candidate, position) => [
-      candidate.key,
-      {
-        choice: candidate.choice,
-        matched: (duplicates.value[position]?.sameChart.length ?? 0) > 0,
-      },
-    ]),
+    candidates.map((candidate, position) => {
+      const desc = described.value[position]
+      const arrName =
+        desc === undefined
+          ? ''
+          : effectiveArrangementNameOf(candidate, desc, planNames.value, targetTitleOf(candidate))
+      return [
+        candidate.key,
+        {
+          choice: candidate.choice,
+          targetKey: serializeTarget(candidate.target),
+          arrangementName: arrName,
+          matched: (duplicates.value[position]?.sameChart.length ?? 0) > 0,
+        },
+      ]
+    }),
   )
 }
 
 /**
- * True when a card Import was pressed for no longer shows what the musician saw: its choice moved
- * (whoever moved it), or it now matches a stored chart they never saw and would still be imported.
+ * True if a fresh read changed what the musician saw on any card they were importing: a choice
+ * changed (Skip ↔ New/Arrangement), a destination or arrangement name changed, or a chart that
+ * showed no match now matches a stored one.
  */
 function differsFrom(shown: ReadonlyMap<string, Shown>): boolean {
-  const now = shownNow()
-  return [...shown].some(([key, before]) => {
-    const after = now.get(key)
-    if (after === undefined) return false
+  return candidates.some((candidate, position) => {
+    const before = shown.get(candidate.key)
+    if (before === undefined) return false
+    const desc = described.value[position]
+    const arrName =
+      desc === undefined
+        ? ''
+        : effectiveArrangementNameOf(candidate, desc, planNames.value, targetTitleOf(candidate))
+    const matched = (duplicates.value[position]?.sameChart.length ?? 0) > 0
     return (
-      after.choice !== before.choice ||
-      (after.matched && !before.matched && after.choice !== 'skip')
+      candidate.choice !== before.choice ||
+      serializeTarget(candidate.target) !== before.targetKey ||
+      arrName !== before.arrangementName ||
+      (!before.matched && matched && candidate.choice !== 'skip')
     )
   })
 }
 
-/** Brings the cards up to date with the songbook; a failed read waits for Import, which reads. */
 async function refresh(): Promise<void> {
+  if (candidates.length === 0) return
   try {
     await ensureIndex(true)
     applyDefaults()
   } catch {
-    // Import reads again before it writes, and writes nothing if it still can't.
+    // Kept until Import tries again; the current cards stay editable.
   }
 }
 
-// The songbook changed (here, after a sync, or in another window): check the cards again.
+// Re-check whenever the songbook changes (this window or another), or a card's chart text does.
 watch(
   () => library.lists,
   () => {
@@ -237,40 +351,65 @@ watch(
   },
 )
 
-// Cards edit the reactive candidates directly, so these recompute on every change.
-const described = computed(() =>
-  candidates.map((candidate) => describe(candidate, t('name.untitled'))),
+const untitled = computed(() => t('name.untitled'))
+// First pass: base descriptions without target-resolved arrangement name.
+const baseDescribed = computed(() =>
+  candidates.map((candidate) => describe(candidate, untitled.value)),
 )
+
+const baseTitleByKey = computed(
+  () =>
+    new Map(candidates.map((candidate, i) => [candidate.key, baseDescribed.value[i]?.title ?? ''])),
+)
+
+function targetTitleOf(candidate: Candidate): string | null {
+  if (candidate.choice !== 'arrangement' || candidate.target === null) return null
+  if (candidate.target.kind === 'song')
+    return library.songsById.get(candidate.target.songId)?.title ?? null
+  return baseTitleByKey.value.get(candidate.target.candidateKey) ?? null
+}
+
+// Second pass: full descriptions validating serialized arrangement body bytes against effective name (AM6).
+const described = computed(() =>
+  candidates.map((candidate, position) => {
+    const base = baseDescribed.value[position]
+    if (base === undefined) return describe(candidate, untitled.value)
+    const effectiveName = effectiveArrangementNameOf(
+      candidate,
+      base,
+      planNames.value,
+      targetTitleOf(candidate),
+    )
+    return describe(candidate, untitled.value, effectiveName)
+  }),
+)
+
 const duplicates = computed(() => {
   const current = index.value
-  if (current === null) return []
   const others = candidates.map((candidate, position) => ({
     key: candidate.key,
     title: described.value[position]?.title ?? '',
   }))
   return candidates.map((candidate, position) => {
     const entry = described.value[position]
-    return entry === undefined
-      ? { sameChart: [], sameTitle: [], sameTitleInImport: [] }
-      : findDuplicates(entry, current, others, candidate.key)
+    if (current === null || entry === undefined) {
+      return { sameChart: [], sameTitle: [], sameTitleInImport: [] }
+    }
+    return findDuplicates(entry, current, others, candidate.key)
   })
 })
 
-// An edit to a card (its key, title, text or format) changes the chart it would import: its default
-// follows at once, so the musician sees it before Import, and Import never mistakes it for a change
-// in the songbook.
 watch(
   () => described.value.map((entry) => entry.source),
   () => {
+    // An edit to a card (its key, title, text or format) updates defaults synchronously before
+    // Import snapshots `shown`, so Import never mistakes a card edit for a songbook change.
     applyDefaults()
   },
   { flush: 'sync' },
 )
 
-/**
- * Reads the library for duplicate checks. A storage failure has already marked the songbook
- * unavailable, which LibraryGate shows with Try Again; anything else shows the import line.
- */
+/** Reads the songbook before adding cards; reports failure if it can't be read. */
 async function indexed(): Promise<boolean> {
   try {
     await ensureIndex()
@@ -282,14 +421,19 @@ async function indexed(): Promise<boolean> {
   }
 }
 
+interface PendingTextEntry {
+  readonly name: string | null
+  readonly sourceName?: string
+  readonly groupKey?: string
+  readonly suggestedArrangementName?: string
+  readonly songTitleHint?: string
+  readonly extension: Candidate['extension']
+  readonly text: string
+}
+
 /** Adds review cards up to the cumulative queue cap; returns number added, or -1 if library read failed. */
 async function addTexts(
-  entries: {
-    name: string | null
-    sourceName?: string
-    extension: Candidate['extension']
-    text: string
-  }[],
+  entries: readonly PendingTextEntry[],
   gen: number,
 ): Promise<{
   readonly added: number
@@ -298,6 +442,18 @@ async function addTexts(
   if (entries.length === 0) return { added: 0, overflow: [] }
   if (!(await indexed())) return { added: -1, overflow: [] }
   if (!isSessionCurrent(gen)) return { added: 0, overflow: [] }
+
+  // If the remaining cap splits any incoming manifest group, strip its `groupKey` so partial groups
+  // never auto-link silently (AM7 / Opus NB4).
+  const remainingSlots = Math.max(0, MAX_IMPORT_FILES - candidates.length)
+  const splitGroupKeys = new Set<string>()
+  if (entries.length > remainingSlots) {
+    for (let i = remainingSlots; i < entries.length; i++) {
+      const gk = entries[i]?.groupKey
+      if (gk !== undefined) splitGroupKeys.add(gk)
+    }
+  }
+
   const overflow: RejectedResult[] = []
   let added = 0
   for (const entry of entries) {
@@ -309,13 +465,19 @@ async function addTexts(
       })
       continue
     }
-    const candidate = candidateFrom(
-      `c${++counter}`,
-      entry.name,
-      entry.extension,
-      entry.text,
-      entry.sourceName,
-    )
+    const groupKey =
+      entry.groupKey !== undefined && !splitGroupKeys.has(entry.groupKey)
+        ? entry.groupKey
+        : undefined
+    const hints: CandidateHints = {
+      ...(entry.sourceName === undefined ? {} : { sourceName: entry.sourceName }),
+      ...(groupKey === undefined ? {} : { groupKey }),
+      ...(entry.suggestedArrangementName === undefined
+        ? {}
+        : { suggestedArrangementName: entry.suggestedArrangementName }),
+      ...(entry.songTitleHint === undefined ? {} : { songTitleHint: entry.songTitleHint }),
+    }
+    const candidate = candidateFrom(`c${++counter}`, entry.name, entry.extension, entry.text, hints)
     candidates.push(candidate)
     added += 1
   }
@@ -352,12 +514,19 @@ async function onFiles(event: Event): Promise<void> {
     const results = await readFiles(files, { maxItems: remaining })
     if (!isSessionCurrent(gen)) return
     const nextRejected = results.filter((result) => result.kind === 'rejected')
-    const texts = results.flatMap((result) =>
+    const texts: PendingTextEntry[] = results.flatMap((result) =>
       result.kind === 'text'
         ? [
             {
               name: result.name,
               ...(result.sourceName === undefined ? {} : { sourceName: result.sourceName }),
+              ...(result.groupKey === undefined ? {} : { groupKey: result.groupKey }),
+              ...(result.suggestedArrangementName === undefined
+                ? {}
+                : { suggestedArrangementName: result.suggestedArrangementName }),
+              ...(result.songTitleHint === undefined
+                ? {}
+                : { songTitleHint: result.songTitleHint }),
               extension: result.extension,
               text: result.text,
             },
@@ -409,14 +578,26 @@ async function onPaste(): Promise<void> {
 
 async function clearSkipped(): Promise<void> {
   if (importing.value || readingFiles.value) return
+  const affectedGroups = new Set<string>()
   for (let i = candidates.length - 1; i >= 0; i--) {
     const candidate = candidates[i]
     if (candidate?.choice === 'skip') {
+      if (candidate.groupKey !== undefined) affectedGroups.add(candidate.groupKey)
       candidates.splice(i, 1)
       checkedAt.delete(candidate.key)
       chosen.delete(candidate.key)
+      autoLinkMeta.delete(candidate.key)
       cards.delete(candidate.key)
     }
+  }
+  // Physically removing a skipped parent re-evaluates unchosen group-mates cleanly (AM4).
+  if (affectedGroups.size > 0 && index.value !== null) {
+    for (const candidate of candidates) {
+      if (candidate.groupKey !== undefined && affectedGroups.has(candidate.groupKey)) {
+        checkedAt.delete(candidate.key)
+      }
+    }
+    applyDefaults()
   }
   readingStatus.value = null
   await nextTick()
@@ -429,6 +610,7 @@ async function clearAll(): Promise<void> {
   candidates.splice(0)
   checkedAt.clear()
   chosen.clear()
+  autoLinkMeta.clear()
   cards.clear()
   rejected.value = []
   readingStatus.value = null
@@ -438,6 +620,177 @@ async function clearAll(): Promise<void> {
   fileInput.value?.focus()
 }
 
+/** Songs a card can add an arrangement to, by title. */
+const songChoices = computed(() =>
+  [...(library.lists?.songs ?? [])]
+    .map((song) => ({ id: song.id, title: song.title }))
+    .sort((a, b) => a.title.localeCompare(b.title)),
+)
+
+/** Disambiguated options for all cards currently set to "Import as a new song" (Neon B3). */
+const allNewBatchTargets = computed<readonly BatchTargetOption[]>(() => {
+  const newEntries = candidates.flatMap((candidate, position) => {
+    if (candidate.choice !== 'new') return []
+    const desc = described.value[position]
+    if (desc === undefined) return []
+    const arrName = effectiveArrangementNameOf(candidate, desc, planNames.value)
+    const stemSource = candidate.sourceName ?? candidate.name
+    const stem = stemSource === null ? '' : stemOf(stemSource)
+    return [
+      { key: candidate.key, title: desc.title, titleKey: titleKey(desc.title), arrName, stem },
+    ]
+  })
+
+  const titleCounts = new Map<string, number>()
+  for (const entry of newEntries) {
+    titleCounts.set(entry.titleKey, (titleCounts.get(entry.titleKey) ?? 0) + 1)
+  }
+
+  const seenDetailCounts = new Map<string, number>()
+  const perTitleOrdinal = new Map<string, number>()
+  for (const entry of newEntries) {
+    if ((titleCounts.get(entry.titleKey) ?? 0) > 1) {
+      const detail = entry.arrName !== planNames.value.original ? entry.arrName : entry.stem
+      if (detail !== '') {
+        const k = `${entry.titleKey}\0${detail.toLowerCase()}`
+        seenDetailCounts.set(k, (seenDetailCounts.get(k) ?? 0) + 1)
+      }
+    }
+  }
+
+  return newEntries.map((entry) => {
+    const isDupTitle = (titleCounts.get(entry.titleKey) ?? 0) > 1
+    if (!isDupTitle) {
+      return {
+        key: entry.key,
+        title: entry.title,
+        label: format('import.targetOption.inImport', { title: entry.title }),
+      }
+    }
+    const ord = (perTitleOrdinal.get(entry.titleKey) ?? 0) + 1
+    perTitleOrdinal.set(entry.titleKey, ord)
+    const rawDetail = entry.arrName !== planNames.value.original ? entry.arrName : entry.stem
+    const detailKey = `${entry.titleKey}\0${rawDetail.toLowerCase()}`
+    const detail =
+      rawDetail !== '' && (seenDetailCounts.get(detailKey) ?? 0) === 1 ? rawDetail : `#${ord}`
+    return {
+      key: entry.key,
+      title: entry.title,
+      label: format('import.targetOption.inImportDetail', { title: entry.title, detail }),
+    }
+  })
+})
+
+function batchSongsFor(selfKey: string): readonly BatchTargetOption[] {
+  return allNewBatchTargets.value.filter((entry) => entry.key !== selfKey)
+}
+
+function targetStatusOf(candidate: Candidate): TargetStatus {
+  if (candidate.choice !== 'arrangement') return 'ok'
+  const hasAny =
+    library.songsById.size > 0 ||
+    candidates.some((other) => other.key !== candidate.key && other.choice === 'new')
+  if (!hasAny) return 'none-left'
+  if (candidate.target === null) return 'batch-gone'
+  if (candidate.target.kind === 'song') {
+    return library.songsById.has(candidate.target.songId) ? 'ok' : 'deleted'
+  }
+  const targetKey = candidate.target.candidateKey
+  const parent = candidates.find((other) => other.key === targetKey)
+  return parent !== undefined && parent.choice === 'new' && parent.key !== candidate.key
+    ? 'ok'
+    : 'batch-gone'
+}
+
+const linkedChildrenCountByKey = computed(() => {
+  const counts = new Map<string, number>()
+  for (const candidate of candidates) {
+    if (candidate.choice === 'arrangement' && candidate.target?.kind === 'candidate') {
+      const parentKey = candidate.target.candidateKey
+      counts.set(parentKey, (counts.get(parentKey) ?? 0) + 1)
+    }
+  }
+  return counts
+})
+
+function defaultArrangementNameFor(candidate: Candidate, position: number): string {
+  const desc = described.value[position]
+  if (desc === undefined) return planNames.value.original
+  return defaultArrangementNameOf(candidate, desc, planNames.value, targetTitleOf(candidate))
+}
+
+function showNewArrangementNameFor(candidate: Candidate): boolean {
+  if (candidate.choice !== 'new') return false
+  if (candidate.arrangementName !== null) return true
+  if ((linkedChildrenCountByKey.value.get(candidate.key) ?? 0) > 0) return true
+  return (
+    candidate.suggestedArrangementName !== undefined &&
+    candidate.suggestedArrangementName.trim() !== '' &&
+    candidate.suggestedArrangementName.trim() !== planNames.value.original
+  )
+}
+
+function autoLinkNoteFor(candidate: Candidate): string | null {
+  if (chosen.has(candidate.key) || candidate.choice !== 'arrangement') return null
+  if (targetStatusOf(candidate) !== 'ok') return null
+  const meta = autoLinkMeta.get(candidate.key)
+  if (meta === undefined || candidate.target === null) return null
+  const targetTitle = targetTitleOf(candidate)
+  if (targetTitle === null || targetTitle === '') return null
+  return meta.kind === 'import'
+    ? format('import.matchedInImport', { title: targetTitle })
+    : format('import.matchedInSongbook', { title: targetTitle })
+}
+
+function shouldSuppressSameTitleInImport(candidate: Candidate, position: number): boolean {
+  if (autoLinkNoteFor(candidate) !== null) return true
+  if (targetStatusOf(candidate) !== 'ok') return true
+  const others = duplicates.value[position]?.sameTitleInImport ?? []
+  if (others.length === 0) return false
+  const byKey = new Map(candidates.map((entry) => [entry.key, entry]))
+  const ownParentKey =
+    candidate.choice === 'arrangement' && candidate.target?.kind === 'candidate'
+      ? candidate.target.candidateKey
+      : null
+  const ownSongTarget =
+    candidate.choice === 'arrangement' && candidate.target?.kind === 'song'
+      ? candidate.target.songId
+      : null
+
+  // Suppress if every same-title card in this import is skipped or already linked to the same song.
+  return others.every((otherKey) => {
+    const other = byKey.get(otherKey)
+    if (other === undefined || other.choice === 'skip') return true
+    if (
+      candidate.choice === 'new' &&
+      other.choice === 'arrangement' &&
+      other.target?.kind === 'candidate' &&
+      other.target.candidateKey === candidate.key
+    ) {
+      return true
+    }
+    if (ownParentKey !== null) {
+      if (other.key === ownParentKey) return true
+      if (
+        other.choice === 'arrangement' &&
+        other.target?.kind === 'candidate' &&
+        other.target.candidateKey === ownParentKey
+      ) {
+        return true
+      }
+    }
+    if (
+      ownSongTarget !== null &&
+      other.choice === 'arrangement' &&
+      other.target?.kind === 'song' &&
+      other.target.songId === ownSongTarget
+    ) {
+      return true
+    }
+    return false
+  })
+}
+
 /** What Import writes for these cards (all of them by default), in order, skipping Skip. */
 function itemsOf(shown?: ReadonlyMap<string, Shown>): ImportItem[] {
   return candidates
@@ -445,41 +798,66 @@ function itemsOf(shown?: ReadonlyMap<string, Shown>): ImportItem[] {
       const seen = shown?.get(candidate.key)
       if (shown !== undefined && seen === undefined) return null
       const entry = described.value[position]
-      const item =
-        entry === undefined
-          ? null
-          : importItem(candidate, entry, {
-              original: t('name.original'),
-              imported: t('name.imported'),
-            })
-      // No match was showing: the write refuses this chart if a stored copy has appeared since.
-      return item === null || seen === undefined ? item : { ...item, unmatched: !seen.matched }
+      if (entry === undefined) return null
+      const meta = !chosen.has(candidate.key) ? autoLinkMeta.get(candidate.key) : undefined
+      const item = importItem(candidate, entry, planNames.value, {
+        targetTitle: targetTitleOf(candidate),
+        ...(meta?.expectedCounts === undefined ? {} : { expectedCounts: meta.expectedCounts }),
+        ...(meta?.expectedMatchSource === undefined
+          ? {}
+          : { expectedMatchSource: meta.expectedMatchSource }),
+      })
+      if (item === null) return null
+      return seen?.matched === false ? { ...item, unmatched: true } : item
     })
-    .filter((item) => item !== null)
+    .filter((item): item is ImportItem => item !== null)
 }
 const items = computed(() => itemsOf())
 
-/** Songs a card can add an arrangement to, by title. */
-const songChoices = computed(() =>
-  [...(library.lists?.songs ?? [])]
-    .map((song) => ({ id: song.id, title: song.title }))
-    .sort((a, b) => a.title.localeCompare(b.title)),
-)
-function targetGone(candidate: Candidate): boolean {
-  return (
-    candidate.choice === 'arrangement' &&
-    candidate.target !== null &&
-    !library.songsById.has(candidate.target)
-  )
-}
-/** A card with a refused edit or a deleted target holds the import until it's fixed. */
+/** A card with a refused edit, oversized body, or invalid target holds the import until fixed. */
 const blocked = computed(() =>
-  candidates.some(
-    (candidate, position) =>
-      candidate.choice !== 'skip' &&
-      (described.value[position]?.invalidEdit === true || targetGone(candidate)),
-  ),
+  candidates.some((candidate, position) => {
+    if (candidate.choice === 'skip') return false
+    const desc = described.value[position]
+    return (
+      desc?.invalidEdit === true || desc?.tooLarge === true || targetStatusOf(candidate) !== 'ok'
+    )
+  }),
 )
+
+/** Validates the exact reviewed `shown` set before committing (Sol B2). */
+function reviewedSetValid(shown: ReadonlyMap<string, Shown>): boolean {
+  const byKey = new Map(
+    candidates.map((candidate, position) => [candidate.key, { candidate, position }]),
+  )
+  for (const [key, seen] of shown) {
+    const entry = byKey.get(key)
+    if (entry === undefined) return false
+    const { candidate, position } = entry
+    if (candidate.choice === 'skip') continue
+    const desc = described.value[position]
+    if (desc === undefined || desc.invalidEdit || desc.tooLarge) return false
+    if (candidate.choice === 'arrangement') {
+      if (candidate.target === null) return false
+      if (candidate.target.kind === 'song') {
+        if (!library.songsById.has(candidate.target.songId)) return false
+      } else {
+        const parentSeen = shown.get(candidate.target.candidateKey)
+        const parent = byKey.get(candidate.target.candidateKey)?.candidate
+        if (
+          parentSeen === undefined ||
+          parent === undefined ||
+          parent.choice !== 'new' ||
+          parent.key === candidate.key
+        ) {
+          return false
+        }
+      }
+    }
+    if (seen.choice !== candidate.choice) return false
+  }
+  return true
+}
 
 // Cards hold typed chart text until a pause; Import takes it first.
 const cards = new Map<string, { flush: () => void }>()
@@ -492,8 +870,11 @@ function cardRef(key: string, card: unknown): void {
 function applyUpdate(key: string, patch: Partial<Candidate>): void {
   const candidate = candidates.find((entry) => entry.key === key)
   if (candidate === undefined) return
-  // The musician chose: a later duplicate check leaves this card's choice alone.
-  if ('choice' in patch) chosen.add(key)
+  // Choice or target edits count as the musician's decision (Opus B2) and clear auto-link provenance.
+  if ('choice' in patch || 'target' in patch) {
+    chosen.add(key)
+    autoLinkMeta.delete(key)
+  }
   Object.assign(candidate, patch)
 }
 
@@ -518,7 +899,7 @@ async function runImport(): Promise<void> {
   // meanwhile waits for review.
   const shown = shownNow()
   const reviewed = new Set(shown.keys())
-  if (blocked.value || items.value.length === 0) return
+  if (blocked.value || items.value.length === 0 || !reviewedSetValid(shown)) return
   // A line from an earlier review or import no longer describes anything once Import is pressed.
   readFailed.value = false
   // Every card is checked against the songbook as stored now, read fresh, before anything is
@@ -531,27 +912,32 @@ async function runImport(): Promise<void> {
     return
   }
   applyDefaults()
-  if (differsFrom(shown)) {
+  if (differsFrom(shown) || !reviewedSetValid(shown)) {
     outcome.value = { kind: 'failed', reason: 'rechecked' }
     return
   }
-  const batch = itemsOf(shown)
-  if (batch.length === 0) return
+  const toImport = itemsOf(shown)
+  if (toImport.length === 0) return
   const deps = owner.deps()
   if (deps === null) {
     outcome.value = { kind: 'failed', reason: 'other' }
     return
   }
   outcome.value = { kind: 'idle' }
-  const result = await importBatch(deps, batch, drafts.value)
+  const result = await importBatch(deps, toImport, drafts.value)
   if (result.kind === 'ok') {
-    // The Import button goes with the cards; if it had focus, the summary of what was added
-    // takes it, so focus never drops to the page (A5).
     const hadFocus = document.activeElement === importButton.value?.$el
     outcome.value = { kind: 'done', ids: result.value }
-    // Only the cards this import took; anything else stays for review.
-    const kept = candidates.filter((candidate) => !reviewed.has(candidate.key))
-    candidates.splice(0, candidates.length, ...kept)
+    // Any card still waiting for review stays; only the ones just reviewed are cleared.
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const candidate = candidates[i]
+      if (candidate !== undefined && reviewed.has(candidate.key)) {
+        candidates.splice(i, 1)
+        checkedAt.delete(candidate.key)
+        chosen.delete(candidate.key)
+        autoLinkMeta.delete(candidate.key)
+      }
+    }
     if (hadFocus) {
       await nextTick()
       doneSummary.value?.focus()
@@ -786,7 +1172,13 @@ const importLabel = computed(() =>
             "
             :title-of="titleOf"
             :songs="songChoices"
-            :target-gone="targetGone(candidate)"
+            :batch-songs="batchSongsFor(candidate.key)"
+            :target-status="targetStatusOf(candidate)"
+            :default-arrangement-name="defaultArrangementNameFor(candidate, position)"
+            :show-new-arrangement-name="showNewArrangementNameFor(candidate)"
+            :linked-children-count="linkedChildrenCountByKey.get(candidate.key) ?? 0"
+            :auto-link-note="autoLinkNoteFor(candidate)"
+            :suppress-same-title-in-import="shouldSuppressSameTitleInImport(candidate, position)"
             @update="applyUpdate"
           />
           <label class="flex min-h-11 items-center gap-3">

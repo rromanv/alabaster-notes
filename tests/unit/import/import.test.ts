@@ -9,8 +9,8 @@ import {
   ZipChunkLoadError,
   ZipError,
 } from '@/archive/zip'
-import { exportFullBackup } from '@/backup/archive'
-import { batchFiles } from '@/export/batch'
+import { exportFullBackup, parseBackupBytes } from '@/backup/archive'
+import { batchFiles, batchZipFiles } from '@/export/batch'
 import { zipFile } from '@/export/download'
 import { parseChart } from '@/music'
 import { convert } from '@/import/convert'
@@ -26,11 +26,13 @@ import {
 import { exportSetlistBundle } from '@/setlists/bundle'
 import {
   candidateFrom,
+  defaultArrangementNameOf,
   defaultChoice,
   describe as describeCandidate,
   duplicateIndex,
   findDuplicates,
   importItem,
+  resolveGroupDefaults,
 } from '@/import/review'
 
 /** Import (B2 PLAN.md §7, §17 AM1, AM2, AM13, AM14). Expected outputs are written by hand. */
@@ -319,7 +321,7 @@ describe('review', () => {
       fields: { title: 'Gracia' },
     })
     candidate.choice = 'arrangement'
-    candidate.target = 's1'
+    candidate.target = { kind: 'song', songId: 's1' }
     expect(importItem(candidate, described, names)).toEqual({
       kind: 'arrangement',
       songId: 's1',
@@ -1000,5 +1002,319 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
       readHardenedZip(oversizedBytes, { maxEntryBytes: () => 500 }),
     ).rejects.toMatchObject({ code: 'tooLarge' })
     expect(openHardenedZip(oversizedBytes).entries).toHaveLength(2)
+  })
+
+  it('round-trips multi-arrangement charts.json manifests, preserves order/names/titles, handles AM1–AM3 edge cases, and redirects Backup Restore', async () => {
+    const sameChart = '{title: Battle Belongs}\n{key: G}\n[G]When all I see'
+    const batch = await batchFiles(
+      [
+        { id: '1', title: 'Battle Belongs' },
+        { id: '2', title: 'Come... Holy Spirit' },
+        { id: '3', title: 'Battle Belongs (Live Copy)' },
+      ],
+      [
+        { songId: '1', name: 'Original', source: sameChart },
+        { songId: '1', name: 'Original (copy)', source: sameChart },
+        { songId: '2', name: 'Original', source: '{title: Come... Holy Spirit}\n[D]Come' },
+        { songId: '3', name: 'Acoustic', source: sameChart },
+      ],
+      'chordpro',
+      'Untitled',
+    )
+    const zipEntries = batchZipFiles(batch)
+    expect(zipEntries.some((entry) => entry.name === 'charts.json')).toBe(true)
+    const prepared = await zipFile('alabaster-charts-2026-12-08.zip', zipEntries)
+    const bytes = new Uint8Array(await prepared.blob.arrayBuffer())
+
+    // Backup restore calmly identifies exported chart ZIPs (chartsExport).
+    await expect(parseBackupBytes(bytes)).rejects.toMatchObject({ code: 'chartsExport' })
+
+    // Verify cached HardenedZipHandle loads JSZip only ONCE for charts.json + charts.
+    const loadSpy = vi.spyOn(JSZip, 'loadAsync')
+    const firstPick = await readFiles([file('alabaster-charts-2026-12-08.zip', bytes)])
+    expect(loadSpy).toHaveBeenCalledTimes(1)
+    loadSpy.mockRestore()
+
+    // Zero rejected rows (charts.json silently consumed!), exact manifest order preserved (Original before copy),
+    // and interior `...` dots in Come... Holy Spirit accepted cleanly (AM3).
+    expect(firstPick.every((r) => r.kind === 'text')).toBe(true)
+    const texts = firstPick.filter((r) => r.kind === 'text')
+    expect(texts.map((r) => r.suggestedArrangementName)).toEqual([
+      'Original',
+      'Original (copy)',
+      'Original',
+      'Acoustic',
+    ])
+    expect(texts[0]?.groupKey).toBe(texts[1]?.groupKey)
+    expect(texts[0]?.groupKey).not.toBe(texts[2]?.groupKey)
+
+    // Picking the same ZIP a second time creates distinct groupKeys (never cross-linking!).
+    const secondPick = await readFiles([file('alabaster-charts-2026-12-08.zip', bytes)])
+    const secondFirst = secondPick.find((r) => r.kind === 'text')
+    expect(secondFirst?.groupKey).not.toBe(texts[0]?.groupKey)
+
+    // songTitleHint preserves duplicated library title across lyric/chord edits unless `{title}` changes (AM7).
+    const t0 = texts[0]
+    const t1 = texts[1]
+    const t3 = texts[3]
+    expect(t0).toBeDefined()
+    expect(t1).toBeDefined()
+    expect(t3).toBeDefined()
+    if (t0 === undefined || t1 === undefined || t3 === undefined) return
+    const dupCard = candidateFrom('d1', t3.name, t3.extension, t3.text, {
+      sourceName: t3.sourceName,
+      groupKey: t3.groupKey,
+      suggestedArrangementName: t3.suggestedArrangementName,
+      songTitleHint: t3.songTitleHint,
+    })
+    expect(describeCandidate(dupCard, 'Untitled').title).toBe('Battle Belongs (Live Copy)')
+    dupCard.edited = '{title: Battle Belongs}\n{key: G}\n[A]Edited chord only'
+    expect(describeCandidate(dupCard, 'Untitled').title).toBe('Battle Belongs (Live Copy)')
+    dupCard.edited = '{title: Renamed Inside Chart}\n{key: G}\n[A]Edited title'
+    expect(describeCandidate(dupCard, 'Untitled').title).toBe('Renamed Inside Chart')
+
+    // 3-way resolveGroupDefaults (AM1 + AM2): none, unique (with identical-byte sibling!), and ambiguous.
+    const cOrig = candidateFrom('c1', t0.name, t0.extension, t0.text, {
+      sourceName: t0.sourceName,
+      groupKey: t0.groupKey,
+      suggestedArrangementName: 'Original',
+      songTitleHint: 'Battle Belongs',
+    })
+    const cCopy = candidateFrom('c2', t1.name, t1.extension, t1.text, {
+      sourceName: t1.sourceName,
+      groupKey: t1.groupKey,
+      suggestedArrangementName: 'Original (copy)',
+      songTitleHint: 'Battle Belongs',
+    })
+    const dOrig = describeCandidate(cOrig, 'Untitled')
+    const dCopy = describeCandidate(cCopy, 'Untitled')
+
+    // (a) Empty songbook -> none: c1 = new, c2 = candidate:c1.
+    const emptyIdx = duplicateIndex([], [])
+    const noneRes = resolveGroupDefaults(
+      [
+        {
+          candidate: cOrig,
+          described: dOrig,
+          duplicates: findDuplicates(dOrig, emptyIdx, [], 'c1'),
+        },
+        {
+          candidate: cCopy,
+          described: dCopy,
+          duplicates: findDuplicates(dCopy, emptyIdx, [], 'c2'),
+        },
+      ],
+      emptyIdx,
+      new Set(),
+    )
+    expect(noneRes.matchKind).toBe('none')
+    expect(noneRes.defaultsByKey.get('c1')).toEqual({ choice: 'new', target: null })
+    expect(noneRes.defaultsByKey.get('c2')).toEqual({
+      choice: 'arrangement',
+      target: { kind: 'candidate', candidateKey: 'c1' },
+    })
+
+    // (b) Songbook holds Battle Belongs with ONLY Original -> unique: c1 skips, identical-byte c2 attaches to s1!
+    const oneSongIdx = duplicateIndex(
+      [{ id: 's1', title: 'Battle Belongs', alternateTitle: null }],
+      [{ songId: 's1', name: 'Original', source: sameChart }],
+    )
+    const uniqueRes = resolveGroupDefaults(
+      [
+        {
+          candidate: cOrig,
+          described: dOrig,
+          duplicates: findDuplicates(dOrig, oneSongIdx, [], 'c1'),
+        },
+        {
+          candidate: cCopy,
+          described: dCopy,
+          duplicates: findDuplicates(dCopy, oneSongIdx, [], 'c2'),
+        },
+      ],
+      oneSongIdx,
+      new Set(['s1']),
+    )
+    expect(uniqueRes.matchKind).toBe('unique')
+    expect(uniqueRes.defaultsByKey.get('c1')).toEqual({ choice: 'skip', target: null })
+    expect(uniqueRes.defaultsByKey.get('c2')).toMatchObject({
+      choice: 'arrangement',
+      target: { kind: 'song', songId: 's1' },
+      expectedMatchSource: sameChart,
+    })
+
+    // (c) Ambiguous: two songs hold sameChart, OR single song holds it under a different title -> conservative fallback!
+    const twoSongsIdx = duplicateIndex(
+      [
+        { id: 's1', title: 'Battle Belongs', alternateTitle: null },
+        { id: 's2', title: 'Battle Belongs', alternateTitle: null },
+      ],
+      [
+        { songId: 's1', name: 'Original', source: sameChart },
+        { songId: 's2', name: 'Original', source: sameChart },
+      ],
+    )
+    const ambigRes = resolveGroupDefaults(
+      [
+        {
+          candidate: cOrig,
+          described: dOrig,
+          duplicates: findDuplicates(dOrig, twoSongsIdx, [], 'c1'),
+        },
+        {
+          candidate: cCopy,
+          described: dCopy,
+          duplicates: findDuplicates(dCopy, twoSongsIdx, [], 'c2'),
+        },
+      ],
+      twoSongsIdx,
+      new Set(['s1', 's2']),
+    )
+    expect(ambigRes.matchKind).toBe('ambiguous')
+    expect(ambigRes.defaultsByKey.get('c1')?.target).toBeNull()
+    expect(ambigRes.defaultsByKey.get('c2')?.target).toBeNull()
+
+    const wrongTitleIdx = duplicateIndex(
+      [{ id: 's9', title: 'Different Song Title', alternateTitle: null }],
+      [{ songId: 's9', name: 'Original', source: sameChart }],
+    )
+    const wrongTitleRes = resolveGroupDefaults(
+      [
+        {
+          candidate: cOrig,
+          described: dOrig,
+          duplicates: findDuplicates(dOrig, wrongTitleIdx, [], 'c1'),
+        },
+      ],
+      wrongTitleIdx,
+      new Set(['s9']),
+    )
+    expect(wrongTitleRes.matchKind).toBe('ambiguous')
+
+    // Smart filename prefix stripping when no manifest is present.
+    const looseSibling = candidateFrom(
+      'l1',
+      'Battle Belongs - Original (copy).chordpro',
+      '.chordpro',
+      sameChart,
+    )
+    looseSibling.choice = 'arrangement'
+    expect(
+      defaultArrangementNameOf(
+        looseSibling,
+        describeCandidate(looseSibling, 'Untitled'),
+        { original: 'Original', imported: 'Imported' },
+        'Battle Belongs',
+      ),
+    ).toBe('Original (copy)')
+
+    // Manifest failure & partial-group edge cases:
+    // (1) Foreign charts.json -> ordinary type rejection.
+    const foreignZip = await buildHardenedZipBlob([
+      { name: 'charts.json', text: JSON.stringify({ other: true }) },
+      { name: 'a.chordpro', text: '[G]A' },
+    ])
+    const foreignRes = await readFiles([
+      file('foreign.zip', new Uint8Array(await foreignZip.arrayBuffer())),
+    ])
+    expect(foreignRes).toContainEqual({
+      kind: 'rejected',
+      name: 'foreign.zip / charts.json',
+      reason: 'type',
+    })
+
+    // (2) Future schemaVersion -> chartsManifestVersion notice (using ZIP name) + ungrouped chart.
+    const futureZip = await buildHardenedZipBlob([
+      {
+        name: 'charts.json',
+        text: JSON.stringify({ format: 'alabaster-charts', schemaVersion: 99, entries: [] }),
+      },
+      { name: 'a.chordpro', text: '[G]A' },
+    ])
+    const futureRes = await readFiles([
+      file('future.zip', new Uint8Array(await futureZip.arrayBuffer())),
+    ])
+    expect(futureRes).toContainEqual({
+      kind: 'rejected',
+      name: 'future.zip',
+      reason: 'chartsManifestVersion',
+    })
+    expect(futureRes.some((r) => r.kind === 'text' && r.groupKey === undefined)).toBe(true)
+
+    // (3) Manifest referencing a missing file -> chartsManifest notice + ungrouped chart.
+    const missingRefZip = await buildHardenedZipBlob([
+      {
+        name: 'charts.json',
+        text: JSON.stringify({
+          format: 'alabaster-charts',
+          schemaVersion: 1,
+          kind: 'chordpro',
+          entries: [
+            {
+              file: 'missing.chordpro',
+              songIndex: 0,
+              songTitle: 'Missing',
+              arrangementName: 'Original',
+            },
+          ],
+        }),
+      },
+      { name: 'a.chordpro', text: '[G]A' },
+    ])
+    const missingRefRes = await readFiles([
+      file('badref.zip', new Uint8Array(await missingRefZip.arrayBuffer())),
+    ])
+    expect(missingRefRes).toContainEqual({
+      kind: 'rejected',
+      name: 'badref.zip',
+      reason: 'chartsManifest',
+    })
+
+    // (4) Manifest-only ZIP -> zipEmpty.
+    const onlyManifestZip = await buildHardenedZipBlob([
+      {
+        name: 'charts.json',
+        text: JSON.stringify({
+          format: 'alabaster-charts',
+          schemaVersion: 1,
+          kind: 'chordpro',
+          entries: [
+            { file: 'a.chordpro', songIndex: 0, songTitle: 'A', arrangementName: 'Original' },
+          ],
+        }),
+      },
+    ])
+    const onlyManifestRes = await readFiles([
+      file('only.zip', new Uint8Array(await onlyManifestZip.arrayBuffer())),
+    ])
+    expect(onlyManifestRes).toEqual([{ kind: 'rejected', name: 'only.zip', reason: 'zipEmpty' }])
+
+    // (5) Partial group under maxItems=1 defers entire 2-chart group intact as tooMany, accepts Come... Holy Spirit (1-chart group), and rejects the 4th chart as tooMany (3 total tooMany).
+    const deferred = await readFiles([file('alabaster-charts-2026-12-08.zip', bytes)], {
+      maxItems: 1,
+    })
+    expect(deferred.filter((r) => r.kind === 'rejected' && r.reason === 'tooMany')).toHaveLength(3)
+    expect(deferred.filter((r) => r.kind === 'text')).toHaveLength(1) // Come... Holy Spirit (1-chart group) fits!
+
+    // (6) Multi-chart group with one empty sibling strips groupKey from survivor.
+    const brokenSiblingBatch = await batchFiles(
+      [{ id: '1', title: 'Broken Pair' }],
+      [
+        { songId: '1', name: 'Original', source: '' },
+        { songId: '1', name: 'Acoustic', source: '{title: Broken Pair}\n[G]Good' },
+      ],
+      'chordpro',
+      'Untitled',
+    )
+    const brokenSiblingZip = await zipFile('broken-pair.zip', batchZipFiles(brokenSiblingBatch))
+    const brokenSiblingRes = await readFiles([
+      file('broken-pair.zip', new Uint8Array(await brokenSiblingZip.blob.arrayBuffer())),
+    ])
+    const survivor = brokenSiblingRes.find((r) => r.kind === 'text')
+    expect(survivor?.kind).toBe('text')
+    if (survivor?.kind === 'text') {
+      expect(survivor.groupKey).toBeUndefined()
+      expect(survivor.suggestedArrangementName).toBe('Acoustic')
+    }
   })
 })

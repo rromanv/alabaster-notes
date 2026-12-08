@@ -1,7 +1,7 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { batchFiles } from '@/export/batch'
+import { batchFiles, batchZipFiles } from '@/export/batch'
 import { zipFile } from '@/export/download'
 import { format, t } from '@/copy/en'
 import { MAX_REJECTION_ITEMS } from '@/import/read-files'
@@ -1225,5 +1225,200 @@ describe('multi-file ZIP chart import in ImportView', () => {
     } finally {
       openSpy.mockRestore()
     }
+  })
+
+  it('round-trips a multi-arrangement subset ZIP into an empty songbook, handles dropdown edits, parent-skip/remove rules, and empty-songbook manual linking (AM8)', async () => {
+    const battleSource = '{title: Battle Belongs}\n{key: G}\n[G]When all I see'
+    // 1. Empty songbook: import Battle Belongs with Original + Original (copy) sharing identical bytes.
+    app = await libraryApp([], '/import')
+    const input = app.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+
+    const exported = await batchFiles(
+      [{ id: '1', title: 'Battle Belongs' }],
+      [
+        { songId: '1', name: 'Original', source: battleSource },
+        { songId: '1', name: 'Original (copy)', source: battleSource },
+      ],
+      'chordpro',
+      'Untitled',
+    )
+    const prepared = await zipFile('battle.zip', batchZipFiles(exported))
+    const zipBytes = await prepared.blob.arrayBuffer()
+    const picked = new File([zipBytes], 'battle.zip', { type: 'application/zip' })
+    Object.defineProperty(picked, 'arrayBuffer', { value: () => Promise.resolve(zipBytes) })
+    Object.defineProperty(input.element, 'files', { value: [picked], configurable: true })
+
+    await input.trigger('change')
+    await app.settle()
+
+    let cards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards).toHaveLength(2)
+    expect(cards[0]?.attributes('data-choice')).toBe('new')
+    expect(cards[1]?.attributes('data-choice')).toBe('arrangement')
+    expect(cards[0]?.get('[data-testid="import-linked-children"]').text()).toBe(
+      t('import.linkedChildren.one'),
+    )
+    expect(cards[1]?.get('[data-testid="import-auto-linked"]').text()).toBe(
+      format('import.matchedInImport', { title: 'Battle Belongs' }),
+    )
+    expect(cards[0]?.text()).not.toContain(t('import.sameTitleInImport'))
+    expect(cards[1]?.text()).not.toContain(t('import.sameTitleInImport'))
+
+    // Switching parent card 1 to Skip triggers targetBatchGone on card 2 and hides auto-link note (AM4/AM5).
+    const card1Skip = must(
+      cards[0]?.findAll('label').find((label) => label.text().includes(t('import.choice.skip'))),
+    ).get('input')
+    await card1Skip.setValue(true)
+    await app.settle()
+    cards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards[1]?.get('[data-testid="target-gone"]').text()).toBe(t('import.targetNoneLeft'))
+    expect(cards[1]?.find('[data-testid="import-auto-linked"]').exists()).toBe(false)
+
+    // Switch card 1 back to New, then commit -> 1 song with 2 arrangements in exact Original -> Original (copy) order!
+    const card1New = must(
+      cards[0]?.findAll('label').find((label) => label.text().includes(t('import.choice.new'))),
+    ).get('input')
+    await card1New.setValue(true)
+    await app.settle()
+    // Re-pick card 1 in card 2's target select (also verifies dropdown-only change survives ensureIndex(true), Opus B2!).
+    const targetSelect = must(
+      app.wrapper.findAll('[data-testid="import-card"]')[1],
+    ).get<HTMLSelectElement>('[data-testid="import-target"]')
+    const firstBatchOpt = must(
+      targetSelect.findAll('option').find((o) => o.element.value.startsWith('candidate:')),
+    )
+    await targetSelect.setValue(firstBatchOpt.element.value)
+    await app.settle()
+
+    await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await app.settle()
+    const songs = await tables().songs.toArray()
+    expect(songs).toHaveLength(1)
+    const savedSong = must(songs[0])
+    expect(savedSong.title).toBe('Battle Belongs')
+    const arrs = (await tables().arrangements.where('songId').equals(savedSong.id).toArray()).sort(
+      (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0),
+    )
+    expect(arrs.map((a) => a.name)).toEqual(['Original', 'Original (copy)'])
+
+    // 2. Remove Skipped promotion (AM4): re-import a 3-chart manifest where Original is skipped;
+    //    manually skip a parent in a brand-new 2-chart group and Remove Skipped -> survivor promotes to New!
+    const freshBatch = await batchFiles(
+      [{ id: '2', title: 'Fresh Anthem' }],
+      [
+        { songId: '2', name: 'Original', source: '{title: Fresh Anthem}\n[C]First' },
+        { songId: '2', name: 'Acoustic', source: '{title: Fresh Anthem}\n[C]Second' },
+      ],
+      'chordpro',
+      'Untitled',
+    )
+    const freshZip = await zipFile('fresh.zip', batchZipFiles(freshBatch))
+    const freshBytes = await freshZip.blob.arrayBuffer()
+    const freshFile = new File([freshBytes], 'fresh.zip', { type: 'application/zip' })
+    Object.defineProperty(freshFile, 'arrayBuffer', { value: () => Promise.resolve(freshBytes) })
+    Object.defineProperty(input.element, 'files', { value: [freshFile], configurable: true })
+    await input.trigger('change')
+    await app.settle()
+
+    cards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards.map((c) => c.attributes('data-choice'))).toEqual(['new', 'arrangement'])
+    const freshSkip = must(
+      cards[0]?.findAll('label').find((l) => l.text().includes(t('import.choice.skip'))),
+    ).get('input')
+    await freshSkip.setValue(true)
+    await app.settle()
+    expect(
+      app.wrapper
+        .findAll('[data-testid="import-card"]')[1]
+        ?.get('[data-testid="target-gone"]')
+        .text(),
+    ).toBe(t('import.targetBatchGone'))
+    // Remove Skipped removes the skipped parent and promotes the unchosen sibling cleanly to New!
+    await app.wrapper.get('[data-testid="import-clear-skipped"]').trigger('click')
+    await app.settle()
+    cards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards).toHaveLength(1)
+    expect(cards[0]?.attributes('data-choice')).toBe('new')
+  })
+
+  it('supports manual in-batch linking on an empty songbook and parent edits on a songbook-matched group without false rechecked (AM8)', async () => {
+    // 1. Empty songbook manual linking of two loose files (Opus B4).
+    app = await libraryApp([], '/import')
+    const emptyInput = app.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    const makeLoose = (name: string, body: string) => {
+      const f = new File([body], name, { type: 'text/plain' })
+      const buf = new TextEncoder().encode(body).buffer
+      Object.defineProperty(f, 'arrayBuffer', { value: () => Promise.resolve(buf) })
+      return f
+    }
+    Object.defineProperty(emptyInput.element, 'files', {
+      value: [
+        makeLoose('Grace - Original.chordpro', '{title: Grace}\n[G]V1'),
+        makeLoose('Grace - Acoustic.chordpro', '{title: Grace}\n[D]V2'),
+      ],
+      configurable: true,
+    })
+    await emptyInput.trigger('change')
+    await app.settle()
+    const looseCards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(looseCards).toHaveLength(2)
+    const arrRadio = must(
+      looseCards[1]
+        ?.findAll('label')
+        .find((l) => l.text().includes(t('import.choice.arrangement'))),
+    ).get('input')
+    await arrRadio.setValue(true)
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')[1]?.attributes('data-choice')).toBe(
+      'arrangement',
+    )
+    const arrNameInput = must(
+      app.wrapper.findAll('[data-testid="import-card"]')[1],
+    ).get<HTMLInputElement>('[data-testid="import-arrangement-name"]')
+    expect(arrNameInput.element.value).toBe('Acoustic')
+    await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await app.settle()
+    expect(await tables().songs.count()).toBe(1)
+    expect((await tables().arrangements.toArray()).map((a) => a.name).sort()).toEqual([
+      'Acoustic',
+      'Original',
+    ])
+
+    // 2. Songbook-matched group: parent matches existing Grace (`Original`), sibling is new (`Bridge`).
+    //    Editing parent's chart text re-evaluates the group cleanly so Import succeeds with zero false `rechecked` (Opus B3)!
+    const matchedBatch = await batchFiles(
+      [{ id: 'g', title: 'Grace' }],
+      [
+        { songId: 'g', name: 'Original', source: '{title: Grace}\n[G]V1' },
+        { songId: 'g', name: 'Bridge', source: '{title: Grace}\n[A]Bridge' },
+      ],
+      'chordpro',
+      'Untitled',
+    )
+    const matchedZip = await zipFile('grace.zip', batchZipFiles(matchedBatch))
+    const matchedBuf = await matchedZip.blob.arrayBuffer()
+    const matchedFile = new File([matchedBuf], 'grace.zip', { type: 'application/zip' })
+    Object.defineProperty(matchedFile, 'arrayBuffer', { value: () => Promise.resolve(matchedBuf) })
+    Object.defineProperty(emptyInput.element, 'files', { value: [matchedFile], configurable: true })
+    await emptyInput.trigger('change')
+    await app.settle()
+
+    let matchedCards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(matchedCards.map((c) => c.attributes('data-choice'))).toEqual(['skip', 'arrangement'])
+    // Edit parent's text so it is no longer an exact match -> whole group re-evaluates to new + in-batch child!
+    const editBtn = must(
+      matchedCards[0]?.findAll('button').find((b) => b.text().includes(t('action.editChartText'))),
+    )
+    await editBtn.trigger('click')
+    await app.settle()
+    await matchedCards[0]
+      ?.get('[data-testid="import-card-text"]')
+      .setValue('{title: Grace Edited}\n[G]Changed')
+    await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await app.settle()
+    expect(app.wrapper.text()).not.toContain(t('import.rechecked'))
+    matchedCards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(matchedCards).toHaveLength(0)
+    expect(await tables().songs.count()).toBe(2)
   })
 })

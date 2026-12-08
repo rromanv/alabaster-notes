@@ -411,4 +411,160 @@ describe('runWrite guards', () => {
     expect(result.kind).toBe('invalid')
     library.close()
   })
+
+  it('importBatch preserves pass-ordered monotonic createdAt with reverse UUIDs, validates batch keys, rolls back child failures, and rechecks multiset counts', async () => {
+    const { deps, tables, library } = await setup()
+
+    // 1. Reverse-ordered fake UUIDs + child item placed BEFORE parent item:
+    //    Pass 1 (Original) still gets an earlier createdAt than Pass 2 (Original (copy))!
+    const reverseIds = [
+      'ffffffff-0000-4000-8000-000000000009',
+      'eeeeeeee-0000-4000-8000-000000000008',
+      '00000000-0000-4000-8000-000000000001',
+    ]
+    let idCursor = 0
+    const created = await importBatch(
+      { ...deps, now: () => 5000, newId: () => reverseIds[idCursor++] ?? crypto.randomUUID() },
+      [
+        {
+          kind: 'batch-arrangement',
+          parentBatchKey: 'c1',
+          name: 'Original (copy)',
+          source: '{title: Battle Belongs}\n[G]Same bytes',
+        },
+        {
+          kind: 'song',
+          batchKey: 'c1',
+          fields: {
+            title: 'Battle Belongs',
+            alternateTitle: null,
+            language: 'en',
+            notes: null,
+            sourceReference: null,
+          },
+          arrangementName: 'Original',
+          source: '{title: Battle Belongs}\n[G]Same bytes',
+        },
+      ],
+      false,
+    )
+    expect(created.kind).toBe('ok')
+    if (created.kind === 'ok') {
+      expect(created.value).toHaveLength(2)
+      expect(created.value[0]).toBe(created.value[1])
+      const songId = must(created.value[0])
+      const arrs = (await tables.arrangements.where('songId').equals(songId).toArray()).sort(
+        (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0),
+      )
+      expect(arrs.map((a) => a.name)).toEqual(['Original', 'Original (copy)'])
+      expect(must(arrs[0]?.createdAt)).toBeLessThan(must(arrs[1]?.createdAt))
+    }
+
+    // 2. Duplicate batchKey and dangling parentBatchKey are rejected as invalid with zero writes.
+    const outboxBefore = await tables.outbox.count()
+    const dupKey = await importBatch(
+      deps,
+      [
+        {
+          kind: 'song',
+          batchKey: 'dup',
+          fields: {
+            title: 'A',
+            alternateTitle: null,
+            language: null,
+            notes: null,
+            sourceReference: null,
+          },
+          arrangementName: 'Original',
+          source: '[G]A',
+        },
+        {
+          kind: 'song',
+          batchKey: 'dup',
+          fields: {
+            title: 'B',
+            alternateTitle: null,
+            language: null,
+            notes: null,
+            sourceReference: null,
+          },
+          arrangementName: 'Original',
+          source: '[G]B',
+        },
+      ],
+      false,
+    )
+    expect(dupKey.kind).toBe('invalid')
+    const dangling = await importBatch(
+      deps,
+      [
+        {
+          kind: 'batch-arrangement',
+          parentBatchKey: 'missing',
+          name: 'Acoustic',
+          source: '[G]Orphan',
+        },
+      ],
+      false,
+    )
+    expect(dangling.kind).toBe('invalid')
+    expect(await tables.outbox.count()).toBe(outboxBefore)
+
+    // 3. Child validation failure (empty arrangement name) rolls back parent song + outbox atomically.
+    const songsBefore = await tables.songs.count()
+    const badChild = await importBatch(
+      deps,
+      [
+        {
+          kind: 'song',
+          batchKey: 'p1',
+          fields: {
+            title: 'Should Roll Back',
+            alternateTitle: null,
+            language: null,
+            notes: null,
+            sourceReference: null,
+          },
+          arrangementName: 'Original',
+          source: '[G]Parent',
+        },
+        {
+          kind: 'batch-arrangement',
+          parentBatchKey: 'p1',
+          name: '',
+          source: '[G]Bad child',
+        },
+      ],
+      false,
+    )
+    expect(badChild.kind).toBe('invalid')
+    expect(await tables.songs.count()).toBe(songsBefore)
+    expect(await tables.outbox.count()).toBe(outboxBefore)
+
+    // 4. AM2 multiset recheck: if another tab added the same (name, source) arrangement after review, returns changed.
+    const firstArr = must(await tables.arrangements.where('songId').equals(FIRST).first())
+    const staleCount = await importBatch(
+      deps,
+      [
+        {
+          kind: 'arrangement',
+          songId: FIRST,
+          name: firstArr.name,
+          source: firstArr.source,
+          expectedMatchSource: firstArr.source,
+          expectedCounts: [
+            {
+              arrangementKey: firstArr.name.toLowerCase(),
+              source: firstArr.source,
+              count: 0, // Reviewed saw 0 copies, but 1 copy is now stored!
+            },
+          ],
+        },
+      ],
+      false,
+    )
+    expect(staleCount.kind).toBe('changed')
+    expect(await tables.outbox.count()).toBe(outboxBefore)
+    library.close()
+  })
 })

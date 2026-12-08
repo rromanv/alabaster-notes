@@ -1,6 +1,7 @@
 import { foldKey } from '@/bootstrap/project'
 import { updateDirectives, type DirectiveChange } from '@/music/light'
 
+import { normalizeArrangementKey } from '../../../shared/charts-manifest'
 import type { EntityBody } from '../../../shared/entities'
 import { LIMITS } from '../../../shared/limits'
 import type { ArrangementRecord, SongRecord, TagRecord } from '../records'
@@ -94,12 +95,9 @@ function newArrangement(
   songId: string,
   name: string,
   source: string,
+  createdAt = context.now,
 ): ArrangementRecord {
-  return recordOf(
-    'arrangement',
-    { songId, name, source, createdAt: context.now },
-    envelope(context, id),
-  )
+  return recordOf('arrangement', { songId, name, source, createdAt }, envelope(context, id))
 }
 
 /** The current song with a patch applied: unknown fields and local counters stay as they were. */
@@ -340,9 +338,17 @@ export function deleteArrangement(deps: WriteDeps, id: string): Promise<WriteRes
  * One chart to import. `unmatched`: the musician saw no stored copy of this chart when they pressed
  * Import, so the write stops as `changed` if one has appeared since (IMP-03).
  */
+export interface ExpectedStoredCount {
+  readonly arrangementKey: string
+  readonly source: string
+  readonly count: number
+}
+
 export type ImportItem = { readonly unmatched?: boolean } & (
   | {
       readonly kind: 'song'
+      /** Optional batch-local key allowing `batch-arrangement` items to attach to this new song. */
+      readonly batchKey?: string
       readonly fields: SongFields
       readonly arrangementName: string
       readonly source: string
@@ -350,6 +356,16 @@ export type ImportItem = { readonly unmatched?: boolean } & (
   | {
       readonly kind: 'arrangement'
       readonly songId: string
+      readonly name: string
+      readonly source: string
+      /** Reviewed stored counts for auto-linked manifest items; rechecked inside the write (AM2). */
+      readonly expectedCounts?: readonly ExpectedStoredCount[]
+      /** Source of a matched arrangement that justified auto-linking to `songId`. */
+      readonly expectedMatchSource?: string
+    }
+  | {
+      readonly kind: 'batch-arrangement'
+      readonly parentBatchKey: string
       readonly name: string
       readonly source: string
     }
@@ -362,7 +378,21 @@ export function importBatch(
   draft: boolean,
 ): Promise<WriteResult<string[]>> {
   return run(deps, async (context, newId) => {
-    // Checked inside the write, so a copy saved after the musician's last look can't slip in.
+    // 1. Validate batch references up-front before touching Dexie.
+    const songBatchKeys = new Set<string>()
+    for (const item of items) {
+      if (item.kind === 'song' && item.batchKey !== undefined) {
+        if (songBatchKeys.has(item.batchKey)) context.invalid()
+        songBatchKeys.add(item.batchKey)
+      }
+    }
+    for (const item of items) {
+      if (item.kind === 'batch-arrangement' && !songBatchKeys.has(item.parentBatchKey)) {
+        context.invalid()
+      }
+    }
+
+    // 2. Checked inside the write, so a copy saved after the musician's last look can't slip in.
     if (items.some((item) => item.unmatched === true)) {
       const stored = new Set(
         (await context.liveAll('arrangement')).map((arrangement) => arrangement.source),
@@ -371,26 +401,94 @@ export function importBatch(
         context.changed()
       }
     }
-    const ids: string[] = []
+
+    // 3. Recheck auto-linked songbook destinations and multiset counts inside the transaction (AM2).
+    const cachedSongArrangements = new Map<string, ArrangementRecord[]>()
     for (const item of items) {
-      if (item.kind === 'song') {
-        const songId = newId()
-        context.put('song', newSong(context, songId, item.fields, draft))
-        context.put(
-          'arrangement',
-          newArrangement(context, newId(), songId, item.arrangementName, item.source),
-        )
-        ids.push(songId)
-      } else {
+      if (
+        item.kind !== 'arrangement' ||
+        (item.expectedCounts === undefined && item.expectedMatchSource === undefined)
+      ) {
+        continue
+      }
+      await context.live('song', item.songId)
+      let liveArrs = cachedSongArrangements.get(item.songId)
+      if (liveArrs === undefined) {
+        liveArrs = await context.liveBy('arrangement', 'songId', item.songId)
+        cachedSongArrangements.set(item.songId, liveArrs)
+      }
+      if (
+        item.expectedMatchSource !== undefined &&
+        !liveArrs.some((arrangement) => arrangement.source === item.expectedMatchSource)
+      ) {
+        context.changed()
+      }
+      if (item.expectedCounts !== undefined) {
+        for (const expected of item.expectedCounts) {
+          const actual = liveArrs.filter(
+            (arrangement) =>
+              normalizeArrangementKey(arrangement.name) === expected.arrangementKey &&
+              arrangement.source === expected.source,
+          ).length
+          if (actual !== expected.count) context.changed()
+        }
+      }
+    }
+
+    // 4. Two-pass write inside one atomic transaction with strictly increasing createdAt (AM7).
+    const createdByBatchKey = new Map<string, string>()
+    const ids = new Array<string>(items.length)
+    let ordinal = 0
+
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index]
+      if (item?.kind !== 'song') continue
+      const songId = newId()
+      context.put('song', newSong(context, songId, item.fields, draft))
+      context.put(
+        'arrangement',
+        newArrangement(
+          context,
+          newId(),
+          songId,
+          item.arrangementName,
+          item.source,
+          context.now + ordinal++,
+        ),
+      )
+      if (item.batchKey !== undefined) createdByBatchKey.set(item.batchKey, songId)
+      ids[index] = songId
+    }
+
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index]
+      if (item === undefined || item.kind === 'song') continue
+      if (item.kind === 'arrangement') {
         const song = await context.live('song', item.songId)
         context.put(
           'arrangement',
-          newArrangement(context, newId(), song.id, item.name, item.source),
+          newArrangement(
+            context,
+            newId(),
+            song.id,
+            item.name,
+            item.source,
+            context.now + ordinal++,
+          ),
         )
         context.touch(song)
-        ids.push(song.id)
+        ids[index] = song.id
+      } else {
+        const songId = createdByBatchKey.get(item.parentBatchKey)
+        if (songId === undefined) return context.invalid()
+        context.put(
+          'arrangement',
+          newArrangement(context, newId(), songId, item.name, item.source, context.now + ordinal++),
+        )
+        ids[index] = songId
       }
     }
+
     return ids
   })
 }

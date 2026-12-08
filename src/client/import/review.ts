@@ -1,19 +1,45 @@
 import { foldKey } from '@/bootstrap/project'
-import type { ImportItem } from '@/db/library/operations'
-import { isKeyValue, readHeader, updateDirectives } from '@/music/light'
+import { utf8Bytes } from '@/bootstrap/snapshot'
+import type { ExpectedStoredCount, ImportItem } from '@/db/library/operations'
+import { sanitizeFilename } from '@/export/filename'
+import { isKeyValue, readHeader, updateDirectives, type DirectiveChange } from '@/music/light'
+
+import { normalizeArrangementKey } from '../../shared/charts-manifest'
+import { MAX_BODY_BYTES } from '../../shared/entities'
+import { fitUtf16, LIMITS } from '../../shared/limits'
 
 import { checkEditedChart, convert, type Conversion, type Flag, type Suggestion } from './convert'
 import { detectFormat, type ImportFormat } from './detect'
 import { stemOf, type ImportExtension } from './read-files'
 
-import { fitUtf16, LIMITS } from '../../shared/limits'
-
 /**
- * Import review (B2 PLAN.md §7.4, §17 AM2). Everything a card shows is read back from the chart
- * text that would be saved, so the preview, the duplicate check and the saved song always agree.
- * An untouched ChordPro chart is saved byte for byte.
+ * Import review (B2 PLAN.md §7.4, §17 AM2; v0.5.0 multi-arrangement round-trip).
+ * Everything a card shows is read back from the chart text that would be saved, so the preview,
+ * the duplicate check and the saved song always agree. An untouched ChordPro chart is saved byte
+ * for byte.
  */
 export type Choice = 'skip' | 'new' | 'arrangement'
+
+export type ArrangementTarget =
+  | { readonly kind: 'song'; readonly songId: string }
+  | { readonly kind: 'candidate'; readonly candidateKey: string }
+
+export function serializeTarget(target: ArrangementTarget | null): string {
+  if (target === null) return ''
+  return target.kind === 'song' ? `song:${target.songId}` : `candidate:${target.candidateKey}`
+}
+
+export function parseTarget(value: string): ArrangementTarget | null {
+  if (value.startsWith('song:')) {
+    const songId = value.slice(5)
+    return songId === '' ? null : { kind: 'song', songId }
+  }
+  if (value.startsWith('candidate:')) {
+    const candidateKey = value.slice(10)
+    return candidateKey === '' ? null : { kind: 'candidate', candidateKey }
+  }
+  return null
+}
 
 export interface Candidate {
   readonly key: string
@@ -21,6 +47,12 @@ export interface Candidate {
   readonly name: string | null
   /** Optional NFC-normalized basename for title/arrangement stems when imported from a ZIP. */
   readonly sourceName?: string
+  /** Per-read-call & per-archive song group key from valid `charts.json`. */
+  readonly groupKey?: string
+  /** Exact arrangement name suggested by `charts.json`. */
+  readonly suggestedArrangementName?: string
+  /** Exact library song title suggested by `charts.json` (used without rewriting `{title}`). */
+  readonly songTitleHint?: string
   readonly extension: ImportExtension | null
   readonly original: string
   readonly detected: ImportFormat
@@ -32,8 +64,17 @@ export interface Candidate {
   title: string | null
   /** The key field; null means "as the chart says". */
   chartKey: string | null
+  /** User-typed arrangement name; null means "derived default". */
+  arrangementName: string | null
   choice: Choice
-  target: string | null
+  target: ArrangementTarget | null
+}
+
+export interface CandidateHints {
+  readonly sourceName?: string
+  readonly groupKey?: string
+  readonly suggestedArrangementName?: string
+  readonly songTitleHint?: string
 }
 
 export function candidateFrom(
@@ -41,13 +82,19 @@ export function candidateFrom(
   name: string | null,
   extension: ImportExtension | null,
   text: string,
-  sourceName?: string,
+  hints?: string | CandidateHints,
 ): Candidate {
   const detected = detectFormat(text, extension)
+  const resolved: CandidateHints = typeof hints === 'string' ? { sourceName: hints } : (hints ?? {})
   return {
     key,
     name,
-    ...(sourceName === undefined ? {} : { sourceName }),
+    ...(resolved.sourceName === undefined ? {} : { sourceName: resolved.sourceName }),
+    ...(resolved.groupKey === undefined ? {} : { groupKey: resolved.groupKey }),
+    ...(resolved.suggestedArrangementName === undefined
+      ? {}
+      : { suggestedArrangementName: resolved.suggestedArrangementName }),
+    ...(resolved.songTitleHint === undefined ? {} : { songTitleHint: resolved.songTitleHint }),
     extension,
     original: text,
     detected,
@@ -56,6 +103,7 @@ export function candidateFrom(
     edited: null,
     title: null,
     chartKey: null,
+    arrangementName: null,
     choice: 'new',
     target: null,
   }
@@ -70,11 +118,99 @@ export interface Described {
   readonly language: string | null
   readonly suggestions: readonly Suggestion[]
   readonly flags: readonly Flag[]
-  /** The title field or key field asked for something a directive can't hold. */
+  /** A typed title or key couldn't be written into the chart cleanly (shown on the card). */
   readonly invalidEdit: boolean
+  /** Serialized arrangement body would exceed `MAX_BODY_BYTES` (AM6). */
+  readonly tooLarge: boolean
 }
 
-export function describe(candidate: Candidate, untitled: string): Described {
+const SAMPLE_UUID = '00000000-0000-4000-8000-000000000000'
+const MAX_SAMPLE_CREATED_AT = 9_999_999_999_999
+
+export function arrangementBodyFits(name: string, source: string): boolean {
+  const bytes = utf8Bytes(
+    JSON.stringify({
+      songId: SAMPLE_UUID,
+      name,
+      source,
+      createdAt: MAX_SAMPLE_CREATED_AT,
+    }),
+  )
+  return bytes <= MAX_BODY_BYTES
+}
+
+/** Strips `<title> - ` prefix from a filename stem when it matches any candidate title (NFC, case-insensitive). */
+function stripTitlePrefix(stem: string, titles: readonly (string | null | undefined)[]): string {
+  const cleanStem = stem.normalize('NFC').trim()
+  if (cleanStem === '') return ''
+  const lowerStem = cleanStem.toLocaleLowerCase('en')
+  for (const rawTitle of titles) {
+    const trimmed = rawTitle?.normalize('NFC').trim() ?? ''
+    if (trimmed === '') continue
+    const variants = [trimmed, sanitizeFilename(trimmed, '')]
+    for (const variant of variants) {
+      if (variant === '') continue
+      const prefix = `${variant.toLocaleLowerCase('en')} - `
+      if (lowerStem.startsWith(prefix)) {
+        const rest = cleanStem.slice(prefix.length).trim()
+        if (rest !== '') return rest
+      }
+    }
+  }
+  return cleanStem
+}
+
+/** Default arrangement name before any explicit user edit. */
+export function defaultArrangementNameOf(
+  candidate: Candidate,
+  described: Described,
+  names: PlanNames,
+  targetTitle?: string | null,
+): string {
+  if (
+    candidate.suggestedArrangementName !== undefined &&
+    candidate.suggestedArrangementName.trim() !== ''
+  ) {
+    return fitUtf16(candidate.suggestedArrangementName.trim(), LIMITS.arrangementName)
+  }
+  if (candidate.choice === 'new') {
+    return fitUtf16(names.original, LIMITS.arrangementName)
+  }
+  const stemSource = candidate.sourceName ?? candidate.name
+  const rawStem = stemSource === null ? '' : stemOf(stemSource)
+  const stripped = stripTitlePrefix(rawStem, [
+    targetTitle,
+    described.title,
+    candidate.songTitleHint,
+  ])
+  return fitUtf16(stripped === '' ? names.imported : stripped, LIMITS.arrangementName)
+}
+
+/** Resolved arrangement name that will actually be saved. */
+export function effectiveArrangementNameOf(
+  candidate: Candidate,
+  described: Described,
+  names: PlanNames,
+  targetTitle?: string | null,
+): string {
+  const typed = candidate.arrangementName?.trim() ?? ''
+  if (typed !== '') return fitUtf16(typed, LIMITS.arrangementName)
+  return defaultArrangementNameOf(candidate, described, names, targetTitle)
+}
+
+/**
+ * Computes the chart that would be saved, and reads everything the card displays back from it.
+ *
+ * When a chart has no `{title}` directive and the musician hasn't typed in the text box, a title
+ * typed in the Title field names the song without touching the chart text — so an untouched
+ * ChordPro file stays byte for byte (§17 AM13). Once there is a `{title}`, or the chart was
+ * edited, the Title field updates the directive in the chart.
+ */
+export function describe(
+  candidate: Candidate,
+  untitled: string,
+  resolvedArrangementName?: string,
+): Described {
   const conversion = convert(candidate.original, candidate.format, {
     accepted: candidate.accepted,
     extension: candidate.extension,
@@ -82,7 +218,7 @@ export function describe(candidate: Candidate, untitled: string): Described {
   let source = candidate.edited ?? conversion.source
   let invalidEdit = false
   const header = readHeader(source)
-  const changes: Parameters<typeof updateDirectives>[1][number][] = []
+  const changes: DirectiveChange[] = []
   // The title field rewrites {title} only when the chart has one; otherwise it names the song.
   if (
     candidate.title !== null &&
@@ -103,9 +239,31 @@ export function describe(candidate: Candidate, untitled: string): Described {
     else invalidEdit = true
   }
   const final = readHeader(source)
+  const originalTitle = readHeader(candidate.original).title
   const stemSource = candidate.sourceName ?? candidate.name
   const stem = stemSource === null ? '' : stemOf(stemSource)
-  const title = final.title ?? candidate.title?.trim() ?? (stem !== '' ? stem : untitled)
+
+  // Preserve manifest library songTitleHint across chord/lyric edits unless `{title}` itself changed (AM7).
+  const keepTitleHint =
+    candidate.songTitleHint !== undefined &&
+    candidate.title === null &&
+    (candidate.edited === null || final.title === originalTitle)
+  const title =
+    (keepTitleHint ? candidate.songTitleHint : undefined) ??
+    final.title ??
+    candidate.title?.trim() ??
+    (stem !== '' ? stem : untitled)
+
+  const checkName =
+    resolvedArrangementName ??
+    candidate.arrangementName?.trim() ??
+    candidate.suggestedArrangementName?.trim() ??
+    'Original'
+  const tooLarge = !arrangementBodyFits(
+    fitUtf16(checkName === '' ? 'Original' : checkName, LIMITS.arrangementName),
+    source,
+  )
+
   return {
     conversion,
     source,
@@ -126,10 +284,11 @@ export function describe(candidate: Candidate, untitled: string): Described {
             ...checkEditedChart(source),
           ],
     invalidEdit,
+    tooLarge,
   }
 }
 
-// Duplicates ------------------------------------------------------------------------------------
+// Duplicate detection (IMP-03, B2 PLAN.md §7.4) -------------------------------------------------
 
 /** Title match key: folded, punctuation removed, spaces collapsed. */
 export function titleKey(title: string): string {
@@ -138,25 +297,41 @@ export function titleKey(title: string): string {
     .trim()
 }
 
-export interface LibraryTitles {
-  readonly id: string
-  readonly title: string
-  readonly alternateTitle: string | null
+export interface StoredArrangementSummary {
+  readonly songId: string
+  readonly name?: string
+  readonly source: string
 }
 
 export interface DuplicateIndex {
-  /** Song ids by title key (title and alternate title; archived songs included). */
+  /** Folded title (primary or alternate) → song IDs. */
   readonly byTitle: ReadonlyMap<string, readonly string[]>
-  /** Arrangement sources by length, for exact-chart matches. */
-  readonly sourcesByLength: ReadonlyMap<number, readonly { songId: string; source: string }[]>
+  /** Song ID → primary folded title. */
+  readonly titleBySongId: ReadonlyMap<string, string>
+  /** Chart length → stored arrangements of that length (exact check only compares equal lengths). */
+  readonly sourcesByLength: ReadonlyMap<
+    number,
+    readonly {
+      readonly songId: string
+      readonly arrangementName: string
+      readonly source: string
+    }[]
+  >
+  /** Song ID → all live arrangements stored on that song. */
+  readonly arrangementsBySongId: ReadonlyMap<
+    string,
+    readonly { readonly arrangementName: string; readonly source: string }[]
+  >
 }
 
 export function duplicateIndex(
-  songs: readonly LibraryTitles[],
-  arrangements: readonly { songId: string; source: string }[],
+  songs: readonly { id: string; title: string; alternateTitle: string | null }[],
+  arrangements: readonly StoredArrangementSummary[],
 ): DuplicateIndex {
   const byTitle = new Map<string, string[]>()
+  const titleBySongId = new Map<string, string>()
   for (const song of songs) {
+    titleBySongId.set(song.id, titleKey(song.title))
     for (const title of [song.title, song.alternateTitle]) {
       if (title === null) continue
       const key = titleKey(title)
@@ -166,13 +341,22 @@ export function duplicateIndex(
       byTitle.set(key, ids)
     }
   }
-  const sourcesByLength = new Map<number, { songId: string; source: string }[]>()
+  const sourcesByLength = new Map<
+    number,
+    { songId: string; arrangementName: string; source: string }[]
+  >()
+  const arrangementsBySongId = new Map<string, { arrangementName: string; source: string }[]>()
   for (const arrangement of arrangements) {
+    const arrangementName = arrangement.name ?? ''
     const list = sourcesByLength.get(arrangement.source.length) ?? []
-    list.push(arrangement)
+    list.push({ songId: arrangement.songId, arrangementName, source: arrangement.source })
     sourcesByLength.set(arrangement.source.length, list)
+
+    const bySong = arrangementsBySongId.get(arrangement.songId) ?? []
+    bySong.push({ arrangementName, source: arrangement.source })
+    arrangementsBySongId.set(arrangement.songId, bySong)
   }
-  return { byTitle, sourcesByLength }
+  return { byTitle, titleBySongId, sourcesByLength, arrangementsBySongId }
 }
 
 export interface Duplicates {
@@ -211,6 +395,146 @@ export function defaultChoice(duplicates: Duplicates): Choice {
   return duplicates.sameChart.length > 0 ? 'skip' : 'new'
 }
 
+// Manifest group default resolution (v0.5.0 AM1, AM2, AM4) --------------------------------------
+
+export interface GroupMemberInput {
+  readonly candidate: Candidate
+  readonly described: Described
+  readonly duplicates: Duplicates
+}
+
+export interface GroupMemberDefault {
+  readonly choice: Choice
+  readonly target: ArrangementTarget | null
+  /** Populated for auto-linked songbook arrangements for transaction-level recheck (AM2). */
+  readonly expectedCounts?: readonly ExpectedStoredCount[]
+  readonly expectedMatchSource?: string
+}
+
+export type GroupMatchKind = 'none' | 'unique' | 'ambiguous'
+
+export interface ResolvedGroupDefaults {
+  readonly matchKind: GroupMatchKind
+  readonly matchedSongId: string | null
+  readonly defaultsByKey: ReadonlyMap<string, GroupMemberDefault>
+}
+
+/**
+ * Resolves defaults for one `charts.json` manifest group (AM1, AM2):
+ * - `unique`: all exact-chart hits across the group point to one live song `S` present in
+ *   `liveSongIds` whose primary/alternate titles include the group's normalized title. Uses
+ *   `(normalizedManifestArrangementName, source)` multiset accounting on `S` so identical-byte
+ *   siblings (e.g. `Original` + `Original (copy)`) don't silently skip a missing arrangement.
+ * - `none`: zero exact-chart hits across the group. The first card in manifest order defaults to
+ *   `'new'` and remaining cards default to `{ kind: 'candidate', candidateKey: parent.key }`.
+ * - `ambiguous`: hits span multiple songs, a non-live song, or a title-mismatched song. Falls back
+ *   to conservative per-card `sameChart -> skip` / `'new'` with zero automatic linking.
+ */
+export function resolveGroupDefaults(
+  members: readonly GroupMemberInput[],
+  index: DuplicateIndex,
+  liveSongIds: ReadonlySet<string>,
+): ResolvedGroupDefaults {
+  const defaultsByKey = new Map<string, GroupMemberDefault>()
+  const firstMember = members[0]
+  if (firstMember === undefined) {
+    return { matchKind: 'none', matchedSongId: null, defaultsByKey }
+  }
+
+  const allMatchedSongs = new Set<string>()
+  let firstMatchSource: string | undefined
+  for (const member of members) {
+    if (member.duplicates.sameChart.length > 0 && firstMatchSource === undefined) {
+      firstMatchSource = member.described.source
+    }
+    for (const songId of member.duplicates.sameChart) {
+      allMatchedSongs.add(songId)
+    }
+  }
+
+  // Case 1: No exact-chart match in songbook -> in-batch parent + child linking (AM1).
+  if (allMatchedSongs.size === 0) {
+    defaultsByKey.set(firstMember.candidate.key, { choice: 'new', target: null })
+    for (let i = 1; i < members.length; i++) {
+      const child = members[i]
+      if (child === undefined) continue
+      defaultsByKey.set(child.candidate.key, {
+        choice: 'arrangement',
+        target: { kind: 'candidate', candidateKey: firstMember.candidate.key },
+      })
+    }
+    return { matchKind: 'none', matchedSongId: null, defaultsByKey }
+  }
+
+  // Case 2: Check for one unambiguous live songbook match with matching title (AM1).
+  const [onlyMatchedSongId] = allMatchedSongs
+  const candidateSongId =
+    allMatchedSongs.size === 1 && onlyMatchedSongId !== undefined ? onlyMatchedSongId : null
+  const groupTitle = firstMember.candidate.songTitleHint ?? firstMember.described.title
+  const groupTitleKey = titleKey(groupTitle)
+  const titleSongs = new Set(index.byTitle.get(groupTitleKey) ?? [])
+  const isUniqueTitleMatch =
+    candidateSongId !== null &&
+    liveSongIds.has(candidateSongId) &&
+    (index.titleBySongId.get(candidateSongId) === groupTitleKey || titleSongs.has(candidateSongId))
+
+  if (!isUniqueTitleMatch) {
+    // Case 3: Ambiguous or title-mismatched -> conservative per-card Skip / New (AM1).
+    for (const member of members) {
+      defaultsByKey.set(member.candidate.key, {
+        choice: defaultChoice(member.duplicates),
+        target: null,
+      })
+    }
+    return { matchKind: 'ambiguous', matchedSongId: null, defaultsByKey }
+  }
+
+  // Unique match `S`: build multiset of stored (normalizedArrangementName, source) pairs on `S`.
+  const storedArrangements = index.arrangementsBySongId.get(candidateSongId) ?? []
+  const pairKey = (arrangementKey: string, source: string) =>
+    `${arrangementKey.length}:${arrangementKey}:${source}`
+
+  const storedCounts = new Map<string, number>()
+  for (const arr of storedArrangements) {
+    const key = pairKey(normalizeArrangementKey(arr.arrangementName), arr.source)
+    storedCounts.set(key, (storedCounts.get(key) ?? 0) + 1)
+  }
+
+  // Track original stored counts for every pair referenced by this group (for AM2 transaction recheck).
+  const reviewedCounts: ExpectedStoredCount[] = []
+  const seenReviewedPairs = new Set<string>()
+  const remaining = new Map(storedCounts)
+
+  for (const member of members) {
+    // Use manifest arrangement name (not user rename edits) so renaming never flips Skip (AM2/Opus NB3).
+    const manifestName = member.candidate.suggestedArrangementName ?? ''
+    const arrKey = normalizeArrangementKey(manifestName)
+    const pk = pairKey(arrKey, member.described.source)
+    if (!seenReviewedPairs.has(pk)) {
+      seenReviewedPairs.add(pk)
+      reviewedCounts.push({
+        arrangementKey: arrKey,
+        source: member.described.source,
+        count: storedCounts.get(pk) ?? 0,
+      })
+    }
+    const avail = remaining.get(pk) ?? 0
+    if (avail > 0) {
+      remaining.set(pk, avail - 1)
+      defaultsByKey.set(member.candidate.key, { choice: 'skip', target: null })
+    } else {
+      defaultsByKey.set(member.candidate.key, {
+        choice: 'arrangement',
+        target: { kind: 'song', songId: candidateSongId },
+        expectedCounts: reviewedCounts,
+        ...(firstMatchSource === undefined ? {} : { expectedMatchSource: firstMatchSource }),
+      })
+    }
+  }
+
+  return { matchKind: 'unique', matchedSongId: candidateSongId, defaultsByKey }
+}
+
 // Commit plan -----------------------------------------------------------------------------------
 
 export interface PlanNames {
@@ -218,21 +542,45 @@ export interface PlanNames {
   readonly imported: string
 }
 
+export interface ImportItemOptions {
+  readonly targetTitle?: string | null
+  readonly expectedCounts?: readonly ExpectedStoredCount[]
+  readonly expectedMatchSource?: string
+}
+
 export function importItem(
   candidate: Candidate,
   described: Described,
   names: PlanNames,
+  options: ImportItemOptions = {},
 ): ImportItem | null {
   if (candidate.choice === 'skip') return null
   if (candidate.choice === 'arrangement') {
     if (candidate.target === null) return null
-    const stemSource = candidate.sourceName ?? candidate.name
-    const stem = stemSource === null ? '' : stemOf(stemSource)
-    const name = fitUtf16(stem === '' ? names.imported : stem, LIMITS.arrangementName)
-    return { kind: 'arrangement', songId: candidate.target, name, source: described.source }
+    const name = effectiveArrangementNameOf(candidate, described, names, options.targetTitle)
+    if (candidate.target.kind === 'candidate') {
+      return {
+        kind: 'batch-arrangement',
+        parentBatchKey: candidate.target.candidateKey,
+        name,
+        source: described.source,
+      }
+    }
+    return {
+      kind: 'arrangement',
+      songId: candidate.target.songId,
+      name,
+      source: described.source,
+      ...(options.expectedCounts === undefined ? {} : { expectedCounts: options.expectedCounts }),
+      ...(options.expectedMatchSource === undefined
+        ? {}
+        : { expectedMatchSource: options.expectedMatchSource }),
+    }
   }
+  const arrangementName = effectiveArrangementNameOf(candidate, described, names)
   return {
     kind: 'song',
+    batchKey: candidate.key,
     fields: {
       title: fitUtf16(described.title, LIMITS.title),
       alternateTitle: null,
@@ -240,7 +588,7 @@ export function importItem(
       notes: null,
       sourceReference: null,
     },
-    arrangementName: names.original,
+    arrangementName,
     source: described.source,
   }
 }

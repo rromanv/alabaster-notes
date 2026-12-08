@@ -38,6 +38,7 @@ export type BackupErrorCode =
   | 'symlink'
   | 'corrupted'
   | 'setlistBundle'
+  | 'chartsExport'
   | 'unsupportedVersion'
   | 'invalidManifest'
   | 'invalidChart'

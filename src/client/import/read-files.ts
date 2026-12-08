@@ -1,3 +1,9 @@
+import {
+  CHARTS_MANIFEST_FILENAME,
+  MAX_CHARTS_MANIFEST_BYTES,
+  parseChartsManifest,
+  type ChartsManifestEntry,
+} from '../../shared/charts-manifest'
 import { LIMITS } from '../../shared/limits'
 
 /**
@@ -46,6 +52,8 @@ export type RejectReason =
   | 'zipLoadFailed'
   | 'backupManifest'
   | 'setlistManifest'
+  | 'chartsManifest'
+  | 'chartsManifestVersion'
 
 export interface RejectedResult {
   readonly kind: 'rejected'
@@ -55,17 +63,25 @@ export interface RejectedResult {
   readonly count?: number
 }
 
-export type ReadResult =
-  | {
-      readonly kind: 'text'
-      /** Display name shown on the review card (loose filename or `<zip> / <path>`). */
-      readonly name: string
-      /** Optional NFC-normalized basename for title/arrangement stems when extracted from a ZIP. */
-      readonly sourceName?: string
-      readonly extension: ImportExtension | null
-      readonly text: string
-    }
-  | RejectedResult
+export interface TextResult {
+  readonly kind: 'text'
+  /** Display name shown on the review card (loose filename or `<zip> / <path>`). */
+  readonly name: string
+  /** Optional NFC-normalized basename for title/arrangement stems when extracted from a ZIP. */
+  readonly sourceName?: string
+  /** Per-read-call & per-archive song group key when parsed from a valid `charts.json`. */
+  readonly groupKey?: string
+  /** Exact arrangement name from `charts.json` when present. */
+  readonly suggestedArrangementName?: string
+  /** Exact song title from `charts.json` when present (used without mutating `{title}`). */
+  readonly songTitleHint?: string
+  readonly extension: ImportExtension | null
+  readonly text: string
+}
+
+export type ReadResult = TextResult | RejectedResult
+
+let readBatchNonce = 0
 
 export function extensionOf(name: string): ImportExtension | null {
   const lower = name.toLowerCase()
@@ -153,6 +169,9 @@ interface SelectedZipChart {
   readonly displayName: string
   readonly sourceName: string
   readonly extension: ImportExtension
+  readonly groupKey?: string
+  readonly suggestedArrangementName?: string
+  readonly songTitleHint?: string
 }
 
 interface OmittedBucket {
@@ -183,12 +202,73 @@ function flushOmitted(
   }
 }
 
+interface ValidatedManifestGroups {
+  readonly groups: readonly {
+    readonly groupKey: string
+    readonly entries: readonly {
+      readonly zipEntry: { readonly name: string; readonly uncompressedSize: number }
+      readonly meta: ChartsManifestEntry
+    }[]
+  }[]
+  readonly listedRawNames: ReadonlySet<string>
+}
+
+function validateManifestAgainstEntries(
+  manifestEntries: readonly ChartsManifestEntry[],
+  manifestKind: 'chordpro' | 'text',
+  nonManifestEntries: readonly { readonly name: string; readonly uncompressedSize: number }[],
+  batchNonce: number,
+  archiveIndex: number,
+): ValidatedManifestGroups | null {
+  const byRawName = new Map(nonManifestEntries.map((entry) => [entry.name, entry]))
+  const requiredExt = manifestKind === 'chordpro' ? '.chordpro' : '.txt'
+  const listedRawNames = new Set<string>()
+  const groupsBySongIndex = new Map<
+    number,
+    {
+      readonly groupKey: string
+      readonly entries: {
+        readonly zipEntry: { readonly name: string; readonly uncompressedSize: number }
+        readonly meta: ChartsManifestEntry
+      }[]
+    }
+  >()
+  const orderedGroups: {
+    readonly groupKey: string
+    readonly entries: {
+      readonly zipEntry: { readonly name: string; readonly uncompressedSize: number }
+      readonly meta: ChartsManifestEntry
+    }[]
+  }[] = []
+
+  for (const meta of manifestEntries) {
+    const zipEntry = byRawName.get(meta.file)
+    if (zipEntry === undefined) return null
+    if (!meta.file.toLowerCase().endsWith(requiredExt)) return null
+    listedRawNames.add(meta.file)
+
+    let group = groupsBySongIndex.get(meta.songIndex)
+    if (group === undefined) {
+      group = {
+        groupKey: `${batchNonce}:${archiveIndex}:${meta.songIndex}`,
+        entries: [],
+      }
+      groupsBySongIndex.set(meta.songIndex, group)
+      orderedGroups.push(group)
+    }
+    group.entries.push({ zipEntry, meta })
+  }
+
+  return { groups: orderedGroups, listedRawNames }
+}
+
 export async function readFiles(
   files: readonly FileLike[],
   options: ReadFilesOptions = {},
 ): Promise<ReadResult[]> {
   const maxItems = Math.max(0, options.maxItems ?? MAX_IMPORT_FILES)
   const loadArchive = options.loadArchive ?? (() => import('@/archive/zip'))
+  const batchNonce = ++readBatchNonce
   const results: ReadResult[] = []
   const looseOmitted = new Map<RejectReason, OmittedBucket>()
   let processed = 0
@@ -215,6 +295,7 @@ export async function readFiles(
         pushLooseRejection(file.name, 'tooManyZips')
         continue
       }
+      const archiveIndex = zipCount
       zipCount += 1
 
       let archiveMod: typeof import('@/archive/zip')
@@ -257,14 +338,10 @@ export async function readFiles(
         continue
       }
 
-      // Deterministic UTF-16 code-unit sort across devices and locales.
-      const sorted = [...filtered].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-
-      const archiveRejections: ReadResult[] = []
-      const archiveOmitted = new Map<RejectReason, OmittedBucket>()
-      const selected: SelectedZipChart[] = []
       const processedBeforeZip = processed
       const shownBeforeZip = shownRejections
+      const archiveRejections: ReadResult[] = []
+      const archiveOmitted = new Map<RejectReason, OmittedBucket>()
 
       const pushArchiveRejection = (name: string, reason: RejectReason): void => {
         const entry: RejectedResult = { kind: 'rejected', name, reason }
@@ -275,6 +352,141 @@ export async function readFiles(
           addOmitted(archiveOmitted, entry)
         }
       }
+
+      // Inspect root `charts.json` when no `backup.json` is present.
+      const manifestEntry = hasBackupManifest
+        ? undefined
+        : filtered.find((entry) => entry.name.toLowerCase() === CHARTS_MANIFEST_FILENAME)
+      const nonManifestEntries =
+        manifestEntry === undefined ? filtered : filtered.filter((entry) => entry !== manifestEntry)
+
+      let validatedManifest: ValidatedManifestGroups | null = null
+      let manifestNotice: 'chartsManifest' | 'chartsManifestVersion' | null = null
+      let treatManifestAsForeign = false
+      let manifestPhase2Failed = false
+
+      if (manifestEntry !== undefined) {
+        if (manifestEntry.uncompressedSize > MAX_CHARTS_MANIFEST_BYTES) {
+          manifestNotice = 'chartsManifest'
+        } else {
+          try {
+            const manifestMap = await handle.extractSelected(new Set([manifestEntry.name]), {
+              maxEntryBytes: MAX_CHARTS_MANIFEST_BYTES,
+              maxExpandedBytes: IMPORT_ZIP_MAX_EXPANDED_BYTES,
+            })
+            const rawBytes = manifestMap.get(manifestEntry.name) ?? null
+            const text = rawBytes === null ? null : decodeText(rawBytes)
+            if (text === null) {
+              manifestNotice = 'chartsManifest'
+            } else {
+              const parsed = parseChartsManifest(text)
+              if (parsed.kind === 'foreign') {
+                treatManifestAsForeign = true
+              } else if (parsed.kind === 'unsupportedVersion') {
+                manifestNotice = 'chartsManifestVersion'
+              } else if (parsed.kind === 'invalid') {
+                manifestNotice = 'chartsManifest'
+              } else {
+                const validated = validateManifestAgainstEntries(
+                  parsed.manifest.entries,
+                  parsed.manifest.kind,
+                  nonManifestEntries,
+                  batchNonce,
+                  archiveIndex,
+                )
+                if (validated === null) {
+                  manifestNotice = 'chartsManifest'
+                } else {
+                  validatedManifest = validated
+                }
+              }
+            }
+          } catch (error: unknown) {
+            manifestPhase2Failed = true
+            processed = processedBeforeZip
+            shownRejections = shownBeforeZip
+            if (error instanceof archiveMod.ZipError) {
+              pushLooseRejection(file.name, mapZipErrorCode(error.code))
+            } else if (error instanceof archiveMod.ZipChunkLoadError) {
+              pushLooseRejection(file.name, 'zipLoadFailed')
+            } else {
+              pushLooseRejection(file.name, 'zipCorrupted')
+            }
+          }
+        }
+      }
+
+      if (manifestPhase2Failed) continue
+
+      // A ZIP containing ONLY `charts.json` (and no other files) is still empty of charts.
+      if (
+        manifestEntry !== undefined &&
+        !treatManifestAsForeign &&
+        nonManifestEntries.length === 0
+      ) {
+        pushLooseRejection(file.name, 'zipEmpty')
+        continue
+      }
+
+      if (manifestNotice !== null) {
+        pushArchiveRejection(file.name, manifestNotice)
+      }
+
+      const selected: SelectedZipChart[] = []
+      const failedGroupKeys = new Set<string>()
+
+      // 1. Process manifest-listed groups in exact manifest order, keeping multi-chart groups intact.
+      if (validatedManifest !== null) {
+        for (const group of validatedManifest.groups) {
+          const isMulti = group.entries.length >= 2
+          if (isMulti && processed + group.entries.length > maxItems) {
+            for (const { zipEntry } of group.entries) {
+              const displayPath = zipEntry.name.normalize('NFC')
+              pushArchiveRejection(`${file.name} / ${displayPath}`, 'tooMany')
+            }
+            continue
+          }
+          for (const { zipEntry, meta } of group.entries) {
+            const displayPath = zipEntry.name.normalize('NFC')
+            const displayName = `${file.name} / ${displayPath}`
+            const basename = displayPath.slice(displayPath.lastIndexOf('/') + 1)
+            const extension = extensionOf(basename)
+            if (extension === null) {
+              if (isMulti) failedGroupKeys.add(group.groupKey)
+              pushArchiveRejection(displayName, 'type')
+              continue
+            }
+            if (processed >= maxItems) {
+              if (isMulti) failedGroupKeys.add(group.groupKey)
+              pushArchiveRejection(displayName, 'tooMany')
+              continue
+            }
+            processed += 1
+            if (zipEntry.uncompressedSize > MAX_SOURCE_BYTES) {
+              if (isMulti) failedGroupKeys.add(group.groupKey)
+              pushArchiveRejection(displayName, 'tooLarge')
+              continue
+            }
+            selected.push({
+              rawName: zipEntry.name,
+              displayName,
+              sourceName: basename,
+              extension,
+              groupKey: group.groupKey,
+              suggestedArrangementName: meta.arrangementName,
+              songTitleHint: meta.songTitle,
+            })
+          }
+        }
+      }
+
+      // 2. Process unlisted / non-manifest entries in deterministic UTF-16 code-unit order.
+      const remainingEntries = (treatManifestAsForeign ? filtered : nonManifestEntries).filter(
+        (entry) => !(validatedManifest?.listedRawNames.has(entry.name) ?? false),
+      )
+      const sorted = [...remainingEntries].sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+      )
 
       for (const entry of sorted) {
         const displayPath = entry.name.normalize('NFC')
@@ -344,29 +556,61 @@ export async function readFiles(
         continue
       }
 
-      const decodedTexts: ReadResult[] = []
+      const decodedTexts: TextResult[] = []
       for (const item of selected) {
         const bytes = extracted.get(item.rawName) ?? null
         const text = bytes === null ? null : decodeText(bytes)
         if (text === null) {
+          if (item.groupKey !== undefined) failedGroupKeys.add(item.groupKey)
           pushArchiveRejection(item.displayName, 'unreadable')
         } else if (isEmptyChart(text)) {
+          if (item.groupKey !== undefined) failedGroupKeys.add(item.groupKey)
           pushArchiveRejection(item.displayName, 'empty')
         } else if (!fitsLimits(text)) {
+          if (item.groupKey !== undefined) failedGroupKeys.add(item.groupKey)
           pushArchiveRejection(item.displayName, 'tooLarge')
         } else {
           decodedTexts.push({
             kind: 'text',
             name: item.displayName,
             sourceName: item.sourceName,
+            ...(item.groupKey === undefined ? {} : { groupKey: item.groupKey }),
+            ...(item.suggestedArrangementName === undefined
+              ? {}
+              : { suggestedArrangementName: item.suggestedArrangementName }),
+            ...(item.songTitleHint === undefined ? {} : { songTitleHint: item.songTitleHint }),
             extension: item.extension,
             text,
           })
         }
       }
+
+      // Incomplete multi-arrangement groups drop `groupKey` so survivors review individually (AM/Sol B3).
+      const finalizedTexts =
+        failedGroupKeys.size === 0
+          ? decodedTexts
+          : decodedTexts.map((entry): TextResult => {
+              if (entry.groupKey === undefined || !failedGroupKeys.has(entry.groupKey)) {
+                return entry
+              }
+              return {
+                kind: 'text',
+                name: entry.name,
+                ...(entry.sourceName === undefined ? {} : { sourceName: entry.sourceName }),
+                ...(entry.suggestedArrangementName === undefined
+                  ? {}
+                  : { suggestedArrangementName: entry.suggestedArrangementName }),
+                ...(entry.songTitleHint === undefined
+                  ? {}
+                  : { songTitleHint: entry.songTitleHint }),
+                extension: entry.extension,
+                text: entry.text,
+              }
+            })
+
       results.push(...archiveRejections)
       flushOmitted(results, file.name, archiveOmitted)
-      results.push(...decodedTexts)
+      results.push(...finalizedTexts)
       continue
     }
 

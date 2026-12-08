@@ -351,9 +351,21 @@ export const proposed = {
   'import.chartText': 'Chart text',
   'import.choice': 'What to do',
   'import.choice.new': 'Import as a new song',
-  'import.choice.arrangement': 'Add as an arrangement of an existing song',
+  'import.choice.arrangement': 'Add as an arrangement',
   'import.choice.skip': 'Skip',
   'import.target': 'Song',
+  'import.chooseSong': 'Choose a song…',
+  'import.targetGroup.thisImport': 'In this import',
+  'import.targetGroup.songbook': 'In your songbook',
+  'import.targetOption.inImport': '{title} (new song)',
+  'import.targetOption.inImportDetail': '{title} — {detail} (new song)',
+  'import.arrangementName': 'Arrangement name',
+  'import.matchedInImport': 'Will be added as an arrangement of “{title}” from this import.',
+  'import.matchedInSongbook': 'Will be added as an arrangement of “{title}” in your songbook.',
+  'import.linkedChildren.one':
+    '1 other chart in this import will be added as an arrangement of this song.',
+  'import.linkedChildren.other':
+    '{count} other charts in this import will be added as arrangements of this song.',
   'import.drafts': 'Save new songs as drafts',
   'import.sameChart': 'This chart is already in your songbook.',
   'import.sameTitle': 'A song called “{title}” is already in your songbook.',
@@ -379,6 +391,8 @@ export const proposed = {
   'import.flag.readAsDetails':
     'Line {line}: this was read as song details. If it’s a lyric, edit the chart text.',
   'import.flag.invalidEdit': 'The title or key can’t be written into this chart as typed.',
+  'import.flag.tooLarge':
+    'This chart is too large to save as shown. Shorten the chart text or arrangement name.',
   'import.rejected': 'Not imported',
   'import.reject.type': '{name}: this kind of file can’t be imported yet.',
   'import.reject.unreadable':
@@ -406,6 +420,10 @@ export const proposed = {
     '{name}: backup details aren’t imported here, only individual chart files. Use Settings → Backup & Restore to restore your full songbook.',
   'import.reject.setlistManifest':
     '{name}: setlist order isn’t imported here, only individual chart files. Use Setlists to import a setlist bundle.',
+  'import.reject.chartsManifest':
+    '{name}: arrangement details couldn’t be read, so these charts are ready to review one by one.',
+  'import.reject.chartsManifestVersion':
+    '{name}: arrangement details were made with a newer version of Alabaster Notes, so these charts are ready to review one by one.',
   'import.rejectMore.type': '{name}: {count} more unsupported files weren’t imported.',
   'import.rejectMore.tooLarge': '{name}: {count} more charts are too large to import.',
   'import.rejectMore.tooMany': '{name}: {count} more charts are over the {max}-chart limit.',
@@ -425,6 +443,10 @@ export const proposed = {
     'You’ve edited this chart’s text, so it’s imported as shown here. To read the original another way, start over.',
   'action.resetChartText': 'Start Over From the Original',
   'import.targetGone': 'That song was deleted. Choose another song, or import this as a new song.',
+  'import.targetBatchGone':
+    'That chart isn’t being imported as a new song anymore. Choose another song, or import this as a new song.',
+  'import.targetNoneLeft':
+    'There’s no song left to add this to. Import it as a new song, or skip it.',
   'import.fixFirst': 'Fix the marked charts before importing.',
   'import.readFailed':
     'Your songbook couldn’t be read to check these charts, so nothing was added for review. Try again in a moment.',
@@ -905,6 +927,8 @@ export const proposed = {
     'Your songbook changed while this preview was open. Review the updated summary and confirm again.',
   'backup.restore.error.setlistBundle':
     'This file is a setlist bundle, not a full backup. Open Setlists to import it there.',
+  'backup.restore.error.chartsExport':
+    'This file is a set of exported charts, not a full backup. Open Import Charts to import them.',
   'backup.restore.error.unsupportedVersion':
     'This backup was made with a newer version of Alabaster Notes. Update the app before restoring it.',
   'backup.restore.error.notZip': 'Choose a backup file ending in .zip.',
