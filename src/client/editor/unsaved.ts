@@ -283,7 +283,8 @@ export function forgetOwner(owner: LibrarySession): void {
   let changed = false
   for (const [key, list] of [...recoveries.entries()]) {
     const next = list.filter(
-      (entry) => !(entry.owner.userId === owner.userId && entry.owner.libraryId === owner.libraryId),
+      (entry) =>
+        !(entry.owner.userId === owner.userId && entry.owner.libraryId === owner.libraryId),
     )
     if (next.length !== list.length) {
       changed = true

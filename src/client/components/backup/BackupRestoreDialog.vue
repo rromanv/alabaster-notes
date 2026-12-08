@@ -279,7 +279,9 @@ async function onCommit(): Promise<void> {
             @click="chooseFile"
           >
             <Spinner v-if="reading" />
-            {{ preview === null ? t('backup.restore.chooseFile') : t('backup.restore.chooseAnother') }}
+            {{
+              preview === null ? t('backup.restore.chooseFile') : t('backup.restore.chooseAnother')
+            }}
           </Button>
         </div>
 
@@ -288,7 +290,10 @@ async function onCommit(): Promise<void> {
         </Alert>
 
         <template v-if="preview !== null">
-          <div class="flex flex-col gap-1 rounded-lg border bg-muted/30 p-3 text-sm" data-testid="backup-preview-summary">
+          <div
+            class="flex flex-col gap-1 rounded-lg border bg-muted/30 p-3 text-sm"
+            data-testid="backup-preview-summary"
+          >
             <p class="font-medium">
               {{ format('backup.restore.exportedDate', { date: formattedExportDate }) }}
             </p>
@@ -374,20 +379,14 @@ async function onCommit(): Promise<void> {
               v-if="preview.preferenceCount > 0"
               class="flex min-h-11 cursor-pointer items-center gap-3 text-sm"
             >
-              <Checkbox
-                v-model="restorePreferences"
-                data-testid="backup-restore-preferences"
-              />
+              <Checkbox v-model="restorePreferences" data-testid="backup-restore-preferences" />
               <span>{{ t('backup.restore.includePreferences') }}</span>
             </label>
             <label
               v-if="preview.backupCounts.unresolvedEdits > 0"
               class="flex min-h-11 cursor-pointer items-center gap-3 text-sm"
             >
-              <Checkbox
-                v-model="includeUnresolvedEdits"
-                data-testid="backup-restore-unresolved"
-              />
+              <Checkbox v-model="includeUnresolvedEdits" data-testid="backup-restore-unresolved" />
               <span>
                 {{
                   format('backup.restore.includeUnresolved', {
@@ -423,7 +422,9 @@ async function onCommit(): Promise<void> {
           @click="onCommit"
         >
           <Spinner v-if="committing" />
-          {{ isReplaceDestructive ? t('backup.restore.confirmReplace') : t('backup.restore.confirm') }}
+          {{
+            isReplaceDestructive ? t('backup.restore.confirmReplace') : t('backup.restore.confirm')
+          }}
         </Button>
       </DialogFooter>
     </DialogContent>

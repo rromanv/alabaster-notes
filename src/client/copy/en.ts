@@ -81,7 +81,8 @@ export const approved = {
   'backup.lastBackup': 'Last backup: {date}',
   'backup.neverExported': 'No backup exported yet',
   'backup.restored': 'Your backup has been restored.',
-  'backup.creationFailed': 'Your backup couldn’t be created. Try again before removing this device.',
+  'backup.creationFailed':
+    'Your backup couldn’t be created. Try again before removing this device.',
   'backup.restoreRejected':
     'This backup couldn’t be restored. Your existing library hasn’t changed.',
   'account.signOut.body':

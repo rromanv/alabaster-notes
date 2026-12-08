@@ -20,11 +20,7 @@ import { arrangementBase, sanitizeFilename, uniqueNames } from '@/export/filenam
 import { decodeText } from '@/import/read-files'
 import { isKeyValue } from '@/music/light'
 
-import {
-  ENTITY_BODY_SCHEMAS,
-  MAX_BODY_BYTES,
-  type EntityType,
-} from '../../shared/entities'
+import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityType } from '../../shared/entities'
 import { LIMITS } from '../../shared/limits'
 
 import {
@@ -90,9 +86,11 @@ function projectConflictSide(entityType: EntityType, raw: unknown): unknown {
         ...(source.sourceReference === undefined
           ? {}
           : { sourceReference: source.sourceReference }),
-        isFavorite: source.isFavorite === 1 ? true : source.isFavorite === 0 ? false : source.isFavorite,
+        isFavorite:
+          source.isFavorite === 1 ? true : source.isFavorite === 0 ? false : source.isFavorite,
         isDraft: source.isDraft === 1 ? true : source.isDraft === 0 ? false : source.isDraft,
-        isArchived: source.isArchived === 1 ? true : source.isArchived === 0 ? false : source.isArchived,
+        isArchived:
+          source.isArchived === 1 ? true : source.isArchived === 0 ? false : source.isArchived,
       }
       break
     case 'arrangement':
@@ -248,7 +246,10 @@ export async function exportFullBackup(
 
   for (const [idx, arr] of liveArrs.entries()) {
     if (!fitsBackupChart(arr.source)) {
-      throw new BackupError('tooLarge', `Arrangement "${arr.name}" exceeds backup chart size limit.`)
+      throw new BackupError(
+        'tooLarge',
+        `Arrangement "${arr.name}" exceeds backup chart size limit.`,
+      )
     }
     const chartPath = `charts/${chartFilenames[idx] ?? `${idx + 1}.chordpro`}`
     expandedBytes += utf8Bytes(arr.source)

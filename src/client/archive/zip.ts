@@ -513,9 +513,12 @@ export async function buildHardenedZipBlob(
 ): Promise<Blob> {
   const maxArchiveBytes =
     typeof limits === 'number' ? limits : (limits.maxArchiveBytes ?? MAX_ZIP_BYTES)
-  const maxEntries = typeof limits === 'number' ? MAX_ZIP_ENTRIES : (limits.maxEntries ?? MAX_ZIP_ENTRIES)
+  const maxEntries =
+    typeof limits === 'number' ? MAX_ZIP_ENTRIES : (limits.maxEntries ?? MAX_ZIP_ENTRIES)
   const maxExpandedBytes =
-    typeof limits === 'number' ? MAX_EXPANDED_BYTES : (limits.maxExpandedBytes ?? MAX_EXPANDED_BYTES)
+    typeof limits === 'number'
+      ? MAX_EXPANDED_BYTES
+      : (limits.maxExpandedBytes ?? MAX_EXPANDED_BYTES)
 
   if (files.length > maxEntries) {
     throw new ZipError('tooManyEntries', 'Export exceeds maximum archive entry count.')

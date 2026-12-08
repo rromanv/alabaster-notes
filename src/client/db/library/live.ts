@@ -427,8 +427,7 @@ export async function readFullBackupSnapshot(
           songTags: new Map(songTags.map((row) => [row.id, row])),
           preferences: preferences.filter((pref) => pref.libraryId === session.libraryId),
           openConflicts: conflicts.filter(
-            (conflict) =>
-              conflict.libraryId === session.libraryId && conflict.status === 'open',
+            (conflict) => conflict.libraryId === session.libraryId && conflict.status === 'open',
           ),
         }
       },

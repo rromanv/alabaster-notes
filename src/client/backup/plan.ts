@@ -239,7 +239,11 @@ function songMatches(local: SongRecord, backup: BackupSong): boolean {
   )
 }
 
-function arrangementMatches(local: ArrangementRecord, backup: BackupArrangement, source: string): boolean {
+function arrangementMatches(
+  local: ArrangementRecord,
+  backup: BackupArrangement,
+  source: string,
+): boolean {
   return local.name === backup.name && local.source === source
 }
 
@@ -269,7 +273,10 @@ function entryMatches(
   )
 }
 
-function byEntryOrder(a: { readonly position: number; readonly id: string }, b: { readonly position: number; readonly id: string }): number {
+function byEntryOrder(
+  a: { readonly position: number; readonly id: string },
+  b: { readonly position: number; readonly id: string },
+): number {
   if (a.position !== b.position) return a.position - b.position
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
@@ -854,7 +861,10 @@ export function buildBackupRestorePlan(
       if (draftText === undefined) continue
       const mappedSongId = songIdMap.get(edit.songId)
       let targetSongId: string
-      if (mappedSongId !== undefined && (survivingSongIds.has(mappedSongId) || liveSongs.has(mappedSongId))) {
+      if (
+        mappedSongId !== undefined &&
+        (survivingSongIds.has(mappedSongId) || liveSongs.has(mappedSongId))
+      ) {
         targetSongId = mappedSongId
         if (unchangedLiveSongs.has(targetSongId)) touchSongIds.add(targetSongId)
       } else {
@@ -881,7 +891,10 @@ export function buildBackupRestorePlan(
         id: arrId,
         expectedLocalRev: null,
         songId: targetSongId,
-        name: fitUtf16(options.draftSuffix.replace(/^\(|\)$/g, '') || 'Draft', LIMITS.arrangementName),
+        name: fitUtf16(
+          options.draftSuffix.replace(/^\(|\)$/g, '') || 'Draft',
+          LIMITS.arrangementName,
+        ),
         source: draftText,
       })
       unresolvedDraftsAdded += 1
@@ -908,9 +921,7 @@ export function buildBackupRestorePlan(
       ? survivingSongIds
       : new Set<string>([...liveSongs.keys(), ...survivingSongIds])
   const finalLiveArrIds =
-    mode === 'replace'
-      ? survivingArrIds
-      : new Set<string>([...liveArrs.keys(), ...survivingArrIds])
+    mode === 'replace' ? survivingArrIds : new Set<string>([...liveArrs.keys(), ...survivingArrIds])
 
   const resolveEntryArrangement = (bEntry: BackupSetlistEntry): string => {
     const mapped = arrIdMap.get(bEntry.arrangementId)
