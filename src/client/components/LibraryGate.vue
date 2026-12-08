@@ -1,29 +1,21 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import type { CopyKey } from '@/copy/en'
 import { libraryGateCopy } from '@/readiness/copy-map'
 import { useSongbookNotices } from '@/readiness/use-songbook-notices'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 
-import EmptyState from './EmptyState.vue'
 import ReadinessNotice from './ReadinessNotice.vue'
-import SavedCount, { type CountKind } from './SavedCount.vue'
 import StorageErrorNotice from './StorageErrorNotice.vue'
 import SwitchAccountDialog from './SwitchAccountDialog.vue'
 
 /**
- * Shows library content only once the library is complete (PLAN.md §6.3). It reads the
- * database, library and account signals only, never the shell. Library screens pass their
- * content as the default slot (B2 PLAN.md §6.1); Setlists still shows a count or empty state.
- *
- * Once a songbook's content is on screen, a storage reconnect keeps it mounted, so a form being
- * filled in or an import being reviewed survives (B2 §17 AM8). The slot is keyed by library, so
- * another account's songbook always starts fresh (AM16).
+ * Shows library content only once the library is complete (PLAN.md §6.3, C1 PLAN.md §4).
+ * Once a songbook's content is on screen, a storage reconnect keeps it mounted, so a form or
+ * setlist editor survives (B2 §17 AM8). Keyed by library so switching accounts starts fresh.
  */
-const props = defineProps<{ emptyHeadline?: CopyKey; emptyBody?: CopyKey; countKind?: CountKind }>()
 const slots = defineSlots<{ default?: () => unknown }>()
 
 const readiness = useReadinessStore()
@@ -36,11 +28,7 @@ const { signals, onSongbookAction, onStorageAction } = useSongbookNotices(() => 
   switching.value = true
 })
 const entry = computed(() => libraryGateCopy(readiness.gate, readiness.online, signals.value))
-const count = computed(() =>
-  props.countKind === undefined ? 0 : (account.counts?.[props.countKind] ?? 0),
-)
 const libraryId = computed(() => library.session?.libraryId ?? null)
-/** Content stays mounted through a reconnect of the same songbook. */
 const keepContent = computed(
   () =>
     slots.default !== undefined &&
@@ -67,14 +55,6 @@ const keepContent = computed(
     <div v-if="keepContent" :key="libraryId ?? ''" data-testid="library-content">
       <slot />
     </div>
-    <template v-else-if="view.kind === 'content' && props.countKind !== undefined">
-      <SavedCount v-if="count > 0" :kind="props.countKind" :count="count" />
-      <EmptyState
-        v-else-if="props.emptyHeadline !== undefined && props.emptyBody !== undefined"
-        :headline="props.emptyHeadline"
-        :body="props.emptyBody"
-      />
-    </template>
     <SwitchAccountDialog v-model:open="switching" />
   </div>
 </template>

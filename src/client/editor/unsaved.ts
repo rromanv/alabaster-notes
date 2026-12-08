@@ -31,8 +31,11 @@ export interface OpenEditor {
 }
 
 const editors = new Set<OpenEditor>()
+const dirtyForms = new Set<() => boolean>()
 /** What a confirmed switch may let go of: each open editor as the warning showed it (Sol R7). */
 let consent: ReadonlyMap<OpenEditor, string> | null = null
+/** Whether an Update Ready refresh hold is active (separate from switch consent, C1 AM2). */
+let updateHoldToken: symbol | null = null
 /** Whether a confirmed switch is running, for every switch dialog to wait on (Sol R8). */
 const running = shallowRef(false)
 
@@ -40,12 +43,33 @@ function stateOf(editor: OpenEditor): string {
   return JSON.stringify([editor.generation(), editor.risk()])
 }
 
+function anyHoldActive(): boolean {
+  return consent !== null || updateHoldToken !== null
+}
+
 export function registerEditor(editor: OpenEditor): () => void {
   editors.add(editor)
-  // A chart opened while a confirmed switch runs is read-only too (Sol R2): nothing can be typed
-  // into it that the warning didn't cover and the switch would then let go.
-  if (consent !== null) editor.setInert(true)
+  // A chart opened while a confirmed switch or update hold runs is read-only too (Sol R2, C1 AM2).
+  if (anyHoldActive()) editor.setInert(true)
   return () => editors.delete(editor)
+}
+
+/** Registers an editable form's dirty-state predicate so Refresh never drops unsaved form input. */
+export function registerDirtyForm(isDirty: () => boolean): () => void {
+  dirtyForms.add(isDirty)
+  return () => dirtyForms.delete(isDirty)
+}
+
+export function hasDirtyForms(): boolean {
+  for (const check of dirtyForms) {
+    if (check()) return true
+  }
+  return false
+}
+
+/** True when any unrestored draft sits only in memory (C1 AM2); exposes zero owner/content data. */
+export function hasRecoveries(): boolean {
+  return recoveries.size > 0
 }
 
 /** Saves every open editor; `true` when none has unsaved text left. */
@@ -94,7 +118,7 @@ export function confirmedSwitchRunning(): boolean {
  * runs, and only the switch that locked the editors unlocks them (Sol R8).
  */
 export function beginConfirmedSwitch(): ConfirmedSwitch | null {
-  if (consent !== null) return null
+  if (anyHoldActive()) return null
   const shown = new Map([...editors].map((editor) => [editor, stateOf(editor)]))
   consent = shown
   running.value = true
@@ -104,7 +128,9 @@ export function beginConfirmedSwitch(): ConfirmedSwitch | null {
       if (consent !== shown) return
       consent = null
       running.value = false
-      for (const editor of editors) editor.setInert(false)
+      if (!anyHoldActive()) {
+        for (const editor of editors) editor.setInert(false)
+      }
     },
     async stillAsShown() {
       for (const editor of editors) {
@@ -116,6 +142,31 @@ export function beginConfirmedSwitch(): ConfirmedSwitch | null {
       const clean = [...editors].filter((editor) => editor.risk() === null)
       const stored = await Promise.all(clean.map((editor) => editor.stored().catch(() => false)))
       return stored.every(Boolean)
+    },
+  }
+}
+
+export interface UpdateHold {
+  release(): void
+}
+
+/**
+ * Holds every open editor inert while an explicit Update Ready refresh runs (C1 AM2).
+ * Mutually exclusive with `beginConfirmedSwitch()` and never sets switch `consent`, so
+ * `lettingGo()` stays false.
+ */
+export function beginUpdateHold(): UpdateHold | null {
+  if (anyHoldActive()) return null
+  const token = Symbol('update-hold')
+  updateHoldToken = token
+  for (const editor of editors) editor.setInert(true)
+  return {
+    release() {
+      if (updateHoldToken !== token) return
+      updateHoldToken = null
+      if (!anyHoldActive()) {
+        for (const editor of editors) editor.setInert(false)
+      }
     },
   }
 }
@@ -257,7 +308,9 @@ export function forget(recovery: Recovery): void {
 /** Test support: a clean slate. */
 export function resetUnsaved(): void {
   editors.clear()
+  dirtyForms.clear()
   recoveries.clear()
   consent = null
+  updateHoldToken = null
   running.value = false
 }

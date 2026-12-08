@@ -4,6 +4,8 @@ import type { ManagedDatabase } from '../open'
 import {
   libraryTables,
   type ArrangementRecord,
+  type SetlistEntryRecord,
+  type SetlistRecord,
   type SongRecord,
   type SongTagRecord,
   type TagRecord,
@@ -174,5 +176,132 @@ export async function forEachArrangementPage(
     last = page.at(-1)?.id ?? null
     await visit(page.filter((row) => row.deletedAt === null))
     if (page.length < pageSize) return
+  }
+}
+
+// Setlists (C1 PLAN.md §2.2, SET-01–SET-04) ----------------------------------------------------
+
+export function byEntryOrder(a: SetlistEntryRecord, b: SetlistEntryRecord): number {
+  if (a.position !== b.position) return a.position - b.position
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
+export interface SetlistListItem {
+  readonly setlist: SetlistRecord
+  readonly entryCount: number
+}
+
+export async function readSetlists(db: Dexie): Promise<SetlistListItem[]> {
+  const tables = libraryTables(db)
+  const [setlists, entries] = await Promise.all([
+    tables.setlists.toArray(),
+    tables.setlistEntries.toArray(),
+  ])
+  const counts = new Map<string, number>()
+  for (const entry of entries) {
+    if (entry.deletedAt !== null) continue
+    counts.set(entry.setlistId, (counts.get(entry.setlistId) ?? 0) + 1)
+  }
+  return setlists
+    .filter((setlist) => setlist.deletedAt === null)
+    .map((setlist) => ({ setlist, entryCount: counts.get(setlist.id) ?? 0 }))
+}
+
+export type SetlistEntryStatus = 'ok' | 'archived' | 'missing'
+
+export interface ResolvedSetlistEntry {
+  readonly entry: SetlistEntryRecord
+  readonly status: SetlistEntryStatus
+  /** Live or tombstoned arrangement record if present locally (for SET-04 name precedence). */
+  readonly arrangement: ArrangementRecord | null
+  /** Live or tombstoned parent song record if present locally. */
+  readonly song: SongRecord | null
+  /** Live sibling arrangements of the song, in display order, for quick switching. */
+  readonly siblings: readonly ArrangementRecord[]
+}
+
+export interface SetlistDetail {
+  readonly setlist: SetlistRecord | null
+  readonly entries: readonly ResolvedSetlistEntry[]
+}
+
+export function readSetlistDetail(setlistId: string): (db: Dexie) => Promise<SetlistDetail> {
+  return async (db) => {
+    const tables = libraryTables(db)
+    const setlist = (await tables.setlists.get(setlistId)) ?? null
+    if (setlist === null || setlist.deletedAt !== null) return { setlist: null, entries: [] }
+    const rawEntries = (await tables.setlistEntries.where('setlistId').equals(setlistId).toArray())
+      .filter((entry) => entry.deletedAt === null)
+      .sort(byEntryOrder)
+    if (rawEntries.length === 0) return { setlist, entries: [] }
+
+    const arrIds = [...new Set(rawEntries.map((entry) => entry.arrangementId))]
+    const arrList = await tables.arrangements.bulkGet(arrIds)
+    const arrById = new Map<string, ArrangementRecord>()
+    for (const arr of arrList) {
+      if (arr !== undefined) arrById.set(arr.id, arr)
+    }
+
+    const songIds = [...new Set([...arrById.values()].map((arr) => arr.songId))]
+    const [songList, siblingList] = await Promise.all([
+      tables.songs.bulkGet(songIds),
+      songIds.length === 0
+        ? Promise.resolve([] as ArrangementRecord[])
+        : tables.arrangements.where('songId').anyOf(songIds).toArray(),
+    ])
+    const songById = new Map<string, SongRecord>()
+    for (const song of songList) {
+      if (song !== undefined) songById.set(song.id, song)
+    }
+    const siblingsBySong = new Map<string, ArrangementRecord[]>()
+    for (const arr of siblingList) {
+      if (arr.deletedAt !== null) continue
+      const list = siblingsBySong.get(arr.songId) ?? []
+      list.push(arr)
+      siblingsBySong.set(arr.songId, list)
+    }
+    for (const list of siblingsBySong.values()) list.sort(byCreation)
+
+    const resolved: ResolvedSetlistEntry[] = rawEntries.map((entry) => {
+      const arrangement = arrById.get(entry.arrangementId) ?? null
+      const song = arrangement === null ? null : (songById.get(arrangement.songId) ?? null)
+      const isLive =
+        arrangement !== null &&
+        arrangement.deletedAt === null &&
+        song !== null &&
+        song.deletedAt === null
+      const status: SetlistEntryStatus = !isLive
+        ? 'missing'
+        : song.isArchived === 1
+          ? 'archived'
+          : 'ok'
+      const siblings = isLive ? (siblingsBySong.get(song.id) ?? []) : []
+      return { entry, status, arrangement, song, siblings }
+    })
+    return { setlist, entries: resolved }
+  }
+}
+
+export interface LocalImportSnapshot {
+  readonly songs: ReadonlyMap<string, SongRecord>
+  readonly arrangements: ReadonlyMap<string, ArrangementRecord>
+  readonly setlists: ReadonlyMap<string, SetlistRecord>
+  readonly setlistEntries: ReadonlyMap<string, SetlistEntryRecord>
+}
+
+/** Reads every record (including tombstones) needed to plan a non-destructive setlist import. */
+export async function readLocalImportSnapshot(db: Dexie): Promise<LocalImportSnapshot> {
+  const tables = libraryTables(db)
+  const [songs, arrangements, setlists, setlistEntries] = await Promise.all([
+    tables.songs.toArray(),
+    tables.arrangements.toArray(),
+    tables.setlists.toArray(),
+    tables.setlistEntries.toArray(),
+  ])
+  return {
+    songs: new Map(songs.map((row) => [row.id, row])),
+    arrangements: new Map(arrangements.map((row) => [row.id, row])),
+    setlists: new Map(setlists.map((row) => [row.id, row])),
+    setlistEntries: new Map(setlistEntries.map((row) => [row.id, row])),
   }
 }

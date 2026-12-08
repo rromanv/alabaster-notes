@@ -146,9 +146,9 @@ export default defineConfigWithVueTs(
     rules: { 'no-restricted-syntax': restrictedSyntax('editorContent') },
   },
   {
-    // Library logic and storage use the light engine entry only (B2 PLAN.md §2, §17 AM9).
+    // Library, setlists, and storage use the light engine entry only (B2 PLAN.md §2, C1 PLAN.md §6).
     name: 'app/client-light-engine',
-    files: ['src/client/library/**/*.ts', 'src/client/db/**/*.ts'],
+    files: ['src/client/library/**/*.ts', 'src/client/db/**/*.ts', 'src/client/setlists/**/*.ts'],
     plugins: { 'app-local': appLocalPlugin },
     rules: { 'app-local/light-engine-only': 'error' },
   },
@@ -249,6 +249,14 @@ export default defineConfigWithVueTs(
           ],
         },
       ],
+    },
+  },
+  {
+    // Explicit user-triggered update activation only (C1 PLAN.md §5, AM6).
+    name: 'app/service-worker-entry',
+    files: ['src/client/sw/sw.ts'],
+    rules: {
+      'no-restricted-syntax': restrictedSyntax('fetchCall', 'skipWaiting'),
     },
   },
   {

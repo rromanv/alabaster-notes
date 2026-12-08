@@ -9,6 +9,8 @@ export const LIMITS = {
   sourceReference: 500,
   arrangementName: 120,
   setlistName: 120,
+  setlistNotes: 10_000,
+  entryNotes: 2_000,
   tag: 60,
   chartSource: 60_000,
 } as const

@@ -51,13 +51,25 @@ const defaultTimers: ShellTimers = {
   },
 }
 
+export interface WaitingUpdate {
+  readonly worker: ServiceWorker
+  readonly buildId: string
+}
+
+export interface UpdateReadyInfo {
+  readonly ready: boolean
+  readonly buildId: string | null
+}
+
 export class ShellTracker {
   readonly #options: ShellTrackerOptions
   readonly #timers: ShellTimers
   readonly #timeoutMs: number
   readonly #repairTimeoutMs: number
   readonly #listeners = new Set<(state: ShellState) => void>()
+  readonly #updateListeners = new Set<(info: UpdateReadyInfo) => void>()
   #state: ShellState = 'checking'
+  #waiting: WaitingUpdate | null = null
   #registration: ServiceWorkerRegistration | null = null
   /** Bumped by Try Again (register again) and by stop(). */
   #registrationGeneration = 0
@@ -87,9 +99,32 @@ export class ShellTracker {
     return this.#state
   }
 
+  get updateReady(): boolean {
+    return this.#waiting !== null
+  }
+
+  get waitingBuildId(): string | null {
+    return this.#waiting?.buildId ?? null
+  }
+
+  /** The currently verified waiting worker (for explicit user Refresh outside performance mode). */
+  waitingWorker(): WaitingUpdate | null {
+    const waiting = this.#waiting
+    if (waiting === null) return null
+    if (this.#registration?.waiting !== waiting.worker || waiting.worker.state !== 'installed') {
+      return null
+    }
+    return waiting
+  }
+
   subscribe(listener: (state: ShellState) => void): () => void {
     this.#listeners.add(listener)
     return () => this.#listeners.delete(listener)
+  }
+
+  subscribeUpdateReady(listener: (info: UpdateReadyInfo) => void): () => void {
+    this.#updateListeners.add(listener)
+    return () => this.#updateListeners.delete(listener)
   }
 
   start(): Promise<void> {
@@ -134,11 +169,13 @@ export class ShellTracker {
     this.#stopped = true
     this.#registrationGeneration += 1
     this.#requestSequence += 1
+    this.#waiting = null
     if (this.#controllerListener !== null) {
       this.#options.container?.removeEventListener('controllerchange', this.#controllerListener)
       this.#controllerListener = null
     }
     this.#listeners.clear()
+    this.#updateListeners.clear()
   }
 
   /** controllerchange, a tracked worker reaching `activated`, or an update waiting. */
@@ -237,13 +274,15 @@ export class ShellTracker {
         // A controlled page already re-checked on controllerchange; this event is a
         // late echo of the same activation and must not trigger a second check.
         if ((this.#options.container?.controller ?? null) === null) this.#onLifecycleEvent()
-      } else if (
-        worker.state === 'redundant' &&
-        registration.active === null &&
-        this.#repairTarget === null
-      ) {
-        this.#requestSequence += 1
-        this.#set('error')
+      } else if (worker.state === 'redundant') {
+        if (registration.active === null && this.#repairTarget === null) {
+          this.#requestSequence += 1
+          this.#setWaiting(null)
+          this.#set('error')
+        } else if (this.#waiting?.worker === worker) {
+          this.#setWaiting(null)
+          this.#onLifecycleEvent()
+        }
       }
     }
     worker.addEventListener('statechange', onStateChange)
@@ -345,28 +384,34 @@ export class ShellTracker {
       await this.#evaluate()
       return
     }
-    const superseded = await this.#waitingVersionConfirmed(reply)
+    const waiting = await this.#probeWaiting()
     if (!this.#stillCurrent(sequence, target, controlled)) {
       if (this.#ownsState(sequence)) await this.#evaluate()
       return
     }
+    const superseded =
+      reply !== null &&
+      reply.total > 0 &&
+      reply.missing > 0 &&
+      waiting !== null &&
+      waiting.buildId !== reply.buildId
+    this.#setWaiting(waiting !== null && waiting.buildId !== this.#options.buildId ? waiting : null)
     this.#set(this.#classify(reply, controlled, superseded))
   }
 
   /**
-   * `superseded` needs evidence, not just a worker in the `installed` state (PR
-   * Council Round 3): the waiting worker itself must report a complete saved copy of
-   * a different build. Anything less (no reply, missing files, the same build after
-   * a rollback) leaves the line `incomplete`, with Try Again.
+   * Verifies a waiting worker (`installed`) has a complete saved copy. Feeds `superseded`
+   * (comparing against the active worker's `reply.buildId`, preserving eviction Test 12) and
+   * `updateReady` (comparing against this page's `this.#options.buildId`).
    */
-  async #waitingVersionConfirmed(reply: PrecacheStatusMessage | null): Promise<boolean> {
-    if (reply === null || reply.total === 0 || reply.missing === 0) return false
+  async #probeWaiting(): Promise<WaitingUpdate | null> {
     const waiting = this.#registration?.waiting ?? null
-    if (waiting?.state !== 'installed') return false
+    if (waiting?.state !== 'installed') return null
     const other = await this.#ask(waiting, checkPrecacheMessage, this.#timeoutMs)
-    return (
-      other !== null && other.total > 0 && other.missing === 0 && other.buildId !== reply.buildId
-    )
+    if (other === null || other.total === 0 || other.missing > 0) {
+      return null
+    }
+    return { worker: waiting, buildId: other.buildId }
   }
 
   /**
@@ -396,5 +441,14 @@ export class ShellTracker {
     if (this.#stopped || this.#state === state) return
     this.#state = state
     for (const listener of this.#listeners) listener(state)
+  }
+
+  #setWaiting(next: WaitingUpdate | null): void {
+    if (this.#stopped) return
+    const prev = this.#waiting
+    if (prev?.worker === next?.worker && prev?.buildId === next?.buildId) return
+    this.#waiting = next
+    const info: UpdateReadyInfo = { ready: next !== null, buildId: next?.buildId ?? null }
+    for (const listener of this.#updateListeners) listener(info)
   }
 }

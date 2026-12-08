@@ -6,6 +6,7 @@ import LibraryGate from '@/components/LibraryGate.vue'
 import SettingsView from '@/views/SettingsView.vue'
 import { format, t } from '@/copy/en'
 import { useAccountStore, type AccountStore } from '@/stores/account'
+import { useLibraryStore } from '@/stores/library'
 import type { useReadinessStore } from '@/stores/readiness'
 
 import { mountWithApp, type Mounted } from './mount'
@@ -47,6 +48,9 @@ async function mountWith(
     store.online = online
     account = useAccountStore()
     account.profile = ALICE
+    if (library === 'complete') {
+      useLibraryStore().session = { userId: ALICE.userId, libraryId: ALICE.libraryId }
+    }
     account.connect({
       tryAgain: () => {
         calls.list.push('tryAgain')
@@ -68,8 +72,7 @@ async function mountWith(
 
 const gate = {
   components: { LibraryGate },
-  template:
-    '<LibraryGate empty-headline="empty.setlists.headline" empty-body="empty.setlists.bodyNow" count-kind="setlists" />',
+  template: '<LibraryGate><p data-testid="slot-content">ok</p></LibraryGate>',
 }
 
 describe('AccountSection', () => {
@@ -181,21 +184,11 @@ describe('SettingsView songbook line', () => {
 })
 
 describe('LibraryGate with A3 signals', () => {
-  it('a complete songbook with setlists shows the saved count, never the empty state', async () => {
+  it('renders its slot content when the songbook is complete', async () => {
     const { wrapper } = await mountWith(gate, 'complete', (a) => {
       a.counts = { songs: 150, drafts: 20, setlists: 3 }
     })
-    expect(wrapper.get('[data-testid="saved-count"]').text()).toBe(
-      format('saved.setlists.other', { count: 3 }),
-    )
-    expect(wrapper.find('h2').exists()).toBe(false)
-  })
-
-  it('one setlist reads in the singular', async () => {
-    const { wrapper } = await mountWith(gate, 'complete', (a) => {
-      a.counts = { songs: 1, drafts: 0, setlists: 1 }
-    })
-    expect(wrapper.get('[data-testid="saved-count"]').text()).toBe(t('saved.setlists.one'))
+    expect(wrapper.get('[data-testid="slot-content"]').text()).toBe('ok')
   })
 
   it('downloading shows the approved line with a named progress bar', async () => {

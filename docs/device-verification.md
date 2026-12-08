@@ -38,7 +38,7 @@ The A3 code pull request does not wait for this gate. It stays **Pending** until
 2. **Deploy.**
 
    ```sh
-   pnpm build && pnpm check:deploy-config && pnpm exec wrangler deploy -c wrangler.json --env=preview
+   DEPLOY_CHANNEL=preview pnpm build && pnpm check:deploy-config && pnpm exec wrangler deploy -c wrangler.json --env=preview
    ```
 
    *Expected:* The printed bindings show `ENVIRONMENT ("preview")`, the preview database ID, and no `ALLOW_MOCK_AUTH`.
@@ -120,3 +120,24 @@ Run on a deployed build that includes Slice B3, on a physical iPhone and iPad (i
 | E1 | <model>, iOS <version> | Installed app | <what happened> |
 
 When every step has a recorded result, mark `[Human Gate] B3` complete in the B3 pull request.
+
+## F. Slice C1: setlists & performance mode (`[Human Gate]` — Pending for Milestone D)
+
+Run on a deployed build that includes Slice C1, on a physical iPhone and iPad (iOS/iPadOS 27, the installed app) and in the Mac Safari web app, signed in to a songbook with songs. Physical hardware verification for Slice C1 is gated under Milestone D (`PRD.md` §9, §10). Automated tests simulate Screen Wake Lock rejection/reacquisition, offline setlists, swipe, auto-scroll, and multi-tab update guards in Chromium, and do not replace these physical device checks.
+
+1. **Offline setlist prep.** Turn on airplane mode, open **Setlists**, create a setlist with a date and notes, add songs (including the same song twice with different keys or capo frets), reorder with the buttons, export a setlist `.zip` bundle, and import it back.
+   *Expected:* every change saves offline, original arrangements stay untouched, and re-importing the same bundle adds a separate copy without overwriting existing setlists or charts.
+2. **Performance layout & safe areas.** Open **Start Performance** in portrait and landscape on iPhone and iPad, and check Light and Dark themes and High contrast (with **Display** and **Key & Capo** dialogs open).
+   *Expected:* no sidebar or tab bar, clear safe-area margins around notches/home indicator, legible chords aligned above lyrics, and matching dialog themes.
+3. **Screen Wake Lock & visibility.** Stay on a chart during performance, lock or background the app, and return.
+   *Expected:* screen stays awake where supported; when Wake Lock is unavailable (e.g., Low Power Mode), the non-disruptive notice appears without blocking the chart.
+4. **Auto-scroll & touch navigation.** Start auto-scroll, change speed, scroll manually with your thumb, use Page Up/Page Down, and swipe between songs.
+   *Expected:* manual scrolling and page buttons pause auto-scroll right away; horizontal swipes change songs without hijacking vertical scroll or horizontal tab blocks.
+5. **Non-disruptive updates.** Deploy a newer preview build while performing in one window so the browser stages the update in the background.
+   *Expected:* no Update Ready banner, login dialog, or reload interrupts Performance Mode; exiting Performance Mode shows the update notice with **Refresh** and **Later**.
+
+| Step | Device and OS | Browser or app | Result |
+| --- | --- | --- | --- |
+| F1 | <model>, iOS <version> | Installed app | <what happened> |
+
+When every step has a recorded result, record the pass in the Milestone D release checklist.

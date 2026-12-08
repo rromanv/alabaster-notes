@@ -146,6 +146,20 @@ Slice B3 adds the chart editor. Open a song and tap **Edit Chart** to edit its c
 
 What B3 does not do yet: transposition and capo controls arrive in Slice C1; resolving sync conflicts between devices arrives in Slice C3. The editors load only when a chart is opened for editing, and are kept on this device for offline use. Testing on real iPhones, iPads and Macs (`[Human Gate] B3`) is the owner's checklist in section E of [`docs/device-verification.md`](docs/device-verification.md), pending.
 
+## What Slice C1 adds (`v0.1.0`)
+
+Slice C1 brings setlists, distraction-free performance mode, and non-disruptive updates offline.
+
+- **Setlists:** Create, rename, add optional calendar dates and notes to, duplicate, archive/restore, and delete setlists offline. Add songs (including the same song more than once, excluding drafts by default unless toggled), reorder entries with touch-friendly Up/Down buttons or drag-and-drop, and set per-entry arrangements, setlist keys, guitar capo frets (shown when Guitar is selected), and performance notes without changing the original arrangement.
+- **Missing & archived resolution:** Deleting a song or arrangement, or archiving a song, never silently drops setlist entries; entries show a clear notice with explicit **Pick Another Arrangement**, **Restore Song**, or **Remove from Setlist** controls.
+- **Portable setlist bundles:** Export and import `.zip` setlist bundles offline with versioned `setlist.json` references and individual UTF-8 `.chordpro` files, checked before anything is saved, with a preview that never overwrites existing charts or brings back deleted songs (portable setlist bundles aren’t a full library backup).
+- **Performance mode:** Open any song or setlist in a distraction-free, full-screen layout that stays clear of device notches and home bars, with adjustable text size, line spacing, chord colors, contrast, theme (light/dark/system, including open dialogs), and chords-or-lyrics display saved locally per device. Navigate with large Previous/Next and Page Up/Page Down touch targets, song jump, optional swipe gestures, guarded keyboard shortcuts, and smooth auto-scroll that pauses automatically on manual scrolling, song changes, or hiding the app.
+- **Live transposition & capo:** Transpose sounding harmony and adjust guitar capo during performance without changing the original arrangement, apply overrides back to a setlist entry, or explicitly **Save as New Arrangement**.
+- **Screen Wake Lock & non-disruptive updates:** Requests Screen Wake Lock while performing (reacquiring it when you return to the app and showing a calm banner when unavailable), suppresses background network checks and login dialogs during performance, and shows an **Update Ready** notice only outside Performance Mode that saves open edits first and refuses to reload if you still have unsaved work or another window is performing.
+- **Preferences & version visibility:** **Settings** now includes the **Instrument** (`Guitar` / `Piano`) toggle and displays the semantic version and commit SHA (`v0.1.0 (<sha>)`, or `v0.1.0-preview.<sha>` when built with `DEPLOY_CHANNEL=preview`) alongside the build ID.
+
+What C1 does not do yet: full-library backup/restore and device removal arrive in Slice C2, and multi-device sync arrives in Slice C3. Physical iOS/iPadOS 27 hardware verification for Slice C1 is tracked in section F of [`docs/device-verification.md`](docs/device-verification.md) (gated under Milestone D).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -217,7 +231,7 @@ pnpm exec playwright install chromium
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for Slice B3
+- `PLAN.md` — approved technical implementation plan for Slice C1
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate] A3`, and the chart editor's `[Human Gate] B3` in section E)
+- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate] A3`, B3 in section E, and C1 pending Milestone D checks in section F)

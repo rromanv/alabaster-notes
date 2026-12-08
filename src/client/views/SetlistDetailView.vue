@@ -1,0 +1,623 @@
+<script setup lang="ts">
+import { ArrowLeft, Ellipsis, Play, Plus } from '@lucide/vue'
+import { useTitle } from '@vueuse/core'
+import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+
+import LibraryGate from '@/components/LibraryGate.vue'
+import LiveRegion from '@/components/LiveRegion.vue'
+import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
+import ExportPanel from '@/components/library/ExportPanel.vue'
+import SetlistEntryRow from '@/components/setlists/SetlistEntryRow.vue'
+import SetlistFormDialog from '@/components/setlists/SetlistFormDialog.vue'
+import SongPickerDialog from '@/components/setlists/SongPickerDialog.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button, buttonVariants } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { documentTitle, documentTitleFor, format, t } from '@/copy/en'
+import type { ResolvedSetlistEntry } from '@/db/library/live'
+import { setFlag } from '@/db/library/operations'
+import { localRevOf } from '@/db/library/records'
+import {
+  addSetlistEntry,
+  deleteSetlist,
+  duplicateSetlist,
+  removeSetlistEntry,
+  reorderSetlistEntries,
+  setSetlistArchived,
+  updateSetlist,
+  updateSetlistEntry,
+} from '@/db/library/setlist-operations'
+import type { PreparedFile } from '@/export/download'
+import { failureKey } from '@/library/messages'
+import { useOwnerSession } from '@/library/use-owner'
+import { usePreference } from '@/library/use-preference'
+import { useRouteHeading } from '@/library/use-route-heading'
+import { cn } from '@/lib/utils'
+import { exportSetlistBundle, SetlistBundleError } from '@/setlists/bundle'
+import { useSetlistDetail } from '@/setlists/use-setlists'
+
+import { fitUtf16, LIMITS } from '../../shared/limits'
+
+const route = useRoute()
+const router = useRouter()
+const owner = useOwnerSession()
+
+const setlistId = computed(() => String(route.params.setlistId ?? ''))
+const detail = useSetlistDetail(setlistId)
+const setlist = computed(() => detail.value?.setlist ?? null)
+const entries = computed(() => detail.value?.entries ?? [])
+
+const headingEl = useTemplateRef<HTMLElement>('headingEl')
+useRouteHeading(headingEl)
+useTitle(
+  computed(() =>
+    setlist.value === null ? documentTitle('nav.setlists') : documentTitleFor(setlist.value.name),
+  ),
+)
+
+const instrument = usePreference('instrument')
+// Guitar supports capo (`supportsCapo === true`); piano hides capo controls (MUS-07).
+const showCapo = computed(() => instrument.value.value === 'guitar')
+
+const busy = ref(false)
+const message = ref<string | null>(null)
+const editOpen = ref(false)
+const editError = ref<string | null>(null)
+const pickerOpen = ref(false)
+const pickerError = ref<string | null>(null)
+const pickerStatus = ref<string | null>(null)
+const pickerTargetEntry = ref<ResolvedSetlistEntry | null>(null)
+const deleteOpen = ref(false)
+const dragState = ref<{ readonly entryId: string; readonly order: readonly string[] } | null>(null)
+const exportPanel = useTemplateRef<InstanceType<typeof ExportPanel>>('exportPanel')
+const moreTriggerRef = useTemplateRef<{ $el: HTMLElement }>('moreTriggerRef')
+const moreTrigger = (): HTMLElement | null => moreTriggerRef.value?.$el ?? null
+
+const missingCount = computed(
+  () => entries.value.filter((item) => item.status === 'missing').length,
+)
+
+const exportNote = computed(() => {
+  if (missingCount.value === 0) return t('setlist.exportNote')
+  return missingCount.value === 1
+    ? t('setlist.exportNoteWithMissing.one')
+    : format('setlist.exportNoteWithMissing.other', { count: missingCount.value })
+})
+
+function openEditDialog(): void {
+  editError.value = null
+  editOpen.value = true
+}
+
+function openAddPicker(): void {
+  pickerTargetEntry.value = null
+  pickerError.value = null
+  pickerStatus.value = null
+  pickerOpen.value = true
+}
+
+function openReplacePicker(item: ResolvedSetlistEntry): void {
+  pickerTargetEntry.value = item
+  pickerError.value = null
+  pickerStatus.value = null
+  pickerOpen.value = true
+}
+
+async function onEditSubmit(payload: {
+  readonly name: string
+  readonly date: string | null
+  readonly notes: string | null
+  readonly expectedRevision?: number
+}): Promise<void> {
+  if (setlist.value === null) return
+  const deps = owner.deps()
+  if (deps === null) {
+    editError.value = t(failureKey('stale'))
+    return
+  }
+  busy.value = true
+  editError.value = null
+  try {
+    const result = await updateSetlist(deps, {
+      setlistId: setlist.value.id,
+      rev: payload.expectedRevision ?? localRevOf(setlist.value),
+      patch: {
+        name: payload.name,
+        date: payload.date,
+        notes: payload.notes,
+      },
+    })
+    if (result.kind === 'ok') {
+      editOpen.value = false
+      return
+    }
+    editError.value = t(failureKey(result.kind))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onPickerSelect(arrangementId: string): Promise<void> {
+  if (setlist.value === null) return
+  const deps = owner.deps()
+  if (deps === null) {
+    pickerError.value = t(failureKey('stale'))
+    return
+  }
+  busy.value = true
+  pickerError.value = null
+  pickerStatus.value = null
+  try {
+    const target = pickerTargetEntry.value
+    const result =
+      target === null
+        ? await addSetlistEntry(deps, { setlistId: setlist.value.id, arrangementId })
+        : await updateSetlistEntry(deps, {
+            setlistId: setlist.value.id,
+            entryId: target.entry.id,
+            rev: localRevOf(target.entry),
+            patch: { arrangementId },
+          })
+    if (result.kind === 'ok') {
+      if (target !== null) pickerOpen.value = false
+      else pickerStatus.value = t('save.saved')
+      return
+    }
+    pickerError.value = t(failureKey(result.kind))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onUpdateEntry(
+  item: ResolvedSetlistEntry,
+  patch: {
+    readonly arrangementId?: string
+    readonly keyOverride?: string | null
+    readonly capoOverride?: number | null
+    readonly notes?: string | null
+  },
+): Promise<void> {
+  if (setlist.value === null) return
+  const deps = owner.deps()
+  if (deps === null) {
+    message.value = t(failureKey('stale'))
+    return
+  }
+  busy.value = true
+  message.value = null
+  try {
+    const result = await updateSetlistEntry(deps, {
+      setlistId: setlist.value.id,
+      entryId: item.entry.id,
+      rev: localRevOf(item.entry),
+      patch,
+    })
+    if (result.kind !== 'ok') message.value = t(failureKey(result.kind))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onRemoveEntry(item: ResolvedSetlistEntry): Promise<void> {
+  if (setlist.value === null) return
+  const deps = owner.deps()
+  if (deps === null) {
+    message.value = t(failureKey('stale'))
+    return
+  }
+  busy.value = true
+  message.value = null
+  try {
+    const result = await removeSetlistEntry(deps, setlist.value.id, item.entry.id)
+    if (result.kind !== 'ok') message.value = t(failureKey(result.kind))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function reorderOrder(
+  expectedOrder: readonly string[],
+  orderedIds: readonly string[],
+): Promise<void> {
+  if (setlist.value === null) return
+  const deps = owner.deps()
+  if (deps === null) {
+    message.value = t(failureKey('stale'))
+    return
+  }
+  busy.value = true
+  message.value = null
+  try {
+    const result = await reorderSetlistEntries(deps, {
+      setlistId: setlist.value.id,
+      expectedOrder,
+      orderedIds,
+    })
+    if (result.kind !== 'ok') message.value = t(failureKey(result.kind))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function reorderByIndices(fromIndex: number, toIndex: number): Promise<void> {
+  if (setlist.value === null || fromIndex === toIndex) return
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= entries.value.length ||
+    toIndex >= entries.value.length
+  ) {
+    return
+  }
+  const expectedOrder = entries.value.map((item) => item.entry.id)
+  const orderedIds = [...expectedOrder]
+  const [moved] = orderedIds.splice(fromIndex, 1)
+  if (moved === undefined) return
+  orderedIds.splice(toIndex, 0, moved)
+  await reorderOrder(expectedOrder, orderedIds)
+}
+
+function onMoveEntry(index: number, direction: 'up' | 'down'): void {
+  const next = direction === 'up' ? index - 1 : index + 1
+  void reorderByIndices(index, next)
+}
+
+function onDragStart(entryId: string): void {
+  dragState.value = {
+    entryId,
+    order: entries.value.map((item) => item.entry.id),
+  }
+}
+
+function onDragEnd(): void {
+  dragState.value = null
+}
+
+function onDropEntry(targetEntryId: string): void {
+  const drag = dragState.value
+  dragState.value = null
+  if (drag === null || drag.entryId === targetEntryId) return
+  const fromIndex = drag.order.indexOf(drag.entryId)
+  const toIndex = drag.order.indexOf(targetEntryId)
+  if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return
+  const orderedIds = [...drag.order]
+  const [moved] = orderedIds.splice(fromIndex, 1)
+  if (moved === undefined) return
+  orderedIds.splice(toIndex, 0, moved)
+  // Pass the order captured at drag start so any concurrent tab reorder rejects cleanly.
+  void reorderOrder(drag.order, orderedIds)
+}
+
+async function onRestoreSong(songId: string): Promise<void> {
+  const deps = owner.deps()
+  if (deps === null) {
+    message.value = t(failureKey('stale'))
+    return
+  }
+  busy.value = true
+  message.value = null
+  try {
+    const result = await setFlag(deps, songId, 'isArchived', false)
+    if (result.kind !== 'ok') message.value = t(failureKey(result.kind))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onToggleArchived(): Promise<void> {
+  if (setlist.value === null) return
+  const deps = owner.deps()
+  if (deps === null) {
+    message.value = t(failureKey('stale'))
+    return
+  }
+  busy.value = true
+  message.value = null
+  try {
+    const result = await setSetlistArchived(
+      deps,
+      setlist.value.id,
+      !(setlist.value.isArchived ?? false),
+    )
+    if (result.kind !== 'ok') message.value = t(failureKey(result.kind))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onDuplicate(): Promise<void> {
+  if (setlist.value === null) return
+  const deps = owner.deps()
+  if (deps === null) {
+    message.value = t(failureKey('stale'))
+    return
+  }
+  busy.value = true
+  message.value = null
+  try {
+    const copyName = fitUtf16(
+      `${setlist.value.name} ${t('setlist.copySuffix')}`,
+      LIMITS.setlistName,
+    )
+    const result = await duplicateSetlist(deps, setlist.value.id, copyName)
+    if (result.kind === 'ok') {
+      await router.push({ name: 'setlist', params: { setlistId: result.value } })
+      return
+    }
+    message.value = t(failureKey(result.kind))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onConfirmDelete(): Promise<void> {
+  if (setlist.value === null) return
+  const deps = owner.deps()
+  if (deps === null) {
+    message.value = t(failureKey('stale'))
+    return
+  }
+  busy.value = true
+  message.value = null
+  try {
+    const result = await deleteSetlist(deps, setlist.value.id)
+    if (result.kind === 'ok') {
+      deleteOpen.value = false
+      await router.replace({ name: 'setlists' })
+      return
+    }
+    message.value = t(failureKey(result.kind))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function prepareExport(): Promise<PreparedFile | null> {
+  if (detail.value === null || detail.value.setlist === null) return null
+  message.value = null
+  try {
+    const result = await exportSetlistBundle(detail.value, t('name.untitled'))
+    return result.file
+  } catch (error: unknown) {
+    if (
+      error instanceof SetlistBundleError &&
+      (error.code === 'tooLarge' || error.code === 'tooManyEntries')
+    ) {
+      message.value = t('setlist.exportTooLarge')
+      return null
+    }
+    throw error
+  }
+}
+
+function startExport(): void {
+  exportPanel.value?.start(prepareExport)
+}
+
+function onExportDismiss(): void {
+  void nextTick(() => {
+    moreTrigger()?.focus()
+  })
+}
+</script>
+
+<template>
+  <section class="mx-auto flex max-w-3xl flex-col gap-6">
+    <div>
+      <RouterLink
+        :to="{ name: 'setlists' }"
+        class="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground"
+      >
+        <ArrowLeft class="size-4" aria-hidden="true" />
+        {{ t('setlists.backToList') }}
+      </RouterLink>
+    </div>
+
+    <LibraryGate>
+      <template v-if="detail !== null && setlist === null">
+        <div class="flex flex-col gap-3 rounded-lg border bg-card p-6">
+          <h1 tabindex="-1" class="text-xl font-semibold">{{ t('setlists.notFound') }}</h1>
+          <div>
+            <RouterLink :to="{ name: 'setlists' }" :class="buttonVariants({ variant: 'outline' })">
+              {{ t('setlists.backToList') }}
+            </RouterLink>
+          </div>
+        </div>
+      </template>
+
+      <article v-else-if="setlist !== null" class="flex flex-col gap-6">
+        <header class="flex flex-col gap-3">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="flex min-w-0 flex-1 flex-col gap-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <h1
+                  ref="headingEl"
+                  tabindex="-1"
+                  class="text-2xl font-semibold tracking-tight wrap-anywhere"
+                >
+                  {{ setlist.name }}
+                </h1>
+                <Badge v-if="setlist.isArchived" variant="outline">
+                  {{ t('setlist.archivedBadge') }}
+                </Badge>
+              </div>
+              <p
+                v-if="setlist.date"
+                class="text-sm text-muted-foreground"
+                data-testid="setlist-date"
+              >
+                {{ setlist.date }}
+              </p>
+            </div>
+
+            <div
+              class="flex shrink-0 items-center gap-1.5"
+              role="group"
+              :aria-label="t('setlist.actions')"
+            >
+              <RouterLink
+                v-if="entries.length > 0"
+                :to="{ name: 'perform-setlist', params: { setlistId: setlist.id } }"
+                :class="cn(buttonVariants(), 'min-h-11 px-3')"
+                data-testid="start-performance"
+              >
+                <Play class="size-4" aria-hidden="true" />
+                {{ t('setlist.startPerformance') }}
+              </RouterLink>
+              <Button
+                v-else
+                type="button"
+                class="min-h-11 px-3"
+                disabled
+                data-testid="start-performance"
+              >
+                <Play aria-hidden="true" />
+                {{ t('setlist.startPerformance') }}
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                class="min-h-11 px-3"
+                :aria-label="t('setlist.addSong')"
+                data-testid="add-song-to-setlist"
+                @click="openAddPicker"
+              >
+                <Plus aria-hidden="true" />
+                <span class="hidden sm:inline">{{ t('setlist.addSong') }}</span>
+              </Button>
+
+              <DropdownMenu>
+                <DropdownMenuTrigger as-child>
+                  <Button
+                    ref="moreTriggerRef"
+                    variant="outline"
+                    size="icon"
+                    class="size-11"
+                    :aria-label="t('setlist.moreActions')"
+                    data-testid="setlist-more"
+                  >
+                    <Ellipsis aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" data-testid="setlist-menu">
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem @select="openEditDialog">
+                      {{ t('setlist.editDetails') }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem @select="onDuplicate">
+                      {{ t('setlist.duplicate') }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem @select="onToggleArchived">
+                      {{ setlist.isArchived ? t('setlist.restore') : t('setlist.archive') }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem @select="startExport">
+                      {{ t('setlist.exportBundle') }}
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem variant="destructive" @select="deleteOpen = true">
+                      {{ t('setlist.delete') }}
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </div>
+
+          <p
+            v-if="setlist.notes"
+            class="rounded-lg border bg-card p-3 text-sm whitespace-pre-wrap"
+            data-testid="setlist-notes"
+          >
+            {{ setlist.notes }}
+          </p>
+        </header>
+
+        <LiveRegion role="alert" :text="message" class="text-destructive" />
+
+        <ExportPanel
+          ref="exportPanel"
+          :label="t('setlist.exportBundle')"
+          :prepare="prepareExport"
+          :note="exportNote"
+          triggered
+          @dismiss="onExportDismiss"
+        />
+
+        <div
+          v-if="entries.length === 0"
+          class="flex flex-col items-center gap-3 rounded-lg border bg-card p-8 text-center"
+          data-testid="setlist-empty-entries"
+        >
+          <p class="text-muted-foreground">{{ t('setlist.emptyEntries') }}</p>
+          <Button type="button" class="min-h-11" @click="openAddPicker">
+            <Plus aria-hidden="true" />
+            {{ t('setlist.addSong') }}
+          </Button>
+        </div>
+
+        <ol v-else class="flex flex-col gap-3" data-testid="setlist-entries">
+          <SetlistEntryRow
+            v-for="(item, index) in entries"
+            :key="item.entry.id"
+            :item="item"
+            :index="index"
+            :total="entries.length"
+            :setlist-id="setlist.id"
+            :show-capo="showCapo"
+            :busy="busy"
+            @move="(dir) => onMoveEntry(index, dir)"
+            @remove="onRemoveEntry(item)"
+            @pick-another="openReplacePicker(item)"
+            @restore-song="onRestoreSong"
+            @update-entry="(patch) => onUpdateEntry(item, patch)"
+            @drag-start="onDragStart"
+            @drag-end="onDragEnd"
+            @drop-on="onDropEntry"
+          />
+        </ol>
+
+        <SetlistFormDialog
+          v-model:open="editOpen"
+          mode="edit"
+          :initial-name="setlist.name"
+          :initial-date="setlist.date"
+          :initial-notes="setlist.notes"
+          :initial-revision="localRevOf(setlist)"
+          :saving="busy"
+          :error="editError"
+          @submit="onEditSubmit"
+        />
+
+        <SongPickerDialog
+          v-model:open="pickerOpen"
+          :mode="pickerTargetEntry === null ? 'add' : 'replace'"
+          :error="pickerError"
+          :status="pickerStatus"
+          @select="onPickerSelect"
+        />
+
+        <ConfirmDialog
+          v-model:open="deleteOpen"
+          :title="format('setlist.confirmDelete.title', { name: setlist.name })"
+          :body="t('setlist.confirmDelete.body')"
+          :confirm="t('setlist.delete')"
+          destructive
+          :return-focus="moreTrigger"
+          @confirm="onConfirmDelete"
+        />
+      </article>
+    </LibraryGate>
+  </section>
+</template>

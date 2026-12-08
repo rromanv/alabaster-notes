@@ -265,3 +265,204 @@
     min-width: 0;
   }
 }
+
+/*
+ * Performance Mode tokens & chart typography (C1 PLAN.md §4, AM6). Placed unlayered after `@theme`
+ * so Tailwind v4 `@layer utilities` (`text-base`, `leading-relaxed`, `text-primary`) never override
+ * chosen display settings, and theme/contrast tokens live on `html` so portaled dialogs match.
+ */
+:root {
+  --perf-chord-default: var(--primary);
+  --perf-chord-accent: oklch(0.45 0.14 40);
+  --perf-chord-contrast: oklch(0.32 0.14 255);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --perf-chord-accent: oklch(0.82 0.14 75);
+    --perf-chord-contrast: oklch(0.86 0.12 225);
+  }
+}
+
+html[data-perf-theme='light'] {
+  color-scheme: light;
+  --background: oklch(0.985 0.001 106.423);
+  --foreground: oklch(0.147 0.004 49.25);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.147 0.004 49.25);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.147 0.004 49.25);
+  --primary: oklch(0.216 0.006 56.043);
+  --primary-foreground: oklch(0.985 0.001 106.423);
+  --secondary: oklch(0.923 0.003 48.717);
+  --secondary-foreground: oklch(0.216 0.006 56.043);
+  --muted: oklch(0.97 0.001 106.424);
+  --muted-foreground: oklch(0.444 0.011 73.639);
+  --accent: oklch(0.923 0.003 48.717);
+  --accent-foreground: oklch(0.216 0.006 56.043);
+  --destructive: oklch(0.505 0.213 27.518);
+  --destructive-foreground: oklch(0.985 0.001 106.423);
+  --border: oklch(0.869 0.005 56.366);
+  --input: oklch(0.869 0.005 56.366);
+  --ring: oklch(0.374 0.01 67.558);
+  --perf-chord-default: oklch(0.216 0.006 56.043);
+  --perf-chord-accent: oklch(0.45 0.14 40);
+  --perf-chord-contrast: oklch(0.32 0.14 255);
+}
+
+html[data-perf-theme='dark'] {
+  color-scheme: dark;
+  --background: oklch(0.147 0.004 49.25);
+  --foreground: oklch(0.985 0.001 106.423);
+  --card: oklch(0.216 0.006 56.043);
+  --card-foreground: oklch(0.985 0.001 106.423);
+  --popover: oklch(0.216 0.006 56.043);
+  --popover-foreground: oklch(0.985 0.001 106.423);
+  --primary: oklch(0.923 0.003 48.717);
+  --primary-foreground: oklch(0.216 0.006 56.043);
+  --secondary: oklch(0.268 0.007 34.298);
+  --secondary-foreground: oklch(0.985 0.001 106.423);
+  --muted: oklch(0.268 0.007 34.298);
+  --muted-foreground: oklch(0.75 0.01 56.259);
+  --accent: oklch(0.268 0.007 34.298);
+  --accent-foreground: oklch(0.985 0.001 106.423);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.147 0.004 49.25);
+  --border: oklch(1 0 0 / 22%);
+  --input: oklch(1 0 0 / 26%);
+  --ring: oklch(0.869 0.005 56.366);
+  --perf-chord-default: oklch(0.95 0.003 48.717);
+  --perf-chord-accent: oklch(0.84 0.14 75);
+  --perf-chord-contrast: oklch(0.87 0.12 225);
+}
+
+html[data-perf-contrast='high'][data-perf-theme='light'],
+html[data-perf-contrast='high'][data-perf-theme='system'] {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.1 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.1 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.1 0 0);
+  --primary: oklch(0.1 0 0);
+  --primary-foreground: oklch(1 0 0);
+  --muted: oklch(0.94 0 0);
+  --muted-foreground: oklch(0.28 0 0);
+  --destructive: oklch(0.45 0.22 27.5);
+  --destructive-foreground: oklch(1 0 0);
+  --border: oklch(0.35 0 0);
+  --input: oklch(0.35 0 0);
+  --perf-chord-default: oklch(0.1 0 0);
+  --perf-chord-accent: oklch(0.38 0.15 35);
+  --perf-chord-contrast: oklch(0.25 0.16 255);
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-perf-contrast='high'][data-perf-theme='system'] {
+    --background: oklch(0.08 0 0);
+    --foreground: oklch(1 0 0);
+    --card: oklch(0.14 0 0);
+    --card-foreground: oklch(1 0 0);
+    --popover: oklch(0.14 0 0);
+    --popover-foreground: oklch(1 0 0);
+    --primary: oklch(1 0 0);
+    --primary-foreground: oklch(0.08 0 0);
+    --muted: oklch(0.2 0 0);
+    --muted-foreground: oklch(0.86 0 0);
+    --destructive: oklch(0.76 0.18 22);
+    --destructive-foreground: oklch(0.08 0 0);
+    --border: oklch(0.72 0 0);
+    --input: oklch(0.72 0 0);
+    --perf-chord-default: oklch(1 0 0);
+    --perf-chord-accent: oklch(0.88 0.15 80);
+    --perf-chord-contrast: oklch(0.9 0.12 220);
+  }
+}
+
+html[data-perf-contrast='high'][data-perf-theme='dark'] {
+  --background: oklch(0.08 0 0);
+  --foreground: oklch(1 0 0);
+  --card: oklch(0.14 0 0);
+  --card-foreground: oklch(1 0 0);
+  --popover: oklch(0.14 0 0);
+  --popover-foreground: oklch(1 0 0);
+  --primary: oklch(1 0 0);
+  --primary-foreground: oklch(0.08 0 0);
+  --muted: oklch(0.2 0 0);
+  --muted-foreground: oklch(0.86 0 0);
+  --destructive: oklch(0.76 0.18 22);
+  --destructive-foreground: oklch(0.08 0 0);
+  --border: oklch(0.72 0 0);
+  --input: oklch(0.72 0 0);
+  --perf-chord-default: oklch(1 0 0);
+  --perf-chord-accent: oklch(0.88 0.15 80);
+  --perf-chord-contrast: oklch(0.9 0.12 220);
+}
+
+[data-perf-font='14'] {
+  --perf-font-size: 0.875rem;
+}
+[data-perf-font='16'] {
+  --perf-font-size: 1rem;
+}
+[data-perf-font='18'] {
+  --perf-font-size: 1.125rem;
+}
+[data-perf-font='20'] {
+  --perf-font-size: 1.25rem;
+}
+[data-perf-font='22'] {
+  --perf-font-size: 1.375rem;
+}
+[data-perf-font='24'] {
+  --perf-font-size: 1.5rem;
+}
+[data-perf-font='26'] {
+  --perf-font-size: 1.625rem;
+}
+[data-perf-font='28'] {
+  --perf-font-size: 1.75rem;
+}
+[data-perf-font='30'] {
+  --perf-font-size: 1.875rem;
+}
+[data-perf-font='32'] {
+  --perf-font-size: 2rem;
+}
+
+[data-perf-spacing='compact'] {
+  --perf-line-height: 1.35;
+  --perf-section-gap: 1rem;
+}
+
+[data-perf-spacing='normal'] {
+  --perf-line-height: 1.65;
+  --perf-section-gap: 1.5rem;
+}
+
+[data-perf-spacing='relaxed'] {
+  --perf-line-height: 1.95;
+  --perf-section-gap: 2rem;
+}
+
+[data-perf-chord-color='default'] {
+  --perf-chord-color: var(--perf-chord-default);
+}
+
+[data-perf-chord-color='accent'] {
+  --perf-chord-color: var(--perf-chord-accent);
+}
+
+[data-perf-chord-color='high-contrast'] {
+  --perf-chord-color: var(--perf-chord-contrast);
+}
+
+[data-perf-chart] {
+  font-size: var(--perf-font-size, 1.125rem);
+  line-height: var(--perf-line-height, 1.65);
+  gap: var(--perf-section-gap, 1.5rem);
+}
+
+[data-perf-chart] [data-testid='chart-chord']:not([data-chord-status='annotation']) {
+  color: var(--perf-chord-color, var(--primary));
+}

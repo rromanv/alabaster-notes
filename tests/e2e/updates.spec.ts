@@ -49,7 +49,7 @@ function bOnlyChunk(): string {
 
 async function versionLine(page: Page): Promise<string> {
   await openSettings(page)
-  return (await page.getByTestId('app-version').textContent()) ?? ''
+  return (await page.getByTestId('app-build').textContent()) ?? ''
 }
 
 async function installA(page: Page): Promise<string[]> {
@@ -97,7 +97,7 @@ test('4. an update installs in the background and never disrupts the running win
     await page.evaluate(() => (window as unknown as { __windowMarker?: string }).__windowMarker),
   ).toBe('still-here')
   await expect(page.getByTestId('app-line')).toHaveText(appLine ?? '')
-  await expect(page.getByTestId('app-version')).toHaveText(settingsBefore)
+  await expect(page.getByTestId('app-build')).toHaveText(settingsBefore)
 
   // Offline, the page still opens an A route it never visited.
   await server.stop()
@@ -220,7 +220,7 @@ test('8. a page loaded outside the worker reports outdated, and Reload returns t
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Settings')
   expect(await page.evaluate(() => navigator.serviceWorker.controller)).toBeNull()
   await waitForShell(page, 'outdated')
-  await expect(page.getByTestId('app-version')).toContainText(BUILD_B.id)
+  await expect(page.getByTestId('app-build')).toContainText(BUILD_B.id)
   await expect(page.getByTestId('app-line')).toContainText(t('readiness.appOutdated'))
   expect(await workerStates(page)).toEqual({ active: 'activated', waiting: null, installing: null })
 
@@ -229,7 +229,7 @@ test('8. a page loaded outside the worker reports outdated, and Reload returns t
     .getByRole('button', { name: t('action.reload') })
     .click()
   await waitForShell(page, 'verified')
-  await expect(page.getByTestId('app-version')).toContainText(BUILD_A.id)
+  await expect(page.getByTestId('app-build')).toContainText(BUILD_A.id)
   expect(await page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true)
   expect(await session.violations()).toEqual([])
   await session.close()
@@ -302,13 +302,13 @@ test('9. an update that activates never deletes a later one still installing, th
   session = await launch(profile)
   await session.page.goto(`${server.origin}/settings`)
   await waitForShell(session.page, 'verified')
-  await expect(session.page.getByTestId('app-version')).toContainText(BUILD_C.id)
+  await expect(session.page.getByTestId('app-build')).toContainText(BUILD_C.id)
   await session.close()
   await server.stop()
   session = await launch(profile, { offline: true })
   await session.page.goto(`${server.origin}/settings`)
   await expect(session.page.getByRole('heading', { level: 1 })).toHaveText('Settings')
-  await expect(session.page.getByTestId('app-version')).toContainText(BUILD_C.id)
+  await expect(session.page.getByTestId('app-build')).toContainText(BUILD_C.id)
   await session.close()
 })
 

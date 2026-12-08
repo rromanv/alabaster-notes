@@ -7,6 +7,8 @@ const alias = { '@': fileURLToPath(new URL('./src/client', import.meta.url)) }
 const define = {
   __BUILD_ID__: JSON.stringify('20260101000000-00007e57'),
   __APP_VERSION__: JSON.stringify('0.0.0-test'),
+  __GIT_SHA__: JSON.stringify('0007e57'),
+  __DEPLOY_CHANNEL__: JSON.stringify('production'),
 }
 
 export default defineConfig({

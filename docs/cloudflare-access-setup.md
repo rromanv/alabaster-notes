@@ -121,7 +121,7 @@ Preview first. Before each sign-in check, close **every** private window (or use
 11. **Deploy.** From the merged config pull request:
 
     ```sh
-    pnpm build && pnpm check:deploy-config && pnpm exec wrangler deploy -c wrangler.json --env=preview
+    DEPLOY_CHANNEL=preview pnpm build && pnpm check:deploy-config && pnpm exec wrangler deploy -c wrangler.json --env=preview
     ```
 
     *Expected:* The printed bindings show `ENVIRONMENT ("preview")`, the preview database, and no `ALLOW_MOCK_AUTH`.
@@ -170,7 +170,13 @@ Preview first. Before each sign-in check, close **every** private window (or use
 
 ## F. Production
 
-24. Repeat steps 11–23 for production. Use `pnpm exec wrangler deploy -c wrangler.json --env=""`, and `--env=""` on every database command.
+24. Repeat steps 11–23 for production, starting with a fresh production build (never reuse a `DEPLOY_CHANNEL=preview` build so **Settings → About** shows the production version string):
+
+    ```sh
+    unset CLOUDFLARE_ENV && DEPLOY_CHANNEL=production pnpm build && pnpm check:deploy-config && pnpm exec wrangler deploy -c wrangler.json --env=""
+    ```
+
+    Use `--env=""` on every database command.
     *Expected:* The printed bindings show `ENVIRONMENT ("production")` and the `alabaster-notes` database, and every database command, including each `SELECT 1` check before a write, prints the **production** ID from step 7.
 
     For steps 15 and 19–21, use a temporary non-Google address that you invited for production in step 10. Finish with step 21 so it is removed at the end, then confirm `SELECT email, status FROM users` shows it `disabled`.
