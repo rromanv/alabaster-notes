@@ -17,8 +17,10 @@ export type Choice = 'skip' | 'new' | 'arrangement'
 
 export interface Candidate {
   readonly key: string
-  /** File name, or null for pasted text. */
+  /** Display name (`filename` or `<zip> / <path>`), or null for pasted text. */
   readonly name: string | null
+  /** Optional NFC-normalized basename for title/arrangement stems when imported from a ZIP. */
+  readonly sourceName?: string
   readonly extension: ImportExtension | null
   readonly original: string
   readonly detected: ImportFormat
@@ -39,11 +41,13 @@ export function candidateFrom(
   name: string | null,
   extension: ImportExtension | null,
   text: string,
+  sourceName?: string,
 ): Candidate {
   const detected = detectFormat(text, extension)
   return {
     key,
     name,
+    ...(sourceName === undefined ? {} : { sourceName }),
     extension,
     original: text,
     detected,
@@ -99,7 +103,8 @@ export function describe(candidate: Candidate, untitled: string): Described {
     else invalidEdit = true
   }
   const final = readHeader(source)
-  const stem = candidate.name === null ? '' : stemOf(candidate.name)
+  const stemSource = candidate.sourceName ?? candidate.name
+  const stem = stemSource === null ? '' : stemOf(stemSource)
   const title = final.title ?? candidate.title?.trim() ?? (stem !== '' ? stem : untitled)
   return {
     conversion,
@@ -221,7 +226,8 @@ export function importItem(
   if (candidate.choice === 'skip') return null
   if (candidate.choice === 'arrangement') {
     if (candidate.target === null) return null
-    const stem = candidate.name === null ? '' : stemOf(candidate.name)
+    const stemSource = candidate.sourceName ?? candidate.name
+    const stem = stemSource === null ? '' : stemOf(stemSource)
     const name = fitUtf16(stem === '' ? names.imported : stem, LIMITS.arrangementName)
     return { kind: 'arrangement', songId: candidate.target, name, source: described.source }
   }

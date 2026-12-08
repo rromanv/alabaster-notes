@@ -82,7 +82,7 @@ test.describe('Slice C3: multi-device incremental sync & conflict recovery', () 
 
     // Verify offline status line in Settings -> Sync on Device A.
     await openSettings(pageA)
-    await expect(pageA.getByTestId('app-version')).toContainText('v0.3.1')
+    await expect(pageA.getByTestId('app-version')).toContainText('v0.4.0')
     await expect(pageA.getByTestId('sync-section')).toHaveAttribute('data-sync-status', 'offline')
     await expect(pageA.getByTestId('sync-status-line')).toHaveText(t('sync.offline'))
 

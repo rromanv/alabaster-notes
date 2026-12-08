@@ -1,9 +1,29 @@
-import { describe, expect, it } from 'vitest'
+import JSZip from 'jszip'
+import { describe, expect, it, vi } from 'vitest'
 
+import {
+  buildHardenedZipBlob,
+  crc32Of,
+  openHardenedZip,
+  readHardenedZip,
+  ZipChunkLoadError,
+  ZipError,
+} from '@/archive/zip'
+import { exportFullBackup } from '@/backup/archive'
+import { batchFiles } from '@/export/batch'
+import { zipFile } from '@/export/download'
 import { parseChart } from '@/music'
 import { convert } from '@/import/convert'
 import { classifyLine, detectFormat } from '@/import/detect'
-import { decodeText, readFiles, stemOf } from '@/import/read-files'
+import {
+  decodeText,
+  MAX_IMPORT_ZIPS,
+  MAX_REJECTION_ITEMS,
+  MAX_SOURCE_BYTES,
+  readFiles,
+  stemOf,
+} from '@/import/read-files'
+import { exportSetlistBundle } from '@/setlists/bundle'
 import {
   candidateFrom,
   defaultChoice,
@@ -441,5 +461,544 @@ describe('OnSong headers and edited chart text', () => {
     expect(describeCandidate(candidate, 'Untitled').flags).toEqual([
       { line: 2, code: 'bracketText' },
     ])
+  })
+})
+
+interface RawZipSpec {
+  readonly name: string
+  readonly data: Uint8Array
+  readonly method?: number
+  readonly cdBitFlag?: number
+  readonly lhBitFlag?: number
+  readonly lhCrc32?: number
+  readonly lhCompressedSize?: number
+  readonly lhUncompressedSize?: number
+  readonly cdCrc32?: number
+  readonly cdCompressedSize?: number
+  readonly cdUncompressedSize?: number
+  readonly descriptor?: 'sig16' | 'raw12' | 'bad' | 'none'
+  readonly extraLocalOffsetShift?: number
+}
+
+function buildCustomZip(specs: readonly RawZipSpec[]): Uint8Array {
+  const enc = new TextEncoder()
+  const localParts: Uint8Array[] = []
+  const cdParts: Uint8Array[] = []
+  let offset = 0
+
+  for (const spec of specs) {
+    const nameBytes = enc.encode(spec.name)
+    const method = spec.method ?? 0
+    const crc = crc32Of(spec.data)
+    const cdCrc = spec.cdCrc32 ?? crc
+    const cdComp = spec.cdCompressedSize ?? spec.data.length
+    const cdUncomp = spec.cdUncompressedSize ?? spec.data.length
+    const cdFlag = spec.cdBitFlag ?? 0
+    const lhFlag = spec.lhBitFlag ?? cdFlag
+    const isBit3 = (lhFlag & 0x0008) !== 0
+    const lhCrc = spec.lhCrc32 ?? (isBit3 ? 0 : cdCrc)
+    const lhComp = spec.lhCompressedSize ?? (isBit3 ? 0 : cdComp)
+    const lhUncomp = spec.lhUncompressedSize ?? (isBit3 ? 0 : cdUncomp)
+
+    const descriptorKind = spec.descriptor ?? (isBit3 ? 'sig16' : 'none')
+    let dd = new Uint8Array(0)
+    if (descriptorKind === 'sig16') {
+      dd = new Uint8Array(16)
+      const dv = new DataView(dd.buffer)
+      dv.setUint32(0, 0x08074b50, true)
+      dv.setUint32(4, cdCrc, true)
+      dv.setUint32(8, cdComp, true)
+      dv.setUint32(12, cdUncomp, true)
+    } else if (descriptorKind === 'raw12') {
+      dd = new Uint8Array(12)
+      const dv = new DataView(dd.buffer)
+      dv.setUint32(0, cdCrc, true)
+      dv.setUint32(4, cdComp, true)
+      dv.setUint32(8, cdUncomp, true)
+    } else if (descriptorKind === 'bad') {
+      dd = new Uint8Array(16)
+      const dv = new DataView(dd.buffer)
+      dv.setUint32(0, 0x08074b50, true)
+      dv.setUint32(4, (cdCrc ^ 0xff) >>> 0, true)
+      dv.setUint32(8, cdComp, true)
+      dv.setUint32(12, cdUncomp, true)
+    }
+
+    const lh = new Uint8Array(30 + nameBytes.length)
+    const lhv = new DataView(lh.buffer)
+    lhv.setUint32(0, 0x04034b50, true)
+    lhv.setUint16(4, 20, true)
+    lhv.setUint16(6, lhFlag, true)
+    lhv.setUint16(8, method, true)
+    lhv.setUint32(14, lhCrc, true)
+    lhv.setUint32(18, lhComp, true)
+    lhv.setUint32(22, lhUncomp, true)
+    lhv.setUint16(26, nameBytes.length, true)
+    lh.set(nameBytes, 30)
+
+    const cd = new Uint8Array(46 + nameBytes.length)
+    const cdv = new DataView(cd.buffer)
+    cdv.setUint32(0, 0x02014b50, true)
+    cdv.setUint16(4, 20, true)
+    cdv.setUint16(6, 20, true)
+    cdv.setUint16(8, cdFlag, true)
+    cdv.setUint16(10, method, true)
+    cdv.setUint32(16, cdCrc, true)
+    cdv.setUint32(20, cdComp, true)
+    cdv.setUint32(24, cdUncomp, true)
+    cdv.setUint16(28, nameBytes.length, true)
+    cdv.setUint32(42, Math.max(0, offset + (spec.extraLocalOffsetShift ?? 0)), true)
+    cd.set(nameBytes, 46)
+
+    localParts.push(lh, spec.data, dd)
+    cdParts.push(cd)
+    offset += lh.length + spec.data.length + dd.length
+  }
+
+  const cdOffset = offset
+  const cdSize = cdParts.reduce((sum, part) => sum + part.length, 0)
+  const eocd = new Uint8Array(22)
+  const ev = new DataView(eocd.buffer)
+  ev.setUint32(0, 0x06054b50, true)
+  ev.setUint16(8, specs.length, true)
+  ev.setUint16(10, specs.length, true)
+  ev.setUint32(12, cdSize, true)
+  ev.setUint32(16, cdOffset, true)
+
+  const total = cdOffset + cdSize + eocd.length
+  const out = new Uint8Array(total)
+  let pos = 0
+  for (const part of [...localParts, ...cdParts, eocd]) {
+    out.set(part, pos)
+    pos += part.length
+  }
+  return out
+}
+
+describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
+  it('round-trips subset song exports (batchFiles + zipFile), setlist bundles, and full backups (ignoring drafts/*)', async () => {
+    // 1. Subset song export round-trip with UTF-8 BOM + CRLF preserved byte for byte.
+    const bomSource = '\uFEFF{title: Gracia Sublime}\r\n[G]Gracia'
+    const batch = await batchFiles(
+      [
+        { id: '1', title: 'Gracia Sublime' },
+        { id: '2', title: 'Roca Eterna' },
+      ],
+      [
+        { songId: '1', name: 'Original', source: bomSource },
+        { songId: '2', name: 'Original', source: '{title: Roca Eterna}\n[C]Roca' },
+      ],
+      'chordpro',
+      'Untitled',
+    )
+    const subsetZip = await zipFile('subset.zip', batch.files)
+    const subsetBytes = new Uint8Array(await subsetZip.blob.arrayBuffer())
+    const subsetResults = await readFiles([file('subset.zip', subsetBytes)])
+    expect(subsetResults).toHaveLength(2)
+    expect(subsetResults.every((r) => r.kind === 'text')).toBe(true)
+    const gracia = subsetResults.find(
+      (r) => r.kind === 'text' && r.sourceName === 'Gracia Sublime.chordpro',
+    )
+    expect(gracia?.kind === 'text' ? gracia.text : '').toBe(bomSource)
+
+    // 2. Setlist bundle ZIP -> extracts charts/* + emits truthful setlistManifest hint.
+    const songUuid = '10000000-0000-4000-8000-000000000001'
+    const arrUuid = '10000000-0000-4000-8000-000000000002'
+    const setlistUuid = '10000000-0000-4000-8000-000000000003'
+    const entryUuid = '10000000-0000-4000-8000-000000000004'
+    const libUuid = '10000000-0000-4000-8000-000000000005'
+    const bundle = await exportSetlistBundle(
+      {
+        setlist: {
+          id: setlistUuid,
+          libraryId: libUuid,
+          name: 'Sunday',
+          date: '2026-12-08',
+          notes: null,
+          isArchived: false,
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: null,
+        },
+        entries: [
+          {
+            entry: {
+              id: entryUuid,
+              libraryId: libUuid,
+              setlistId: setlistUuid,
+              arrangementId: arrUuid,
+              position: 0,
+              keyOverride: null,
+              capoOverride: null,
+              revision: 1,
+              updatedAt: 1000,
+              deletedAt: null,
+            },
+            song: {
+              id: songUuid,
+              libraryId: libUuid,
+              title: 'Holy Forever',
+              titleSort: 'holy forever',
+              language: 'en',
+              isFavorite: 0,
+              isDraft: 0,
+              isArchived: 0,
+              revision: 1,
+              updatedAt: 1000,
+              deletedAt: null,
+            },
+            arrangement: {
+              id: arrUuid,
+              libraryId: libUuid,
+              songId: songUuid,
+              name: 'Original',
+              source: '{title: Holy Forever}\n[G]A thousand generations',
+              revision: 1,
+              updatedAt: 1000,
+              deletedAt: null,
+            },
+            siblings: [],
+            status: 'ok',
+          },
+        ],
+      },
+      'Untitled',
+      new Date('2026-12-08T12:00:00Z'),
+    )
+    const bundleBytes = new Uint8Array(await bundle.file.blob.arrayBuffer())
+    const bundleResults = await readFiles([file(bundle.file.name, bundleBytes)])
+    expect(bundleResults).toContainEqual({
+      kind: 'rejected',
+      name: `${bundle.file.name} / setlist.json`,
+      reason: 'setlistManifest',
+    })
+    expect(bundleResults.some((r) => r.kind === 'text' && r.text.includes('Holy Forever'))).toBe(
+      true,
+    )
+
+    // 3. Full backup ZIP -> ignores drafts/* recovery edits, extracts charts/*, hints backupManifest.
+    const backup = await exportFullBackup(
+      {
+        songs: new Map([
+          [
+            songUuid,
+            {
+              id: songUuid,
+              libraryId: libUuid,
+              title: 'Backup Song',
+              titleSort: 'backup song',
+              language: 'en',
+              isFavorite: 0,
+              isDraft: 0,
+              isArchived: 0,
+              revision: 1,
+              updatedAt: 1000,
+              deletedAt: null,
+            },
+          ],
+        ]),
+        arrangements: new Map([
+          [
+            arrUuid,
+            {
+              id: arrUuid,
+              libraryId: libUuid,
+              songId: songUuid,
+              name: 'Original',
+              source: '{title: Backup Song}\n[C]Saved chart',
+              revision: 1,
+              updatedAt: 1000,
+              deletedAt: null,
+            },
+          ],
+        ]),
+        setlists: new Map(),
+        setlistEntries: new Map(),
+        tags: new Map(),
+        songTags: new Map(),
+        preferences: [],
+        openConflicts: [],
+      },
+      {
+        fallbackName: 'Untitled',
+        appVersion: '0.3.0',
+        unresolvedDrafts: [
+          {
+            kind: 'unsaved',
+            songId: songUuid,
+            songTitle: 'Backup Song',
+            arrangementId: arrUuid,
+            text: '{title: Unsaved Recovery Draft}\n[D]Do not import as ordinary chart',
+          },
+        ],
+        now: new Date('2026-12-08T12:00:00Z'),
+      },
+    )
+    const backupBytes = new Uint8Array(await backup.file.blob.arrayBuffer())
+    const backupResults = await readFiles([file(backup.file.name, backupBytes)])
+    expect(backupResults).toContainEqual({
+      kind: 'rejected',
+      name: `${backup.file.name} / backup.json`,
+      reason: 'backupManifest',
+    })
+    const backupTexts = backupResults.filter((r) => r.kind === 'text')
+    expect(backupTexts).toHaveLength(1)
+    expect(backupTexts[0]?.text).toContain('Saved chart')
+  })
+
+  it('filters Finder metadata, normalizes NFD names to NFC, skips non-chart/oversized/over-cap entries BEFORE decompression, and enforces caps', async () => {
+    const nfdName = 'Sunday/Cancio\u0301n.chordpro'
+    const mixedBlob = await buildHardenedZipBlob([
+      { name: '__MACOSX/Sunday/._Song.chordpro', text: 'junk' },
+      { name: 'Sunday/.DS_Store', text: 'junk' },
+      { name: 'Sunday/Thumbs.db', text: 'junk' },
+      { name: nfdName, text: '[G]Sin titulo en header' },
+      { name: 'Sunday/scan.pdf', text: '%PDF-1.7' },
+      { name: 'Sunday/nested.zip', text: 'PK\x03\x04' },
+      { name: 'Sunday/huge.txt', text: 'a'.repeat(MAX_SOURCE_BYTES + 100) },
+      { name: 'Sunday/z-over-cap.cho', text: '[C]Over the limit' },
+    ])
+    const mixedBytes = new Uint8Array(await mixedBlob.arrayBuffer())
+
+    // Spy on JSZip.loadAsync to confirm skipped / oversized / over-cap entries NEVER call internalStream!
+    const streamedNames: string[] = []
+    const origLoad = JSZip.loadAsync.bind(JSZip)
+    const loadSpy = vi.spyOn(JSZip, 'loadAsync').mockImplementation(async (...args) => {
+      const zip = await origLoad(...args)
+      for (const entry of Object.values(zip.files)) {
+        const streamable = entry as unknown as {
+          internalStream(type: 'uint8array'): unknown
+        }
+        const origStream = streamable.internalStream.bind(streamable)
+        vi.spyOn(streamable, 'internalStream').mockImplementation((type) => {
+          streamedNames.push(entry.name)
+          return origStream(type)
+        })
+      }
+      return zip
+    })
+
+    try {
+      // maxItems = 3: loose1 (slot 1) -> Canción (slot 2) -> huge.txt (slot 3, tooLarge without decompressing) ->
+      // z-over-cap.cho (tooMany without decompressing) -> loose2 (tooMany)!
+      const results = await readFiles(
+        [file('loose1.txt', '[G]Loose 1'), file('mixed.zip', mixedBytes), file('loose2.txt', 'x')],
+        { maxItems: 3 },
+      )
+      expect(streamedNames).toEqual([nfdName])
+      expect(results).toContainEqual({
+        kind: 'rejected',
+        name: 'mixed.zip / Sunday/scan.pdf',
+        reason: 'type',
+      })
+      expect(results).toContainEqual({
+        kind: 'rejected',
+        name: 'mixed.zip / Sunday/nested.zip',
+        reason: 'nestedZip',
+      })
+      expect(results).toContainEqual({
+        kind: 'rejected',
+        name: 'mixed.zip / Sunday/huge.txt',
+        reason: 'tooLarge',
+      })
+      expect(results).toContainEqual({
+        kind: 'rejected',
+        name: 'mixed.zip / Sunday/z-over-cap.cho',
+        reason: 'tooMany',
+      })
+      expect(results).toContainEqual({
+        kind: 'rejected',
+        name: 'loose2.txt',
+        reason: 'tooMany',
+      })
+      const nfcChart = results.find((r) => r.kind === 'text' && r.sourceName === 'Canción.chordpro')
+      expect(nfcChart?.kind).toBe('text')
+      if (nfcChart?.kind === 'text') {
+        const cand = candidateFrom(
+          'c1',
+          nfcChart.name,
+          nfcChart.extension,
+          nfcChart.text,
+          nfcChart.sourceName,
+        )
+        expect(describeCandidate(cand, 'Untitled').title).toBe('Canción')
+      }
+    } finally {
+      loadSpy.mockRestore()
+    }
+
+    // Empty ZIP -> zipEmpty, MAX_IMPORT_ZIPS cap (21st ZIP rejected as tooManyZips), and chunk-load failure -> zipLoadFailed.
+    const emptyBlob = await buildHardenedZipBlob([{ name: '__MACOSX/._ghost.cho', text: 'x' }])
+    const emptyBytes = new Uint8Array(await emptyBlob.arrayBuffer())
+    const emptyMany = Array.from({ length: MAX_IMPORT_ZIPS + 1 }, (_, i) =>
+      file(`e${i}.zip`, emptyBytes),
+    )
+    const emptyRes = await readFiles(emptyMany)
+    expect(emptyRes.filter((r) => r.kind === 'rejected' && r.reason === 'zipEmpty')).toHaveLength(
+      MAX_IMPORT_ZIPS,
+    )
+    expect(emptyRes.at(-1)).toEqual({
+      kind: 'rejected',
+      name: `e${MAX_IMPORT_ZIPS}.zip`,
+      reason: 'tooManyZips',
+    })
+
+    const chunkFail = await readFiles([file('a.zip', emptyBytes)], {
+      loadArchive: () => Promise.reject(new ZipChunkLoadError()),
+    })
+    expect(chunkFail).toEqual([{ kind: 'rejected', name: 'a.zip', reason: 'zipLoadFailed' }])
+
+    // Bounded rejections: 40 unsupported files inside one ZIP produce MAX_REJECTION_ITEMS individual rows + 1 summary row.
+    const manyPdfsBlob = await buildHardenedZipBlob(
+      Array.from({ length: MAX_REJECTION_ITEMS + 15 }, (_, i) => ({
+        name: `doc-${String(i).padStart(2, '0')}.pdf`,
+        text: '%PDF',
+      })),
+    )
+    const manyPdfsBytes = new Uint8Array(await manyPdfsBlob.arrayBuffer())
+    const manyPdfRes = await readFiles([file('pdfs.zip', manyPdfsBytes)])
+    expect(manyPdfRes).toHaveLength(MAX_REJECTION_ITEMS + 1)
+    expect(manyPdfRes.at(-1)).toEqual({
+      kind: 'rejected',
+      name: 'pdfs.zip',
+      reason: 'type',
+      count: 15,
+    })
+
+    // Phase 2 failure (forged ZIP bomb or chunk load error) leaks zero partial results and refunds its claimed slot.
+    const realZipMod = await import('@/archive/zip')
+    for (const err of [
+      new ZipError('tooLarge', 'Expanded beyond limit.'),
+      new ZipChunkLoadError(),
+    ]) {
+      const expectedReason = err instanceof ZipChunkLoadError ? 'zipLoadFailed' : 'zipTooLarge'
+      const refundRes = await readFiles(
+        [file('bomb.zip', mixedBytes), file('after.chordpro', '{title: After}\n[G]Saved')],
+        {
+          maxItems: 1,
+          loadArchive: () =>
+            Promise.resolve({
+              ...realZipMod,
+              openHardenedZipFile: () =>
+                Promise.resolve({
+                  entries: [
+                    { name: 'skip.pdf', isDir: false, uncompressedSize: 4 },
+                    { name: 'claimed.chordpro', isDir: false, uncompressedSize: 20 },
+                  ],
+                  extractSelected: () => Promise.reject(err),
+                }),
+            }),
+        },
+      )
+      expect(refundRes).toEqual([
+        { kind: 'rejected', name: 'bomb.zip', reason: expectedReason },
+        {
+          kind: 'text',
+          name: 'after.chordpro',
+          extension: '.chordpro',
+          text: '{title: After}\n[G]Saved',
+        },
+      ])
+    }
+
+    // ZipError code mapping through readFiles.
+    const mappedCodes = [
+      ['corrupted', 'zipCorrupted'],
+      ['unsafePath', 'zipUnsafe'],
+      ['symlink', 'zipUnsafe'],
+      ['duplicatePath', 'zipUnsafe'],
+      ['encrypted', 'zipEncrypted'],
+      ['tooLarge', 'zipTooLarge'],
+      ['tooManyEntries', 'zipTooManyEntries'],
+    ] as const
+    for (const [code, reason] of mappedCodes) {
+      const mapped = await readFiles([file(`${code}.zip`, emptyBytes)], {
+        loadArchive: () =>
+          Promise.resolve({
+            ...realZipMod,
+            openHardenedZipFile: () => Promise.reject(new ZipError(code, 'injected')),
+          }),
+      })
+      expect(mapped).toEqual([{ kind: 'rejected', name: `${code}.zip`, reason }])
+    }
+  })
+
+  it('enforces bit-3 agreement, 12/16-byte data descriptors, non-overlapping records, and strict vs selective directory rules', async () => {
+    const enc = new TextEncoder()
+    const payload = enc.encode('{title: Bit3}\n[G]Hello')
+
+    // 1. Valid 16-byte signatured & 12-byte signatureless bit-3 data descriptors pass both readers!
+    const validSig16 = buildCustomZip([
+      { name: 'a.chordpro', data: payload, cdBitFlag: 0x0008, descriptor: 'sig16' },
+    ])
+    const validRaw12 = buildCustomZip([
+      { name: 'b.chordpro', data: payload, cdBitFlag: 0x0008, descriptor: 'raw12' },
+    ])
+    expect((await readHardenedZip(validSig16)).get('a.chordpro')).toEqual(payload)
+    expect((await readHardenedZip(validRaw12)).get('b.chordpro')).toEqual(payload)
+
+    // 2. Bit-3 mismatch between LH and CD -> corrupted.
+    const bit3Mismatch = buildCustomZip([
+      { name: 'a.chordpro', data: payload, cdBitFlag: 0x0008, lhBitFlag: 0, descriptor: 'sig16' },
+    ])
+    await expect(readHardenedZip(bit3Mismatch)).rejects.toMatchObject({ code: 'corrupted' })
+    expect(() => openHardenedZip(bit3Mismatch)).toThrow(/flag mismatch/)
+
+    // 3. Invalid / forged bit-3 data descriptor -> corrupted.
+    const badDescriptor = buildCustomZip([
+      { name: 'a.chordpro', data: payload, cdBitFlag: 0x0008, descriptor: 'bad' },
+    ])
+    await expect(readHardenedZip(badDescriptor)).rejects.toMatchObject({ code: 'corrupted' })
+
+    // 4. Local vs Central CRC mismatch when bit 3 is clear -> corrupted.
+    const lhCrcMismatch = buildCustomZip([
+      { name: 'a.chordpro', data: payload, lhCrc32: (crc32Of(payload) ^ 1) >>> 0 },
+    ])
+    await expect(readHardenedZip(lhCrcMismatch)).rejects.toMatchObject({ code: 'corrupted' })
+
+    // 5. Overlapping local member ranges: entry `a` claims a compressedSize extending into `b`'s valid LH.
+    const overlapping = buildCustomZip([
+      {
+        name: 'a.chordpro',
+        data: payload,
+        cdCompressedSize: payload.length + 10,
+        lhCompressedSize: payload.length + 10,
+      },
+      { name: 'b.chordpro', data: payload },
+    ])
+    await expect(readHardenedZip(overlapping)).rejects.toThrow(/Overlapping/)
+    expect(() => openHardenedZip(overlapping)).toThrow(/Overlapping/)
+
+    // 6. Canonical empty DEFLATE directory (Python zipfile): rejected by strict readHardenedZip,
+    //    accepted by selective openHardenedZip!
+    const deflateDirZip = buildCustomZip([
+      {
+        name: 'songs/',
+        data: new Uint8Array([0x03, 0x00]),
+        method: 8,
+        cdCrc32: 0,
+        cdCompressedSize: 2,
+        cdUncompressedSize: 0,
+      },
+      { name: 'songs/a.chordpro', data: payload },
+    ])
+    await expect(readHardenedZip(deflateDirZip)).rejects.toMatchObject({ code: 'corrupted' })
+    const handle = openHardenedZip(deflateDirZip)
+    const extracted = await handle.extractSelected(new Set(['songs/a.chordpro']), {
+      maxEntryBytes: MAX_SOURCE_BYTES,
+      maxExpandedBytes: 1_000_000,
+    })
+    expect(extracted.get('songs/a.chordpro')).toEqual(payload)
+
+    // 7. Strict readHardenedZip still throws tooLarge on an oversized entry while openHardenedZip opens cleanly.
+    const oversizedBlob = await buildHardenedZipBlob([
+      { name: 'big.txt', text: 'x'.repeat(2_000) },
+      { name: 'ok.cho', text: '[G]Ok' },
+    ])
+    const oversizedBytes = new Uint8Array(await oversizedBlob.arrayBuffer())
+    await expect(
+      readHardenedZip(oversizedBytes, { maxEntryBytes: () => 500 }),
+    ).rejects.toMatchObject({ code: 'tooLarge' })
+    expect(openHardenedZip(oversizedBytes).entries).toHaveLength(2)
   })
 })

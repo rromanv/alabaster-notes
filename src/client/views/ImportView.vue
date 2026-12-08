@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onUnmounted,
+  reactive,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { RouterLink } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -13,9 +22,14 @@ import { Textarea } from '@/components/ui/textarea'
 import { format, t, type CopyKey } from '@/copy/en'
 import { importBatch, type ImportItem } from '@/db/library/operations'
 import {
+  decodeText,
+  fitsLimits,
+  isEmptyChart,
   MAX_IMPORT_FILES,
+  MAX_IMPORT_ZIPS,
+  MAX_REJECTION_ITEMS,
   readFiles,
-  type ReadResult,
+  type RejectedResult,
   type RejectReason,
 } from '@/import/read-files'
 import {
@@ -28,7 +42,6 @@ import {
   type Candidate,
   type DuplicateIndex,
 } from '@/import/review'
-import { decodeText, fitsLimits, isEmptyChart } from '@/import/read-files'
 import { useOwnerSession } from '@/library/use-owner'
 import { LibraryReadError, useLibraryStore } from '@/stores/library'
 
@@ -45,14 +58,58 @@ const REJECT_KEYS: Record<RejectReason, CopyKey> = {
   tooLarge: 'import.reject.tooLarge',
   empty: 'import.reject.empty',
   tooMany: 'import.reject.tooMany',
+  tooManyZips: 'import.reject.tooManyZips',
+  nestedZip: 'import.reject.nestedZip',
+  zipEmpty: 'import.reject.zipEmpty',
+  zipTooLarge: 'import.reject.zipTooLarge',
+  zipTooManyEntries: 'import.reject.zipTooManyEntries',
+  zipEncrypted: 'import.reject.zipEncrypted',
+  zipUnsafe: 'import.reject.zipUnsafe',
+  zipCorrupted: 'import.reject.zipCorrupted',
+  zipLoadFailed: 'import.reject.zipLoadFailed',
+  backupManifest: 'import.reject.backupManifest',
+  setlistManifest: 'import.reject.setlistManifest',
+}
+
+const ARCHIVE_MORE_KEYS: Partial<Record<RejectReason, CopyKey>> = {
+  type: 'import.rejectMore.type',
+  tooLarge: 'import.rejectMore.tooLarge',
+  tooMany: 'import.rejectMore.tooMany',
+  nestedZip: 'import.rejectMore.nestedZip',
+  unreadable: 'import.rejectMore.unreadable',
+  empty: 'import.rejectMore.empty',
 }
 
 const candidates = reactive<Candidate[]>([])
-const rejected = ref<Extract<ReadResult, { kind: 'rejected' }>[]>([])
+const rejected = ref<RejectedResult[]>([])
 const pasted = ref('')
 const drafts = ref(false)
 const index = shallowRef<DuplicateIndex | null>(null)
 let counter = 0
+/** True while reading loose files or extracting a `.zip` archive (distinct from `let reading`). */
+const readingFiles = ref(false)
+const readingStatus = ref<string | null>(null)
+const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
+let viewMounted = true
+let sessionGeneration = 0
+
+function isSessionCurrent(gen: number): boolean {
+  return viewMounted && gen === sessionGeneration
+}
+
+onUnmounted(() => {
+  viewMounted = false
+  sessionGeneration += 1
+})
+
+watch(
+  () =>
+    library.session === null ? null : `${library.session.userId}:${library.session.libraryId}`,
+  () => {
+    sessionGeneration += 1
+    readingStatus.value = null
+  },
+)
 
 type Outcome =
   | { kind: 'idle' }
@@ -225,46 +282,160 @@ async function indexed(): Promise<boolean> {
   }
 }
 
-/** Adds review cards; false when the library couldn't be read, so nothing was added. */
+/** Adds review cards up to the cumulative queue cap; returns number added, or -1 if library read failed. */
 async function addTexts(
-  entries: { name: string | null; extension: Candidate['extension']; text: string }[],
-): Promise<boolean> {
-  if (entries.length === 0) return true
-  if (!(await indexed())) return false
+  entries: {
+    name: string | null
+    sourceName?: string
+    extension: Candidate['extension']
+    text: string
+  }[],
+  gen: number,
+): Promise<{
+  readonly added: number
+  readonly overflow: RejectedResult[]
+}> {
+  if (entries.length === 0) return { added: 0, overflow: [] }
+  if (!(await indexed())) return { added: -1, overflow: [] }
+  if (!isSessionCurrent(gen)) return { added: 0, overflow: [] }
+  const overflow: RejectedResult[] = []
+  let added = 0
   for (const entry of entries) {
-    const candidate = candidateFrom(`c${++counter}`, entry.name, entry.extension, entry.text)
+    if (candidates.length >= MAX_IMPORT_FILES) {
+      overflow.push({
+        kind: 'rejected',
+        name: entry.name ?? t('import.pastedName'),
+        reason: 'tooMany',
+      })
+      continue
+    }
+    const candidate = candidateFrom(
+      `c${++counter}`,
+      entry.name,
+      entry.extension,
+      entry.text,
+      entry.sourceName,
+    )
     candidates.push(candidate)
+    added += 1
   }
   applyDefaults()
   // What the last Import said (imported, or nothing imported) stays true when cards are added, so it
   // stays; Import clears it when pressed again.
-  return true
+  return { added, overflow }
+}
+
+function mergeRejections(
+  base: readonly RejectedResult[],
+  overflow: readonly RejectedResult[],
+): RejectedResult[] {
+  if (overflow.length === 0) return [...base]
+  const individualCount = base.filter((entry) => entry.count === undefined).length
+  const budget = Math.max(0, MAX_REJECTION_ITEMS - individualCount)
+  if (overflow.length <= budget) return [...base, ...overflow]
+  const head = overflow.slice(0, budget)
+  const omitted = overflow.length - head.length
+  if (omitted === 1) return [...base, ...overflow]
+  return [...base, ...head, { kind: 'rejected', name: '', reason: 'tooMany', count: omitted }]
 }
 
 async function onFiles(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const files = [...(input.files ?? [])]
   input.value = ''
-  const results = await readFiles(files)
-  rejected.value = results.filter((result) => result.kind === 'rejected')
-  await addTexts(
-    results.flatMap((result) =>
+  if (files.length === 0 || readingFiles.value || importing.value) return
+  const gen = sessionGeneration
+  const remaining = Math.max(0, MAX_IMPORT_FILES - candidates.length)
+  readingFiles.value = true
+  readingStatus.value = t('import.reading')
+  try {
+    const results = await readFiles(files, { maxItems: remaining })
+    if (!isSessionCurrent(gen)) return
+    const nextRejected = results.filter((result) => result.kind === 'rejected')
+    const texts = results.flatMap((result) =>
       result.kind === 'text'
-        ? [{ name: result.name, extension: result.extension, text: result.text }]
+        ? [
+            {
+              name: result.name,
+              ...(result.sourceName === undefined ? {} : { sourceName: result.sourceName }),
+              extension: result.extension,
+              text: result.text,
+            },
+          ]
         : [],
-    ),
-  )
+    )
+    const { added, overflow } = await addTexts(texts, gen)
+    if (!isSessionCurrent(gen)) return
+    rejected.value = mergeRejections(nextRejected, overflow)
+    if (added > 0) {
+      readingStatus.value =
+        added === 1
+          ? t('import.readyCount.one')
+          : format('import.readyCount.other', { count: added })
+    } else {
+      readingStatus.value = null
+    }
+  } catch {
+    if (!isSessionCurrent(gen)) return
+    readingStatus.value = null
+    readFailed.value = true
+  } finally {
+    if (viewMounted) readingFiles.value = false
+  }
 }
 
 async function onPaste(): Promise<void> {
+  if (readingFiles.value || importing.value) return
   const text = decodeText(new TextEncoder().encode(pasted.value))
   if (text === null || isEmptyChart(text)) return
+  if (candidates.length >= MAX_IMPORT_FILES) {
+    rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'tooMany' }]
+    return
+  }
   if (!fitsLimits(text)) {
     rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'tooLarge' }]
     return
   }
+  const gen = sessionGeneration
+  const { added, overflow } = await addTexts([{ name: null, extension: null, text }], gen)
+  if (!isSessionCurrent(gen)) return
+  if (overflow.length > 0) {
+    rejected.value = overflow
+    return
+  }
   // The pasted text stays in the box unless its card was added.
-  if (await addTexts([{ name: null, extension: null, text }])) pasted.value = ''
+  if (added > 0) pasted.value = ''
+}
+
+async function clearSkipped(): Promise<void> {
+  if (importing.value || readingFiles.value) return
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const candidate = candidates[i]
+    if (candidate?.choice === 'skip') {
+      candidates.splice(i, 1)
+      checkedAt.delete(candidate.key)
+      chosen.delete(candidate.key)
+      cards.delete(candidate.key)
+    }
+  }
+  readingStatus.value = null
+  await nextTick()
+  if (candidates.length === 0) fileInput.value?.focus()
+  else importButton.value?.$el.focus()
+}
+
+async function clearAll(): Promise<void> {
+  if (importing.value || readingFiles.value) return
+  candidates.splice(0)
+  checkedAt.clear()
+  chosen.clear()
+  cards.clear()
+  rejected.value = []
+  readingStatus.value = null
+  readFailed.value = false
+  outcome.value = { kind: 'idle' }
+  await nextTick()
+  fileInput.value?.focus()
 }
 
 /** What Import writes for these cards (all of them by default), in order, skipping Skip. */
@@ -405,13 +576,68 @@ async function runImport(): Promise<void> {
 
 const titleOf = (songId: string) => library.songsById.get(songId)?.title ?? ''
 
-const rejectedLines = computed(() =>
-  rejected.value.map((entry) =>
-    entry.reason === 'tooMany'
-      ? format(REJECT_KEYS[entry.reason], { name: entry.name, max: MAX_IMPORT_FILES })
-      : format(REJECT_KEYS[entry.reason], { name: entry.name }),
-  ),
+const skippedCount = computed(
+  () => candidates.filter((candidate) => candidate.choice === 'skip').length,
 )
+
+const rejectedLines = computed(() => {
+  const lines: string[] = []
+  let looseOtherCount = 0
+  let looseTooManyCount = 0
+
+  for (const entry of rejected.value) {
+    if (entry.count !== undefined) {
+      if (entry.name === '') {
+        if (entry.reason === 'tooMany') {
+          looseTooManyCount += entry.count
+          continue
+        }
+        if (entry.reason === 'tooManyZips') {
+          lines.push(
+            format('import.rejectMore.looseTooManyZips', {
+              count: entry.count,
+              max: MAX_IMPORT_ZIPS,
+            }),
+          )
+          continue
+        }
+        if (entry.reason === 'zipLoadFailed') {
+          lines.push(format('import.rejectMore.looseZipLoadFailed', { count: entry.count }))
+          continue
+        }
+        looseOtherCount += entry.count
+        continue
+      }
+      const key = ARCHIVE_MORE_KEYS[entry.reason] ?? 'import.rejectMore.other'
+      lines.push(
+        key === 'import.rejectMore.tooMany'
+          ? format(key, { name: entry.name, count: entry.count, max: MAX_IMPORT_FILES })
+          : format(key, { name: entry.name, count: entry.count }),
+      )
+      continue
+    }
+    if (entry.reason === 'tooMany') {
+      lines.push(format(REJECT_KEYS[entry.reason], { name: entry.name, max: MAX_IMPORT_FILES }))
+    } else if (entry.reason === 'tooManyZips') {
+      lines.push(format(REJECT_KEYS[entry.reason], { name: entry.name, max: MAX_IMPORT_ZIPS }))
+    } else {
+      lines.push(format(REJECT_KEYS[entry.reason], { name: entry.name }))
+    }
+  }
+
+  if (looseTooManyCount > 0) {
+    lines.push(
+      format('import.rejectMore.looseTooMany', {
+        count: looseTooManyCount,
+        max: MAX_IMPORT_FILES,
+      }),
+    )
+  }
+  if (looseOtherCount > 0) {
+    lines.push(format('import.rejectMore.loose', { count: looseOtherCount }))
+  }
+  return lines
+})
 const doneLine = computed(() =>
   outcome.value.kind !== 'done'
     ? null
@@ -461,13 +687,27 @@ const importLabel = computed(() =>
             <!-- Native on purpose: a file input can't take a v-model value (MR F18). -->
             <input
               id="import-files"
+              ref="fileInput"
               type="file"
               multiple
+              :disabled="readingFiles || importing"
+              :aria-busy="readingFiles ? 'true' : undefined"
               data-testid="import-files"
-              accept=".chordpro,.cho,.chopro,.crd,.txt,.onsong,text/plain"
-              class="min-h-11 w-full rounded-md border border-input bg-background text-base file:mr-3 file:min-h-11 file:border-0 file:border-r file:border-input file:bg-secondary file:px-4 file:font-medium file:text-secondary-foreground"
+              accept=".chordpro,.cho,.chopro,.crd,.txt,.onsong,.zip,text/plain,application/zip,application/x-zip-compressed"
+              class="min-h-11 w-full rounded-md border border-input bg-background text-base disabled:opacity-50 file:mr-3 file:min-h-11 file:border-0 file:border-r file:border-input file:bg-secondary file:px-4 file:font-medium file:text-secondary-foreground"
               @change="onFiles"
             />
+            <div
+              role="status"
+              aria-atomic="true"
+              data-testid="import-reading-status"
+              :class="
+                readingFiles ? 'flex items-center gap-2 text-sm text-muted-foreground' : 'sr-only'
+              "
+            >
+              <Spinner v-if="readingFiles" class="size-4 shrink-0" aria-hidden="true" />
+              <span v-if="readingStatus !== null">{{ readingStatus }}</span>
+            </div>
           </Field>
           <Field>
             <FieldLabel for="import-paste">{{ t('import.pasteLabel') }}</FieldLabel>
@@ -479,7 +719,11 @@ const importLabel = computed(() =>
               class="font-mono text-sm"
             />
             <div>
-              <Button variant="outline" :disabled="pasted.trim() === ''" @click="onPaste">
+              <Button
+                variant="outline"
+                :disabled="readingFiles || pasted.trim() === ''"
+                @click="onPaste"
+              >
                 {{ t('action.reviewPaste') }}
               </Button>
             </div>
@@ -496,7 +740,9 @@ const importLabel = computed(() =>
             <template v-if="rejected.length > 0">
               <h2 id="rejected-heading" class="font-semibold">{{ t('import.rejected') }}</h2>
               <ul class="list-disc pl-5" data-testid="import-rejected">
-                <li v-for="(line, position) in rejectedLines" :key="position">{{ line }}</li>
+                <li v-for="(line, position) in rejectedLines" :key="position" class="break-words">
+                  {{ line }}
+                </li>
               </ul>
             </template>
           </div>
@@ -549,18 +795,37 @@ const importLabel = computed(() =>
           </label>
         </FieldSet>
         <LiveRegion :text="reviewLine" :data-testid="blocked ? 'import-blocked' : undefined" />
-        <Button
-          v-if="candidates.length > 0"
-          ref="importButton"
-          class="self-start"
-          data-testid="import-commit"
-          :aria-disabled="importing || items.length === 0 || blocked ? 'true' : undefined"
-          :aria-busy="importing ? 'true' : undefined"
-          @click="commit"
-        >
-          <Spinner v-if="importing" />
-          {{ importLabel }}
-        </Button>
+        <div v-if="candidates.length > 0" class="flex flex-wrap items-center gap-3">
+          <Button
+            ref="importButton"
+            data-testid="import-commit"
+            :aria-disabled="importing || items.length === 0 || blocked ? 'true' : undefined"
+            :aria-busy="importing ? 'true' : undefined"
+            @click="commit"
+          >
+            <Spinner v-if="importing" />
+            {{ importLabel }}
+          </Button>
+          <Button
+            v-if="skippedCount > 0 && items.length > 0"
+            type="button"
+            variant="outline"
+            data-testid="import-clear-skipped"
+            :disabled="importing || readingFiles"
+            @click="clearSkipped"
+          >
+            {{ t('action.clearSkipped') }}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="import-clear-all"
+            :disabled="importing || readingFiles"
+            @click="clearAll"
+          >
+            {{ t('action.clearList') }}
+          </Button>
+        </div>
       </div>
     </LibraryGate>
   </section>

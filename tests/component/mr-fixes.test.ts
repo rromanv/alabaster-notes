@@ -1,7 +1,10 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { batchFiles } from '@/export/batch'
+import { zipFile } from '@/export/download'
 import { format, t } from '@/copy/en'
+import { MAX_REJECTION_ITEMS } from '@/import/read-files'
 import { libraryTables } from '@/db/records'
 import { failureKey } from '@/library/messages'
 import { LIMITS } from '../../src/shared/limits'
@@ -1075,6 +1078,152 @@ describe('copies are named without splitting a character (F30)', () => {
     for (const name of names) {
       expect(name.length).toBeLessThanOrEqual(120)
       expect(/[\uD800-\uDBFF]$/.test(name)).toBe(false)
+    }
+  })
+})
+
+describe('multi-file ZIP chart import in ImportView', () => {
+  it('imports a subset export ZIP, announces ready count alongside rejections, supports Remove Skipped and Clear List, and enforces cumulative queue cap', async () => {
+    const existingSource = '{title: Existing Song}\n[G]Already here'
+    app = await libraryApp(
+      [song(1, { title: 'Existing Song' }), chart(1, 1, existingSource)],
+      '/import',
+    )
+    const input = app.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    expect(input.attributes('accept')).toContain('.zip')
+    expect(input.attributes('accept')).toContain('application/zip')
+    expect(app.wrapper.find('[data-testid="import-reading-status"]').exists()).toBe(true)
+
+    const exported = await batchFiles(
+      [
+        { id: '1', title: 'Existing Song' },
+        { id: '2', title: 'Brand New Anthem' },
+      ],
+      [
+        { songId: '1', name: 'Original', source: existingSource },
+        { songId: '2', name: 'Original', source: '{title: Brand New Anthem}\n[D]Sing aloud' },
+      ],
+      'chordpro',
+      'Untitled',
+    )
+    const prepared = await zipFile('subset.zip', [
+      ...exported.files,
+      { name: 'notes.pdf', text: '%PDF-1.4' },
+    ])
+    const zipBytes = await prepared.blob.arrayBuffer()
+    const picked = new File([zipBytes], 'subset.zip', { type: 'application/zip' })
+    Object.defineProperty(picked, 'arrayBuffer', { value: () => Promise.resolve(zipBytes) })
+    Object.defineProperty(input.element, 'files', { value: [picked], configurable: true })
+
+    await input.trigger('change')
+    await app.settle()
+
+    const cards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards).toHaveLength(2)
+    expect(cards.map((card) => card.attributes('data-choice')).sort()).toEqual(['new', 'skip'])
+    expect(app.wrapper.get('[data-testid="import-reading-status"]').text()).toContain(
+      format('import.readyCount.other', { count: 2 }),
+    )
+    expect(app.wrapper.get('[data-testid="import-rejected"]').text()).toContain(
+      'subset.zip / notes.pdf',
+    )
+
+    // Remove Skipped drops the duplicate card, preserves rejected notices, and keeps the new song ready to import.
+    await app.wrapper.get('[data-testid="import-clear-skipped"]').trigger('click')
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(1)
+    expect(app.wrapper.get('[data-testid="import-rejected"]').text()).toContain(
+      'subset.zip / notes.pdf',
+    )
+
+    await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await app.settle()
+    const titles = (await tables().songs.toArray()).map((row) => row.title).sort()
+    expect(titles).toEqual(['Brand New Anthem', 'Existing Song'])
+
+    // Cumulative 100-card cap across picks (98 duplicates + 5 files -> 2 added, 3 rejected) + Clear List frees a full skipped queue.
+    const makeDupFile = (i: number) => {
+      const f = new File([existingSource], `dup${i}.chordpro`, { type: 'text/plain' })
+      const buf = new TextEncoder().encode(existingSource).buffer
+      Object.defineProperty(f, 'arrayBuffer', { value: () => Promise.resolve(buf) })
+      return f
+    }
+    const firstBatch = Array.from({ length: 98 }, (_, i) => makeDupFile(i))
+    Object.defineProperty(input.element, 'files', { value: firstBatch, configurable: true })
+    await input.trigger('change')
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(98)
+
+    const secondBatch = Array.from({ length: 5 }, (_, i) => makeDupFile(98 + i))
+    Object.defineProperty(input.element, 'files', { value: secondBatch, configurable: true })
+    await input.trigger('change')
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(100)
+    expect(app.wrapper.findAll('[data-testid="import-rejected"] li')).toHaveLength(3)
+
+    // Pasting while full is rejected; Clear List clears all 100 skipped cards in place without writing to the songbook.
+    await app.wrapper.get('[data-testid="import-paste"]').setValue('{title: Overflow}\n[C]Nope')
+    buttonNamed(t('action.reviewPaste')).click()
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(100)
+    expect(app.wrapper.get('[data-testid="import-rejected"]').text()).toContain(
+      t('import.pastedName'),
+    )
+
+    await app.wrapper.get('[data-testid="import-clear-all"]').trigger('click')
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(0)
+    expect(document.activeElement).toBe(input.element)
+
+    // Overflowing archive rejections render cleanly without format() parameter errors (25 individual + 1 summary).
+    const manyPdfsZip = await zipFile(
+      'pdfs.zip',
+      Array.from({ length: MAX_REJECTION_ITEMS + 5 }, (_, i) => ({
+        name: `doc-${String(i).padStart(2, '0')}.pdf`,
+        text: '%PDF',
+      })),
+    )
+    const manyPdfsBuf = await manyPdfsZip.blob.arrayBuffer()
+    const manyPdfsFile = new File([manyPdfsBuf], 'pdfs.zip', { type: 'application/zip' })
+    Object.defineProperty(manyPdfsFile, 'arrayBuffer', {
+      value: () => Promise.resolve(manyPdfsBuf),
+    })
+    Object.defineProperty(input.element, 'files', { value: [manyPdfsFile], configurable: true })
+    await input.trigger('change')
+    await app.settle()
+    const summaryRows = app.wrapper.findAll('[data-testid="import-rejected"] li')
+    expect(summaryRows).toHaveLength(MAX_REJECTION_ITEMS + 1)
+    expect(summaryRows.at(-1)?.text()).toBe(
+      format('import.rejectMore.type', { name: 'pdfs.zip', count: 5 }),
+    )
+
+    // Overflowing zipLoadFailed rejections preserve diagnosis and recovery guidance.
+    const zipMod = await import('@/archive/zip')
+    const openSpy = vi
+      .spyOn(zipMod, 'openHardenedZipFile')
+      .mockRejectedValue(new zipMod.ZipChunkLoadError())
+    try {
+      const loosePdfs = Array.from(
+        { length: MAX_REJECTION_ITEMS },
+        (_, i) => new File(['%PDF'], `loose-${i}.pdf`, { type: 'application/pdf' }),
+      )
+      const failingZips = [
+        new File([manyPdfsBuf], 'fail-1.zip', { type: 'application/zip' }),
+        new File([manyPdfsBuf], 'fail-2.zip', { type: 'application/zip' }),
+      ]
+      Object.defineProperty(input.element, 'files', {
+        value: [...loosePdfs, ...failingZips],
+        configurable: true,
+      })
+      await input.trigger('change')
+      await app.settle()
+      const loadRows = app.wrapper.findAll('[data-testid="import-rejected"] li')
+      expect(loadRows).toHaveLength(MAX_REJECTION_ITEMS + 1)
+      expect(loadRows.at(-1)?.text()).toBe(
+        format('import.rejectMore.looseZipLoadFailed', { count: 2 }),
+      )
+    } finally {
+      openSpy.mockRestore()
     }
   })
 })

@@ -31,6 +31,7 @@ describe('build checks', () => {
   /** The screens and editor chunks every passing build has (B3 PLAN.md §2.3, C1 §6, C2 §3). */
   const editorChunks = (): ChunkRecord[] => [
     chunk('assets/SongView.js', ['src/client/views/SongView.vue']),
+    chunk('assets/ImportView.js', ['src/client/views/ImportView.vue']),
     chunk('assets/SetlistsView.js', ['src/client/views/SetlistsView.vue']),
     chunk('assets/SetlistDetailView.js', ['src/client/views/SetlistDetailView.vue']),
     chunk('assets/PerformanceView.js', ['src/client/views/PerformanceView.vue']),
@@ -58,27 +59,39 @@ describe('build checks', () => {
     expect(checkPlacement(chunks, new Set(LAZY))).toEqual([])
   })
 
-  it('fails when SettingsView statically imports JSZip or the full music engine (C2 §3)', () => {
+  it('fails when SettingsView or ImportView statically imports JSZip or SettingsView loads the full music engine (C2 §3)', () => {
     const chunks = [
       chunk('assets/index.js', ['src/client/main.ts'], { isEntry: true }),
       chunk('assets/LibraryView.js', ['src/client/views/LibraryView.vue']),
       chunk('assets/music.js', [PARSER]),
       chunk('assets/jszip.js', [JSZIP]),
-      ...editorChunks().filter((c) => c.fileName !== 'assets/SettingsView.js'),
+      ...editorChunks().filter(
+        (c) => c.fileName !== 'assets/SettingsView.js' && c.fileName !== 'assets/ImportView.js',
+      ),
       chunk('assets/SettingsView.js', ['src/client/views/SettingsView.vue'], {
         imports: ['assets/jszip.js', 'assets/music.js'],
+      }),
+      chunk('assets/ImportView.js', ['src/client/views/ImportView.vue'], {
+        imports: ['assets/jszip.js'],
       }),
     ]
     expect(checkPlacement(chunks, new Set(LAZY))).toEqual([
       'SettingsView loads the chart parser; it must use @/music/light only.',
       'SettingsView loads JSZip; it must stay lazy.',
+      'ImportView loads JSZip; it must stay lazy.',
     ])
+
+    const withoutImport = chunks.filter((c) => c.fileName !== 'assets/ImportView.js')
+    expect(checkPlacement(withoutImport, new Set(LAZY))).toContain(
+      'No chunk holds ImportView for JSZip check.',
+    )
   })
 
   it('fails when a screen loads an editor library, or an editor chunk isn’t precached (B3 §2.3)', () => {
     const chunks = [
       chunk('assets/index.js', ['src/client/main.ts'], { isEntry: true }),
       chunk('assets/LibraryView.js', ['src/client/views/LibraryView.vue']),
+      chunk('assets/ImportView.js', ['src/client/views/ImportView.vue']),
       chunk('assets/SetlistsView.js', ['src/client/views/SetlistsView.vue']),
       chunk('assets/SetlistDetailView.js', ['src/client/views/SetlistDetailView.vue']),
       chunk('assets/PerformanceView.js', ['src/client/views/PerformanceView.vue']),
