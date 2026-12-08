@@ -232,7 +232,7 @@ function dismissUpdate(): void {
   >
     <a
       href="#main"
-      class="sr-only focus:not-sr-only focus:fixed focus:top-[max(1rem,env(safe-area-inset-top))] focus:left-[max(1rem,env(safe-area-inset-left))] focus:z-50 focus:inline-flex focus:min-h-11 focus:items-center focus:rounded-md focus:bg-primary focus:px-4 focus:text-primary-foreground"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-[calc(1rem+env(safe-area-inset-top))] focus:left-[max(1rem,env(safe-area-inset-left))] focus:z-50 focus:inline-flex focus:min-h-11 focus:items-center focus:rounded-md focus:bg-primary focus:px-4 focus:text-primary-foreground"
     >
       {{ t('a11y.skipToContent') }}
     </a>
@@ -241,7 +241,7 @@ function dismissUpdate(): void {
       v-if="!isPerformance"
       :aria-label="t('nav.landmark')"
       data-testid="sidebar"
-      class="sticky top-0 hidden h-dvh shrink-0 flex-col gap-1 border-r bg-background pt-[max(1rem,env(safe-area-inset-top))] pr-3 pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] md:flex md:w-20 lg:w-60"
+      class="sticky top-0 hidden h-dvh shrink-0 flex-col gap-1 border-r bg-background pt-[calc(1rem+env(safe-area-inset-top))] pr-3 pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] md:flex md:w-20 lg:w-60"
     >
       <p class="hidden px-3 pb-3 text-base font-semibold tracking-tight lg:block">
         {{ t('app.name') }}
@@ -265,7 +265,7 @@ function dismissUpdate(): void {
         isPerformance
           ? 'min-w-0 flex-1'
           : [
-              'min-w-0 flex-1 pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))] md:pt-[max(1.5rem,env(safe-area-inset-top))] md:pr-[max(2rem,env(safe-area-inset-right))] md:pb-10 md:pl-8',
+              'min-w-0 flex-1 pt-[calc(1.25rem+env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))] md:pt-[calc(1.5rem+env(safe-area-inset-top))] md:pr-[max(2rem,env(safe-area-inset-right))] md:pb-10 md:pl-8',
               hideTabBar
                 ? 'pb-[max(1.5rem,env(safe-area-inset-bottom))]'
                 : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]',

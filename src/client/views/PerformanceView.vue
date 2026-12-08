@@ -634,7 +634,7 @@ const missingEntryName = computed(() =>
   >
     <!-- Top Performance Header -->
     <header
-      class="flex shrink-0 items-center justify-between gap-2 border-b bg-background/95 pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-2 pl-[max(0.75rem,env(safe-area-inset-left))]"
+      class="flex shrink-0 items-center justify-between gap-2 border-b bg-background/95 pt-[calc(0.75rem+env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-2 pl-[max(0.75rem,env(safe-area-inset-left))]"
       data-testid="perf-header"
     >
       <div class="flex min-w-0 flex-1 items-center gap-2">
