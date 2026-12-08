@@ -54,6 +54,8 @@ export const useAccountStore = defineStore('account', () => {
   const outbox = ref(0)
   const enrollmentPaused = ref(false)
   const pendingDeletion = ref(false)
+  /** Post-removal status text persisted across `AppShell`'s `songbookKey` remount (C2 AUTH-06). */
+  const removedNotice = ref<string | null>(null)
   let services: AccountServices | null = null
 
   function connect(next: AccountServices): void {
@@ -126,6 +128,7 @@ export const useAccountStore = defineStore('account', () => {
     outbox,
     enrollmentPaused,
     pendingDeletion,
+    removedNotice,
     connect,
     tryAgain,
     signIn,

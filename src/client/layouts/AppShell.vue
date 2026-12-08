@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 
+import LiveRegion from '@/components/LiveRegion.vue'
 import RecoveryNotice from '@/components/RecoveryNotice.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -29,6 +30,13 @@ watch(
   () => readiness.waitingBuildId,
   (next) => {
     if (next === null || next !== dismissedBuildId.value) updateMessage.value = null
+  },
+)
+
+watch(
+  () => account.profile,
+  (next) => {
+    if (next !== null) account.removedNotice = null
   },
 )
 
@@ -151,6 +159,12 @@ function dismissUpdate(): void {
       <RouterView v-slot="{ Component }">
         <component :is="Component" :key="songbookKey" />
       </RouterView>
+
+      <LiveRegion
+        :text="account.removedNotice"
+        class="mx-auto mt-4 max-w-3xl text-sm text-muted-foreground"
+        data-testid="settings-removed-status"
+      />
     </main>
 
     <nav

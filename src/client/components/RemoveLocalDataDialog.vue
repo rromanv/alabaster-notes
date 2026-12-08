@@ -101,8 +101,7 @@ async function prepare(): Promise<void> {
     await flushAll()
     const profile = account.profile
     const tokenInfo = profile === null ? { count: 0, token: '' } : await account.readOutboxToken()
-    const owner =
-      profile === null ? null : { userId: profile.userId, libraryId: profile.libraryId }
+    const owner = profile === null ? null : { userId: profile.userId, libraryId: profile.libraryId }
     shown.value = {
       from: profile?.userId ?? null,
       libraryId: profile?.libraryId ?? null,
@@ -197,6 +196,7 @@ async function onRetryPendingRemoval(): Promise<void> {
   try {
     await account.retryPendingRemovals()
     if (!account.pendingDeletion) {
+      account.removedNotice = t('account.remove.done')
       emit('removed')
       open.value = false
     } else {
@@ -254,6 +254,7 @@ async function onConfirm(): Promise<void> {
 
   switch (outcome) {
     case 'removed':
+      account.removedNotice = t('account.remove.done')
       emit('removed')
       open.value = false
       return
@@ -310,7 +311,9 @@ async function onConfirm(): Promise<void> {
           <span v-else-if="shown.outboxToken === null">{{ t('account.remove.unreadable') }}</span>
           <span v-else-if="hasUnsyncedWork">{{ t('account.remove.unsyncedBody') }}</span>
           <span v-else>{{ format('account.remove.cleanBody', { email: shown.email }) }}</span>
-          <span v-if="checking" data-testid="remove-local-checking">{{ t('switch.checking') }}</span>
+          <span v-if="checking" data-testid="remove-local-checking">{{
+            t('switch.checking')
+          }}</span>
           <span v-for="(entry, index) in checking ? [] : unsaved" :key="`unsaved-${index}`">
             {{
               format(entry.conflict ? 'switch.conflictChart' : 'switch.unsavedChart', {

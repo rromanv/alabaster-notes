@@ -99,13 +99,7 @@ export interface Mismatch {
 }
 
 export type Trigger =
-  | 'launch'
-  | 'online'
-  | 'visible'
-  | 'pageshow'
-  | 'try-again'
-  | 'storage-retry'
-  | 'switch'
+  'launch' | 'online' | 'visible' | 'pageshow' | 'try-again' | 'storage-retry' | 'switch'
 
 interface LockLike {
   request<T>(name: string, callback: () => Promise<T>): Promise<T>
@@ -131,6 +125,8 @@ export interface AccountRuntimeDeps {
   readonly openLibrary?: (libraryId: string) => ManagedDatabase
   /** True when the app cold-launches directly onto a `/perform/*` route (C1 PERF-08). */
   readonly initialPerformance?: boolean
+  /** Override `deleteDatabase` blocked timeout (defaults to 3,000ms). */
+  readonly deleteBlockedTimeoutMs?: number
 }
 
 export const LOCK_NAME = 'alabaster-enrollment'
@@ -421,7 +417,11 @@ export class AccountRuntime {
       // Never delete the currently active library if somehow still pointed at.
       if (libraryId === this.#libraryId) continue
       const res = await this.#openLock.tryAcquireExclusive(libraryId, async () => {
-        const del = await deleteLibraryDatabase(this.#deps.indexedDb, libraryId)
+        const del = await deleteLibraryDatabase(
+          this.#deps.indexedDb,
+          libraryId,
+          this.#deps.deleteBlockedTimeoutMs,
+        )
         if (del.outcome === 'deleted') {
           await removePendingLibraryDeletion(registry, libraryId)
         } else if (del.outcome === 'blocked') {
@@ -1294,7 +1294,11 @@ export class AccountRuntime {
                   this.#channel.post({ type: 'library-removal-started', libraryId: shownLibrary })
                   this.#channel.post({ type: 'active-profile-changed' })
 
-                  const del = await deleteLibraryDatabase(this.#deps.indexedDb, shownLibrary)
+                  const del = await deleteLibraryDatabase(
+                    this.#deps.indexedDb,
+                    shownLibrary,
+                    this.#deps.deleteBlockedTimeoutMs,
+                  )
                   if (del.outcome === 'deleted') {
                     await removePendingLibraryDeletion(registry, shownLibrary)
                     this.#state.pendingDeletion =
