@@ -20,6 +20,7 @@ import { t } from '@/copy/en'
 import type { ArrangementRecord } from '@/db/records'
 import { readHeader } from '@/music/light'
 import { useLibraryStore } from '@/stores/library'
+import { useReadinessStore } from '@/stores/readiness'
 
 const props = defineProps<{
   open: boolean
@@ -34,6 +35,7 @@ const emit = defineEmits<{
 }>()
 
 const library = useLibraryStore()
+const readiness = useReadinessStore()
 const query = ref('')
 const includeDrafts = ref(false)
 const arrangementsBySong = shallowRef<ReadonlyMap<string, readonly ArrangementRecord[]>>(new Map())
@@ -100,6 +102,7 @@ function keyLabel(arr: ArrangementRecord | null): string | null {
 }
 
 function pick(songId: string): void {
+  if (readiness.resuming) return
   const chosen = selectedArrangement(songId)
   if (chosen === null) return
   emit('select', chosen.id)
@@ -118,7 +121,7 @@ function pick(songId: string): void {
         <DialogDescription>{{ t('setlist.picker.description') }}</DialogDescription>
       </DialogHeader>
 
-      <div class="flex flex-col gap-3">
+      <div class="flex flex-col gap-3" :inert="readiness.resuming">
         <Alert
           v-if="props.error"
           role="alert"
@@ -139,6 +142,7 @@ function pick(songId: string): void {
         <Input
           v-model="query"
           type="search"
+          :disabled="readiness.resuming"
           :placeholder="t('setlist.picker.searchPlaceholder')"
           :aria-label="t('setlist.picker.searchPlaceholder')"
           data-testid="song-picker-search"
@@ -146,6 +150,7 @@ function pick(songId: string): void {
         <div class="flex min-h-11 items-center gap-3">
           <Checkbox
             id="picker-include-drafts"
+            :disabled="readiness.resuming"
             :model-value="includeDrafts"
             data-testid="song-picker-include-drafts"
             @update:model-value="(val) => (includeDrafts = val === true)"
@@ -156,7 +161,10 @@ function pick(songId: string): void {
         </div>
       </div>
 
-      <div class="mt-2 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
+      <div
+        class="mt-2 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1"
+        :inert="readiness.resuming"
+      >
         <p
           v-if="candidateSongs.length === 0"
           class="py-6 text-center text-sm text-muted-foreground"
@@ -181,6 +189,7 @@ function pick(songId: string): void {
             </div>
             <NativeSelect
               v-if="(arrangementsBySong.get(song.id)?.length ?? 0) > 1"
+              :disabled="readiness.resuming"
               :model-value="selectedArrangement(song.id)?.id ?? ''"
               :aria-label="t('setlist.entry.arrangement')"
               class="max-w-xs"
@@ -202,6 +211,7 @@ function pick(songId: string): void {
           <Button
             type="button"
             class="shrink-0"
+            :disabled="readiness.resuming"
             data-testid="song-picker-select"
             @click="pick(song.id)"
           >

@@ -5,8 +5,10 @@
 export type AccountMessage =
   | { readonly type: 'active-profile-changed' }
   | { readonly type: 'library-completed'; readonly libraryId: string }
-  /** A tab about to switch accounts asks any running enrollment to stop and release the lock. */
+  /** A tab about to switch accounts or remove local data asks running enrollment to stop. */
   | { readonly type: 'abort-requested' }
+  /** A tab committed local removal intent and is deleting `libraryId` (C2 AUTH-06). */
+  | { readonly type: 'library-removal-started'; readonly libraryId: string }
 
 export const ACCOUNT_CHANNEL = 'alabaster-account'
 
@@ -19,7 +21,12 @@ export function parseAccountMessage(data: unknown): AccountMessage | null {
   if (typeof data !== 'object' || data === null) return null
   const { type, libraryId } = data as { type?: unknown; libraryId?: unknown }
   if (type === 'active-profile-changed' || type === 'abort-requested') return { type }
-  if (type === 'library-completed' && typeof libraryId === 'string') return { type, libraryId }
+  if (
+    (type === 'library-completed' || type === 'library-removal-started') &&
+    typeof libraryId === 'string'
+  ) {
+    return { type, libraryId }
+  }
   return null
 }
 

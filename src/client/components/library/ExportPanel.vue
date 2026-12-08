@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue'
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 
 import LiveRegion from '@/components/LiveRegion.vue'
 import { Button } from '@/components/ui/button'
@@ -9,12 +9,10 @@ import { format, t } from '@/copy/en'
 import type { PreparedFile } from '@/export/download'
 
 /**
- * Prepare, then Save or Share (B2 PLAN.md §8.3). Sharing is a separate tap once the file is ready,
- * which iOS requires. The status never says the file was saved: only that it was handed over.
- * While a file is prepared, Prepare stays focusable (aria-disabled, not disabled, so focus never
- * drops to the page); once ready, focus moves to Save only if it was still on Prepare (MR F11).
- * In `triggered` mode (started from a menu), the status live regions stay mounted empty from the
- * start (MR F12) while the controls show only once an export is active.
+ * Prepare, then Save or Share (B2 PLAN.md §8.3, C2 AM6). Sharing is a separate tap once the file
+ * is ready, which iOS requires. The status never says the file was saved: only that it was handed
+ * over. When `ownerKey` is supplied, changing accounts resets any prepared file immediately and
+ * blocks handing over a file prepared for another owner.
  */
 const props = defineProps<{
   label: string
@@ -22,15 +20,25 @@ const props = defineProps<{
   note?: string
   /** Hide controls while idle (triggered from a menu); live regions remain mounted. */
   triggered?: boolean
+  /** Account/library key; changing it resets prepared output so files never cross accounts. */
+  ownerKey?: string | null
+  /** Optional custom failure copy (string or error-to-message mapper). */
+  errorCopy?: string | ((error: unknown) => string)
+  /** Disable preparation, saving, and sharing while the parent surface is gated (e.g. BFCache resume). */
+  disabled?: boolean
 }>()
-const emit = defineEmits<{ dismiss: [] }>()
+const emit = defineEmits<{
+  dismiss: []
+  handed: [file: PreparedFile]
+  failed: [error: unknown]
+}>()
 
 type State =
   | { kind: 'idle' }
   | { kind: 'preparing' }
-  | { kind: 'ready'; file: PreparedFile; share: boolean }
-  | { kind: 'handed'; file: PreparedFile; share: boolean }
-  | { kind: 'failed' }
+  | { kind: 'ready'; file: PreparedFile; share: boolean; owner: string | null | undefined }
+  | { kind: 'handed'; file: PreparedFile; share: boolean; owner: string | null | undefined }
+  | { kind: 'failed'; message: string }
   | { kind: 'nothing' }
 
 const state = ref<State>({ kind: 'idle' })
@@ -40,9 +48,16 @@ const saveButton = useTemplateRef<{ $el: HTMLElement }>('saveButton')
 let download: typeof import('@/export/download') | null = null
 let run = 0
 
+function resolveErrorCopy(error: unknown): string {
+  if (typeof props.errorCopy === 'function') return props.errorCopy(error)
+  return props.errorCopy ?? t('export.failed')
+}
+
 async function onPrepare(focusReady = false, runPrepare = props.prepare): Promise<void> {
+  if (props.disabled) return
   if (!focusReady && state.value.kind === 'preparing') return
   const mine = (run += 1)
+  const originOwner = props.ownerKey
   state.value = { kind: 'preparing' }
   if (focusReady) {
     await nextTick()
@@ -51,21 +66,24 @@ async function onPrepare(focusReady = false, runPrepare = props.prepare): Promis
   }
   try {
     const file = await runPrepare()
-    if (mine !== run) return
+    if (mine !== run || props.ownerKey !== originOwner) return
     if (file === null) {
       state.value = { kind: 'nothing' }
       return
     }
     download = await import('@/export/download')
-    if (mine !== run) return
+    if (mine !== run || props.ownerKey !== originOwner) return
     const hadFocus = focusReady || document.activeElement === prepareButton.value?.$el
-    state.value = { kind: 'ready', file, share: download.canShareFile(file) }
+    state.value = { kind: 'ready', file, share: download.canShareFile(file), owner: originOwner }
     if (hadFocus) {
       await nextTick()
       if (mine === run) saveButton.value?.$el.focus()
     }
-  } catch {
-    if (mine === run) state.value = { kind: 'failed' }
+  } catch (error: unknown) {
+    if (mine === run) {
+      state.value = { kind: 'failed', message: resolveErrorCopy(error) }
+      emit('failed', error)
+    }
   }
 }
 
@@ -73,6 +91,13 @@ function reset(): void {
   run += 1
   state.value = { kind: 'idle' }
 }
+
+watch(
+  () => props.ownerKey,
+  () => {
+    if (state.value.kind !== 'idle') reset()
+  },
+)
 
 function onDismiss(): void {
   reset()
@@ -87,17 +112,35 @@ defineExpose({
 })
 
 function onSave(): void {
+  if (props.disabled) return
   const current = state.value
-  if ((current.kind !== 'ready' && current.kind !== 'handed') || download === null) return
+  if (
+    (current.kind !== 'ready' && current.kind !== 'handed') ||
+    download === null ||
+    props.ownerKey !== current.owner
+  ) {
+    return
+  }
   download.saveFile(current.file)
-  state.value = { kind: 'handed', file: current.file, share: current.share }
+  state.value = { kind: 'handed', file: current.file, share: current.share, owner: current.owner }
+  emit('handed', current.file)
 }
 
 async function onShare(): Promise<void> {
+  if (props.disabled) return
   const current = state.value
-  if ((current.kind !== 'ready' && current.kind !== 'handed') || download === null) return
-  if (await download.shareFile(current.file))
-    state.value = { kind: 'handed', file: current.file, share: current.share }
+  if (
+    (current.kind !== 'ready' && current.kind !== 'handed') ||
+    download === null ||
+    props.ownerKey !== current.owner
+  ) {
+    return
+  }
+  const mine = run
+  const shared = await download.shareFile(current.file)
+  if (!shared || mine !== run || props.ownerKey !== current.owner) return
+  state.value = { kind: 'handed', file: current.file, share: current.share, owner: current.owner }
+  emit('handed', current.file)
 }
 
 const status = computed(() => {
@@ -136,7 +179,8 @@ const status = computed(() => {
         v-if="state.kind !== 'ready' && state.kind !== 'handed'"
         ref="prepareButton"
         variant="outline"
-        :aria-disabled="state.kind === 'preparing' ? 'true' : undefined"
+        :disabled="props.disabled"
+        :aria-disabled="props.disabled || state.kind === 'preparing' ? 'true' : undefined"
         :aria-busy="state.kind === 'preparing' ? 'true' : undefined"
         @click="() => onPrepare()"
       >
@@ -144,8 +188,10 @@ const status = computed(() => {
         {{ props.label }}
       </Button>
       <template v-else>
-        <Button ref="saveButton" @click="onSave">{{ t('export.save') }}</Button>
-        <Button v-if="state.share" variant="outline" @click="onShare">{{
+        <Button ref="saveButton" :disabled="props.disabled" @click="onSave">{{
+          t('export.save')
+        }}</Button>
+        <Button v-if="state.share" variant="outline" :disabled="props.disabled" @click="onShare">{{
           t('export.share')
         }}</Button>
       </template>
@@ -161,7 +207,7 @@ const status = computed(() => {
       </Button>
     </div>
     <LiveRegion :text="status" />
-    <LiveRegion role="alert" :text="state.kind === 'failed' ? t('export.failed') : null" />
+    <LiveRegion role="alert" :text="state.kind === 'failed' ? state.message : null" />
     <p v-if="props.note" class="text-sm text-muted-foreground">{{ props.note }}</p>
   </div>
 </template>

@@ -137,7 +137,15 @@ async function exportSongs() {
 async function confirm(): Promise<void> {
   const { target, from, library: outgoing, outbox } = shown.value
   const userId = target?.userId
-  if (userId === undefined || outbox === null || checking.value || confirmedSwitchRunning()) return
+  if (
+    userId === undefined ||
+    outbox === null ||
+    checking.value ||
+    readiness.resuming ||
+    confirmedSwitchRunning()
+  ) {
+    return
+  }
   // A chart that changed after the check: check again rather than switch on an old warning.
   if (checkpoint() !== checked) {
     keepShown = true
@@ -235,12 +243,14 @@ async function tryAgain(): Promise<void> {
         :label="t('export.songsFirst')"
         :prepare="exportSongs"
         :note="t('export.notBackup')"
+        :disabled="readiness.resuming"
       />
       <div v-if="!checking && unsaved.length > 0" class="flex flex-wrap gap-2">
         <Button
           v-for="(entry, index) in unsaved"
           :key="`export-${index}`"
           variant="outline"
+          :disabled="readiness.resuming"
           data-testid="switch-export-chart"
           @click="entry.editor.exportCopy()"
         >
@@ -260,7 +270,7 @@ async function tryAgain(): Promise<void> {
         <AlertDialogAction
           v-else
           ref="switchAction"
-          :disabled="checking || confirmedSwitchRunning()"
+          :disabled="checking || readiness.resuming || confirmedSwitchRunning()"
           data-testid="switch-confirm"
           @click="confirm"
         >

@@ -186,7 +186,7 @@ describe('AccountRuntime enrollment', () => {
     expect(tab.state.session).toBe('signed-out')
     expect(tab.state.library).toBe('absent')
     expect(await databaseNames(idb.raw)).toEqual(['alabaster-device'])
-    tab.runtime.signIn()
+    await tab.runtime.signIn()
     expect(tab.navigations).toEqual(['/api/me'])
     close(tab)
   })

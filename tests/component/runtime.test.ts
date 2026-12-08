@@ -2,6 +2,7 @@ import { IDBKeyRange } from 'fake-indexeddb'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AccountRuntime } from '@/bootstrap/runner'
+import { isPageSuspended } from '@/editor/unsaved'
 import { startReadiness, type ReadinessRuntime } from '@/readiness/runtime'
 
 import { fakeApi } from '../support/fake-api'
@@ -145,5 +146,175 @@ describe('startReadiness', () => {
       () => store.library,
       (library) => library === 'complete',
     )
+  })
+
+  it('preserves pending pageshow download resume when visibilitychange supersedes pageshow ownership read (Sol R4)', async () => {
+    const api = fakeApi()
+    let hidden = false
+    api.faults = [
+      (path) => {
+        if (!hidden && path.includes('after=')) {
+          hidden = true
+          window.dispatchEvent(persisted('pagehide'))
+        }
+        return null
+      },
+    ]
+    window.fetch = (input: RequestInfo | URL, init?: RequestInit) =>
+      api.http.fetch(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+        init ?? {},
+      )
+    const { store } = start(freshIndexedDb().deps.indexedDB)
+    await eventually(
+      () => hidden,
+      (value) => value,
+    )
+    await eventually(
+      () => store.database,
+      (state) => state === 'suspended',
+    )
+
+    // Fire visibilitychange in the same task that reopens the registry, so onVisible's ownership
+    // read starts while onDatabase('open')'s is still in flight and supersedes it.
+    const runtime = runtimes.at(-1)
+    if (runtime === undefined) throw new Error('expected active readiness runtime')
+    let fired = false
+    const unsubscribe = runtime.registry.subscribe((state) => {
+      if (state !== 'open' || fired) return
+      fired = true
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    try {
+      window.dispatchEvent(persisted('pageshow'))
+      await eventually(
+        () => fired,
+        (value) => value,
+      )
+    } finally {
+      unsubscribe()
+    }
+
+    await eventually(
+      () => store.library,
+      (library) => library === 'complete',
+    )
+    expect(store.resuming).toBe(false)
+    expect(isPageSuspended()).toBe(false)
+  })
+
+  it('keeps resume gate active on failed ownership read after pageshow and clears on explicit recovery (Sol R3 #2, Opus R3 NB)', async () => {
+    let failRegistryReads = false
+    let failLibraryReads = false
+    const idb = freshIndexedDb((raw) => ({
+      open: (name, version) => {
+        const request = raw.open(name, version)
+        request.addEventListener('success', () => {
+          const connection = request.result
+          const transaction = connection.transaction.bind(connection)
+          connection.transaction = ((names: string | string[], ...rest: []) => {
+            const list = typeof names === 'string' ? [names] : [...names]
+            if (failRegistryReads && name === 'alabaster-device' && list.length === 1) {
+              throw new DOMException('registry read failed', 'UnknownError')
+            }
+            if (failLibraryReads && name.startsWith('alabaster-library-') && list.length === 1) {
+              throw new DOMException('library read failed', 'UnknownError')
+            }
+            return transaction(names, ...rest)
+          }) as IDBDatabase['transaction']
+        })
+        return request
+      },
+    }))
+    const api = fakeApi()
+    window.fetch = (input: RequestInfo | URL, init?: RequestInit) =>
+      api.http.fetch(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+        init ?? {},
+      )
+    const fresh = start(idb.deps.indexedDB)
+    const { store } = fresh
+    const account = useAccountStore(fresh.pinia)
+    await eventually(
+      () => store.library,
+      (library) => library === 'complete',
+    )
+    expect(account.profile).not.toBeNull()
+    expect(store.resuming).toBe(false)
+    expect(isPageSuspended()).toBe(false)
+
+    // 1. Sol R3 #2: registry opens on pageshow, but ownership read fails -> libraryStorage stays null
+    // and old profile stays mounted, yet resuming MUST remain true until retryStorage verifies ownership.
+    window.dispatchEvent(persisted('pagehide'))
+    expect(store.resuming).toBe(true)
+    expect(isPageSuspended()).toBe(true)
+    await eventually(
+      () => store.database,
+      (state) => state === 'suspended',
+    )
+    failRegistryReads = true
+    window.dispatchEvent(persisted('pageshow'))
+    await eventually(
+      () => store.database,
+      (state) => state === 'unavailable',
+    )
+    expect(store.libraryStorage).toBeNull()
+    expect(account.profile).not.toBeNull()
+    expect(store.resuming).toBe(true)
+    expect(isPageSuspended()).toBe(true)
+
+    failRegistryReads = false
+    await store.retryStorage()
+    await eventually(
+      () => store.resuming,
+      (resuming) => !resuming,
+    )
+    expect(store.database).toBe('open')
+    expect(store.library).toBe('complete')
+    expect(isPageSuspended()).toBe(false)
+
+    // 2. Opus R3 NB: if library read fails on pageshow and recovers later via visibilitychange,
+    // onVisible re-verifies ownership and clears resuming so the UI does not stay permanently inert.
+    window.dispatchEvent(persisted('pagehide'))
+    await eventually(
+      () => store.database,
+      (state) => state === 'suspended',
+    )
+    failLibraryReads = true
+    window.dispatchEvent(persisted('pageshow'))
+    await eventually(
+      () => store.libraryStorage,
+      (reason) => reason === 'unavailable',
+    )
+    expect(store.resuming).toBe(true)
+    expect(isPageSuspended()).toBe(true)
+
+    failLibraryReads = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    await eventually(
+      () => store.resuming,
+      (resuming) => !resuming,
+    )
+    expect(store.libraryStorage).toBeNull()
+    expect(store.library).toBe('complete')
+    expect(isPageSuspended()).toBe(false)
+
+    // 3. Superseded pageshow: a newer pagehide during resume keeps the gate closed until the final pageshow verifies.
+    window.dispatchEvent(persisted('pagehide'))
+    window.dispatchEvent(persisted('pageshow'))
+    window.dispatchEvent(persisted('pagehide'))
+    await eventually(
+      () => store.database,
+      (state) => state === 'suspended',
+    )
+    expect(store.resuming).toBe(true)
+    expect(isPageSuspended()).toBe(true)
+    window.dispatchEvent(persisted('pageshow'))
+    await eventually(
+      () => store.resuming,
+      (resuming) => !resuming,
+    )
+    expect(store.library).toBe('complete')
+    expect(isPageSuspended()).toBe(false)
   })
 })

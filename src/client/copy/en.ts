@@ -73,6 +73,25 @@ export const approved = {
     'A new version of Alabaster Notes is ready. Refresh when you have a moment to apply the update.',
   'setlist.missingArrangement':
     'The arrangement “{name}” is no longer in your library. Pick another arrangement or remove it from this setlist.',
+
+  // Slice C2: full backup, restore, sign-out and local device removal (COPY.md).
+  'backup.reminder.headline': 'Keep a copy that’s always yours.',
+  'backup.reminder.body':
+    'Browsers can occasionally clear local storage. Export a full backup to Files or iCloud Drive so your songs, setlists, and arrangements stay safe.',
+  'backup.lastBackup': 'Last backup: {date}',
+  'backup.neverExported': 'No backup exported yet',
+  'backup.restored': 'Your backup has been restored.',
+  'backup.creationFailed':
+    'Your backup couldn’t be created. Try again before removing this device.',
+  'backup.restoreRejected':
+    'This backup couldn’t be restored. Your existing library hasn’t changed.',
+  'account.signOut.body':
+    'Sign out of online sync on this device. Your local library stays on this device unless you choose to remove it.',
+  'account.remove.unsyncedHeadline': 'You have edits that haven’t synced yet.',
+  'account.remove.unsyncedBody':
+    'Removing this device will erase its local copy of your library. Export a backup first so you don’t lose recent work.',
+  'action.exportBackupFirst': 'Export Backup First',
+  'action.removeLocalData': 'Remove Local Data',
 } as const
 
 export const proposed = {
@@ -775,6 +794,101 @@ export const proposed = {
   'perform.saveRefused.noKey': 'This chart has no key set, so it can’t be saved to a named key.',
   'perform.saveRefused.modeMismatch':
     'The chosen key doesn’t match this chart’s major or minor mode, so nothing was saved.',
+
+  'account.pendingDeletion':
+    'Finishing cleanup of a removed songbook on this device. Close any other open tabs of Alabaster Notes to complete it.',
+  'account.removedPaused':
+    'This device’s songbook was removed. Sign in when you’re ready to bring a songbook back.',
+
+  // Slice C2: backup, restore, sign-out and local device removal (C2 PLAN.md §3).
+  'action.signOut': 'Sign Out',
+  'action.retryRemoval': 'Retry Removal',
+  'backup.heading': 'Backup & Restore',
+  'backup.exportAction': 'Export Full Backup',
+  'backup.exportNote':
+    'Includes all songs, arrangements, setlists, tags, and display settings. Never includes sign-in credentials.',
+  'backup.restoreAction': 'Restore From Backup…',
+  'backup.copySuffix': '(from backup)',
+  'backup.draftSuffix': '(backup draft)',
+  'backup.error.draftTooLarge':
+    'One unsaved draft is too large for a full backup. Save or trim it first, or export a copy of that chart.',
+  'backup.restore.title': 'Restore From Backup',
+  'backup.restore.description':
+    'Choose an Alabaster Notes backup (.zip) to review what it contains before anything changes on this device.',
+  'backup.restore.chooseFile': 'Choose Backup File',
+  'backup.restore.chooseAnother': 'Choose Another Backup',
+  'backup.restore.exportedDate': 'Backup exported {date}',
+  'backup.restore.counts':
+    '{songs} songs, {arrangements} arrangements, {setlists} setlists, and {tags} tags.',
+  'backup.restore.modeLabel': 'How to restore',
+  'backup.restore.mode.merge': 'Merge With Songbook',
+  'backup.restore.mode.replace': 'Replace Songbook',
+  'backup.restore.replaceWarningTitle': 'This will replace the songbook on this device.',
+  'backup.restore.replaceWarningBody':
+    'Your current {songs} songs, {arrangements} arrangements, {setlists} setlists, and {tags} tags will be replaced with this backup. Items not in the backup will be removed.',
+  'backup.restore.replaceUnsynced.one':
+    'You also have 1 change on this device that hasn’t synced yet.',
+  'backup.restore.replaceUnsynced.other':
+    'You also have {count} changes on this device that haven’t synced yet.',
+  'backup.restore.conflictsLabel.one':
+    '1 item already exists with different content. Choose what to keep:',
+  'backup.restore.conflictsLabel.other':
+    '{count} items already exist with different content. Choose what to keep:',
+  'backup.restore.showAllConflicts': 'Show all {count} conflicting items',
+  'backup.restore.showFewerConflicts': 'Show fewer conflicting items',
+  'backup.restore.conflict.keepBoth': 'Keep existing and add copies from backup',
+  'backup.restore.conflict.keepExisting': 'Keep existing items on this device',
+  'backup.restore.conflict.replaceExisting': 'Replace existing items with the backup',
+  'backup.restore.includePreferences': 'Also restore display and instrument settings',
+  'backup.restore.includeUnresolved.one': 'Also import 1 unsaved draft as a separate draft',
+  'backup.restore.includeUnresolved.other': 'Also import {count} unsaved drafts as separate drafts',
+  'backup.restore.effectSummary':
+    'Preview: {added} to add, {updated} to update, {removed} to remove.',
+  'backup.restore.effectDetail':
+    'Songs: +{songsAdded} / ~{songsUpdated} / -{songsRemoved} · Arrangements: +{arrAdded} / ~{arrUpdated} / -{arrRemoved} · Setlists: +{setlistsAdded} / ~{setlistsUpdated} / -{setlistsRemoved} · Setlist entries: +{entriesAdded} / ~{entriesUpdated} / -{entriesRemoved} · Tags: +{tagsAdded} / ~{tagsUpdated} / -{tagsRemoved} · Tag links: +{linksAdded} / -{linksRemoved}',
+  'backup.restore.confirm': 'Restore Backup',
+  'backup.restore.confirmReplace': 'Replace Songbook',
+  'backup.restore.stalePreview':
+    'Your songbook changed while this preview was open. Review the updated summary and confirm again.',
+  'backup.restore.error.setlistBundle':
+    'This file is a setlist bundle, not a full backup. Open Setlists to import it there.',
+  'backup.restore.error.unsupportedVersion':
+    'This backup was made with a newer version of Alabaster Notes. Update the app before restoring it.',
+  'backup.restore.error.notZip': 'Choose a backup file ending in .zip.',
+  'backup.restore.error.tooLarge': 'This backup file is larger than Alabaster Notes can open.',
+
+  'account.signOut.title': 'Sign out on this browser?',
+  'account.signOut.offline': 'Connect to the internet to sign out of your online session.',
+  'account.remove.title': 'Remove local data from this device?',
+  'account.remove.cleanBody':
+    'This erases the local copy of {email}’s songbook from this browser. You can sign in again anytime to bring it back.',
+  'account.remove.unreadable':
+    'Alabaster Notes couldn’t check whether this device has unsynced edits. Try again before removing local data.',
+  'account.remove.unsavedChart':
+    '“{title}” has unsaved changes that couldn’t be saved. Export a copy before removing local data to keep them.',
+  'account.remove.conflictChart':
+    '“{title}” changed in another window. Export a copy before removing local data to keep your version.',
+  'account.remove.recoveriesNote.one':
+    'You also have 1 recovered unsaved draft held in this tab that will be lost.',
+  'account.remove.recoveriesNote.other':
+    'You also have {count} recovered unsaved drafts held in this tab that will be lost.',
+  'account.remove.dirtyFormsNote': 'You have unsaved changes open in a form that will be lost.',
+  'account.remove.exportCopyHint':
+    'Use Export a Copy below to save any oversized chart before removing local data.',
+  'account.remove.done': 'Local data has been removed from this device.',
+  'account.remove.error.performing':
+    'Leave Performance Mode in all open tabs before removing local data.',
+  'account.remove.error.otherTabs':
+    'Close every other tab of Alabaster Notes before removing local data so nothing is erased unseen.',
+  'account.remove.error.locksUnavailable':
+    'This browser can’t verify whether other tabs are open, so local data wasn’t removed. Clear this site’s data in your browser settings, or use a supported browser.',
+  'account.remove.error.blocked':
+    'This device’s songbook was disconnected, but another tab is still using local storage. Close other tabs and choose Retry Removal.',
+  'account.remove.error.failed': 'Local data couldn’t be removed right now. Try again in a moment.',
+  'account.remove.error.changed':
+    'Your songbook changed while this dialog was open. Review the updated details and confirm again.',
+  'account.remove.error.notRemoved':
+    'The active account changed before removal began. Nothing was erased.',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const

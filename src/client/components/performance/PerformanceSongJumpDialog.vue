@@ -12,6 +12,9 @@ import {
 import { format, t } from '@/copy/en'
 import type { ResolvedSetlistEntry } from '@/db/library/live'
 import { missingArrangementName } from '@/setlists/use-setlists'
+import { useReadinessStore } from '@/stores/readiness'
+
+const readiness = useReadinessStore()
 
 const props = defineProps<{
   open: boolean
@@ -42,11 +45,15 @@ function titleOf(item: ResolvedSetlistEntry): string {
         <DialogDescription>{{ t('perform.songJumpDescription') }}</DialogDescription>
       </DialogHeader>
 
-      <ol class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-1">
+      <ol
+        class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-1"
+        :inert="readiness.resuming"
+      >
         <li v-for="(item, index) in props.entries" :key="item.entry.id">
           <button
             type="button"
-            class="flex min-h-11 w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left transition-colors hover:bg-accent"
+            :disabled="readiness.resuming"
+            class="flex min-h-11 w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left transition-colors hover:bg-accent disabled:opacity-50"
             :class="
               item.entry.id === props.currentEntryId
                 ? 'border-primary bg-secondary text-foreground'
@@ -56,6 +63,7 @@ function titleOf(item: ResolvedSetlistEntry): string {
             data-testid="perf-jump-item"
             @click="
               () => {
+                if (readiness.resuming) return
                 emit('select', item.entry.id)
                 emit('update:open', false)
               }

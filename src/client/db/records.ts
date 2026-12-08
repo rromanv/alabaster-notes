@@ -177,9 +177,15 @@ export const activeUserIdRecord = z.object({
 
 export type ActiveUserIdRecord = z.infer<typeof activeUserIdRecord>
 
+export type DeviceStateRecord =
+  | { readonly key: 'activeUserId'; userId: string | null }
+  | { readonly key: 'enrollmentPaused'; paused: boolean }
+  | { readonly key: 'pendingLibraryDeletions'; libraryIds: string[] }
+  | { readonly key: string; userId?: string | null; paused?: boolean; libraryIds?: string[] }
+
 export function deviceTables(db: Dexie): {
   profiles: Table<ProfileRecord, string>
-  deviceState: Table<{ key: string; userId?: string | null }, string>
+  deviceState: Table<DeviceStateRecord, string>
 } {
   return { profiles: db.table('profiles'), deviceState: db.table('deviceState') }
 }

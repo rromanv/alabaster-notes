@@ -146,9 +146,14 @@ export default defineConfigWithVueTs(
     rules: { 'no-restricted-syntax': restrictedSyntax('editorContent') },
   },
   {
-    // Library, setlists, and storage use the light engine entry only (B2 PLAN.md §2, C1 PLAN.md §6).
+    // Library, setlists, backup, and storage use the light engine entry only (B2 §2, C1 §6, C2 §3).
     name: 'app/client-light-engine',
-    files: ['src/client/library/**/*.ts', 'src/client/db/**/*.ts', 'src/client/setlists/**/*.ts'],
+    files: [
+      'src/client/library/**/*.ts',
+      'src/client/db/**/*.ts',
+      'src/client/setlists/**/*.ts',
+      'src/client/backup/**/*.ts',
+    ],
     plugins: { 'app-local': appLocalPlugin },
     rules: { 'app-local/light-engine-only': 'error' },
   },
@@ -193,6 +198,14 @@ export default defineConfigWithVueTs(
     files: ['src/client/db/bootstrap-commit.ts'],
     rules: {
       'no-restricted-syntax': restrictedSyntax('createMode', 'bootstrapCreationCapability'),
+    },
+  },
+  {
+    // Explicit user-confirmed local device removal only (C2 PLAN.md §2.5, AUTH-06).
+    name: 'app/client-db-delete-library',
+    files: ['src/client/db/delete-library.ts'],
+    rules: {
+      'no-restricted-syntax': restrictedSyntax('deleteDatabase'),
     },
   },
   {

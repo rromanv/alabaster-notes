@@ -14,8 +14,11 @@ import {
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { t, type CopyKey } from '@/copy/en'
+import { useReadinessStore } from '@/stores/readiness'
 
 import { LIMITS } from '../../../shared/limits'
+
+const readiness = useReadinessStore()
 
 /**
  * Renames an arrangement (B2 PLAN.md §4.4): 1 to `LIMITS.arrangementName` characters. The chart
@@ -70,6 +73,7 @@ const errorOf = (text: string): CopyKey | null =>
 
 /** An invalid Rename moves focus to the name, so its error is announced (MR F10). */
 async function submit(): Promise<void> {
+  if (readiness.resuming) return
   attempted.value = true
   if (errorOf(value.value) !== null) {
     await nextTick()
@@ -89,11 +93,15 @@ async function submit(): Promise<void> {
         <DialogDescription>{{ t(props.description) }}</DialogDescription>
       </DialogHeader>
       <form class="flex flex-col gap-6" novalidate @submit.prevent="submit">
-        <Field :data-invalid="attempted && errorOf(value) !== null ? 'true' : undefined">
+        <Field
+          :inert="readiness.resuming"
+          :data-invalid="attempted && errorOf(value) !== null ? 'true' : undefined"
+        >
           <FieldLabel for="rename-name">{{ t(props.label) }}</FieldLabel>
           <Input
             id="rename-name"
             v-model="value"
+            :disabled="readiness.resuming"
             :maxlength="props.max"
             :aria-invalid="attempted && errorOf(value) !== null ? 'true' : undefined"
             :aria-describedby="attempted && errorOf(value) !== null ? 'rename-error' : undefined"
@@ -106,7 +114,7 @@ async function submit(): Promise<void> {
           <DialogClose :class="buttonVariants({ variant: 'outline' })">
             {{ t('action.cancel') }}
           </DialogClose>
-          <Button type="submit">{{ t('action.rename') }}</Button>
+          <Button type="submit" :disabled="readiness.resuming">{{ t('action.rename') }}</Button>
         </DialogFooter>
       </form>
     </DialogContent>

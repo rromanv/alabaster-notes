@@ -6,6 +6,7 @@ import type { LibraryAccess, LockRequester } from '@/db/library/access'
 import type { IndexedDbDeps } from '@/db/factory'
 import type { DatabaseState, ManagedDatabase } from '@/db/open'
 import { bindPageLifecycle } from '@/db/page-lifecycle'
+import { setPageSuspended } from '@/editor/unsaved'
 import { reloadApp } from '@/lib/reload'
 import { applyWaitingUpdate } from '@/pwa/apply-update'
 import { parseCheckPerforming, performingStatusMessage } from '@/pwa/protocol'
@@ -86,6 +87,18 @@ function accountState(readiness: ReadinessStore, account: AccountStore): Account
     set outbox(value) {
       account.outbox = value
     },
+    get enrollmentPaused() {
+      return account.enrollmentPaused
+    },
+    set enrollmentPaused(value) {
+      account.enrollmentPaused = value
+    },
+    get pendingDeletion() {
+      return account.pendingDeletion
+    },
+    set pendingDeletion(value) {
+      account.pendingDeletion = value
+    },
     get library() {
       return readiness.library
     },
@@ -113,6 +126,17 @@ export function startReadiness(
   const locks = (win.navigator as Partial<Pick<Navigator, 'locks'>>).locks
   const initialPerformance = env.initialPerformance ?? false
   store.performanceActive = initialPerformance
+  let launched = false
+  /** Persisted pageshow needs an unthrottled `run('pageshow')` once ownership is verified. */
+  let pendingPageShowRun = false
+  let pageHidden = false
+  let resumeEpoch = 0
+  let activeVerifyCount = 0
+  const clearResumeGate = (): void => {
+    store.resuming = false
+    setPageSuspended(false)
+  }
+
   const account = new AccountRuntime({
     state: accountState(store, accountStore),
     registry,
@@ -124,11 +148,26 @@ export function startReadiness(
       win.location.assign(path)
     },
     initialPerformance,
+    onOwnershipVerified: () => {
+      if (pageHidden) return
+      if (store.resuming) clearResumeGate()
+      if (activeVerifyCount === 0 && launched && pendingPageShowRun) {
+        const epoch = resumeEpoch
+        void dispatchAfterVerification(epoch, null)
+      }
+    },
     ...(locks === undefined
       ? {}
       : {
           locks: {
             request: <T>(name: string, callback: () => Promise<T>) => locks.request(name, callback),
+          },
+          openLocks: {
+            request: <T>(
+              name: string,
+              options: { readonly mode?: 'exclusive' | 'shared'; readonly ifAvailable?: boolean },
+              callback: (lock: unknown) => Promise<T>,
+            ) => locks.request(name, options, callback),
           },
         }),
     ...(typeof BroadcastChannel === 'function'
@@ -136,26 +175,76 @@ export function startReadiness(
       : {}),
   })
 
-  let launched = false
-  /** A persisted pageshow waits for the registry to reopen before it resumes (PR #5 review). */
-  let resumePending = false
+  const dispatchAfterVerification = async (
+    epoch: number,
+    fallbackTrigger: 'visible' | 'online' | 'storage-retry' | null,
+  ): Promise<void> => {
+    if (epoch !== resumeEpoch || pageHidden || store.resuming) return
+    if (!launched) {
+      launched = true
+      pendingPageShowRun = false
+      await account.run('launch')
+      return
+    }
+    if (pendingPageShowRun) {
+      pendingPageShowRun = false
+      await account.run('pageshow')
+      return
+    }
+    if (fallbackTrigger === null) return
+    // Skip automatic online retry while performing (C1 PERF-08, AM5); never unpause enrollment (C2 AM6).
+    if (fallbackTrigger === 'storage-retry' && account.isPerformanceActive()) return
+    await account.run(fallbackTrigger)
+  }
+
+  const verifyCurrentOwnership = async (
+    epoch: number,
+    reacquireLocks: boolean,
+    reopenLibrary = false,
+  ): Promise<boolean> => {
+    activeVerifyCount += 1
+    try {
+      if (reacquireLocks) {
+        const lockOk = await account.resumeAfterPageShow()
+        if (epoch !== resumeEpoch) return false
+        if (!lockOk) {
+          store.libraryStorage = 'unavailable'
+          store.library = 'unknown'
+          return false
+        }
+      }
+      await account.drainPendingDeletions()
+      if (epoch !== resumeEpoch) return false
+      const verified = reopenLibrary ? await account.retryLibrary() : await account.refresh()
+      if (epoch !== resumeEpoch) return false
+      if (verified && !pageHidden && store.resuming) clearResumeGate()
+      return verified
+    } finally {
+      activeVerifyCount -= 1
+    }
+  }
+
   const onDatabase = (state: DatabaseState): void => {
     store.database = asDeviceState(state)
     if (state !== 'open') {
       store.library = 'unknown'
       return
     }
-    void account.refresh().then(() => {
+    const epoch = resumeEpoch
+    void (async () => {
+      const verified = await verifyCurrentOwnership(epoch, store.resuming || pendingPageShowRun)
+      if (epoch !== resumeEpoch) return
       if (!launched) {
+        if (store.resuming) return
         launched = true
-        return account.run('launch')
+        pendingPageShowRun = false
+        await account.run('launch')
+        return
       }
-      if (resumePending) {
-        resumePending = false
-        return account.run('pageshow')
+      if ((verified || !store.resuming) && pendingPageShowRun) {
+        await dispatchAfterVerification(epoch, null)
       }
-      return undefined
-    })
+    })()
   }
   const unsubscribeDatabase = registry.subscribe(onDatabase)
 
@@ -185,7 +274,19 @@ export function startReadiness(
 
   const onOnline = (): void => {
     store.online = true
-    void account.run('online')
+    if (store.resuming || pendingPageShowRun) {
+      if (registry.state !== 'open') return
+      const epoch = resumeEpoch
+      void (async () => {
+        const verified = await verifyCurrentOwnership(epoch, true)
+        if (epoch !== resumeEpoch || store.resuming) return
+        if (verified || pendingPageShowRun) {
+          await dispatchAfterVerification(epoch, verified ? 'online' : null)
+        }
+      })()
+      return
+    }
+    void account.drainPendingDeletions().then(() => account.run('online'))
   }
   const onOffline = (): void => {
     store.online = false
@@ -193,16 +294,34 @@ export function startReadiness(
   // Another tab may have switched accounts or finished a download while this one was hidden.
   const onVisible = (): void => {
     if (win.document.visibilityState !== 'visible' || registry.state !== 'open') return
-    void account.refresh().then(() => account.run('visible'))
+    const epoch = resumeEpoch
+    void (async () => {
+      const verified = await verifyCurrentOwnership(epoch, store.resuming || pendingPageShowRun)
+      if (epoch !== resumeEpoch) return
+      if (store.resuming && !verified) return
+      if (verified || pendingPageShowRun) {
+        await dispatchAfterVerification(epoch, verified ? 'visible' : null)
+      }
+    })()
   }
   const onPageHide = (event: PageTransitionEvent): void => {
-    if (event.persisted) account.suspend()
+    if (!event.persisted) return
+    // Keep mounted forms, dialogs, and editors gated until `pageshow` explicitly verifies ownership.
+    resumeEpoch += 1
+    pageHidden = true
+    pendingPageShowRun = false
+    store.resuming = true
+    setPageSuspended(true)
+    account.suspend()
   }
   const onPageShow = (event: PageTransitionEvent): void => {
-    // A restored page resumes a run the pagehide stopped; it is not throttled (§4.5). The
-    // registry reopens on pageshow too, so the resume runs once it is open again.
+    // A restored page re-acquires open locks and resumes a run the pagehide stopped (A3 §4.5, C2 AUTH-06).
     if (!event.persisted) return
-    resumePending = true
+    resumeEpoch += 1
+    pageHidden = false
+    store.resuming = true
+    setPageSuspended(true)
+    pendingPageShowRun = true
     if (registry.state === 'open') onDatabase('open')
   }
   store.online = win.navigator.onLine
@@ -212,10 +331,11 @@ export function startReadiness(
   win.addEventListener('pagehide', onPageHide)
   win.addEventListener('pageshow', onPageShow)
 
-  // The active library changes with the account, so lifecycle reaches it through the runtime.
+  // Suspend the active library on persisted pagehide; NEVER resume it ahead of `pageshow` lock
+  // re-acquisition & ownership recheck (`onDatabase('open')` handles resume after lock gate).
   const activeLibrary = {
     suspend: () => account.library?.suspend(),
-    resume: () => account.library?.resume(),
+    resume: () => undefined,
   }
   const unbindLifecycle = bindPageLifecycle(win, [registry, activeLibrary])
 
@@ -223,12 +343,18 @@ export function startReadiness(
     retryShell: () => shell.retry(),
     recheckShell: () => shell.recheck(),
     retryStorage: async () => {
+      const epoch = resumeEpoch
       await registry.open()
-      if (registry.state !== 'open') return
-      await account.retryLibrary()
-      // Skip automatic online retry while performing (C1 PERF-08, AM5).
-      if (!account.isPerformanceActive()) {
-        await account.run('try-again')
+      if (registry.state !== 'open' || epoch !== resumeEpoch) return
+      const verified = await verifyCurrentOwnership(
+        epoch,
+        store.resuming || pendingPageShowRun,
+        true,
+      )
+      if (epoch !== resumeEpoch) return
+      if (store.resuming && !verified) return
+      if (verified || pendingPageShowRun) {
+        await dispatchAfterVerification(epoch, verified ? 'storage-retry' : null)
       }
     },
     reload: reloadApp,
@@ -245,11 +371,22 @@ export function startReadiness(
   })
   accountStore.connect({
     tryAgain: () => account.run('try-again'),
-    signIn: () => {
-      account.signIn()
+    signIn: () => account.signIn(),
+    signOut: () => {
+      account.signOut()
     },
     switchAccount: (targetUserId, shownOutbox, shownFrom, shownLibrary, stillAsShown) =>
       account.switchAccount(targetUserId, shownOutbox, shownFrom, shownLibrary, stillAsShown),
+    removeLocalData: (shownFrom, shownLibrary, shownOutboxToken, shownOutboxCount, stillAsShown) =>
+      account.removeLocalData(
+        shownFrom,
+        shownLibrary,
+        shownOutboxToken,
+        shownOutboxCount,
+        stillAsShown,
+      ),
+    readOutboxToken: () => account.readCurrentOutboxToken(),
+    retryPendingRemovals: () => account.retryPendingRemovals(),
   })
 
   void registry.open()
@@ -288,6 +425,8 @@ export function startReadiness(
       win.document.removeEventListener('visibilitychange', onVisible)
       win.removeEventListener('pagehide', onPageHide)
       win.removeEventListener('pageshow', onPageShow)
+      store.resuming = false
+      setPageSuspended(false)
       shell.stop()
       account.stop()
       registry.dispose()

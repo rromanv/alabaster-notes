@@ -404,6 +404,18 @@ function bind(): void {
       applyHolds(bound)
     },
     generation: () => generation.value,
+    draftSnapshot: () => {
+      const r = riskOf(bound)
+      if (r === null) return null
+      return {
+        owner: bound.owner,
+        kind: r === 'conflict' ? 'conflict' : 'unsaved',
+        songId: bound.songId,
+        songTitle: bound.title,
+        arrangementId: bound.arrangementId,
+        text: text.value,
+      }
+    },
     stored: async () => {
       const saved = bound.autosave.target
       // A song's first chart isn't stored yet: nothing typed means nothing elsewhere to lose.
@@ -1233,7 +1245,11 @@ async function chooseArrangement(id: string): Promise<void> {
                       <Ellipsis aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" data-testid="editor-menu">
+                  <DropdownMenuContent
+                    align="end"
+                    :inert="readiness.resuming"
+                    data-testid="editor-menu"
+                  >
                     <DropdownMenuItem
                       @select="
                         void router.push({

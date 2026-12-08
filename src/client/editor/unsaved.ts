@@ -1,6 +1,16 @@
 import { shallowRef } from 'vue'
 
+import type { UnresolvedDraftInput } from '@/backup/archive'
 import type { LibrarySession } from '@/db/library/access'
+
+export interface EditorDraftSnapshot {
+  readonly owner: LibrarySession
+  readonly kind: 'unsaved' | 'conflict'
+  readonly songId: string
+  readonly songTitle: string
+  readonly arrangementId: string | null
+  readonly text: string
+}
 
 /**
  * Unsaved chart text and account switches (B3 PLAN.md §9.5, §18 AM1–AM2). Every open editor
@@ -28,6 +38,8 @@ export interface OpenEditor {
    * window may have deleted or replaced it without this one hearing yet (Sol R7).
    */
   stored(): Promise<boolean>
+  /** Returns the live unsaved/conflicted draft for full backup export, or `null` when clean. */
+  draftSnapshot?(): EditorDraftSnapshot | null
 }
 
 const editors = new Set<OpenEditor>()
@@ -36,6 +48,8 @@ const dirtyForms = new Set<() => boolean>()
 let consent: ReadonlyMap<OpenEditor, string> | null = null
 /** Whether an Update Ready refresh hold is active (separate from switch consent, C1 AM2). */
 let updateHoldToken: symbol | null = null
+/** Whether the page is suspended in BFCache awaiting lock/ownership recheck (C2 Sol R2 #1). */
+let pageSuspendedHold = false
 /** Whether a confirmed switch is running, for every switch dialog to wait on (Sol R8). */
 const running = shallowRef(false)
 
@@ -44,7 +58,20 @@ function stateOf(editor: OpenEditor): string {
 }
 
 function anyHoldActive(): boolean {
-  return consent !== null || updateHoldToken !== null
+  return consent !== null || updateHoldToken !== null || pageSuspendedHold
+}
+
+/** Keeps open editors read-only across persisted `pagehide` until `pageshow` rechecks ownership. */
+export function setPageSuspended(suspended: boolean): void {
+  if (pageSuspendedHold === suspended) return
+  pageSuspendedHold = suspended
+  const inert = anyHoldActive()
+  for (const editor of editors) editor.setInert(inert)
+}
+
+/** True while the page is gated across BFCache suspension until ownership is re-verified. */
+export function isPageSuspended(): boolean {
+  return pageSuspendedHold
 }
 
 export function registerEditor(editor: OpenEditor): () => void {
@@ -196,9 +223,91 @@ export interface Recovery {
 }
 
 const recoveries = new Map<string, Recovery[]>()
+const recoveryListeners = new Set<() => void>()
+
+function notifyRecoveries(): void {
+  for (const listener of recoveryListeners) listener()
+}
 
 function keyOf(owner: LibrarySession, songId: string, arrangementId: string | null): string {
   return JSON.stringify([owner.userId, owner.libraryId, songId, arrangementId ?? 'first'])
+}
+
+/** Subscribes to changes in the in-memory recovery map (e.g. `LibraryOpenLock`). */
+export function subscribeRecoveries(listener: () => void): () => void {
+  recoveryListeners.add(listener)
+  return () => {
+    recoveryListeners.delete(listener)
+  }
+}
+
+/** Distinct library IDs that currently hold at least one in-memory recovery in this tab. */
+export function recoveryLibraryIds(): string[] {
+  const ids = new Set<string>()
+  for (const list of recoveries.values()) {
+    for (const item of list) ids.add(item.owner.libraryId)
+  }
+  return [...ids]
+}
+
+/** Every in-memory recovery belonging to `owner` (never leaks another user's recoveries). */
+export function recoveriesOfOwner(owner: LibrarySession): Recovery[] {
+  return [...recoveries.values()]
+    .flat()
+    .filter(
+      (found) => found.owner.userId === owner.userId && found.owner.libraryId === owner.libraryId,
+    )
+}
+
+/**
+ * Collects every unresolved draft belonging strictly to `owner` for full backup export (BAK-02):
+ * active open editor drafts (unsaved/conflict) plus in-memory recoveries for this owner.
+ */
+export function snapshotUnresolvedDrafts(owner: LibrarySession): UnresolvedDraftInput[] {
+  const out: UnresolvedDraftInput[] = []
+  for (const editor of editors) {
+    const snap = editor.draftSnapshot?.() ?? null
+    if (
+      snap !== null &&
+      snap.owner.userId === owner.userId &&
+      snap.owner.libraryId === owner.libraryId
+    ) {
+      out.push({
+        kind: snap.kind,
+        songId: snap.songId,
+        songTitle: snap.songTitle,
+        arrangementId: snap.arrangementId,
+        text: snap.text,
+      })
+    }
+  }
+  for (const rec of recoveriesOfOwner(owner)) {
+    out.push({
+      kind: 'recovery',
+      songId: rec.songId,
+      songTitle: rec.title,
+      arrangementId: rec.arrangementId,
+      text: rec.text,
+    })
+  }
+  return out
+}
+
+/** Drops every in-memory recovery belonging to `owner` (called on confirmed local removal). */
+export function forgetOwner(owner: LibrarySession): void {
+  let changed = false
+  for (const [key, list] of [...recoveries.entries()]) {
+    const next = list.filter(
+      (entry) =>
+        !(entry.owner.userId === owner.userId && entry.owner.libraryId === owner.libraryId),
+    )
+    if (next.length !== list.length) {
+      changed = true
+      if (next.length === 0) recoveries.delete(key)
+      else recoveries.set(key, next)
+    }
+  }
+  if (changed) notifyRecoveries()
 }
 
 /**
@@ -218,6 +327,7 @@ export function keep(recovery: Recovery): void {
   )
   next.unshift(recovery)
   recoveries.set(key, next)
+  notifyRecoveries()
 }
 
 /** Every text kept for this owner's song, whichever chart it was for. */
@@ -303,6 +413,7 @@ export function forget(recovery: Recovery): void {
         )
   if (next.length === 0) recoveries.delete(key)
   else recoveries.set(key, next)
+  notifyRecoveries()
 }
 
 /** Test support: a clean slate. */
@@ -310,7 +421,9 @@ export function resetUnsaved(): void {
   editors.clear()
   dirtyForms.clear()
   recoveries.clear()
+  recoveryListeners.clear()
   consent = null
   updateHoldToken = null
+  pageSuspendedHold = false
   running.value = false
 }

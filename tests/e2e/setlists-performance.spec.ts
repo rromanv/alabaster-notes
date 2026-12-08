@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 
 import { expect, test } from '@playwright/test'
@@ -294,9 +295,12 @@ test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility'
     const { page: tab1, context } = session
 
     // Install Build A and verify Settings -> About semantic version & build ID
+    const appVersion = (JSON.parse(readFileSync('package.json', 'utf8')) as { version: string })
+      .version
+    const versionPattern = new RegExp(`^v${appVersion.replaceAll('.', '\\.')} \\([0-9a-f]{7}\\)$`)
     await tab1.goto(`${server.origin}/settings`)
     await waitForShell(tab1, 'verified')
-    await expect(tab1.getByTestId('app-version')).toHaveText(/^v0\.1\.0 \([0-9a-f]{7}\)$/)
+    await expect(tab1.getByTestId('app-version')).toHaveText(versionPattern)
     await expect(tab1.getByTestId('app-build')).toHaveText(BUILD_A.id)
 
     // Open Tab 2 on /library and enter Performance via in-app client-side navigation (AM1)
@@ -338,7 +342,7 @@ test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility'
     await expect(tab1.getByTestId('app-build')).toHaveText(BUILD_B.id, { timeout: 20_000 })
     await waitForShell(tab1, 'verified')
     await openSettings(tab1)
-    await expect(tab1.getByTestId('app-version')).toHaveText(/^v0\.1\.0 \([0-9a-f]{7}\)$/)
+    await expect(tab1.getByTestId('app-version')).toHaveText(versionPattern)
     expect(await session.violations()).toEqual([])
   })
 })

@@ -5,15 +5,19 @@ import type {
   BootstrapState,
   Mismatch,
   ProfileSummary,
+  RemoveLocalOutcome,
   Session,
   SwitchOutcome,
 } from '@/bootstrap/runner'
 import type { LibraryCounts } from '@/db/library-counts'
+import type { OutboxToken } from '@/db/library/live'
 
 /** Actions the runtime provides; components only call the store. */
 export interface AccountServices {
   tryAgain(): Promise<void>
-  signIn(): void
+  signIn(): Promise<void> | void
+  /** Online-only Cloudflare Access logout; leaves local IndexedDB data untouched (AUTH-06). */
+  signOut(): void
   /**
    * Switches to this signed-in user only if that is still who is signed in, the account and
    * songbook that were open (`shownFrom`, `shownLibrary`) still are, and the unsynced count the
@@ -27,9 +31,19 @@ export interface AccountServices {
     shownLibrary: string | null,
     stillAsShown: () => Promise<boolean>,
   ): Promise<SwitchOutcome>
+  /** Destructive local device removal guarded by Web Locks and outbox-token verification. */
+  removeLocalData(
+    shownFrom: string,
+    shownLibrary: string,
+    shownOutboxToken: string,
+    shownOutboxCount: number,
+    stillAsShown: () => Promise<boolean>,
+  ): Promise<RemoveLocalOutcome>
+  readOutboxToken(): Promise<OutboxToken | null>
+  retryPendingRemovals(): Promise<void>
 }
 
-/** Transient account and enrollment state (A3 PLAN.md §4.5). Nothing here is persisted. */
+/** Transient account and enrollment state (A3 PLAN.md §4.5, C2 AUTH-06). Nothing here is persisted. */
 export const useAccountStore = defineStore('account', () => {
   const profile = ref<ProfileSummary | null>(null)
   const session = ref<Session>('unknown')
@@ -38,6 +52,12 @@ export const useAccountStore = defineStore('account', () => {
   const mismatch = ref<Mismatch | null>(null)
   const counts = ref<LibraryCounts | null>(null)
   const outbox = ref(0)
+  const enrollmentPaused = ref(false)
+  const pendingDeletion = ref(false)
+  /** Post-removal status text persisted across `AppShell`'s `songbookKey` remount (C2 AUTH-06). */
+  const removedNotice = ref<string | null>(null)
+  /** Open state for `RemoveLocalDataDialog`, hosted in `AppShell` outside `:key="songbookKey"`. */
+  const removeDialogOpen = ref(false)
   let services: AccountServices | null = null
 
   function connect(next: AccountServices): void {
@@ -48,8 +68,12 @@ export const useAccountStore = defineStore('account', () => {
     await services?.tryAgain()
   }
 
-  function signIn(): void {
-    services?.signIn()
+  async function signIn(): Promise<void> {
+    await services?.signIn()
+  }
+
+  function signOut(): void {
+    services?.signOut()
   }
 
   async function switchAccount(
@@ -70,6 +94,32 @@ export const useAccountStore = defineStore('account', () => {
     )
   }
 
+  async function removeLocalData(
+    shownFrom: string,
+    shownLibrary: string,
+    shownOutboxToken: string,
+    shownOutboxCount: number,
+    stillAsShown: () => Promise<boolean>,
+  ): Promise<RemoveLocalOutcome> {
+    return (
+      (await services?.removeLocalData(
+        shownFrom,
+        shownLibrary,
+        shownOutboxToken,
+        shownOutboxCount,
+        stillAsShown,
+      )) ?? 'not-removed'
+    )
+  }
+
+  async function readOutboxToken(): Promise<OutboxToken | null> {
+    return (await services?.readOutboxToken()) ?? null
+  }
+
+  async function retryPendingRemovals(): Promise<void> {
+    await services?.retryPendingRemovals()
+  }
+
   return {
     profile,
     session,
@@ -78,10 +128,18 @@ export const useAccountStore = defineStore('account', () => {
     mismatch,
     counts,
     outbox,
+    enrollmentPaused,
+    pendingDeletion,
+    removedNotice,
+    removeDialogOpen,
     connect,
     tryAgain,
     signIn,
+    signOut,
     switchAccount,
+    removeLocalData,
+    readOutboxToken,
+    retryPendingRemovals,
   }
 })
 

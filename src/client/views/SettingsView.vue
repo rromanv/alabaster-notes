@@ -3,7 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import AccountSection from '@/components/AccountSection.vue'
+import BackupSection from '@/components/backup/BackupSection.vue'
 import ReadinessNotice from '@/components/ReadinessNotice.vue'
+import SignOutDialog from '@/components/SignOutDialog.vue'
 import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
 import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -14,12 +16,15 @@ import { formatAppVersion } from '@/lib/version'
 import { usePreference } from '@/library/use-preference'
 import { settingsReadinessView, type RecoveryAction } from '@/readiness/copy-map'
 import { useSongbookNotices } from '@/readiness/use-songbook-notices'
+import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 
+const account = useAccountStore()
 const readiness = useReadinessStore()
 const library = useLibraryStore()
 const switching = ref(false)
+const signingOut = ref(false)
 const { signals, onSongbookAction, onStorageAction } = useSongbookNotices(() => {
   switching.value = true
 })
@@ -41,6 +46,7 @@ function onAppAction(action: RecoveryAction): void {
 }
 
 function onInstrumentChange(value: unknown): void {
+  if (readiness.resuming) return
   if (value === 'guitar' || value === 'piano') {
     void instrument.set(value)
   }
@@ -53,11 +59,24 @@ function onInstrumentChange(value: unknown): void {
       {{ t('nav.settings') }}
     </h1>
 
-    <AccountSection @switch="switching = true" />
+    <AccountSection
+      @switch="switching = true"
+      @sign-out="signingOut = true"
+      @remove-local="
+        () => {
+          account.removedNotice = null
+          account.removeDialogOpen = true
+        }
+      "
+    />
+    <SignOutDialog v-model:open="signingOut" />
+
+    <BackupSection />
 
     <section
       v-if="library.session !== null"
       aria-labelledby="preferences-heading"
+      :inert="readiness.resuming"
       class="mt-8 flex flex-col gap-3"
       data-testid="settings-preferences"
     >
@@ -75,6 +94,7 @@ function onInstrumentChange(value: unknown): void {
           <ToggleGroup
             type="single"
             variant="filter"
+            :disabled="readiness.resuming"
             :model-value="instrument.value.value"
             aria-labelledby="settings-instrument-label"
             data-testid="settings-instrument"

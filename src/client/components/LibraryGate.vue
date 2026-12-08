@@ -52,7 +52,12 @@ const keepContent = computed(
       :entry="entry"
       @action="onSongbookAction"
     />
-    <div v-if="keepContent" :key="libraryId ?? ''" data-testid="library-content">
+    <div
+      v-if="keepContent"
+      :key="libraryId ?? ''"
+      :inert="readiness.resuming"
+      data-testid="library-content"
+    >
       <slot />
     </div>
     <SwitchAccountDialog v-model:open="switching" />

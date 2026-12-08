@@ -14,8 +14,11 @@ import {
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { t } from '@/copy/en'
+import { useReadinessStore } from '@/stores/readiness'
 
 import { LIMITS } from '../../../shared/limits'
+
+const readiness = useReadinessStore()
 
 const props = defineProps<{
   open: boolean
@@ -50,6 +53,7 @@ const nameError = computed(() => {
 })
 
 function onSubmit(): void {
+  if (readiness.resuming) return
   submitted.value = true
   if (nameError.value !== null) return
   emit('confirm', name.value.trim())
@@ -69,7 +73,7 @@ function onSubmit(): void {
           <p>{{ props.error }}</p>
         </Alert>
 
-        <FieldGroup>
+        <FieldGroup :inert="readiness.resuming">
           <Field :data-invalid="submitted && nameError !== null ? '' : undefined">
             <FieldLabel for="perf-new-arr-name">
               {{ t('perform.saveAsArrangementName') }}
@@ -77,6 +81,7 @@ function onSubmit(): void {
             <Input
               id="perf-new-arr-name"
               v-model="name"
+              :disabled="readiness.resuming"
               :maxlength="LIMITS.arrangementName"
               :aria-invalid="submitted && nameError !== null ? 'true' : undefined"
               data-testid="perf-new-arr-name"
@@ -95,7 +100,11 @@ function onSubmit(): void {
           >
             {{ t('action.cancel') }}
           </Button>
-          <Button type="submit" :disabled="props.saving" data-testid="perf-save-transposed-confirm">
+          <Button
+            type="submit"
+            :disabled="props.saving || readiness.resuming"
+            data-testid="perf-save-transposed-confirm"
+          >
             {{ t('perform.saveAsArrangementConfirm') }}
           </Button>
         </DialogFooter>

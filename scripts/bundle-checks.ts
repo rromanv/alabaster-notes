@@ -40,7 +40,11 @@ const LIGHT_SCREENS = [
   'SetlistsView',
   'SetlistDetailView',
   'PerformanceView',
+  'SettingsView',
 ] as const
+/** Screens that must keep JSZip lazy (never in their static import closure, C2 PLAN.md §3). */
+const NO_JSZIP_SCREENS = ['SettingsView'] as const
+const JSZIP_PATTERN = /node_modules\/jszip\//
 /** Screens that load no editor library until an editor opens. */
 const SCREENS = [
   'LibraryView',
@@ -49,6 +53,7 @@ const SCREENS = [
   'SetlistsView',
   'SetlistDetailView',
   'PerformanceView',
+  'SettingsView',
 ] as const
 
 /** A chunk and every chunk it imports statically (what loads with it). */
@@ -94,6 +99,14 @@ export function checkPlacement(
       if (holds(staticClosure(chunks, view), pattern)) {
         failures.push(`${screen} loads ${label}; it must use @/music/light only.`)
       }
+    }
+  }
+  for (const screen of NO_JSZIP_SCREENS) {
+    const view = chunks.find((chunk) =>
+      chunk.modules.some((module) => module.endsWith(`src/client/views/${screen}.vue`)),
+    )
+    if (view !== undefined && holds(staticClosure(chunks, view), JSZIP_PATTERN)) {
+      failures.push(`${screen} loads JSZip; it must stay lazy.`)
     }
   }
   for (const screen of SCREENS) {

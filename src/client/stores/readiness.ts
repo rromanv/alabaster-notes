@@ -38,6 +38,8 @@ export const useReadinessStore = defineStore('readiness', () => {
   const updateReady = ref(false)
   const waitingBuildId = ref<string | null>(null)
   const performanceActive = ref(false)
+  /** True from persisted `pagehide` until `pageshow` reacquires open locks & verifies ownership. */
+  const resuming = ref(false)
   /** Informational only (PLAN.md §6.1): never a gate, and not shown in A1. */
   const persisted = ref<boolean | null>(null)
   const storageEstimate = ref<StorageEstimateResult | null>(null)
@@ -105,6 +107,7 @@ export const useReadinessStore = defineStore('readiness', () => {
     updateReady,
     waitingBuildId,
     performanceActive,
+    resuming,
     persisted,
     storageEstimate,
     readiness,

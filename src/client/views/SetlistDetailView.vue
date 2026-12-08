@@ -43,12 +43,14 @@ import { useRouteHeading } from '@/library/use-route-heading'
 import { cn } from '@/lib/utils'
 import { exportSetlistBundle, SetlistBundleError } from '@/setlists/bundle'
 import { useSetlistDetail } from '@/setlists/use-setlists'
+import { useReadinessStore } from '@/stores/readiness'
 
 import { fitUtf16, LIMITS } from '../../shared/limits'
 
 const route = useRoute()
 const router = useRouter()
 const owner = useOwnerSession()
+const readiness = useReadinessStore()
 
 const setlistId = computed(() => String(route.params.setlistId ?? ''))
 const detail = useSetlistDetail(setlistId)
@@ -509,7 +511,11 @@ function onExportDismiss(): void {
                     <Ellipsis aria-hidden="true" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" data-testid="setlist-menu">
+                <DropdownMenuContent
+                  align="end"
+                  :inert="readiness.resuming"
+                  data-testid="setlist-menu"
+                >
                   <DropdownMenuGroup>
                     <DropdownMenuItem @select="openEditDialog">
                       {{ t('setlist.editDetails') }}

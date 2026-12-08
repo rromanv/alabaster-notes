@@ -195,6 +195,18 @@ export class AccessProxy {
       return
     }
 
+    // Cloudflare Access logout endpoint (C2 AUTH-06): clears the session without touching local data.
+    if (path === '/cdn-cgi/access/logout' || path.startsWith('/cdn-cgi/access/logout?')) {
+      this.mode = SIGNED_OUT
+      response.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+      })
+      response.end('<!doctype html><title>Access logout</title><h1>Signed out</h1>')
+      record(200)
+      return
+    }
+
     switch (mode.kind) {
       case 'signed-out': {
         const target = `${this.loginOrigin}/cdn-cgi/access/login?redirect_url=${encodeURIComponent(path)}`
