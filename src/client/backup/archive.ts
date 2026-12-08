@@ -29,6 +29,7 @@ import {
   BACKUP_ZIP_LIMITS,
   BackupError,
   BackupManifestSchema,
+  draftFitsArrangementBody,
   MAX_BACKUP_CHART_BYTES,
   MAX_BACKUP_MANIFEST_BYTES,
   PORTABLE_CONFLICT_BODY_SCHEMAS,
@@ -160,25 +161,8 @@ export function extractValidBackupPreferences(
   return out
 }
 
-const DRAFT_BUDGET_UUID = '00000000-0000-4000-8000-000000000000'
-const DRAFT_BUDGET_NAME = 'x'.repeat(LIMITS.arrangementName)
-
 function fitsBackupChart(source: string): boolean {
   return source.length <= LIMITS.chartSource && utf8Bytes(source) <= MAX_BACKUP_CHART_BYTES
-}
-
-/**
- * Validates that an unresolved draft will fit inside a full serialized `arrangement` body
- * (`MAX_BODY_BYTES`, including JSON escaping + worst-case 120-char arrangement name) so an
- * exported backup never contains a draft that fails atomic restore (Sol R1 #3, Opus R1 B2).
- */
-export function draftFitsArrangementBody(source: string): boolean {
-  if (!fitsBackupChart(source)) return false
-  const body = { songId: DRAFT_BUDGET_UUID, name: DRAFT_BUDGET_NAME, source }
-  return (
-    ENTITY_BODY_SCHEMAS.arrangement.safeParse(body).success &&
-    utf8Bytes(JSON.stringify(body)) <= MAX_BODY_BYTES
-  )
 }
 
 // Export (BAK-02) ------------------------------------------------------------------------------
@@ -189,6 +173,7 @@ export async function exportFullBackup(
     readonly fallbackName: string
     readonly appVersion: string
     readonly unresolvedDrafts?: readonly UnresolvedDraftInput[]
+    readonly draftSuffix?: string
     readonly now?: Date
     readonly newId?: () => string
   },
@@ -339,7 +324,8 @@ export async function exportFullBackup(
   const manifestUnresolved: BackupUnresolvedEdit[] = []
 
   for (const [idx, draft] of drafts.entries()) {
-    if (!draftFitsArrangementBody(draft.text)) {
+    const title = draft.songTitle.slice(0, LIMITS.title) || options.fallbackName
+    if (!draftFitsArrangementBody(draft.text, title, options.draftSuffix)) {
       throw new BackupError(
         'draftTooLarge',
         `Unresolved draft "${draft.songTitle}" exceeds backup chart size limit.`,
@@ -352,7 +338,7 @@ export async function exportFullBackup(
       id: newId(),
       kind: draft.kind,
       songId: draft.songId,
-      songTitle: draft.songTitle.slice(0, LIMITS.title) || options.fallbackName,
+      songTitle: title,
       arrangementId: draft.arrangementId,
       draft: draftPath,
     })
@@ -680,7 +666,7 @@ function parseMembers(members: ReadonlyMap<string, Uint8Array>): ParsedBackup {
     if (text === null) {
       throw new BackupError('invalidChart', `Draft file ${edit.draft} is not valid UTF-8.`)
     }
-    if (!draftFitsArrangementBody(text)) {
+    if (!draftFitsArrangementBody(text, edit.songTitle)) {
       throw new BackupError('tooLarge', `Draft file ${edit.draft} exceeds chart size limit.`)
     }
     editIds.add(edit.id)

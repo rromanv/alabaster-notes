@@ -56,6 +56,7 @@ async function prepareFullBackup(): Promise<PreparedFile | null> {
     fallbackName: t('name.untitled'),
     appVersion: __APP_VERSION__,
     unresolvedDrafts,
+    draftSuffix: t('backup.draftSuffix'),
   })
   return result.file
 }

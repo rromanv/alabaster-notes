@@ -1,5 +1,4 @@
 import { foldKey } from '@/bootstrap/project'
-import { utf8Bytes } from '@/bootstrap/snapshot'
 import type { BackupRestoreSnapshot } from '@/db/library/live'
 import type { BackupPreferences } from '@/db/library/preferences'
 import { localRevOf } from '@/db/library/records'
@@ -12,15 +11,15 @@ import type {
   TagRecord,
 } from '@/db/records'
 
-import { MAX_BODY_BYTES } from '../../shared/entities'
 import { fitUtf16, LIMITS } from '../../shared/limits'
 
-import type {
-  BackupArrangement,
-  BackupSetlist,
-  BackupSetlistEntry,
-  BackupSong,
-  ParsedBackup,
+import {
+  fitArrangementNameForBody,
+  type BackupArrangement,
+  type BackupSetlist,
+  type BackupSetlistEntry,
+  type BackupSong,
+  type ParsedBackup,
 } from './schema'
 
 export type BackupRestoreMode = 'merge' | 'replace'
@@ -305,24 +304,6 @@ function entryMatches(
     (local.arrangementName ?? null) === backup.arrangementName &&
     (local.songTitle ?? null) === backup.songTitle
   )
-}
-
-function fitArrangementNameForBody(
-  songId: string,
-  preferred: string,
-  fallback: string,
-  source: string,
-  createdAt?: number,
-): string {
-  const fits = (name: string): boolean => {
-    const body = { songId, name, source, ...(createdAt === undefined ? {} : { createdAt }) }
-    return utf8Bytes(JSON.stringify(body)) <= MAX_BODY_BYTES
-  }
-  const cand = fitUtf16(preferred, LIMITS.arrangementName)
-  if (cand.length > 0 && fits(cand)) return cand
-  const base = fitUtf16(fallback, LIMITS.arrangementName)
-  if (base.length > 0 && fits(base)) return base
-  return base.slice(0, 1) || '1'
 }
 
 function byEntryOrder(
@@ -795,13 +776,14 @@ export function buildBackupRestorePlan(
             id: copyId,
             expectedLocalRev: null,
             songId: targetSongId,
-            name: fitArrangementNameForBody(
-              targetSongId,
-              `${bArr.name} ${options.copySuffix}`,
-              bArr.name,
-              source,
-              createdAt,
-            ),
+            name:
+              fitArrangementNameForBody(
+                targetSongId,
+                `${bArr.name} ${options.copySuffix}`,
+                bArr.name,
+                source,
+                createdAt,
+              ) ?? bArr.name,
             source,
             ...(createdAt === undefined ? {} : { createdAt }),
             updatedAt: bArr.updatedAt,
@@ -1030,12 +1012,13 @@ export function buildBackupRestorePlan(
         id: arrId,
         expectedLocalRev: null,
         songId: targetSongId,
-        name: fitArrangementNameForBody(
-          targetSongId,
-          `${edit.songTitle} ${options.draftSuffix}`,
-          options.draftSuffix,
-          draftText,
-        ),
+        name:
+          fitArrangementNameForBody(
+            targetSongId,
+            `${edit.songTitle} ${options.draftSuffix}`,
+            options.draftSuffix,
+            draftText,
+          ) ?? options.draftSuffix,
         source: draftText,
       })
       unresolvedDraftsAdded += 1

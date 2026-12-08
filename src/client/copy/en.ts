@@ -834,7 +834,8 @@ export const proposed = {
     '1 item already exists with different content. Choose what to keep:',
   'backup.restore.conflictsLabel.other':
     '{count} items already exist with different content. Choose what to keep:',
-  'backup.restore.conflictsMore': 'and {count} more',
+  'backup.restore.showAllConflicts': 'Show all {count} conflicting items',
+  'backup.restore.showFewerConflicts': 'Show fewer conflicting items',
   'backup.restore.conflict.keepBoth': 'Keep existing and add copies from backup',
   'backup.restore.conflict.keepExisting': 'Keep existing items on this device',
   'backup.restore.conflict.replaceExisting': 'Replace existing items with the backup',

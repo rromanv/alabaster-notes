@@ -61,6 +61,7 @@ const mode = ref<BackupRestoreMode>('merge')
 const conflictStrategy = ref<BackupConflictStrategy>('keep-both')
 const restorePreferences = ref(false)
 const includeUnresolvedEdits = ref(false)
+const showAllConflicts = ref(false)
 let readGeneration = 0
 let previewOwnerKey: string | null = null
 let backupExportSession: { readonly userId: string; readonly libraryId: string } | null = null
@@ -126,13 +127,12 @@ const effectTotals = computed(() => {
   }
 })
 
-const visibleConflictItems = computed(
-  () => preview.value?.conflicts.items.slice(0, MAX_CONFLICT_ITEMS_SHOWN) ?? [],
-)
-const remainingConflictCount = computed(() => {
-  const total = preview.value?.conflicts.items.length ?? 0
-  return Math.max(0, total - MAX_CONFLICT_ITEMS_SHOWN)
+const visibleConflictItems = computed(() => {
+  const all = preview.value?.conflicts.items ?? []
+  return showAllConflicts.value ? all : all.slice(0, MAX_CONFLICT_ITEMS_SHOWN)
 })
+const totalConflictItems = computed(() => preview.value?.conflicts.items.length ?? 0)
+const hasOverflowConflicts = computed(() => totalConflictItems.value > MAX_CONFLICT_ITEMS_SHOWN)
 
 function reset(): void {
   readGeneration += 1
@@ -146,6 +146,7 @@ function reset(): void {
   conflictStrategy.value = 'keep-both'
   restorePreferences.value = false
   includeUnresolvedEdits.value = false
+  showAllConflicts.value = false
 }
 
 watch(open, (isOpen) => {
@@ -247,6 +248,7 @@ async function prepareBackupBeforeReplace(): Promise<PreparedFile | null> {
     fallbackName: t('name.untitled'),
     appVersion: __APP_VERSION__,
     unresolvedDrafts: snapshotUnresolvedDrafts(session),
+    draftSuffix: t('backup.draftSuffix'),
   })
   return result.file
 }
@@ -441,16 +443,28 @@ async function onCommit(): Promise<void> {
             </FieldLabel>
             <ul
               v-if="visibleConflictItems.length > 0"
-              class="list-disc pl-5 text-sm text-muted-foreground"
+              class="max-h-48 list-disc overflow-y-auto pl-5 text-sm text-muted-foreground"
               data-testid="backup-conflict-list"
             >
               <li v-for="(item, idx) in visibleConflictItems" :key="`conflict-${idx}`">
                 {{ item.label }}
               </li>
-              <li v-if="remainingConflictCount > 0">
-                {{ format('backup.restore.conflictsMore', { count: remainingConflictCount }) }}
-              </li>
             </ul>
+            <Button
+              v-if="hasOverflowConflicts"
+              type="button"
+              variant="ghost"
+              class="self-start px-2 text-sm underline"
+              :aria-expanded="showAllConflicts ? 'true' : 'false'"
+              data-testid="backup-conflicts-toggle"
+              @click="showAllConflicts = !showAllConflicts"
+            >
+              {{
+                showAllConflicts
+                  ? t('backup.restore.showFewerConflicts')
+                  : format('backup.restore.showAllConflicts', { count: totalConflictItems })
+              }}
+            </Button>
             <NativeSelect
               id="backup-conflict-select"
               v-model="conflictStrategy"

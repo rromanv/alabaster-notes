@@ -266,9 +266,9 @@ export class AccountRuntime {
   }
 
   /** Persisted pageshow: re-acquires open locks BEFORE refresh or resume runs (C2 AUTH-06). */
-  async resumeAfterPageShow(): Promise<void> {
-    if (this.#disposed) return
-    await this.#openLock.resumeAfterPageShow()
+  async resumeAfterPageShow(): Promise<boolean> {
+    if (this.#disposed) return false
+    return this.#openLock.resumeAfterPageShow()
   }
 
   #keepOpenLockOnPageHide(libraryId: string): boolean {

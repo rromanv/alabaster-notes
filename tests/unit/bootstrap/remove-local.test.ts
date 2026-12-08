@@ -2,9 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import { AccountRuntime, type AccountState } from '@/bootstrap/runner'
 import { createDeviceRegistry } from '@/db/device-db'
-import { deleteLibraryDatabase } from '@/db/delete-library'
 import { libraryDbName } from '@/db/names'
-import { openLibraryLockName, type WebLockManager } from '@/db/library/open-lock'
+import { LibraryOpenLock, openLibraryLockName, type WebLockManager } from '@/db/library/open-lock'
 import { createSong, updateSong } from '@/db/library/operations'
 import {
   activateProfile,
@@ -376,38 +375,26 @@ describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
     }
   })
 
-  it('commits durable intent before blocked deleteDatabase, blocks signIn while pending, and drains offline once unblocked', async () => {
+  it('commits durable intent before real native blocked deleteDatabase, blocks signIn while pending, and drains offline once unblocked', async () => {
     resetUnsaved()
     const env = await enrolledLibrary()
     const api = fakeApi()
     const shared = createBrowserLocks()
 
-    let blockDelete = true
-    const patchedIndexedDb: TestIndexedDb['deps'] = {
-      ...env.idb.deps,
-      indexedDB: new Proxy(env.idb.deps.indexedDB, {
-        get(target, prop, receiver) {
-          if (prop === 'deleteDatabase') {
-            return (name: string) => {
-              if (!blockDelete) return target.deleteDatabase(name)
-              const req = new EventTarget() as IDBOpenDBRequest
-              queueMicrotask(() => req.dispatchEvent(new Event('blocked')))
-              return req
-            }
-          }
-          const value = Reflect.get(target, prop, receiver) as unknown
-          return typeof value === 'function'
-            ? (value as (...args: unknown[]) => unknown).bind(target)
-            : value
-        },
-      }),
-    }
-
     let isOnline = false
     const tab = await openTab(env.idb, api, {
       online: () => isOnline,
       locks: shared,
-      indexedDb: patchedIndexedDb,
+    })
+    // Hold a real native IDBDatabase connection open to block the native deleteDatabase request!
+    const blockingConn = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = env.idb.raw.open(libraryDbName(ALICE.library))
+      req.addEventListener('success', () => {
+        resolve(req.result)
+      })
+      req.addEventListener('error', () => {
+        reject(req.error ?? new Error('open failed'))
+      })
     })
     try {
       const tok = must(await tab.runtime.readCurrentOutboxToken(), 'tok')
@@ -429,7 +416,8 @@ describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
       expect(tab.navigations).toEqual([])
       expect(tab.state.pendingDeletion).toBe(true)
 
-      blockDelete = false
+      // Release native connection while STILL OFFLINE -> queued delete completes & retryPendingRemovals drains cleanly!
+      blockingConn.close()
       await tab.runtime.retryPendingRemovals()
       expect(await readPendingLibraryDeletions(regDb)).toEqual([])
       expect(await databaseNames(env.idb.raw)).toEqual(['alabaster-device'])
@@ -439,6 +427,7 @@ describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
       await tab.runtime.signIn()
       expect(tab.navigations).toEqual(['/api/me'])
     } finally {
+      blockingConn.close()
       tab.close()
       env.close()
     }
@@ -459,6 +448,15 @@ describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
 
       await tab.runtime.resumeAfterPageShow()
       expect(shared.activeSharedCount(openLibraryLockName(ALICE.library))).toBe(1)
+
+      // A skipped/page-suspended hold must NEVER claim acquisition (Sol R2 #1).
+      const directLock = new LibraryOpenLock(shared.openLocks)
+      directLock.suspendForPageHide(() => false)
+      expect(await directLock.setActive(ALICE.library)).toBe(false)
+      expect(directLock.hasHold(ALICE.library)).toBe(false)
+      expect(await directLock.resumeAfterPageShow()).toBe(true)
+      expect(directLock.hasHold(ALICE.library)).toBe(true)
+      directLock.dispose()
 
       keep({
         owner: { userId: ALICE.id, libraryId: ALICE.library },
@@ -611,7 +609,15 @@ describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
       expect(await databaseNames(env.idb.raw)).toContain(libraryDbName(BOB.library))
       expect(await databaseNames(env.idb.raw)).not.toContain(libraryDbName(ALICE.library))
 
-      // Real native blocked deleteDatabase: hold a raw native IDBDatabase open on Bob's library!
+      // Real native blocked deleteDatabase + retryPendingRemovals() non-stalling guard (Sol R2 #2):
+      // hold a raw native IDBDatabase open on Bob's library, queue Bob in pendingLibraryDeletions
+      // (after removing Bob's profile), call retryPendingRemovals() TWICE -> returns promptly without
+      // stalling ACCOUNT_LOCK, then finishes cleanly once rawDb closes!
+      await deviceTables(regDb).profiles.delete(BOB.id)
+      await deviceTables(regDb).deviceState.put({
+        key: 'pendingLibraryDeletions',
+        libraryIds: [BOB.library],
+      })
       const rawDb = await new Promise<IDBDatabase>((resolve, reject) => {
         const openReq = env.idb.raw.open(libraryDbName(BOB.library))
         openReq.addEventListener('success', () => {
@@ -621,13 +627,17 @@ describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
           reject(openReq.error ?? new Error('open failed'))
         })
       })
-      const blockedResult = await deleteLibraryDatabase(env.idb.deps, BOB.library, 30)
-      expect(blockedResult.outcome).toBe('blocked')
-      expect(blockedResult.lateDeleted).toBeDefined()
+      // First retry queues the native delete and returns promptly on timeout; second retry coalesces
+      // behind it without stalling ACCOUNT_LOCK!
+      await tab.runtime.retryPendingRemovals()
+      expect(await readPendingLibraryDeletions(regDb)).toEqual([BOB.library])
+      await tab.runtime.retryPendingRemovals()
+      expect(await readPendingLibraryDeletions(regDb)).toEqual([BOB.library])
 
-      // Closing the native connection unblocks the queued native delete and resolves lateDeleted = true!
+      // Closing the native connection unblocks the queued native delete and clears pendingLibraryDeletions!
       rawDb.close()
-      expect(await blockedResult.lateDeleted).toBe(true)
+      await new Promise((r) => setTimeout(r, 40))
+      expect(await readPendingLibraryDeletions(regDb)).toEqual([])
       expect(await databaseNames(env.idb.raw)).not.toContain(libraryDbName(BOB.library))
     } finally {
       tab.close()

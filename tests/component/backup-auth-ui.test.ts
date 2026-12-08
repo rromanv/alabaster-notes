@@ -299,6 +299,14 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
       expect(
         document.body.querySelector('[data-testid="remove-local-retry-pending"]'),
       ).not.toBeNull()
+
+      // When lateDeleted resolves asynchronously (pendingDeletion flips false), dialog closes and announces done (Neon R2 B1)!
+      account.pendingDeletion = false
+      await flushPromises()
+      expect(document.body.querySelector('[data-testid="remove-local-dialog"]')).toBeNull()
+      expect(
+        document.body.querySelector('[data-testid="settings-removed-status"]')?.textContent,
+      ).toContain(t('account.remove.done'))
     } finally {
       mounted.wrapper.unmount()
     }

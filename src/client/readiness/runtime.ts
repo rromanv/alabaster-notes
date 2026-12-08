@@ -6,6 +6,7 @@ import type { LibraryAccess, LockRequester } from '@/db/library/access'
 import type { IndexedDbDeps } from '@/db/factory'
 import type { DatabaseState, ManagedDatabase } from '@/db/open'
 import { bindPageLifecycle } from '@/db/page-lifecycle'
+import { setPageSuspended } from '@/editor/unsaved'
 import { reloadApp } from '@/lib/reload'
 import { applyWaitingUpdate } from '@/pwa/apply-update'
 import { parseCheckPerforming, performingStatusMessage } from '@/pwa/protocol'
@@ -158,6 +159,14 @@ export function startReadiness(
   let launched = false
   /** A persisted pageshow waits for the registry to reopen before it resumes (PR #5 review). */
   let resumePending = false
+  const finishResumeGate = (): void => {
+    // Only re-enable mounted library controls once lock acquisition & ownership recheck succeeded
+    // (or storage is absent/removed so LibraryGate unmounts stale content, Sol R2 #1).
+    if (store.libraryStorage === null || accountStore.profile === null) {
+      store.resuming = false
+      setPageSuspended(false)
+    }
+  }
   const onDatabase = (state: DatabaseState): void => {
     store.database = asDeviceState(state)
     if (state !== 'open') {
@@ -165,16 +174,25 @@ export function startReadiness(
       return
     }
     void (async () => {
-      if (resumePending) await account.resumeAfterPageShow()
+      if (resumePending) {
+        const lockOk = await account.resumeAfterPageShow()
+        if (!lockOk) {
+          store.libraryStorage = 'unavailable'
+          store.library = 'unknown'
+          return
+        }
+      }
       await account.drainPendingDeletions()
       await account.refresh()
       if (!launched) {
         launched = true
+        finishResumeGate()
         await account.run('launch')
         return
       }
       if (resumePending) {
         resumePending = false
+        finishResumeGate()
         await account.run('pageshow')
       }
     })()
@@ -221,11 +239,17 @@ export function startReadiness(
       .then(() => account.run('visible'))
   }
   const onPageHide = (event: PageTransitionEvent): void => {
-    if (event.persisted) account.suspend()
+    if (!event.persisted) return
+    // Keep mounted forms and editors inert until `pageshow` reacquires locks & rechecks ownership (Sol R2 #1).
+    store.resuming = true
+    setPageSuspended(true)
+    account.suspend()
   }
   const onPageShow = (event: PageTransitionEvent): void => {
     // A restored page re-acquires open locks and resumes a run the pagehide stopped (A3 §4.5, C2 AUTH-06).
     if (!event.persisted) return
+    store.resuming = true
+    setPageSuspended(true)
     resumePending = true
     if (registry.state === 'open') onDatabase('open')
   }
@@ -250,8 +274,17 @@ export function startReadiness(
     retryStorage: async () => {
       await registry.open()
       if (registry.state !== 'open') return
+      if (store.resuming) {
+        const lockOk = await account.resumeAfterPageShow()
+        if (!lockOk) {
+          store.libraryStorage = 'unavailable'
+          store.library = 'unknown'
+          return
+        }
+      }
       await account.drainPendingDeletions()
       await account.retryLibrary()
+      finishResumeGate()
       // Skip automatic online retry while performing (C1 PERF-08, AM5); never unpause enrollment (C2 AM6).
       if (!account.isPerformanceActive()) {
         await account.run('storage-retry')
@@ -325,6 +358,8 @@ export function startReadiness(
       win.document.removeEventListener('visibilitychange', onVisible)
       win.removeEventListener('pagehide', onPageHide)
       win.removeEventListener('pageshow', onPageShow)
+      store.resuming = false
+      setPageSuspended(false)
       shell.stop()
       account.stop()
       registry.dispose()

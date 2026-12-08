@@ -58,13 +58,22 @@ export class LibraryOpenLock {
     return this.#locks !== undefined
   }
 
+  /** True iff this tab currently holds an active, uncancelled shared Web Lock on `libraryId`. */
+  hasHold(libraryId: string): boolean {
+    if (this.#locks === undefined) return true
+    const hold = this.#holds.get(libraryId)
+    return hold !== undefined && hold.acquiredOk && !hold.cancelled
+  }
+
   /**
    * Updates the tab's active library and awaits acquiring its shared hold if needed.
-   * Returns `false` if a required shared Web Lock request rejected (never pretends acquisition).
+   * Returns `false` if skipped, suspended, cancelled, or rejected (never pretends acquisition).
    */
   async setActive(libraryId: string | null): Promise<boolean> {
     this.#activeLibraryId = libraryId
-    return this.#reconcile()
+    const ok = await this.#reconcile()
+    if (libraryId === null) return ok
+    return ok && this.hasHold(libraryId)
   }
 
   /** Updates the set of libraries with in-memory recoveries in this tab and reconciles holds. */
@@ -90,7 +99,11 @@ export class LibraryOpenLock {
   async resumeAfterPageShow(): Promise<boolean> {
     this.#pageSuspended = false
     this.#keepWhilePageSuspended = null
-    return this.#reconcile()
+    const ok = await this.#reconcile()
+    for (const id of this.#desiredLibraries()) {
+      if (!this.hasHold(id)) return false
+    }
+    return ok
   }
 
   /**
@@ -228,12 +241,16 @@ export class LibraryOpenLock {
         () =>
           new Promise<void>((releaseLock) => {
             hold.release = releaseLock
+            if (hold.cancelled) {
+              hold.acquiredOk = false
+              resolveAcquired?.(false)
+              resolveAcquired = null
+              releaseLock()
+              return
+            }
             hold.acquiredOk = true
             resolveAcquired?.(true)
             resolveAcquired = null
-            if (hold.cancelled) {
-              releaseLock()
-            }
           }),
       )
       .catch(() => {

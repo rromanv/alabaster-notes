@@ -48,6 +48,8 @@ const dirtyForms = new Set<() => boolean>()
 let consent: ReadonlyMap<OpenEditor, string> | null = null
 /** Whether an Update Ready refresh hold is active (separate from switch consent, C1 AM2). */
 let updateHoldToken: symbol | null = null
+/** Whether the page is suspended in BFCache awaiting lock/ownership recheck (C2 Sol R2 #1). */
+let pageSuspendedHold = false
 /** Whether a confirmed switch is running, for every switch dialog to wait on (Sol R8). */
 const running = shallowRef(false)
 
@@ -56,7 +58,15 @@ function stateOf(editor: OpenEditor): string {
 }
 
 function anyHoldActive(): boolean {
-  return consent !== null || updateHoldToken !== null
+  return consent !== null || updateHoldToken !== null || pageSuspendedHold
+}
+
+/** Keeps open editors read-only across persisted `pagehide` until `pageshow` rechecks ownership. */
+export function setPageSuspended(suspended: boolean): void {
+  if (pageSuspendedHold === suspended) return
+  pageSuspendedHold = suspended
+  const inert = anyHoldActive()
+  for (const editor of editors) editor.setInert(inert)
 }
 
 export function registerEditor(editor: OpenEditor): () => void {
@@ -409,5 +419,6 @@ export function resetUnsaved(): void {
   recoveryListeners.clear()
   consent = null
   updateHoldToken = null
+  pageSuspendedHold = false
   running.value = false
 }

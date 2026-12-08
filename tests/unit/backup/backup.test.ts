@@ -735,24 +735,53 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
     const slipBytes = await zipSlip.generateAsync({ type: 'uint8array' })
     await expect(parseBackupBytes(slipBytes)).rejects.toBeInstanceOf(BackupError)
 
-    // Draft that fits raw 65,536 bytes (<= LIMITS.chartSource) via multibyte chars/newlines,
-    // yet overflows serialized JSON arrangement MAX_BODY_BYTES -> rejected at export with draftTooLarge!
+    // Draft parity (Sol R2 #3): a draft whose fitted "Canto (backup draft)" arrangement body
+    // is <= 65,536 bytes (e.g. 65,511 bytes) exports, parses, and restores cleanly, while a draft
+    // that overflows MAX_BODY_BYTES even with minimal naming rejects at export with draftTooLarge!
     const env = await enrolledLibrary()
     try {
-      const { access } = await env.connection()
+      const { access, handle } = await env.connection()
+      const db = must(handle.db, 'db')
       const snapshot = await readFullBackupSnapshot(access, env.session)
-      const nearLimitMultibyteDraft = 'á'.repeat(32_730) // 65,460 UTF-8 bytes raw, overflows JSON body envelope!
+      const exactFitDraft = 'á'.repeat(32_706) // JSON body with "Canto (backup draft)" = 65,511 bytes <= 65,536!
+      const fitExport = await exportFullBackup(snapshot, {
+        fallbackName: 'Untitled',
+        appVersion: '0.2.0',
+        draftSuffix: '(backup draft)',
+        unresolvedDrafts: [
+          {
+            kind: 'unsaved',
+            songId: '50000000-0000-4000-8000-000000000001',
+            songTitle: 'Canto',
+            arrangementId: null,
+            text: exactFitDraft,
+          },
+        ],
+      })
+      const fitParsed = await parseBackupBytes(await blobBytes(fitExport.file.blob))
+      const fitPlan = buildBackupRestorePlan(fitParsed, await readBackupRestoreSnapshot(db), {
+        ...DEFAULT_OPTIONS,
+        includeUnresolvedEdits: true,
+        draftSuffix: '(backup draft)',
+      })
+      expect(await restoreBackup({ access, session: env.session }, fitPlan)).toEqual({
+        kind: 'ok',
+        value: undefined,
+      })
+
+      const overflowingDraft = 'á'.repeat(32_745) // > 65,536 bytes even with 1-char arrangement name!
       await expect(
         exportFullBackup(snapshot, {
           fallbackName: 'Untitled',
           appVersion: '0.2.0',
+          draftSuffix: '(backup draft)',
           unresolvedDrafts: [
             {
               kind: 'unsaved',
               songId: '50000000-0000-4000-8000-000000000001',
-              songTitle: 'Borderline Spanish Draft',
+              songTitle: 'Canto',
               arrangementId: null,
-              text: nearLimitMultibyteDraft,
+              text: overflowingDraft,
             },
           ],
         }),

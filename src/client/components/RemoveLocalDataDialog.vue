@@ -98,6 +98,14 @@ function focusAfterRemoval(): void {
   target?.focus()
 }
 
+async function completeRemoval(): Promise<void> {
+  account.removedNotice = t('account.remove.done')
+  emit('removed')
+  open.value = false
+  await nextTick()
+  focusAfterRemoval()
+}
+
 async function prepare(): Promise<void> {
   const gen = ++prepareGen
   checking.value = true
@@ -164,6 +172,16 @@ watch(
   },
 )
 
+// When a blocked delete completes asynchronously via `lateDeleted`, finish cleanly (Neon R2 B1).
+watch(showRetryPending, (pending, wasPending) => {
+  if (!wasPending || pending || !open.value || removing.value) return
+  if (account.profile === null && !account.pendingDeletion) {
+    void completeRemoval()
+  } else if (account.profile !== null) {
+    open.value = false
+  }
+})
+
 async function prepareBackupFirst(): Promise<PreparedFile | null> {
   const access = library.access()
   const session = library.session
@@ -177,6 +195,7 @@ async function prepareBackupFirst(): Promise<PreparedFile | null> {
     fallbackName: t('name.untitled'),
     appVersion: __APP_VERSION__,
     unresolvedDrafts: snapshotUnresolvedDrafts(session),
+    draftSuffix: t('backup.draftSuffix'),
   })
   return result.file
 }
@@ -227,11 +246,7 @@ async function onRetryPendingRemoval(): Promise<void> {
   try {
     await account.retryPendingRemovals()
     if (!account.pendingDeletion) {
-      account.removedNotice = t('account.remove.done')
-      emit('removed')
-      open.value = false
-      await nextTick()
-      focusAfterRemoval()
+      await completeRemoval()
     } else {
       errorText.value = t('account.remove.error.blocked')
     }
@@ -287,11 +302,7 @@ async function onConfirm(): Promise<void> {
 
   switch (outcome) {
     case 'removed':
-      account.removedNotice = t('account.remove.done')
-      emit('removed')
-      open.value = false
-      await nextTick()
-      focusAfterRemoval()
+      await completeRemoval()
       return
     case 'performing':
       errorText.value = t('account.remove.error.performing')
@@ -303,6 +314,10 @@ async function onConfirm(): Promise<void> {
       errorText.value = t('account.remove.error.locksUnavailable')
       return
     case 'blocked':
+      if (account.profile === null && !account.pendingDeletion) {
+        await completeRemoval()
+        return
+      }
       errorText.value = t('account.remove.error.blocked')
       return
     case 'failed':
