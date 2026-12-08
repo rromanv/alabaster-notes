@@ -456,7 +456,11 @@ function prepareActive() {
                       <Ellipsis aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" data-testid="song-menu">
+                  <DropdownMenuContent
+                    align="end"
+                    :inert="readiness.resuming"
+                    data-testid="song-menu"
+                  >
                     <DropdownMenuGroup>
                       <DropdownMenuLabel>{{ t('song.group.song') }}</DropdownMenuLabel>
                       <DropdownMenuItem

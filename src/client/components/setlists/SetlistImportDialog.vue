@@ -31,6 +31,7 @@ import {
 } from '@/setlists/bundle'
 import { readImportSnapshot } from '@/setlists/use-setlists'
 import { useLibraryStore } from '@/stores/library'
+import { useReadinessStore } from '@/stores/readiness'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{
@@ -39,6 +40,7 @@ const emit = defineEmits<{
 }>()
 
 const library = useLibraryStore()
+const readiness = useReadinessStore()
 const owner = useOwnerSession()
 
 const reading = ref(false)
@@ -105,7 +107,7 @@ async function onFileChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file === undefined || committing.value) return
+  if (file === undefined || committing.value || readiness.resuming) return
   reset()
   const gen = readGeneration
   reading.value = true
@@ -123,7 +125,15 @@ async function onFileChange(event: Event): Promise<void> {
 }
 
 async function onCommit(): Promise<void> {
-  if (parsed.value === null || snapshot.value === null || committing.value || reading.value) return
+  if (
+    parsed.value === null ||
+    snapshot.value === null ||
+    committing.value ||
+    reading.value ||
+    readiness.resuming
+  ) {
+    return
+  }
   const deps = owner.deps()
   if (deps === null) {
     errorText.value = t(failureKey('stale'))
@@ -213,14 +223,17 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
         <DialogDescription>{{ t('setlist.import.description') }}</DialogDescription>
       </DialogHeader>
 
-      <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
+      <div
+        class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1"
+        :inert="readiness.resuming"
+      >
         <Field>
           <FieldLabel for="setlist-bundle-file">{{ t('setlist.import.chooseFile') }}</FieldLabel>
           <input
             id="setlist-bundle-file"
             type="file"
             accept=".zip,application/zip"
-            :disabled="reading || committing"
+            :disabled="reading || committing || readiness.resuming"
             class="min-h-11 rounded-md border border-input bg-background px-3 py-2 text-sm disabled:opacity-50"
             data-testid="setlist-import-input"
             @change="onFileChange"
@@ -270,6 +283,7 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
               </div>
               <NativeSelect
                 v-if="item.status === 'conflict'"
+                :disabled="committing || readiness.resuming"
                 :model-value="choices[item.bundleArrangementId] ?? 'import-as-new'"
                 :aria-label="`${item.songTitle} · ${item.arrangementName}`"
                 data-testid="setlist-import-choice"
@@ -300,7 +314,7 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
         </Button>
         <Button
           type="button"
-          :disabled="preview === null || reading || committing"
+          :disabled="preview === null || reading || committing || readiness.resuming"
           data-testid="setlist-import-confirm"
           @click="onCommit"
         >

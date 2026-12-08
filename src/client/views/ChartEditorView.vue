@@ -1245,7 +1245,11 @@ async function chooseArrangement(id: string): Promise<void> {
                       <Ellipsis aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" data-testid="editor-menu">
+                  <DropdownMenuContent
+                    align="end"
+                    :inert="readiness.resuming"
+                    data-testid="editor-menu"
+                  >
                     <DropdownMenuItem
                       @select="
                         void router.push({

@@ -35,7 +35,7 @@ const showSignOut = computed(() => account.session !== 'signed-out')
 <template>
   <section v-if="account.profile" aria-labelledby="account-heading" class="mt-8">
     <h2 id="account-heading" class="text-lg font-semibold">{{ t('account.heading') }}</h2>
-    <div class="mt-3 flex flex-col gap-3" data-testid="account-section">
+    <div class="mt-3 flex flex-col gap-3" :inert="readiness.resuming" data-testid="account-section">
       <p data-testid="account-owner">
         {{ format('account.owner', { email: account.profile.email }) }}
       </p>
@@ -49,7 +49,7 @@ const showSignOut = computed(() => account.session !== 'signed-out')
         <Button
           v-if="showSignOut"
           variant="outline"
-          :disabled="!readiness.online"
+          :disabled="!readiness.online || readiness.resuming"
           data-testid="account-sign-out"
           @click="emit('sign-out')"
         >
@@ -57,6 +57,7 @@ const showSignOut = computed(() => account.session !== 'signed-out')
         </Button>
         <Button
           variant="destructive"
+          :disabled="readiness.resuming"
           data-testid="account-remove-local"
           @click="emit('remove-local')"
         >

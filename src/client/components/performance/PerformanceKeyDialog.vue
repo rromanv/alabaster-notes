@@ -15,6 +15,9 @@ import { Field, FieldLabel } from '@/components/ui/field'
 import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t } from '@/copy/en'
+import { useReadinessStore } from '@/stores/readiness'
+
+const readiness = useReadinessStore()
 
 const props = defineProps<{
   open: boolean
@@ -63,15 +66,18 @@ const shiftLabel = computed(() => {
 })
 
 function onInstrumentChange(val: unknown): void {
+  if (readiness.resuming) return
   if (val === 'guitar' || val === 'piano') emit('update:instrument', val)
 }
 
 function onKeySelect(val: unknown): void {
+  if (readiness.resuming) return
   if (typeof val !== 'string') return
   emit('selectKey', val === '' ? null : val)
 }
 
 function onCapoSelect(val: unknown): void {
+  if (readiness.resuming) return
   if (typeof val !== 'string') return
   const parsed = Number(val)
   if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 11) emit('selectCapo', parsed)
@@ -86,7 +92,7 @@ function onCapoSelect(val: unknown): void {
         <DialogDescription>{{ t('perform.keyAndCapoDescription') }}</DialogDescription>
       </DialogHeader>
 
-      <div class="flex flex-col gap-5">
+      <div class="flex flex-col gap-5" :inert="readiness.resuming">
         <div class="flex items-center justify-between gap-3">
           <span id="perf-instrument-label" class="text-sm font-medium">
             {{ t('palette.instrument') }}
@@ -94,6 +100,7 @@ function onCapoSelect(val: unknown): void {
           <ToggleGroup
             type="single"
             variant="filter"
+            :disabled="readiness.resuming"
             :model-value="props.instrument"
             aria-labelledby="perf-instrument-label"
             data-testid="perf-instrument"
@@ -117,7 +124,7 @@ function onCapoSelect(val: unknown): void {
                 variant="outline"
                 size="icon"
                 class="size-11"
-                :disabled="props.applying"
+                :disabled="props.applying || readiness.resuming"
                 :aria-label="t('perform.transposeDown')"
                 data-testid="perf-transpose-down"
                 @click="emit('stepSemitone', -1)"
@@ -135,7 +142,7 @@ function onCapoSelect(val: unknown): void {
                 variant="outline"
                 size="icon"
                 class="size-11"
-                :disabled="props.applying"
+                :disabled="props.applying || readiness.resuming"
                 :aria-label="t('perform.transposeUp')"
                 data-testid="perf-transpose-up"
                 @click="emit('stepSemitone', 1)"
@@ -152,7 +159,7 @@ function onCapoSelect(val: unknown): void {
             <NativeSelect
               id="perf-key-select"
               :model-value="props.selectedKey ?? ''"
-              :disabled="props.applying"
+              :disabled="props.applying || readiness.resuming"
               data-testid="perf-key-select"
               @update:model-value="onKeySelect"
             >
@@ -172,7 +179,7 @@ function onCapoSelect(val: unknown): void {
           <NativeSelect
             id="perf-capo-select"
             :model-value="String(props.effectiveCapo)"
-            :disabled="props.applying"
+            :disabled="props.applying || readiness.resuming"
             data-testid="perf-capo-select"
             @update:model-value="onCapoSelect"
           >
@@ -199,7 +206,7 @@ function onCapoSelect(val: unknown): void {
             type="button"
             variant="outline"
             class="min-h-11"
-            :disabled="props.applying"
+            :disabled="props.applying || readiness.resuming"
             data-testid="perf-reset-key"
             @click="emit('reset')"
           >
@@ -212,7 +219,7 @@ function onCapoSelect(val: unknown): void {
             type="button"
             variant="outline"
             class="min-h-11"
-            :disabled="props.applying"
+            :disabled="props.applying || readiness.resuming"
             data-testid="perf-apply-setlist"
             @click="emit('applyToSetlist')"
           >
@@ -225,7 +232,7 @@ function onCapoSelect(val: unknown): void {
           <Button
             type="button"
             class="min-h-11"
-            :disabled="!canSaveTransposed"
+            :disabled="!canSaveTransposed || readiness.resuming"
             data-testid="perf-save-as-new"
             @click="emit('openSaveAsNew')"
           >

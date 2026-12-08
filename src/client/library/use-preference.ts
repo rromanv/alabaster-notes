@@ -10,6 +10,7 @@ import {
   type PreferenceValue,
 } from '@/db/library/preferences'
 import { useLibraryStore } from '@/stores/library'
+import { useReadinessStore } from '@/stores/readiness'
 
 export interface PreferenceOptions {
   readonly debounceMs?: number
@@ -25,6 +26,7 @@ export function usePreference<K extends PreferenceKey>(
   options: PreferenceOptions = {},
 ): { value: Ref<PreferenceValue<K>>; set: (next: PreferenceValue<K>) => Promise<void> } {
   const library = useLibraryStore()
+  const readiness = useReadinessStore()
   const value = ref(PREFERENCE_DEFAULTS[key]) as Ref<PreferenceValue<K>>
   const debounceMs = options.debounceMs ?? 0
 
@@ -92,6 +94,7 @@ export function usePreference<K extends PreferenceKey>(
   })
 
   async function set(next: PreferenceValue<K>): Promise<void> {
+    if (readiness.resuming) return
     value.value = next
     const session = library.session
     if (session === null) return

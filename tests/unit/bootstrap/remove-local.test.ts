@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { AccountRuntime, type AccountState } from '@/bootstrap/runner'
 import { createDeviceRegistry } from '@/db/device-db'
@@ -532,7 +532,7 @@ describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
 
       // Now peer acquires shared lock -> MUST re-read registry, see cleared profile, and NEVER reopen!
       releaseGate()
-      await peerRefresh
+      expect(await peerRefresh).toBe(true)
       expect(peerState.profile).toBeNull()
       expect(peerState.library).toBe('absent')
       expect(peerRuntime.library).toBeNull()
@@ -557,7 +557,7 @@ describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
         openLocks: rejectingLocks,
       })
       try {
-        await badTab.refresh()
+        expect(await badTab.refresh()).toBe(false)
         expect(badState.library).toBe('unknown')
         expect(badState.libraryStorage).toBe('unavailable')
         expect(badTab.library).toBeNull()
@@ -636,8 +636,9 @@ describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
 
       // Closing the native connection unblocks the queued native delete and clears pendingLibraryDeletions!
       rawDb.close()
-      await new Promise((r) => setTimeout(r, 40))
-      expect(await readPendingLibraryDeletions(regDb)).toEqual([])
+      await vi.waitFor(async () => {
+        expect(await readPendingLibraryDeletions(regDb)).toEqual([])
+      })
       expect(await databaseNames(env.idb.raw)).not.toContain(libraryDbName(BOB.library))
     } finally {
       tab.close()

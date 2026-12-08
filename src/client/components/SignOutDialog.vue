@@ -18,7 +18,7 @@ const account = useAccountStore()
 const readiness = useReadinessStore()
 
 function confirm(): void {
-  if (!readiness.online) return
+  if (!readiness.online || readiness.resuming) return
   open.value = false
   account.signOut()
 }
@@ -39,7 +39,7 @@ function confirm(): void {
       <AlertDialogFooter>
         <AlertDialogCancel>{{ t('action.cancel') }}</AlertDialogCancel>
         <AlertDialogAction
-          :disabled="!readiness.online"
+          :disabled="!readiness.online || readiness.resuming"
           data-testid="sign-out-confirm"
           @click="confirm"
         >

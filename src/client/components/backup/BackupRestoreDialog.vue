@@ -41,6 +41,7 @@ import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
+import { useReadinessStore } from '@/stores/readiness'
 
 const MAX_CONFLICT_ITEMS_SHOWN = 5
 
@@ -49,6 +50,7 @@ const emit = defineEmits<{ restored: [] }>()
 
 const library = useLibraryStore()
 const account = useAccountStore()
+const readiness = useReadinessStore()
 const owner = useOwnerSession()
 
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
@@ -159,7 +161,7 @@ function onDismissAttempt(event: Event): void {
 }
 
 function chooseFile(): void {
-  if (reading.value || committing.value) return
+  if (reading.value || committing.value || readiness.resuming) return
   fileInput.value?.click()
 }
 
@@ -205,7 +207,7 @@ async function onFileChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file === undefined || committing.value) return
+  if (file === undefined || committing.value || readiness.resuming) return
   reset()
   const gen = readGeneration
   reading.value = true
@@ -230,12 +232,14 @@ async function onFileChange(event: Event): Promise<void> {
 }
 
 function onModeChange(value: unknown): void {
+  if (readiness.resuming) return
   if (value === 'merge' || value === 'replace') {
     mode.value = value
   }
 }
 
 async function prepareBackupBeforeReplace(): Promise<PreparedFile | null> {
+  if (readiness.resuming) return null
   const access = library.access()
   const session = library.session
   if (access === null || session === null) return null
@@ -254,6 +258,7 @@ async function prepareBackupBeforeReplace(): Promise<PreparedFile | null> {
 }
 
 async function onReplaceBackupHanded(): Promise<void> {
+  if (readiness.resuming) return
   const access = library.access()
   const session = library.session
   if (
@@ -269,7 +274,15 @@ async function onReplaceBackupHanded(): Promise<void> {
 }
 
 async function onCommit(): Promise<void> {
-  if (parsed.value === null || snapshot.value === null || committing.value || reading.value) return
+  if (
+    parsed.value === null ||
+    snapshot.value === null ||
+    committing.value ||
+    reading.value ||
+    readiness.resuming
+  ) {
+    return
+  }
   const deps = owner.deps()
   if (deps === null || previewOwnerKey === null || previewOwnerKey !== ownerKey.value) {
     errorText.value = t('backup.restoreRejected')
@@ -320,7 +333,7 @@ async function onCommit(): Promise<void> {
         <DialogDescription>{{ t('backup.restore.description') }}</DialogDescription>
       </DialogHeader>
 
-      <div class="flex flex-col gap-4">
+      <div class="flex flex-col gap-4" :inert="readiness.resuming">
         <div class="flex flex-wrap items-center gap-2">
           <input
             ref="fileInput"
@@ -329,13 +342,13 @@ async function onCommit(): Promise<void> {
             class="hidden"
             tabindex="-1"
             aria-hidden="true"
-            :disabled="reading || committing"
+            :disabled="reading || committing || readiness.resuming"
             data-testid="backup-file-input"
             @change="onFileChange"
           />
           <Button
             variant="outline"
-            :disabled="reading || committing"
+            :disabled="reading || committing || readiness.resuming"
             data-testid="backup-choose-file"
             @click="chooseFile"
           >
@@ -384,6 +397,7 @@ async function onCommit(): Promise<void> {
             <ToggleGroup
               type="single"
               variant="filter"
+              :disabled="committing || readiness.resuming"
               :model-value="mode"
               aria-labelledby="backup-mode-label"
               data-testid="backup-restore-mode"
@@ -427,12 +441,13 @@ async function onCommit(): Promise<void> {
               :prepare="prepareBackupBeforeReplace"
               :owner-key="ownerKey"
               :error-copy="backupErrorCopy"
+              :disabled="readiness.resuming"
               @handed="onReplaceBackupHanded"
             />
           </Alert>
 
           <Field v-if="mode === 'merge' && preview.conflicts.total > 0">
-            <FieldLabel for="backup-conflict-select">
+            <FieldLabel id="backup-conflict-heading" for="backup-conflict-select">
               {{
                 preview.conflicts.total === 1
                   ? t('backup.restore.conflictsLabel.one')
@@ -443,6 +458,9 @@ async function onCommit(): Promise<void> {
             </FieldLabel>
             <ul
               v-if="visibleConflictItems.length > 0"
+              id="backup-conflict-list"
+              tabindex="0"
+              aria-labelledby="backup-conflict-heading"
               class="max-h-48 list-disc overflow-y-auto pl-5 text-sm text-muted-foreground"
               data-testid="backup-conflict-list"
             >
@@ -455,6 +473,8 @@ async function onCommit(): Promise<void> {
               type="button"
               variant="ghost"
               class="self-start px-2 text-sm underline"
+              :disabled="readiness.resuming"
+              aria-controls="backup-conflict-list"
               :aria-expanded="showAllConflicts ? 'true' : 'false'"
               data-testid="backup-conflicts-toggle"
               @click="showAllConflicts = !showAllConflicts"
@@ -468,6 +488,7 @@ async function onCommit(): Promise<void> {
             <NativeSelect
               id="backup-conflict-select"
               v-model="conflictStrategy"
+              :disabled="committing || readiness.resuming"
               data-testid="backup-conflict-strategy"
             >
               <option value="keep-both">{{ t('backup.restore.conflict.keepBoth') }}</option>
@@ -483,14 +504,22 @@ async function onCommit(): Promise<void> {
               v-if="preview.preferenceCount > 0"
               class="flex min-h-11 cursor-pointer items-center gap-3 text-sm"
             >
-              <Checkbox v-model="restorePreferences" data-testid="backup-restore-preferences" />
+              <Checkbox
+                v-model="restorePreferences"
+                :disabled="committing || readiness.resuming"
+                data-testid="backup-restore-preferences"
+              />
               <span>{{ t('backup.restore.includePreferences') }}</span>
             </label>
             <label
               v-if="preview.backupCounts.unresolvedEdits > 0"
               class="flex min-h-11 cursor-pointer items-center gap-3 text-sm"
             >
-              <Checkbox v-model="includeUnresolvedEdits" data-testid="backup-restore-unresolved" />
+              <Checkbox
+                v-model="includeUnresolvedEdits"
+                :disabled="committing || readiness.resuming"
+                data-testid="backup-restore-unresolved"
+              />
               <span>
                 {{
                   preview.backupCounts.unresolvedEdits === 1
@@ -550,7 +579,7 @@ async function onCommit(): Promise<void> {
         <Button
           v-if="preview !== null"
           :variant="isReplaceDestructive ? 'destructive' : 'default'"
-          :disabled="committing || reading"
+          :disabled="committing || reading || readiness.resuming"
           :aria-busy="committing ? 'true' : undefined"
           data-testid="backup-restore-confirm"
           @click="onCommit"

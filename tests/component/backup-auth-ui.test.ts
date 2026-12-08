@@ -7,6 +7,7 @@ import AccountSection from '@/components/AccountSection.vue'
 import BackupSection from '@/components/backup/BackupSection.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import RemoveLocalDataDialog from '@/components/RemoveLocalDataDialog.vue'
+import SetlistFormDialog from '@/components/setlists/SetlistFormDialog.vue'
 import SignOutDialog from '@/components/SignOutDialog.vue'
 import { t } from '@/copy/en'
 import { registerEditor, resetUnsaved, type OpenEditor } from '@/editor/unsaved'
@@ -14,6 +15,7 @@ import AppShell from '@/layouts/AppShell.vue'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
+import SettingsView from '@/views/SettingsView.vue'
 
 import { mountWithApp } from './mount'
 
@@ -310,5 +312,141 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
     } finally {
       mounted.wrapper.unmount()
     }
+  })
+
+  it('gates open teleported dialogs and Settings library actions during BFCache resume while keeping dismissal and storage recovery interactive (Sol R3 #1)', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const readiness = useReadinessStore()
+    readiness.resuming = true
+
+    // 1. Already-open SetlistFormDialog disables inputs & Save during resuming, while Cancel stays enabled.
+    const onSubmit = vi.fn()
+    const onUpdateOpen = vi.fn()
+    const setlistDialog = mount(SetlistFormDialog, {
+      attachTo: document.body,
+      global: { plugins: [pinia] },
+      props: {
+        open: true,
+        mode: 'edit',
+        initialName: 'Sunday Service',
+        onSubmit,
+        'onUpdate:open': onUpdateOpen,
+      },
+    })
+    await flushPromises()
+    const nameInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="setlist-name-input"]',
+    )
+    const saveBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="setlist-form-submit"]',
+    )
+    const form = document.body.querySelector<HTMLFormElement>(
+      '[data-testid="setlist-form-dialog"] form',
+    )
+    const cancelBtn = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="setlist-form-dialog"] button',
+      ),
+    ).find((b) => b.textContent.includes(t('action.cancel')))
+    expect(nameInput?.disabled).toBe(true)
+    expect(nameInput?.closest('[inert]')).not.toBeNull()
+    expect(saveBtn?.disabled).toBe(true)
+    expect(cancelBtn?.disabled).toBe(false)
+    form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(onSubmit).not.toHaveBeenCalled()
+    cancelBtn?.click()
+    await flushPromises()
+    expect(onUpdateOpen).toHaveBeenCalledWith(false)
+    setlistDialog.unmount()
+
+    // 2. SettingsView gates Account, Backup & Preferences while keeping StorageErrorNotice Try Again interactive.
+    const retryStorage = vi.fn(() => Promise.resolve())
+    const mounted = await mountWithApp(SettingsView, '/settings', () => {
+      const sReadiness = useReadinessStore()
+      const sAccount = useAccountStore()
+      const sLibrary = useLibraryStore()
+      sReadiness.database = 'unavailable'
+      sReadiness.library = 'unknown'
+      sReadiness.resuming = true
+      sReadiness.online = true
+      sReadiness.connect({
+        retryShell: () => Promise.resolve(),
+        recheckShell: () => Promise.resolve(),
+        retryStorage,
+        reload: () => undefined,
+        applyUpdate: () => Promise.resolve({ kind: 'unavailable' }),
+        setPerformanceActive: () => undefined,
+      })
+      sAccount.profile = ALICE
+      sAccount.session = 'signed-in'
+      sLibrary.session = { userId: ALICE.userId, libraryId: ALICE.libraryId }
+    })
+    try {
+      await flushPromises()
+      const el = mounted.wrapper.element as HTMLElement
+      expect(el.querySelector('[data-testid="account-section"]')?.hasAttribute('inert')).toBe(true)
+      expect(el.querySelector('[data-testid="backup-section"]')?.hasAttribute('inert')).toBe(true)
+      expect(el.querySelector('[data-testid="settings-preferences"]')?.hasAttribute('inert')).toBe(
+        true,
+      )
+      expect(
+        el.querySelector<HTMLButtonElement>('[data-testid="account-sign-out"]')?.disabled,
+      ).toBe(true)
+      expect(
+        el.querySelector<HTMLButtonElement>('[data-testid="account-remove-local"]')?.disabled,
+      ).toBe(true)
+      expect(
+        el.querySelector<HTMLButtonElement>('[data-testid="backup-restore-open"]')?.disabled,
+      ).toBe(true)
+
+      const storageRetryBtn = el.querySelector<HTMLButtonElement>(
+        '[data-testid="offline-readiness"] button',
+      )
+      expect(storageRetryBtn).not.toBeNull()
+      expect(storageRetryBtn?.disabled).toBe(false)
+      expect(storageRetryBtn?.closest('[inert]')).toBeNull()
+      storageRetryBtn?.click()
+      await flushPromises()
+      expect(retryStorage).toHaveBeenCalledTimes(1)
+    } finally {
+      mounted.wrapper.unmount()
+    }
+
+    // 3. RemoveLocalDataDialog disables Remove Local Data while resuming, but keeps Cancel and storage Try Again enabled.
+    const removeAccount = useAccountStore(pinia)
+    const removeLibrary = useLibraryStore(pinia)
+    readiness.resuming = true
+    readiness.database = 'unavailable'
+    readiness.library = 'unknown'
+    removeAccount.profile = ALICE
+    removeAccount.connect({
+      tryAgain: () => Promise.resolve(),
+      signIn: () => Promise.resolve(),
+      signOut: () => undefined,
+      switchAccount: () => Promise.resolve('not-switched'),
+      removeLocalData: () => Promise.resolve('not-removed'),
+      readOutboxToken: () => Promise.resolve(null),
+      retryPendingRemovals: () => Promise.resolve(),
+    })
+    removeLibrary.session = { userId: ALICE.userId, libraryId: ALICE.libraryId }
+    const removeDialog = mount(RemoveLocalDataDialog, {
+      attachTo: document.body,
+      global: { plugins: [pinia] },
+      props: { open: true },
+    })
+    await vi.waitFor(() => {
+      expect(
+        document.body.querySelector<HTMLButtonElement>(
+          '[data-testid="remove-local-retry-storage"]',
+        ),
+      ).not.toBeNull()
+    })
+    const retryStorageInDialog = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="remove-local-retry-storage"]',
+    )
+    expect(retryStorageInDialog?.disabled).toBe(false)
+    removeDialog.unmount()
   })
 })

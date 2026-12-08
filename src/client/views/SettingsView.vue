@@ -46,6 +46,7 @@ function onAppAction(action: RecoveryAction): void {
 }
 
 function onInstrumentChange(value: unknown): void {
+  if (readiness.resuming) return
   if (value === 'guitar' || value === 'piano') {
     void instrument.set(value)
   }
@@ -75,6 +76,7 @@ function onInstrumentChange(value: unknown): void {
     <section
       v-if="library.session !== null"
       aria-labelledby="preferences-heading"
+      :inert="readiness.resuming"
       class="mt-8 flex flex-col gap-3"
       data-testid="settings-preferences"
     >
@@ -92,6 +94,7 @@ function onInstrumentChange(value: unknown): void {
           <ToggleGroup
             type="single"
             variant="filter"
+            :disabled="readiness.resuming"
             :model-value="instrument.value.value"
             aria-labelledby="settings-instrument-label"
             data-testid="settings-instrument"

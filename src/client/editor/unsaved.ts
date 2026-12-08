@@ -69,6 +69,11 @@ export function setPageSuspended(suspended: boolean): void {
   for (const editor of editors) editor.setInert(inert)
 }
 
+/** True while the page is gated across BFCache suspension until ownership is re-verified. */
+export function isPageSuspended(): boolean {
+  return pageSuspendedHold
+}
+
 export function registerEditor(editor: OpenEditor): () => void {
   editors.add(editor)
   // A chart opened while a confirmed switch or update hold runs is read-only too (Sol R2, C1 AM2).

@@ -16,9 +16,12 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { format, t } from '@/copy/en'
 import { registerDirtyForm } from '@/editor/unsaved'
+import { useReadinessStore } from '@/stores/readiness'
 
 import { isRealCalendarDate } from '../../../shared/date'
 import { LIMITS } from '../../../shared/limits'
+
+const readiness = useReadinessStore()
 
 const props = defineProps<{
   open: boolean
@@ -105,6 +108,7 @@ const notesError = computed(() => {
 })
 
 function onSubmit(): void {
+  if (readiness.resuming) return
   submitted.value = true
   if (nameError.value !== null || dateError.value !== null || notesError.value !== null) return
   emit('submit', {
@@ -138,12 +142,13 @@ function onSubmit(): void {
           <p>{{ props.error }}</p>
         </Alert>
 
-        <FieldGroup>
+        <FieldGroup :inert="readiness.resuming">
           <Field :data-invalid="submitted && nameError !== null ? '' : undefined">
             <FieldLabel for="setlist-name-input">{{ t('setlist.form.name') }}</FieldLabel>
             <Input
               id="setlist-name-input"
               v-model="name"
+              :disabled="readiness.resuming"
               :maxlength="LIMITS.setlistName"
               :aria-invalid="submitted && nameError !== null ? 'true' : undefined"
               data-testid="setlist-name-input"
@@ -158,6 +163,7 @@ function onSubmit(): void {
               id="setlist-date-input"
               v-model="date"
               type="date"
+              :disabled="readiness.resuming"
               :aria-invalid="submitted && dateError !== null ? 'true' : undefined"
               data-testid="setlist-date-input"
             />
@@ -170,6 +176,7 @@ function onSubmit(): void {
               id="setlist-notes-input"
               v-model="notes"
               rows="3"
+              :disabled="readiness.resuming"
               :aria-invalid="submitted && notesError !== null ? 'true' : undefined"
               data-testid="setlist-notes-input"
             />
@@ -186,7 +193,11 @@ function onSubmit(): void {
           >
             {{ t('action.cancel') }}
           </Button>
-          <Button type="submit" :disabled="props.saving" data-testid="setlist-form-submit">
+          <Button
+            type="submit"
+            :disabled="props.saving || readiness.resuming"
+            data-testid="setlist-form-submit"
+          >
             {{ t('setlist.form.save') }}
           </Button>
         </DialogFooter>

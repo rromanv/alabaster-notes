@@ -128,6 +128,8 @@ export interface AccountRuntimeDeps {
   readonly initialPerformance?: boolean
   /** Override `deleteDatabase` blocked timeout (defaults to 3,000ms). */
   readonly deleteBlockedTimeoutMs?: number
+  /** Invoked when a non-superseded `refresh()` explicitly verifies ownership or absence. */
+  readonly onOwnershipVerified?: () => void
 }
 
 export const LOCK_NAME = 'alabaster-enrollment'
@@ -314,11 +316,13 @@ export class AccountRuntime {
   /**
    * Lock-free re-read of active profile, removal pause/pending flags, and active library.
    * Never acquires `LOCK_NAME` or `ACCOUNT_LOCK` (safe to call from inside locked operations).
+   * Returns `true` ONLY when this non-superseded call explicitly verifies current ownership (with
+   * active open locks and open/absent library) or confirms there is no active profile.
    */
-  async refresh(): Promise<void> {
+  async refresh(): Promise<boolean> {
     const generation = ++this.#generation
     const db = this.#deps.registry.db
-    if (db === null) return
+    if (db === null) return false
     let profile: Profile | null
     let paused: boolean
     let pending: string[]
@@ -330,9 +334,9 @@ export class AccountRuntime {
       ])
     } catch {
       if (generation === this.#generation) this.#deps.registry.markUnavailable()
-      return
+      return false
     }
-    if (generation !== this.#generation) return
+    if (generation !== this.#generation) return false
 
     // Acquire the shared open lock FIRST when opening a library, then RE-READ active ownership
     // and pending deletions so a peer waiting behind an exclusive removal can never reopen the
@@ -340,13 +344,13 @@ export class AccountRuntime {
     if (profile !== null && !pending.includes(profile.libraryId)) {
       const targetId = profile.libraryId
       const acquired = await this.#openLock.setActive(targetId)
-      if (generation !== this.#generation) return
+      if (generation !== this.#generation) return false
       if (!acquired) {
         await this.#openLock.setActive(null)
         this.#closeLibrary(false)
         this.#state.libraryStorage = 'unavailable'
         this.#state.library = 'unknown'
-        return
+        return false
       }
       try {
         ;[profile, paused, pending] = await Promise.all([
@@ -359,16 +363,15 @@ export class AccountRuntime {
           await this.#openLock.setActive(null)
           this.#deps.registry.markUnavailable()
         }
-        return
+        return false
       }
-      if (generation !== this.#generation) return
+      if (generation !== this.#generation) return false
       if (profile === null || profile.libraryId !== targetId || pending.includes(targetId)) {
         await this.#openLock.setActive(null)
-        if (generation !== this.#generation) return
+        if (generation !== this.#generation) return false
         // Switched to another live library while waiting: follow it under its own lock.
         if (profile !== null && !pending.includes(profile.libraryId)) {
-          await this.refresh()
-          return
+          return this.refresh()
         }
       }
     }
@@ -407,13 +410,21 @@ export class AccountRuntime {
         this.#state.bootstrap = 'idle'
         this.#state.mismatch = null
       }
-      return
+      if (
+        generation === this.#generation &&
+        this.#deps.registry.state === 'open' &&
+        this.#openLock.hasAllDesiredHolds()
+      ) {
+        this.#deps.onOwnershipVerified?.()
+        return true
+      }
+      return false
     }
     // Never open a library queued for pending local deletion (C2 AUTH-06).
     if (pending.includes(profile.libraryId)) {
       this.#closeLibrary()
       this.#state.library = 'unknown'
-      return
+      return false
     }
     if (this.#libraryId !== profile.libraryId || this.#library === null) {
       this.#closeLibrary(false)
@@ -431,7 +442,21 @@ export class AccountRuntime {
     } else if (this.#library.state !== 'open') {
       await this.#library.open()
     }
-    await this.#onLibraryState(profile, this.#library.state, generation)
+    if (generation !== this.#generation) return false
+    const activeLibrary = this.library
+    if (activeLibrary === null) return false
+    await this.#onLibraryState(profile, activeLibrary.state, generation)
+    const currentLibrary = this.library
+    const verified =
+      generation === this.#generation &&
+      this.#deps.registry.state === 'open' &&
+      this.#openLock.hasHold(profile.libraryId) &&
+      this.#openLock.hasAllDesiredHolds() &&
+      this.#state.libraryStorage === null &&
+      currentLibrary !== null &&
+      (currentLibrary.state === 'open' || currentLibrary.state === 'absent')
+    if (verified) this.#deps.onOwnershipVerified?.()
+    return verified
   }
 
   /**
@@ -511,12 +536,9 @@ export class AccountRuntime {
     await this.refresh()
   }
 
-  /** Storage Try Again for the library (§15 C5): reopen it if it is not open. */
-  async retryLibrary(): Promise<void> {
-    if (this.#library !== null && this.#library.state !== 'open') {
-      await this.#library.open()
-    }
-    await this.refresh()
+  /** Storage Try Again for the library (§15 C5): verifies ownership under open lock before reopening. */
+  retryLibrary(): Promise<boolean> {
+    return this.refresh()
   }
 
   async #onLibraryState(profile: Profile, state: DatabaseState, generation: number): Promise<void> {

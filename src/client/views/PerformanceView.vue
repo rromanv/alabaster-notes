@@ -267,7 +267,9 @@ const pendingRebase = ref<{
   readonly hadKey: boolean
   readonly hadCapo: boolean
 } | null>(null)
-const controlsLocked = computed(() => applying.value || pendingRebase.value !== null)
+const controlsLocked = computed(
+  () => applying.value || pendingRebase.value !== null || readiness.resuming,
+)
 const applyMessage = ref<string | null>(null)
 const statusAnnouncement = ref<string | null>(null)
 
@@ -481,12 +483,14 @@ async function onApplyToSetlist(): Promise<void> {
 }
 
 function openSaveAsNew(): void {
+  if (readiness.resuming) return
   saveError.value = null
   keyOpen.value = false
   saveOpen.value = true
 }
 
 async function onConfirmSaveTransposed(name: string): Promise<void> {
+  if (readiness.resuming) return
   const bundle = engine.value
   const parsed = parsedChart.value
   const resolved = resolvedDisplay.value
@@ -568,12 +572,14 @@ function pageScroll(direction: -1 | 1): void {
 }
 
 function stepSpeed(delta: -1 | 1): void {
+  if (readiness.resuming) return
   const next = Math.min(10, Math.max(1, scrollSpeed.value.value + delta))
   void scrollSpeed.set(next)
 }
 
 const swipe = createSwipeHandler({
-  enabled: () => isSetlistMode.value && swipeNav.value.value && !anyDialogOpen.value,
+  enabled: () =>
+    isSetlistMode.value && swipeNav.value.value && !anyDialogOpen.value && !readiness.resuming,
   onPrevious: goPrevious,
   onNext: goNext,
 })
@@ -587,7 +593,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 useEventListener(window, 'keydown', (event: KeyboardEvent) => {
-  if (event.defaultPrevented || anyDialogOpen.value) return
+  if (event.defaultPrevented || anyDialogOpen.value || readiness.resuming) return
   if (event.altKey || event.ctrlKey || event.metaKey) return
   if (isEditableTarget(event.target)) return
   if (event.key === 'ArrowLeft' && canGoPrevious.value) {
@@ -667,13 +673,14 @@ const missingEntryName = computed(() =>
         </div>
       </div>
 
-      <div class="flex shrink-0 items-center gap-1">
+      <div class="flex shrink-0 items-center gap-1" :inert="readiness.resuming">
         <Button
           v-if="isSetlistMode && setlistEntries.length > 0"
           type="button"
           variant="outline"
           size="icon"
           class="size-11"
+          :disabled="readiness.resuming"
           :aria-label="t('perform.songJump')"
           data-testid="perf-open-jump"
           @click="jumpOpen = true"
@@ -686,6 +693,7 @@ const missingEntryName = computed(() =>
           variant="outline"
           size="icon"
           class="size-11"
+          :disabled="readiness.resuming"
           :aria-label="t('perform.keyAndCapo')"
           data-testid="perf-open-key"
           @click="keyOpen = true"
@@ -697,6 +705,7 @@ const missingEntryName = computed(() =>
           variant="outline"
           size="icon"
           class="size-11"
+          :disabled="readiness.resuming"
           :aria-label="t('perform.display')"
           data-testid="perf-open-display"
           @click="displayOpen = true"
@@ -890,6 +899,7 @@ const missingEntryName = computed(() =>
 
     <!-- Bottom Touch Navigation & Auto-Scroll Bar (PERF-04, PERF-05) -->
     <footer
+      :inert="readiness.resuming"
       class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-background/95 pt-2 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))]"
       data-testid="perf-footer"
     >

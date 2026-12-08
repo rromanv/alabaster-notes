@@ -126,6 +126,17 @@ export function startReadiness(
   const locks = (win.navigator as Partial<Pick<Navigator, 'locks'>>).locks
   const initialPerformance = env.initialPerformance ?? false
   store.performanceActive = initialPerformance
+  let launched = false
+  /** A persisted pageshow waits for the registry to reopen before it resumes (PR #5 review). */
+  let resumePending = false
+  let pageHidden = false
+  let resumeEpoch = 0
+  const clearResumeGate = (): void => {
+    resumePending = false
+    store.resuming = false
+    setPageSuspended(false)
+  }
+
   const account = new AccountRuntime({
     state: accountState(store, accountStore),
     registry,
@@ -137,6 +148,9 @@ export function startReadiness(
       win.location.assign(path)
     },
     initialPerformance,
+    onOwnershipVerified: () => {
+      if (!pageHidden && store.resuming) clearResumeGate()
+    },
     ...(locks === undefined
       ? {}
       : {
@@ -156,43 +170,45 @@ export function startReadiness(
       : {}),
   })
 
-  let launched = false
-  /** A persisted pageshow waits for the registry to reopen before it resumes (PR #5 review). */
-  let resumePending = false
-  const finishResumeGate = (): void => {
-    // Only re-enable mounted library controls once lock acquisition & ownership recheck succeeded
-    // (or storage is absent/removed so LibraryGate unmounts stale content, Sol R2 #1).
-    if (store.libraryStorage === null || accountStore.profile === null) {
-      store.resuming = false
-      setPageSuspended(false)
+  const verifyCurrentOwnership = async (
+    epoch: number,
+    reacquireLocks: boolean,
+    reopenLibrary = false,
+  ): Promise<boolean> => {
+    if (reacquireLocks) {
+      const lockOk = await account.resumeAfterPageShow()
+      if (epoch !== resumeEpoch) return false
+      if (!lockOk) {
+        store.libraryStorage = 'unavailable'
+        store.library = 'unknown'
+        return false
+      }
     }
+    await account.drainPendingDeletions()
+    if (epoch !== resumeEpoch) return false
+    const verified = reopenLibrary ? await account.retryLibrary() : await account.refresh()
+    if (epoch !== resumeEpoch) return false
+    if (verified && !pageHidden && store.resuming) clearResumeGate()
+    return verified
   }
+
   const onDatabase = (state: DatabaseState): void => {
     store.database = asDeviceState(state)
     if (state !== 'open') {
       store.library = 'unknown'
       return
     }
+    const epoch = resumeEpoch
+    const wasResume = resumePending
     void (async () => {
-      if (resumePending) {
-        const lockOk = await account.resumeAfterPageShow()
-        if (!lockOk) {
-          store.libraryStorage = 'unavailable'
-          store.library = 'unknown'
-          return
-        }
-      }
-      await account.drainPendingDeletions()
-      await account.refresh()
+      const verified = await verifyCurrentOwnership(epoch, wasResume || store.resuming)
+      if (epoch !== resumeEpoch) return
       if (!launched) {
         launched = true
-        finishResumeGate()
-        await account.run('launch')
+        if (!store.resuming) await account.run('launch')
         return
       }
-      if (resumePending) {
-        resumePending = false
-        finishResumeGate()
+      if (wasResume && verified && !store.resuming) {
         await account.run('pageshow')
       }
     })()
@@ -225,6 +241,16 @@ export function startReadiness(
 
   const onOnline = (): void => {
     store.online = true
+    if (store.resuming || resumePending) {
+      if (registry.state !== 'open') return
+      const epoch = resumeEpoch
+      void (async () => {
+        const verified = await verifyCurrentOwnership(epoch, true)
+        if (epoch !== resumeEpoch || !verified || store.resuming) return
+        await account.run('online')
+      })()
+      return
+    }
     void account.drainPendingDeletions().then(() => account.run('online'))
   }
   const onOffline = (): void => {
@@ -233,14 +259,20 @@ export function startReadiness(
   // Another tab may have switched accounts or finished a download while this one was hidden.
   const onVisible = (): void => {
     if (win.document.visibilityState !== 'visible' || registry.state !== 'open') return
-    void account
-      .drainPendingDeletions()
-      .then(() => account.refresh())
-      .then(() => account.run('visible'))
+    const epoch = resumeEpoch
+    void (async () => {
+      const verified = await verifyCurrentOwnership(epoch, store.resuming || resumePending)
+      if (epoch !== resumeEpoch) return
+      if (store.resuming && !verified) return
+      await account.run('visible')
+    })()
   }
   const onPageHide = (event: PageTransitionEvent): void => {
     if (!event.persisted) return
-    // Keep mounted forms and editors inert until `pageshow` reacquires locks & rechecks ownership (Sol R2 #1).
+    // Keep mounted forms, dialogs, and editors gated until `pageshow` explicitly verifies ownership.
+    resumeEpoch += 1
+    pageHidden = true
+    resumePending = false
     store.resuming = true
     setPageSuspended(true)
     account.suspend()
@@ -248,6 +280,8 @@ export function startReadiness(
   const onPageShow = (event: PageTransitionEvent): void => {
     // A restored page re-acquires open locks and resumes a run the pagehide stopped (A3 §4.5, C2 AUTH-06).
     if (!event.persisted) return
+    resumeEpoch += 1
+    pageHidden = false
     store.resuming = true
     setPageSuspended(true)
     resumePending = true
@@ -272,19 +306,12 @@ export function startReadiness(
     retryShell: () => shell.retry(),
     recheckShell: () => shell.recheck(),
     retryStorage: async () => {
+      const epoch = resumeEpoch
       await registry.open()
-      if (registry.state !== 'open') return
-      if (store.resuming) {
-        const lockOk = await account.resumeAfterPageShow()
-        if (!lockOk) {
-          store.libraryStorage = 'unavailable'
-          store.library = 'unknown'
-          return
-        }
-      }
-      await account.drainPendingDeletions()
-      await account.retryLibrary()
-      finishResumeGate()
+      if (registry.state !== 'open' || epoch !== resumeEpoch) return
+      const verified = await verifyCurrentOwnership(epoch, store.resuming || resumePending, true)
+      if (epoch !== resumeEpoch) return
+      if (store.resuming && !verified) return
       // Skip automatic online retry while performing (C1 PERF-08, AM5); never unpause enrollment (C2 AM6).
       if (!account.isPerformanceActive()) {
         await account.run('storage-retry')

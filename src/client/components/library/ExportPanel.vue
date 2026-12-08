@@ -24,6 +24,8 @@ const props = defineProps<{
   ownerKey?: string | null
   /** Optional custom failure copy (string or error-to-message mapper). */
   errorCopy?: string | ((error: unknown) => string)
+  /** Disable preparation, saving, and sharing while the parent surface is gated (e.g. BFCache resume). */
+  disabled?: boolean
 }>()
 const emit = defineEmits<{
   dismiss: []
@@ -52,6 +54,7 @@ function resolveErrorCopy(error: unknown): string {
 }
 
 async function onPrepare(focusReady = false, runPrepare = props.prepare): Promise<void> {
+  if (props.disabled) return
   if (!focusReady && state.value.kind === 'preparing') return
   const mine = (run += 1)
   const originOwner = props.ownerKey
@@ -109,6 +112,7 @@ defineExpose({
 })
 
 function onSave(): void {
+  if (props.disabled) return
   const current = state.value
   if (
     (current.kind !== 'ready' && current.kind !== 'handed') ||
@@ -123,6 +127,7 @@ function onSave(): void {
 }
 
 async function onShare(): Promise<void> {
+  if (props.disabled) return
   const current = state.value
   if (
     (current.kind !== 'ready' && current.kind !== 'handed') ||
@@ -174,7 +179,8 @@ const status = computed(() => {
         v-if="state.kind !== 'ready' && state.kind !== 'handed'"
         ref="prepareButton"
         variant="outline"
-        :aria-disabled="state.kind === 'preparing' ? 'true' : undefined"
+        :disabled="props.disabled"
+        :aria-disabled="props.disabled || state.kind === 'preparing' ? 'true' : undefined"
         :aria-busy="state.kind === 'preparing' ? 'true' : undefined"
         @click="() => onPrepare()"
       >
@@ -182,8 +188,10 @@ const status = computed(() => {
         {{ props.label }}
       </Button>
       <template v-else>
-        <Button ref="saveButton" @click="onSave">{{ t('export.save') }}</Button>
-        <Button v-if="state.share" variant="outline" @click="onShare">{{
+        <Button ref="saveButton" :disabled="props.disabled" @click="onSave">{{
+          t('export.save')
+        }}</Button>
+        <Button v-if="state.share" variant="outline" :disabled="props.disabled" @click="onShare">{{
           t('export.share')
         }}</Button>
       </template>

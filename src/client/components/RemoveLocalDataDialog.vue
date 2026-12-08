@@ -183,6 +183,7 @@ watch(showRetryPending, (pending, wasPending) => {
 })
 
 async function prepareBackupFirst(): Promise<PreparedFile | null> {
+  if (readiness.resuming) return null
   const access = library.access()
   const session = library.session
   if (access === null || session === null) return null
@@ -214,6 +215,7 @@ function backupErrorCopy(error: unknown): string {
 }
 
 async function onBackupHanded(): Promise<void> {
+  if (readiness.resuming) return
   const access = library.access()
   const session = library.session
   if (
@@ -240,7 +242,7 @@ async function onRetryStorage(): Promise<void> {
 }
 
 async function onRetryPendingRemoval(): Promise<void> {
-  if (removing.value) return
+  if (removing.value || readiness.resuming) return
   removing.value = true
   errorText.value = null
   try {
@@ -264,6 +266,7 @@ async function onConfirm(): Promise<void> {
     current.outboxToken === null ||
     checking.value ||
     removing.value ||
+    readiness.resuming ||
     confirmedSwitchRunning()
   ) {
     return
@@ -406,6 +409,7 @@ async function onConfirm(): Promise<void> {
         :prepare="prepareBackupFirst"
         :owner-key="ownerKey"
         :error-copy="backupErrorCopy"
+        :disabled="readiness.resuming"
         @handed="onBackupHanded"
       />
 
@@ -418,6 +422,7 @@ async function onConfirm(): Promise<void> {
             v-for="(entry, index) in unsaved"
             :key="`export-copy-${index}`"
             variant="outline"
+            :disabled="readiness.resuming"
             data-testid="remove-export-chart"
             @click="entry.editor.exportCopy()"
           >
@@ -433,7 +438,7 @@ async function onConfirm(): Promise<void> {
         <Button
           v-if="showRetryPending"
           variant="destructive"
-          :disabled="removing"
+          :disabled="removing || readiness.resuming"
           :aria-busy="removing ? 'true' : undefined"
           data-testid="remove-local-retry-pending"
           @click="onRetryPendingRemoval"
@@ -453,7 +458,7 @@ async function onConfirm(): Promise<void> {
         <Button
           v-else
           variant="destructive"
-          :disabled="checking || removing || confirmedSwitchRunning()"
+          :disabled="checking || removing || readiness.resuming || confirmedSwitchRunning()"
           :aria-busy="removing ? 'true' : undefined"
           data-testid="remove-local-confirm"
           @click="onConfirm"

@@ -23,6 +23,9 @@ import {
   type PerfLineSpacing,
   type PerfTheme,
 } from '@/db/library/preferences'
+import { useReadinessStore } from '@/stores/readiness'
+
+const readiness = useReadinessStore()
 
 const props = defineProps<{
   open: boolean
@@ -50,30 +53,36 @@ const emit = defineEmits<{
 const MAX_FONT_SIZE = PERF_FONT_SIZES[PERF_FONT_SIZES.length - 1] ?? 32
 
 function stepFont(delta: -1 | 1): void {
+  if (readiness.resuming) return
   const index = PERF_FONT_SIZES.indexOf(props.fontSize)
   const next = PERF_FONT_SIZES[index + delta]
   if (next !== undefined) emit('update:fontSize', next)
 }
 
 function onLineSpacing(val: unknown): void {
+  if (readiness.resuming) return
   if (val === 'compact' || val === 'normal' || val === 'relaxed') emit('update:lineSpacing', val)
 }
 
 function onChordColor(val: unknown): void {
+  if (readiness.resuming) return
   if (val === 'default' || val === 'accent' || val === 'high-contrast') {
     emit('update:chordColor', val)
   }
 }
 
 function onContrast(val: unknown): void {
+  if (readiness.resuming) return
   if (val === 'standard' || val === 'high') emit('update:contrast', val)
 }
 
 function onTheme(val: unknown): void {
+  if (readiness.resuming) return
   if (val === 'system' || val === 'light' || val === 'dark') emit('update:theme', val)
 }
 
 function onDisplay(val: unknown): void {
+  if (readiness.resuming) return
   if (val === 'chordsAndLyrics' || val === 'lyricsOnly') emit('update:display', val)
 }
 </script>
@@ -86,7 +95,7 @@ function onDisplay(val: unknown): void {
         <DialogDescription>{{ t('perform.displayDescription') }}</DialogDescription>
       </DialogHeader>
 
-      <div class="flex flex-col gap-5">
+      <div class="flex flex-col gap-5" :inert="readiness.resuming">
         <div class="flex items-center justify-between gap-3">
           <span class="text-sm font-medium">{{ t('perform.fontSize') }}</span>
           <div class="flex items-center gap-2">
@@ -95,7 +104,7 @@ function onDisplay(val: unknown): void {
               variant="outline"
               size="icon"
               class="size-11"
-              :disabled="props.fontSize <= PERF_FONT_SIZES[0]"
+              :disabled="readiness.resuming || props.fontSize <= PERF_FONT_SIZES[0]"
               :aria-label="t('perform.decreaseFont')"
               data-testid="perf-font-decrease"
               @click="stepFont(-1)"
@@ -113,7 +122,7 @@ function onDisplay(val: unknown): void {
               variant="outline"
               size="icon"
               class="size-11"
-              :disabled="props.fontSize >= MAX_FONT_SIZE"
+              :disabled="readiness.resuming || props.fontSize >= MAX_FONT_SIZE"
               :aria-label="t('perform.increaseFont')"
               data-testid="perf-font-increase"
               @click="stepFont(1)"
@@ -130,6 +139,7 @@ function onDisplay(val: unknown): void {
           <ToggleGroup
             type="single"
             variant="filter"
+            :disabled="readiness.resuming"
             :model-value="props.lineSpacing"
             aria-labelledby="perf-spacing-label"
             class="grid w-full grid-cols-3"
@@ -152,6 +162,7 @@ function onDisplay(val: unknown): void {
           <ToggleGroup
             type="single"
             variant="filter"
+            :disabled="readiness.resuming"
             :model-value="props.theme"
             aria-labelledby="perf-theme-label"
             class="grid w-full grid-cols-3"
@@ -176,6 +187,7 @@ function onDisplay(val: unknown): void {
           <ToggleGroup
             type="single"
             variant="filter"
+            :disabled="readiness.resuming"
             :model-value="props.contrast"
             aria-labelledby="perf-contrast-label"
             class="grid w-full grid-cols-2"
@@ -197,6 +209,7 @@ function onDisplay(val: unknown): void {
           <ToggleGroup
             type="single"
             variant="filter"
+            :disabled="readiness.resuming"
             :model-value="props.chordColor"
             aria-labelledby="perf-chord-color-label"
             class="grid w-full grid-cols-3"
@@ -221,6 +234,7 @@ function onDisplay(val: unknown): void {
           <ToggleGroup
             type="single"
             variant="filter"
+            :disabled="readiness.resuming"
             :model-value="props.display"
             aria-labelledby="perf-view-mode-label"
             class="grid w-full grid-cols-2"
@@ -238,9 +252,14 @@ function onDisplay(val: unknown): void {
         <div v-if="props.hasSetlist" class="flex min-h-11 items-center gap-3 pt-1">
           <Checkbox
             id="perf-swipe-nav"
+            :disabled="readiness.resuming"
             :model-value="props.swipeNav"
             data-testid="perf-swipe-toggle"
-            @update:model-value="(val) => emit('update:swipeNav', val === true)"
+            @update:model-value="
+              (val) => {
+                if (!readiness.resuming) emit('update:swipeNav', val === true)
+              }
+            "
           />
           <Label for="perf-swipe-nav" class="flex min-h-11 items-center">
             {{ t('perform.swipeNav') }}

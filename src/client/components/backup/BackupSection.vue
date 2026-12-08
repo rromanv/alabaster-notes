@@ -11,6 +11,7 @@ import { snapshotUnresolvedDrafts } from '@/editor/unsaved'
 import type { PreparedFile } from '@/export/download'
 import { usePreference } from '@/library/use-preference'
 import { useLibraryStore } from '@/stores/library'
+import { useReadinessStore } from '@/stores/readiness'
 
 import BackupRestoreDialog from './BackupRestoreDialog.vue'
 
@@ -20,6 +21,7 @@ import BackupRestoreDialog from './BackupRestoreDialog.vue'
  * `backup.lastExportedAt` only after actual browser handoff (Save or completed Share).
  */
 const library = useLibraryStore()
+const readiness = useReadinessStore()
 const lastExported = usePreference('backup.lastExportedAt')
 const restoring = ref(false)
 const restoredAnnouncement = ref<string | null>(null)
@@ -43,6 +45,7 @@ const lastBackupLine = computed(() => {
 let preparedSession: { readonly userId: string; readonly libraryId: string } | null = null
 
 async function prepareFullBackup(): Promise<PreparedFile | null> {
+  if (readiness.resuming) return null
   const access = library.access()
   const session = library.session
   if (access === null || session === null) return null
@@ -74,6 +77,7 @@ function backupErrorCopy(error: unknown): string {
 }
 
 async function onBackupHanded(): Promise<void> {
+  if (readiness.resuming) return
   const access = library.access()
   const session = library.session
   if (
@@ -98,6 +102,7 @@ function onRestored(): void {
   <section
     v-if="library.session !== null"
     aria-labelledby="backup-heading"
+    :inert="readiness.resuming"
     class="mt-8 flex flex-col gap-3"
     data-testid="backup-section"
   >
@@ -120,14 +125,17 @@ function onRestored(): void {
           :owner-key="ownerKey"
           :error-copy="backupErrorCopy"
           :note="t('backup.exportNote')"
+          :disabled="readiness.resuming"
           @handed="onBackupHanded"
         />
         <div class="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
+            :disabled="readiness.resuming"
             data-testid="backup-restore-open"
             @click="
               () => {
+                if (readiness.resuming) return
                 restoredAnnouncement = null
                 restoring = true
               }

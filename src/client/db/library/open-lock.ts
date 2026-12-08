@@ -58,11 +58,27 @@ export class LibraryOpenLock {
     return this.#locks !== undefined
   }
 
+  /** True while the page is suspended for BFCache (`pagehide` until `resumeAfterPageShow`). */
+  isPageSuspended(): boolean {
+    return this.#pageSuspended
+  }
+
   /** True iff this tab currently holds an active, uncancelled shared Web Lock on `libraryId`. */
   hasHold(libraryId: string): boolean {
     if (this.#locks === undefined) return true
     const hold = this.#holds.get(libraryId)
     return hold !== undefined && hold.acquiredOk && !hold.cancelled
+  }
+
+  /** True iff not disposed/page-suspended and every desired active/recovery library lock is held. */
+  hasAllDesiredHolds(): boolean {
+    if (this.#disposed) return false
+    if (this.#locks === undefined) return true
+    if (this.#pageSuspended) return false
+    for (const id of this.#desiredLibraries()) {
+      if (!this.hasHold(id)) return false
+    }
+    return true
   }
 
   /**
@@ -72,8 +88,11 @@ export class LibraryOpenLock {
   async setActive(libraryId: string | null): Promise<boolean> {
     this.#activeLibraryId = libraryId
     const ok = await this.#reconcile()
-    if (libraryId === null) return ok
-    return ok && this.hasHold(libraryId)
+    if (this.#disposed) return false
+    if (this.#locks === undefined) return ok
+    if (this.#pageSuspended) return false
+    if (libraryId === null) return ok && this.hasAllDesiredHolds()
+    return ok && this.hasHold(libraryId) && this.hasAllDesiredHolds()
   }
 
   /** Updates the set of libraries with in-memory recoveries in this tab and reconciles holds. */
@@ -99,11 +118,12 @@ export class LibraryOpenLock {
   async resumeAfterPageShow(): Promise<boolean> {
     this.#pageSuspended = false
     this.#keepWhilePageSuspended = null
-    const ok = await this.#reconcile()
-    for (const id of this.#desiredLibraries()) {
-      if (!this.hasHold(id)) return false
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const ok = await this.#reconcile()
+      if (!ok || this.#disposed || this.isPageSuspended()) return false
+      if (this.hasAllDesiredHolds()) return true
     }
-    return ok
+    return this.hasAllDesiredHolds()
   }
 
   /**
@@ -202,20 +222,27 @@ export class LibraryOpenLock {
     }
 
     // Acquire missing holds (one shared hold per libraryId).
-    const acquires: Promise<boolean>[] = []
+    const acquires: { readonly id: string; readonly promise: Promise<boolean> }[] = []
     for (const id of wanted) {
       let hold = this.#holds.get(id)
       if (hold === undefined) {
         hold = this.#startSharedHold(locks, id)
         this.#holds.set(id, hold)
       }
-      acquires.push(hold.acquired)
+      acquires.push({ id, promise: hold.acquired })
     }
 
     if (releases.length > 0) await Promise.all(releases)
     if (acquires.length === 0) return true
-    const results = await Promise.all(acquires)
-    return results.every(Boolean)
+    const results = await Promise.all(acquires.map((entry) => entry.promise))
+    const currentWanted = this.#desiredLibraries()
+    for (let i = 0; i < acquires.length; i += 1) {
+      const entry = acquires[i]
+      if (entry !== undefined && !results[i] && currentWanted.has(entry.id)) {
+        return false
+      }
+    }
+    return true
   }
 
   #startSharedHold(locks: WebLockManager, libraryId: string): SharedHold {

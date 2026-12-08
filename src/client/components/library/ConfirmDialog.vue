@@ -11,6 +11,9 @@ import {
 } from '@/components/ui/alert-dialog'
 import { buttonVariants } from '@/components/ui/button'
 import { t } from '@/copy/en'
+import { useReadinessStore } from '@/stores/readiness'
+
+const readiness = useReadinessStore()
 
 /**
  * A confirmation for destructive or leaving actions (B2 PLAN.md §6.2): focus is trapped, Escape
@@ -35,6 +38,10 @@ function onCloseAutoFocus(event: Event): void {
   event.preventDefault()
   target.focus()
 }
+function onConfirm(): void {
+  if (readiness.resuming) return
+  emit('confirm')
+}
 </script>
 
 <template>
@@ -47,8 +54,9 @@ function onCloseAutoFocus(event: Event): void {
       <AlertDialogFooter>
         <AlertDialogCancel>{{ cancel ?? t('action.cancel') }}</AlertDialogCancel>
         <AlertDialogAction
+          :disabled="readiness.resuming"
           :class="destructive ? buttonVariants({ variant: 'destructive' }) : undefined"
-          @click="emit('confirm')"
+          @click="onConfirm"
         >
           {{ confirm }}
         </AlertDialogAction>
