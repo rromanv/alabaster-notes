@@ -13,6 +13,8 @@ import {
   type SongTagRecord,
   type TagRecord,
 } from '../records'
+import { EntityTypeSchema } from '../../../shared/entities'
+import { localRevOf, TABLE_OF } from './records'
 import { readSyncMeta, type SyncMeta } from './sync-operations'
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
 import { checkIdentity } from './writes'
@@ -439,21 +441,38 @@ export async function readFullBackupSnapshot(
   return locks === undefined ? work() : locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work)
 }
 
+export interface ConflictLocalSnapshot {
+  readonly localRev: number | null
+  readonly localDeleted: boolean
+}
+
 export interface SyncSummary {
   readonly pendingCount: number
   readonly failedCount: number
   readonly failedEntries: readonly OutboxEntry[]
   readonly openConflicts: readonly ConflictRecord[]
+  /** Live local `(localRev, localDeleted)` captured in the exact same transaction as `openConflicts`. */
+  readonly openConflictSnapshots: ReadonlyMap<string, ConflictLocalSnapshot>
   readonly setlistsById: ReadonlyMap<string, SetlistRecord>
   readonly syncMeta: SyncMeta
 }
 
-/** Reactive read of outbox counts, open conflicts, and sync metadata for status & conflict UI. */
+/** Reactive read of outbox counts, open conflicts (with live preconditions), and sync metadata. */
 export async function readSyncSummary(db: Dexie, libraryId: string): Promise<SyncSummary> {
   const tables = libraryTables(db)
   return db.transaction(
     'r',
-    [tables.outbox, tables.conflicts, tables.meta, tables.setlists],
+    [
+      tables.outbox,
+      tables.conflicts,
+      tables.meta,
+      tables.songs,
+      tables.arrangements,
+      tables.setlists,
+      tables.setlistEntries,
+      tables.tags,
+      tables.songTags,
+    ],
     async () => {
       const [outbox, conflicts, syncMeta, setlists] = await Promise.all([
         tables.outbox.orderBy('seq').toArray(),
@@ -474,6 +493,20 @@ export async function readSyncSummary(db: Dexie, libraryId: string): Promise<Syn
       const openConflicts = conflicts
         .filter((c) => c.libraryId === libraryId && c.status === 'open')
         .sort((a, b) => a.createdAt - b.createdAt)
+      const openConflictSnapshots = new Map<string, ConflictLocalSnapshot>()
+      for (const conflict of openConflicts) {
+        const parsed = EntityTypeSchema.safeParse(conflict.entityType)
+        if (!parsed.success) continue
+        const rec = await db
+          .table<{ readonly deletedAt: number | null; readonly localRev?: number }, string>(
+            TABLE_OF[parsed.data],
+          )
+          .get(conflict.entityId)
+        openConflictSnapshots.set(conflict.id, {
+          localRev: rec === undefined ? null : localRevOf(rec),
+          localDeleted: rec === undefined ? true : rec.deletedAt !== null,
+        })
+      }
       const setlistsById = new Map(
         setlists.filter((s) => s.libraryId === libraryId).map((s) => [s.id, s]),
       )
@@ -482,6 +515,7 @@ export async function readSyncSummary(db: Dexie, libraryId: string): Promise<Syn
         failedCount: failedEntries.length,
         failedEntries,
         openConflicts,
+        openConflictSnapshots,
         setlistsById,
         syncMeta,
       }

@@ -133,6 +133,7 @@ export type Trigger =
   | 'switch'
   | 'sync-now'
   | 'local-edit'
+  | 'retry-timer'
   | 'sync-continuation'
 
 interface LockLike {
@@ -225,6 +226,7 @@ const AUTOMATIC: ReadonlySet<Trigger> = new Set([
   'visible',
   'pageshow',
   'local-edit',
+  'retry-timer',
   'sync-continuation',
 ])
 /** Triggers suppressed during Performance Mode (C1 PERF-08, AM5, C3 AM11). */
@@ -234,6 +236,7 @@ const PERFORMANCE_SUPPRESSED: ReadonlySet<Trigger> = new Set([
   'visible',
   'pageshow',
   'local-edit',
+  'retry-timer',
   'sync-continuation',
 ])
 
@@ -243,8 +246,21 @@ const RESUME_PRIORITY: Readonly<Partial<Record<Trigger, number>>> = {
   pageshow: 4,
   online: 3,
   'local-edit': 2,
+  'retry-timer': 1,
   'sync-continuation': 1,
 }
+
+const SESSION_TRIGGERS: ReadonlySet<Trigger> = new Set([
+  'launch',
+  'online',
+  'visible',
+  'pageshow',
+  'try-again',
+  'storage-retry',
+  'switch',
+  'sync-now',
+  'retry-timer',
+])
 
 /** What the person saw when they confirmed a switch, rechecked before it happens. */
 interface Shown {
@@ -287,6 +303,7 @@ export class AccountRuntime {
   /** Refcount of open modal workflows pausing automatic sync (Switch / Remove / Restore, AM8). */
   #autoSyncPauses = 0
   #editDebounceTimer: ReturnType<typeof setTimeout> | null = null
+  #retryTimer: ReturnType<typeof setTimeout> | null = null
   #disposed = false
 
   constructor(deps: AccountRuntimeDeps) {
@@ -318,6 +335,7 @@ export class AccountRuntime {
   stop(): void {
     this.#disposed = true
     this.#clearEditDebounce()
+    this.#clearRetryTimer()
     this.#abort?.abort()
     this.#unsubscribeRecoveries()
     this.#closeLibrary()
@@ -332,6 +350,31 @@ export class AccountRuntime {
     }
   }
 
+  #clearRetryTimer(): void {
+    if (this.#retryTimer !== null) {
+      clearTimeout(this.#retryTimer)
+      this.#retryTimer = null
+    }
+  }
+
+  #armRetryTimer(nextRetryAt: number): void {
+    this.#clearRetryTimer()
+    const remaining = nextRetryAt - this.#now()
+    if (remaining <= 0 || remaining > MAX_RETRY_COOLDOWN_MS) return
+    this.#retryTimer = setTimeout(() => {
+      this.#retryTimer = null
+      if (
+        !this.#disposed &&
+        !this.#performanceActive &&
+        this.#autoSyncPauses === 0 &&
+        this.#deps.online() &&
+        this.#deps.registry.state === 'open'
+      ) {
+        void this.run('retry-timer')
+      }
+    }, remaining + 25)
+  }
+
   #isDisposed(): boolean {
     return this.#disposed
   }
@@ -339,6 +382,7 @@ export class AccountRuntime {
   /** Persisted pagehide: aborts in-flight work and drops clean non-recovery open locks. */
   suspend(): void {
     this.#clearEditDebounce()
+    this.#clearRetryTimer()
     this.#abort?.abort()
     this.#openLock.suspendForPageHide((libraryId) => this.#keepOpenLockOnPageHide(libraryId))
   }
@@ -371,6 +415,7 @@ export class AccountRuntime {
     this.#performanceActive = active
     if (active) {
       this.#clearEditDebounce()
+      this.#clearRetryTimer()
       this.#resume = null
       if (this.#runKind === 'auto') {
         this.#abort?.abort()
@@ -546,6 +591,7 @@ export class AccountRuntime {
       // A new account's songbook is unknown until it opens: the previous one's "complete",
       // counts and outbox must never show beside the new email (PR #5 round 3).
       this.#clearEditDebounce()
+      this.#clearRetryTimer()
       this.#state.library = 'unknown'
       this.#state.libraryStorage = null
       this.#state.counts = null
@@ -1019,25 +1065,65 @@ export class AccountRuntime {
     return res.kind === 'busy' ? 'busy' : 'ok'
   }
 
-  /** Wraps every sync Dexie commit in an exclusive `ifAvailable` `PERFORMING_LOCK` (AM11, PERF-08). */
+  /**
+   * Wraps every sync Dexie commit in an exclusive `ifAvailable` `PERFORMING_LOCK` AND shared
+   * `ACCOUNT_LOCK`, rechecking abort, disposal, performance state, and active library ownership
+   * inside the lock before writing (Sol #5, AM11, PERF-08).
+   */
   async #commitUnderPerformingGate<T>(
+    signal: AbortSignal,
+    expectedLibraryId: string,
     work: () => Promise<T>,
-  ): Promise<{ readonly kind: 'ok'; readonly value: T } | { readonly kind: 'busy' }> {
+  ): Promise<
+    | { readonly kind: 'ok'; readonly value: T }
+    | { readonly kind: 'busy' }
+    | { readonly kind: 'aborted' }
+  > {
     if (this.#performanceActive) return { kind: 'busy' }
-    if (!this.#openLock.hasWebLocks()) return { kind: 'ok', value: await work() }
-    const res = await this.#openLock.tryAcquireExclusiveNamed(PERFORMING_LOCK, async () => {
-      if (this.#performanceActive) return { kind: 'busy' as const }
-      return { kind: 'ok' as const, value: await work() }
-    })
+    if (isAborted(signal) || this.#isDisposed()) return { kind: 'aborted' }
+    const runChecked = async (): Promise<
+      | { readonly kind: 'ok'; readonly value: T }
+      | { readonly kind: 'busy' }
+      | { readonly kind: 'aborted' }
+    > => {
+      if (this.#performanceActive) return { kind: 'busy' }
+      if (
+        isAborted(signal) ||
+        this.#isDisposed() ||
+        this.#libraryId !== expectedLibraryId ||
+        this.#state.profile?.libraryId !== expectedLibraryId
+      ) {
+        return { kind: 'aborted' }
+      }
+      const openLocks = this.#deps.openLocks
+      if (openLocks === undefined) return { kind: 'ok', value: await work() }
+      return openLocks.request(ACCOUNT_LOCK, { mode: 'shared' }, async () => {
+        if (this.#performanceActive) return { kind: 'busy' as const }
+        if (
+          isAborted(signal) ||
+          this.#isDisposed() ||
+          this.#libraryId !== expectedLibraryId ||
+          this.#state.profile?.libraryId !== expectedLibraryId
+        ) {
+          return { kind: 'aborted' as const }
+        }
+        return { kind: 'ok' as const, value: await work() }
+      })
+    }
+    if (!this.#openLock.hasWebLocks()) return runChecked()
+    const res = await this.#openLock.tryAcquireExclusiveNamed(PERFORMING_LOCK, runChecked)
     if (res.kind === 'busy') return { kind: 'busy' }
-    if (res.kind === 'unavailable') return { kind: 'ok', value: await work() }
+    if (res.kind === 'unavailable') return runChecked()
     return res.value
   }
 
   #pauseForPerforming(trigger: Trigger, seqBefore: number): void {
     this.#state.syncPhase = 'paused'
+    // Sol #5: Never downgrade manual or unthrottled sync triggers to throttled `'visible'`.
     const deferTrigger: Trigger =
-      trigger === 'sync-now' || trigger === 'try-again' ? 'visible' : trigger
+      trigger === 'sync-now' || trigger === 'try-again' || trigger === 'visible'
+        ? 'sync-continuation'
+        : trigger
     this.#deferredTrigger = this.#higherPriority(this.#deferredTrigger, deferTrigger)
     // AM14: if a peer finished Performance Mode while our probe/commit ran, replay immediately.
     if (this.#perfEndSeq !== seqBefore && !this.#performanceActive) {
@@ -1049,15 +1135,50 @@ export class AccountRuntime {
   async #withRetry<T>(
     signal: AbortSignal,
     request: () => Promise<ApiOutcome<T>>,
-  ): Promise<ApiOutcome<T> | { readonly kind: 'exhausted'; readonly retryAfterMs: number | null }> {
+    options?: {
+      readonly probePerforming?: boolean
+      readonly onRetryAfter?: (retryAfterMs: number) => Promise<void>
+    },
+  ): Promise<
+    | ApiOutcome<T>
+    | { readonly kind: 'exhausted'; readonly retryAfterMs: number | null }
+    | { readonly kind: 'paused-performing'; readonly seqBefore: number }
+  > {
     for (let attempt = 0; ; attempt++) {
+      if (options?.probePerforming === true) {
+        const seqBefore = this.#perfEndSeq
+        if ((await this.#probePerforming()) === 'busy') {
+          return { kind: 'paused-performing', seqBefore }
+        }
+      }
+      if (isAborted(signal)) return { kind: 'aborted' }
       const outcome = await request()
       if (outcome.kind !== 'retry' || isAborted(signal)) return outcome
+      // Sol #6: Persist server `Retry-After` floor IMMEDIATELY on arrival before sleeping so a
+      // mid-sleep Performance Mode / BFCache abort can never lose the cooldown!
+      if (outcome.retryAfterMs !== null && options?.onRetryAfter !== undefined) {
+        await options.onRetryAfter(outcome.retryAfterMs)
+      }
       const delay = retryDelay(attempt, outcome.retryAfterMs, this.#random)
       if (delay === null) return { kind: 'exhausted', retryAfterMs: outcome.retryAfterMs }
       await this.#sleep(delay, signal)
       if (isAborted(signal)) return { kind: 'aborted' }
     }
+  }
+
+  async #persistRetryFloor(
+    db: NonNullable<ManagedDatabase['db']>,
+    libraryId: string,
+    retryAfterMs: number,
+  ): Promise<void> {
+    const now = this.#now()
+    const nextRetryAt = now + Math.max(retryAfterMs, 1_000)
+    await writeSyncMeta(db, libraryId, {
+      lastAttemptAt: now,
+      nextRetryAt,
+    }).catch(() => undefined)
+    this.#state.syncRetryAfterAt = nextRetryAt
+    this.#armRetryTimer(nextRetryAt)
   }
 
   async #recordSyncCooldown(
@@ -1079,8 +1200,9 @@ export class AccountRuntime {
       nextRetryAt,
     }).catch(() => undefined)
     this.#state.syncRetryAfterAt = nextRetryAt
-    this.#state.syncPhase = 'error'
-    this.#state.syncError = 'unreachable'
+    this.#state.syncPhase = 'paused'
+    this.#state.syncError = null
+    this.#armRetryTimer(nextRetryAt)
   }
 
   async #reconcileSnapshotInCycle(
@@ -1104,15 +1226,29 @@ export class AccountRuntime {
         return !isAborted(signal)
       },
       getPage: (next) =>
-        this.#withRetry(signal, () =>
-          getSnapshotPage(
-            this.#deps.http,
-            { libraryId, ...(next === undefined ? {} : { next }) },
-            signal,
-          ),
-        ).then((res) =>
-          res.kind === 'exhausted' ? { kind: 'retry', retryAfterMs: res.retryAfterMs } : res,
-        ),
+        this.#withRetry(
+          signal,
+          () =>
+            getSnapshotPage(
+              this.#deps.http,
+              { libraryId, ...(next === undefined ? {} : { next }) },
+              signal,
+            ),
+          {
+            probePerforming: true,
+            onRetryAfter: (ms) => this.#persistRetryFloor(db, libraryId, ms),
+          },
+        ).then((res) => {
+          if (res.kind === 'paused-performing') {
+            pauseState.paused = true
+            pauseState.seq = res.seqBefore
+            return { kind: 'aborted' as const }
+          }
+          if (res.kind === 'exhausted') {
+            return { kind: 'retry' as const, retryAfterMs: res.retryAfterMs }
+          }
+          return res
+        }),
     })
     if (pauseState.paused) {
       this.#pauseForPerforming(trigger, pauseState.seq)
@@ -1137,7 +1273,12 @@ export class AccountRuntime {
           download.failure.kind === 'validation'
             ? 'error'
             : 'idle'
-        this.#state.syncError = download.failure.kind === 'server-error' ? 'server-error' : null
+        this.#state.syncError =
+          download.failure.kind === 'validation'
+            ? 'validation'
+            : download.failure.kind === 'server-error'
+              ? 'server-error'
+              : null
         return 'stopped'
       }
       await this.#recordSyncCooldown(db, libraryId, null, consecutiveFailures)
@@ -1152,7 +1293,7 @@ export class AccountRuntime {
     }))
     const seqBefore = this.#perfEndSeq
     try {
-      const committed = await this.#commitUnderPerformingGate(() =>
+      const committed = await this.#commitUnderPerformingGate(signal, libraryId, () =>
         reconcileFullSnapshot(
           db,
           libraryId,
@@ -1166,6 +1307,7 @@ export class AccountRuntime {
         this.#pauseForPerforming(trigger, seqBefore)
         return 'paused'
       }
+      if (committed.kind === 'aborted') return 'stopped'
       return committed.value.kind === 'blocked-unsettled' ? 'stopped' : 'ok'
     } catch (error: unknown) {
       if (isQuotaError(error)) {
@@ -1197,10 +1339,11 @@ export class AccountRuntime {
     this.#state.pullIncomplete = syncMeta.pullIncomplete
     this.#state.resyncRequired = syncMeta.resyncRequired
 
-    // Step 2 (AM14): Respect persisted `nextRetryAt` cooldown BEFORE `#sessionCheck` for ALL triggers.
+    // Step 2 (AM14, Neon #1, Sol #6): Respect persisted `nextRetryAt` cooldown BEFORE `#sessionCheck`.
     if (syncMeta.nextRetryAt !== null && this.#now() < syncMeta.nextRetryAt) {
-      this.#state.syncPhase = 'error'
-      this.#state.syncError = 'unreachable'
+      this.#state.syncPhase = 'paused'
+      this.#state.syncError = null
+      this.#armRetryTimer(syncMeta.nextRetryAt)
       return
     }
     if (syncMeta.nextRetryAt !== null) {
@@ -1216,18 +1359,38 @@ export class AccountRuntime {
       }
     }
 
-    // Step 4: Session & ownership check (`GET /api/me`).
-    const meRetryAfter = await this.#sessionCheck(signal)
-    if (isAborted(signal) || this.#storageError()) return
-    if (meRetryAfter !== undefined) {
-      if (this.#openLock.hasWebLocks() || meRetryAfter !== null) {
-        await this.#recordSyncCooldown(db, libraryId, meRetryAfter, syncMeta.consecutiveFailures)
+    const onRetryAfter = (ms: number): Promise<void> => this.#persistRetryFloor(db, libraryId, ms)
+
+    // Step 4: Session & ownership check (`GET /api/me`) on session triggers or when not signed-in (Opus NB #6).
+    const needsSessionCheck =
+      SESSION_TRIGGERS.has(trigger) ||
+      this.#state.session !== 'signed-in' ||
+      this.#state.mismatch !== null
+    if (needsSessionCheck) {
+      const meCheck = await this.#sessionCheck(signal, {
+        probePerforming: true,
+        onRetryAfter: this.#openLock.hasWebLocks() ? onRetryAfter : undefined,
+      })
+      if (isAborted(signal) || this.#storageError()) return
+      if (meCheck.kind === 'paused-performing') {
+        this.#pauseForPerforming(trigger, meCheck.seqBefore)
+        return
       }
-      return
-    }
-    if (this.#state.session !== 'signed-in' || this.#state.mismatch !== null) {
-      this.#state.syncPhase = 'idle'
-      return
+      if (meCheck.kind === 'exhausted') {
+        if (this.#openLock.hasWebLocks() || meCheck.retryAfterMs !== null) {
+          await this.#recordSyncCooldown(
+            db,
+            libraryId,
+            meCheck.retryAfterMs,
+            syncMeta.consecutiveFailures,
+          )
+        }
+        return
+      }
+      if (this.#state.session !== 'signed-in' || this.#state.mismatch !== null) {
+        this.#state.syncPhase = 'idle'
+        return
+      }
     }
 
     // Step 5 (AM11): Fail closed if Web Locks are unavailable — ZERO push/pull calls without locks.
@@ -1240,14 +1403,21 @@ export class AccountRuntime {
     const profile = await readProfile(registry, profileSummary.userId)
     if (profile === null || profile.libraryId !== libraryId) return
     if (profile.deviceRegisteredAt === null) {
-      const reg = await this.#withRetry(signal, () =>
-        registerDevice(
-          this.#deps.http,
-          { libraryId, deviceId: profile.deviceId, label: this.#deps.label },
-          signal,
-        ),
+      const reg = await this.#withRetry(
+        signal,
+        () =>
+          registerDevice(
+            this.#deps.http,
+            { libraryId, deviceId: profile.deviceId, label: this.#deps.label },
+            signal,
+          ),
+        { probePerforming: true, onRetryAfter },
       )
       if (isAborted(signal)) return
+      if (reg.kind === 'paused-performing') {
+        this.#pauseForPerforming(trigger, reg.seqBefore)
+        return
+      }
       if (reg.kind === 'exhausted') {
         await this.#recordSyncCooldown(
           db,
@@ -1281,15 +1451,12 @@ export class AccountRuntime {
         hitBudgetCap = true
         break
       }
-      const seqBeforeProbe = this.#perfEndSeq
-      if ((await this.#probePerforming()) === 'busy') {
-        this.#pauseForPerforming(trigger, seqBeforeProbe)
-        return
-      }
       const seqBeforeClaim = this.#perfEndSeq
       let claimedRes
       try {
-        claimedRes = await this.#commitUnderPerformingGate(() => claimPushBatch(db, this.#now()))
+        claimedRes = await this.#commitUnderPerformingGate(signal, libraryId, () =>
+          claimPushBatch(db, this.#now()),
+        )
       } catch (error: unknown) {
         if (isQuotaError(error)) {
           this.#state.syncPhase = 'error'
@@ -1303,25 +1470,44 @@ export class AccountRuntime {
         this.#pauseForPerforming(trigger, seqBeforeClaim)
         return
       }
+      if (claimedRes.kind === 'aborted') return
       const claimed = claimedRes.value
       if (claimed.length === 0) break
 
       const claimedSeqs = claimed.map((c) => c.seq)
-      const pushOutcome = await this.#withRetry(signal, () =>
-        pushSyncBatch(
-          this.#deps.http,
-          {
-            libraryId,
-            deviceId: profile.deviceId,
-            operations: claimed.map((c) => c.operation),
-          },
-          signal,
-        ),
+      const pushOutcome = await this.#withRetry(
+        signal,
+        () =>
+          pushSyncBatch(
+            this.#deps.http,
+            {
+              libraryId,
+              deviceId: profile.deviceId,
+              operations: claimed.map((c) => c.operation),
+            },
+            signal,
+          ),
+        { probePerforming: true, onRetryAfter },
       )
 
       if (pushOutcome.kind !== 'ok') {
+        if (pushOutcome.kind === 'paused-performing') {
+          await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
+          this.#pauseForPerforming(trigger, pushOutcome.seqBefore)
+          return
+        }
+        if (pushOutcome.kind === 'validation') {
+          // Sol #7 (AM5): Persist terminal 400/422 validation failures as `'failed'` so they never auto-resend!
+          await releasePushBatch(db, claimedSeqs, 'failed', 'VALIDATION_FAILED').catch(
+            () => undefined,
+          )
+          await this.#refreshSyncStateFromDb()
+          this.#state.syncPhase = 'error'
+          this.#state.syncError = 'validation'
+          return
+        }
         // Unknown server outcome (AM8): release to pending while keeping attempts >= 1!
-        await releasePushBatch(db, claimedSeqs).catch(() => undefined)
+        await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
         if (isAborted(signal)) return
         if (pushOutcome.kind === 'exhausted') {
           await this.#recordSyncCooldown(
@@ -1335,21 +1521,28 @@ export class AccountRuntime {
         this.#applyFailure(pushOutcome, false)
         const isErr =
           pushOutcome.kind === 'server-error' ||
-          pushOutcome.kind === 'validation' ||
+          pushOutcome.kind === 'conflict' ||
           pushOutcome.kind === 'invalid'
         this.#state.syncPhase = isErr ? 'error' : 'idle'
-        this.#state.syncError = pushOutcome.kind === 'server-error' ? 'server-error' : null
+        this.#state.syncError = isErr ? 'server-error' : null
         return
       }
 
       const seqBeforeReceipt = this.#perfEndSeq
       let receiptCommit
       try {
-        receiptCommit = await this.#commitUnderPerformingGate(() =>
-          applyPushReceipts(db, libraryId, pushOutcome.data.receipts, this.#now(), this.#newId),
+        receiptCommit = await this.#commitUnderPerformingGate(signal, libraryId, () =>
+          applyPushReceipts(
+            db,
+            libraryId,
+            pushOutcome.data.receipts,
+            this.#now(),
+            this.#newId,
+            claimed,
+          ),
         )
       } catch (error: unknown) {
-        await releasePushBatch(db, claimedSeqs).catch(() => undefined)
+        await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
         if (isQuotaError(error)) {
           this.#state.syncPhase = 'error'
           this.#state.syncError = 'storage-full'
@@ -1360,8 +1553,18 @@ export class AccountRuntime {
       }
       if (receiptCommit.kind === 'busy') {
         // Safe: server idempotency replays `already-applied` once performance ends.
-        await releasePushBatch(db, claimedSeqs).catch(() => undefined)
+        await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
         this.#pauseForPerforming(trigger, seqBeforeReceipt)
+        return
+      }
+      if (receiptCommit.kind === 'aborted') {
+        await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
+        return
+      }
+      if (receiptCommit.value.invalidBatch) {
+        await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
+        this.#state.syncPhase = 'error'
+        this.#state.syncError = 'server-error'
         return
       }
       if (batchIdx + 1 === maxPushBatches) {
@@ -1405,15 +1608,16 @@ export class AccountRuntime {
           hitBudgetCap = true
           break
         }
-        const seqBeforeProbe = this.#perfEndSeq
-        if ((await this.#probePerforming()) === 'busy') {
-          this.#pauseForPerforming(trigger, seqBeforeProbe)
-          return
-        }
-        const pullOutcome = await this.#withRetry(signal, () =>
-          getSyncChanges(this.#deps.http, { libraryId, cursor }, signal),
+        const pullOutcome = await this.#withRetry(
+          signal,
+          () => getSyncChanges(this.#deps.http, { libraryId, cursor }, signal),
+          { probePerforming: true, onRetryAfter },
         )
         if (isAborted(signal)) return
+        if (pullOutcome.kind === 'paused-performing') {
+          this.#pauseForPerforming(trigger, pullOutcome.seqBefore)
+          return
+        }
         if (pullOutcome.kind === 'exhausted') {
           await this.#recordSyncCooldown(
             db,
@@ -1442,14 +1646,19 @@ export class AccountRuntime {
             pullOutcome.kind === 'validation' ||
             pullOutcome.kind === 'invalid'
           this.#state.syncPhase = isErr ? 'error' : 'idle'
-          this.#state.syncError = pullOutcome.kind === 'server-error' ? 'server-error' : null
+          this.#state.syncError =
+            pullOutcome.kind === 'validation'
+              ? 'validation'
+              : pullOutcome.kind === 'server-error'
+                ? 'server-error'
+                : null
           return
         }
 
         const seqBeforeApply = this.#perfEndSeq
         let applyRes
         try {
-          applyRes = await this.#commitUnderPerformingGate(() =>
+          applyRes = await this.#commitUnderPerformingGate(signal, libraryId, () =>
             applyPullPage(db, libraryId, pullOutcome.data, this.#now(), this.#newId),
           )
         } catch (error: unknown) {
@@ -1465,6 +1674,7 @@ export class AccountRuntime {
           this.#pauseForPerforming(trigger, seqBeforeApply)
           return
         }
+        if (applyRes.kind === 'aborted') return
         if (applyRes.value.kind === 'blocked-unsettled') {
           await this.#refreshSyncStateFromDb()
           this.#state.syncPhase = 'idle'
@@ -1487,7 +1697,7 @@ export class AccountRuntime {
     // Step 9: Mark synced cleanly under PERFORMING_LOCK and notify sibling tabs.
     const finishedAt = this.#now()
     const seqBeforeFinish = this.#perfEndSeq
-    const metaCommit = await this.#commitUnderPerformingGate(() =>
+    const metaCommit = await this.#commitUnderPerformingGate(signal, libraryId, () =>
       writeSyncMeta(db, libraryId, {
         lastSyncedAt: finishedAt,
         lastAttemptAt: finishedAt,
@@ -1499,6 +1709,8 @@ export class AccountRuntime {
       this.#pauseForPerforming(trigger, seqBeforeFinish)
       return
     }
+    if (metaCommit.kind === 'aborted') return
+    this.#clearRetryTimer()
     await this.#refreshSyncStateFromDb()
     this.#state.lastSyncedAt = finishedAt
     this.#state.syncRetryAfterAt = null
@@ -1525,23 +1737,39 @@ export class AccountRuntime {
   /** `/api/me` with the bounded retry (§4.1); `exhausted` when the attempts ran out. */
   async #meWithRetry(
     signal: AbortSignal,
+    options?: {
+      readonly probePerforming?: boolean
+      readonly onRetryAfter?: (retryAfterMs: number) => Promise<void>
+    },
   ): Promise<
-    ApiOutcome<MeResponse> | { readonly kind: 'exhausted'; readonly retryAfterMs: number | null }
+    | ApiOutcome<MeResponse>
+    | { readonly kind: 'exhausted'; readonly retryAfterMs: number | null }
+    | { readonly kind: 'paused-performing'; readonly seqBefore: number }
   > {
-    return this.#withRetry(signal, () => getMe(this.#deps.http, signal))
+    return this.#withRetry(signal, () => getMe(this.#deps.http, signal), options)
   }
 
-  /** Returns `retryAfterMs` (possibly null) ONLY when `/api/me` exhausted retries / hit a long Retry-After. */
-  async #sessionCheck(signal: AbortSignal): Promise<number | null | undefined> {
+  async #sessionCheck(
+    signal: AbortSignal,
+    options?: {
+      readonly probePerforming?: boolean
+      readonly onRetryAfter?: (retryAfterMs: number) => Promise<void>
+    },
+  ): Promise<
+    | { readonly kind: 'done' }
+    | { readonly kind: 'exhausted'; readonly retryAfterMs: number | null }
+    | { readonly kind: 'paused-performing'; readonly seqBefore: number }
+  > {
     this.#state.session = 'checking'
-    const outcome = await this.#meWithRetry(signal)
+    const outcome = await this.#meWithRetry(signal, options)
+    if (outcome.kind === 'paused-performing') return outcome
     if (outcome.kind === 'exhausted') {
       this.#state.session = 'unreachable'
-      return outcome.retryAfterMs
+      return outcome
     }
     if (outcome.kind !== 'ok') {
       this.#applyFailure(outcome, false)
-      return undefined
+      return { kind: 'done' }
     }
     this.#state.session = 'signed-in'
     this.#state.mismatch = this.#mismatchWith(outcome.data)
@@ -1554,7 +1782,7 @@ export class AccountRuntime {
     ) {
       this.#state.bootstrap = 'idle'
     }
-    return undefined
+    return { kind: 'done' }
   }
 
   #mismatchWith(me: MeResponse): Mismatch | null {
@@ -1886,7 +2114,7 @@ export class AccountRuntime {
         // Not silent: the notice says the switch could not be checked, and keeps Switch.
         if (me.kind === 'exhausted') this.#state.bootstrap = 'unreachable'
         else if (me.kind === 'server-error') this.#state.bootstrap = 'server-error'
-        else this.#applyFailure(me, false)
+        else if (me.kind !== 'paused-performing') this.#applyFailure(me, false)
         return 'not-switched'
       }
       if (me.data.user.id !== targetUserId) {

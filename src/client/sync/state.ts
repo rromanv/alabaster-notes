@@ -2,14 +2,20 @@ import type { BootstrapState, Mismatch, Session } from '@/bootstrap/runner'
 import type { DeviceDatabaseState, StorageErrorReason } from '@/readiness/derive'
 
 /**
- * Exhaustive 14-state `OFF-05` sync status precedence table (C3 PLAN.md §3.3, AM6).
+ * Exhaustive 14-state `OFF-05` sync status precedence table (C3 PLAN.md §3.4, AM6, AM12).
  * Pure function over account + readiness + library sync signals so Settings → Sync, `AppShell`,
  * and conflict recovery always agree on the highest-priority state.
  */
 export type SyncPhase = 'idle' | 'syncing' | 'paused' | 'error'
 
 export type SyncErrorReason =
-  'unreachable' | 'server-error' | 'failed-items' | 'locks-unavailable' | 'storage-full' | null
+  | 'unreachable'
+  | 'server-error'
+  | 'validation'
+  | 'failed-items'
+  | 'locks-unavailable'
+  | 'storage-full'
+  | null
 
 export type SyncStatusKind =
   | 'storage-error'
@@ -37,6 +43,7 @@ export interface SyncStatusInput {
   readonly mismatch: Mismatch | null
   readonly syncPhase: SyncPhase
   readonly syncError: SyncErrorReason
+  readonly retryCoolingDown?: boolean
   readonly pendingCount: number
   readonly failedCount: number
   readonly conflictCount: number
@@ -54,6 +61,15 @@ export interface SyncStatusView {
   readonly errorReason: SyncErrorReason
 }
 
+function isDatabaseStorageError(database: DeviceDatabaseState): boolean {
+  return (
+    database === 'unavailable' ||
+    database === 'blocked' ||
+    database === 'newer-version' ||
+    database === 'closed-by-newer-version'
+  )
+}
+
 /** Resolves the single authoritative `OFF-05` sync status in strict priority order. */
 export function deriveSyncStatus(input: SyncStatusInput): SyncStatusView {
   const base = {
@@ -64,7 +80,7 @@ export function deriveSyncStatus(input: SyncStatusInput): SyncStatusView {
     errorReason: input.syncError,
   } as const
 
-  if (input.database === 'unavailable' || input.libraryStorage !== null) {
+  if (isDatabaseStorageError(input.database) || input.libraryStorage !== null) {
     return { ...base, kind: 'storage-error' }
   }
   if (input.syncError === 'storage-full' || input.bootstrap === 'storage-full') {
@@ -76,18 +92,27 @@ export function deriveSyncStatus(input: SyncStatusInput): SyncStatusView {
   if (input.session === 'signed-out') return { ...base, kind: 'auth-required' }
   if (input.conflictCount > 0) return { ...base, kind: 'conflict' }
   if (input.syncPhase === 'syncing') return { ...base, kind: 'syncing' }
-  if (input.syncPhase === 'paused' || input.performanceActive) return { ...base, kind: 'paused' }
-  if (input.syncPhase === 'error' || input.failedCount > 0 || input.session === 'unreachable') {
+  if (
+    input.syncPhase === 'paused' ||
+    input.retryCoolingDown === true ||
+    input.session === 'unreachable' ||
+    input.performanceActive
+  ) {
+    return { ...base, kind: 'paused' }
+  }
+  if (input.syncPhase === 'error' || input.failedCount > 0) {
     return {
       ...base,
       kind: 'error',
-      errorReason: input.syncError ?? (input.failedCount > 0 ? 'failed-items' : 'unreachable'),
+      errorReason: input.syncError ?? (input.failedCount > 0 ? 'failed-items' : 'server-error'),
     }
   }
   if (!input.online || input.session === 'offline') return { ...base, kind: 'offline' }
   if (input.pendingCount > 0 || input.pullIncomplete || input.resyncRequired) {
     return { ...base, kind: 'pending' }
   }
-  if (input.lastSyncedAt !== null) return { ...base, kind: 'up-to-date' }
+  if (input.lastSyncedAt !== null && input.session === 'signed-in') {
+    return { ...base, kind: 'up-to-date' }
+  }
   return { ...base, kind: 'idle' }
 }

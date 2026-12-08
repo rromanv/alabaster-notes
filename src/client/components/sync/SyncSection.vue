@@ -1,17 +1,25 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 
 import LiveRegion from '@/components/LiveRegion.vue'
 import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { format, t } from '@/copy/en'
 import { discardFailedOutbox, retryFailedOutbox } from '@/db/library/sync-operations'
 import type { OutboxEntry } from '@/db/records'
+import { cn } from '@/lib/utils'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
-import { entityLabelKey, formatSyncTimestamp } from '@/sync/conflict-display'
+import {
+  conflictSummaryCopy,
+  entityLabelKey,
+  formatSyncTimestamp,
+  orderConflicts,
+  rejectedItemInfo,
+} from '@/sync/conflict-display'
 import { deriveSyncStatus } from '@/sync/state'
 
 /**
@@ -27,8 +35,16 @@ const actionAnnouncement = ref<string | null>(null)
 const pendingDiscard = ref<OutboxEntry | null>(null)
 const workingOpId = ref<string | null>(null)
 
-const openConflicts = computed(() => library.syncSummary?.openConflicts ?? [])
+const openConflicts = computed(() => orderConflicts(library.syncSummary?.openConflicts ?? []))
 const failedEntries = computed(() => library.syncSummary?.failedEntries ?? [])
+const setlistsById = computed(() => library.syncSummary?.setlistsById ?? new Map())
+
+const rejectedItems = computed(() =>
+  failedEntries.value.map((entry) => ({
+    entry,
+    info: rejectedItemInfo(entry, library.songsById, setlistsById.value),
+  })),
+)
 
 const status = computed(() =>
   deriveSyncStatus({
@@ -41,6 +57,7 @@ const status = computed(() =>
     mismatch: account.mismatch,
     syncPhase: account.syncPhase,
     syncError: account.syncError,
+    retryCoolingDown: account.retryCoolingDown,
     pendingCount: account.pendingCount,
     failedCount: account.failedCount,
     conflictCount: openConflicts.value.length,
@@ -64,9 +81,8 @@ const statusLine = computed<string | null>(() => {
     case 'auth-required':
       return t('sync.authRequired')
     case 'conflict':
-      return openConflicts.value.length === 1
-        ? t('sync.conflict.entityBody')
-        : format('sync.conflict.multipleHeadline', { count: openConflicts.value.length })
+      return conflictSummaryCopy(openConflicts.value, library.songsById, setlistsById.value)
+        .headline
     case 'syncing':
       return t('sync.syncing')
     case 'paused':
@@ -74,6 +90,9 @@ const statusLine = computed<string | null>(() => {
     case 'error':
       if (status.value.errorReason === 'locks-unavailable') {
         return t('sync.error.locksUnavailable')
+      }
+      if (status.value.errorReason === 'validation') {
+        return t('sync.error.validation')
       }
       if (status.value.errorReason === 'failed-items') {
         return t('sync.error.failedItems')
@@ -99,12 +118,14 @@ const lastSyncedLine = computed(() => {
   return format('sync.lastSynced', { date: formatSyncTimestamp(ts) })
 })
 
+const storageBlocked = computed(
+  () => readiness.resuming || readiness.database !== 'open' || readiness.libraryStorage !== null,
+)
+
 const syncNowDisabled = computed(
   () =>
-    readiness.resuming ||
+    storageBlocked.value ||
     !readiness.online ||
-    readiness.database !== 'open' ||
-    readiness.libraryStorage !== null ||
     account.retryCoolingDown ||
     status.value.kind === 'syncing' ||
     status.value.kind === 'denied' ||
@@ -116,9 +137,7 @@ const syncNowDisabled = computed(
 )
 
 /** AM15c: Review Conflicts stays reachable even offline or under higher-precedence statuses. */
-const reviewConflictsDisabled = computed(
-  () => readiness.resuming || readiness.database !== 'open' || readiness.libraryStorage !== null,
-)
+const reviewConflictsDisabled = computed(() => storageBlocked.value)
 
 const showBackupShortcut = computed(
   () =>
@@ -131,6 +150,12 @@ const discardBody = computed(() =>
   pendingDiscard.value?.baseRevision === null
     ? t('sync.rejected.discardBodyLocal')
     : t('sync.rejected.discardBodySynced'),
+)
+
+const discardConfirmLabel = computed(() =>
+  pendingDiscard.value?.baseRevision === null
+    ? t('action.deleteLocalCopy')
+    : t('action.discardAndReload'),
 )
 
 const discardOpen = computed({
@@ -158,14 +183,18 @@ function jumpToBackup(): void {
 }
 
 async function onRetryFailed(entry: OutboxEntry): Promise<void> {
-  if (readiness.resuming || workingOpId.value !== null) return
+  if (storageBlocked.value || workingOpId.value !== null) return
   const deps = library.writeDeps()
   if (deps === null) return
   workingOpId.value = entry.opId
+  actionAnnouncement.value = null
   try {
     const res = await retryFailedOutbox(deps, [entry.opId])
-    if (res.kind === 'ok' && readiness.online) {
-      void account.syncNow()
+    if (res.kind === 'ok') {
+      if (readiness.online) void account.syncNow()
+    } else {
+      actionAnnouncement.value =
+        res.kind === 'storage-full' ? t('storage.full') : t('sync.rejected.actionFailed')
     }
   } finally {
     workingOpId.value = null
@@ -175,14 +204,18 @@ async function onRetryFailed(entry: OutboxEntry): Promise<void> {
 async function confirmDiscard(): Promise<void> {
   const entry = pendingDiscard.value
   pendingDiscard.value = null
-  if (entry === null || readiness.resuming) return
+  if (entry === null || storageBlocked.value) return
   const deps = library.writeDeps()
   if (deps === null) return
   workingOpId.value = entry.opId
+  actionAnnouncement.value = null
   try {
     const res = await discardFailedOutbox(deps, [entry.opId])
-    if (res.kind === 'ok' && readiness.online) {
-      void account.syncNow()
+    if (res.kind === 'ok') {
+      if (readiness.online) void account.syncNow()
+    } else {
+      actionAnnouncement.value =
+        res.kind === 'storage-full' ? t('storage.full') : t('sync.rejected.actionFailed')
     }
   } finally {
     workingOpId.value = null
@@ -270,39 +303,56 @@ async function confirmDiscard(): Promise<void> {
       </div>
 
       <div
-        v-if="failedEntries.length > 0"
+        v-if="rejectedItems.length > 0"
         class="flex flex-col gap-2 border-t pt-3"
         data-testid="sync-rejected-list"
       >
         <h3 class="text-sm font-semibold">{{ t('sync.rejected.heading') }}</h3>
         <ul class="flex flex-col gap-2">
           <li
-            v-for="entry in failedEntries"
-            :key="entry.opId"
+            v-for="item in rejectedItems"
+            :key="item.entry.opId"
             class="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background px-3 py-2 text-sm"
             data-testid="sync-rejected-item"
           >
-            <span>{{
-              format('sync.rejected.item', { kind: t(entityLabelKey(entry.entityType)) })
-            }}</span>
+            <span class="min-w-0 break-words">
+              {{
+                format('sync.rejected.item', {
+                  kind: t(entityLabelKey(item.entry.entityType)),
+                  title: item.info.title,
+                })
+              }}
+            </span>
             <div class="flex flex-wrap items-center gap-2">
+              <RouterLink
+                v-if="item.info.editTo !== null"
+                :to="item.info.editTo"
+                :class="cn(buttonVariants({ variant: 'outline' }), 'min-h-11')"
+                data-testid="sync-rejected-edit"
+              >
+                {{ t('action.editItem') }}
+              </RouterLink>
               <Button
                 variant="outline"
                 class="min-h-11"
-                :disabled="readiness.resuming || workingOpId !== null"
+                :disabled="storageBlocked || workingOpId !== null"
                 data-testid="sync-rejected-retry"
-                @click="onRetryFailed(entry)"
+                @click="onRetryFailed(item.entry)"
               >
                 {{ t('action.tryAgain') }}
               </Button>
               <Button
                 variant="destructive"
                 class="min-h-11"
-                :disabled="readiness.resuming || workingOpId !== null"
+                :disabled="storageBlocked || workingOpId !== null"
                 data-testid="sync-rejected-discard"
-                @click="pendingDiscard = entry"
+                @click="pendingDiscard = item.entry"
               >
-                {{ t('action.discardAndReload') }}
+                {{
+                  item.entry.baseRevision === null
+                    ? t('action.deleteLocalCopy')
+                    : t('action.discardAndReload')
+                }}
               </Button>
             </div>
           </li>
@@ -316,7 +366,7 @@ async function confirmDiscard(): Promise<void> {
       v-model:open="discardOpen"
       :title="t('sync.rejected.discardTitle')"
       :body="discardBody"
-      :confirm="t('action.discardAndReload')"
+      :confirm="discardConfirmLabel"
       destructive
       @confirm="confirmDiscard"
     />

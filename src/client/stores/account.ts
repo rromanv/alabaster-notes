@@ -79,6 +79,8 @@ export const useAccountStore = defineStore('account', () => {
   const deviceLabel = ref('')
   const conflictDialogOpen = ref(false)
   const focusedConflictId = ref<string | null>(null)
+  /** Always-mounted global status announcement for completed conflict resolution (Neon R1 NB). */
+  const syncAnnouncement = ref<string | null>(null)
 
   let cooldownTimer: ReturnType<typeof setTimeout> | null = null
   let services: AccountServices | null = null
@@ -105,6 +107,7 @@ export const useAccountStore = defineStore('account', () => {
     cooldownTimer = setTimeout(() => {
       cooldownTimer = null
       retryCoolingDown.value = false
+      if (syncPhase.value === 'paused') syncPhase.value = 'idle'
     }, remaining)
   }
 
@@ -231,6 +234,7 @@ export const useAccountStore = defineStore('account', () => {
     deviceLabel,
     conflictDialogOpen,
     focusedConflictId,
+    syncAnnouncement,
     connect,
     tryAgain,
     signIn,

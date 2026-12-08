@@ -916,19 +916,22 @@ export const proposed = {
   'sync.neverSynced': 'Not synced yet',
   'sync.device': 'This device: {label}',
   'sync.error.server':
-    'Your changes couldn’t reach the server just now. They stay safe on this device—try again shortly.',
+    'Your changes stay safe on this device, but couldn’t finish syncing just now. Try again shortly.',
+  'sync.error.validation':
+    'Some changes couldn’t be accepted online. Open them below to adjust or discard so syncing can continue.',
   'sync.error.locksUnavailable':
     'Multi-tab protection isn’t available in this browser, so automatic sync is paused. Export a backup to keep a safe copy.',
   'sync.error.failedItems':
-    'Some changes couldn’t be synced. Review them below to try again or discard and reload.',
+    'Some changes couldn’t be synced. Review them below to try again, edit, or discard.',
   'sync.error.storageFullBackup': 'Go to Backup & Restore',
   'sync.rejected.heading': 'Changes that couldn’t be synced',
-  'sync.rejected.item': '{kind} couldn’t be saved to the server.',
-  'sync.rejected.discardTitle': 'Discard this change?',
+  'sync.rejected.item': '{kind} “{title}” couldn’t be synced.',
+  'sync.rejected.actionFailed': 'That change couldn’t be updated right now. Try again in a moment.',
+  'sync.rejected.discardTitle': 'Discard unsynced changes?',
   'sync.rejected.discardBodySynced':
-    'Your unsynced edit will be removed and replaced with the server’s latest version on the next sync.',
+    'All queued unsynced edits for this item will be removed and replaced with the latest synced version on the next sync.',
   'sync.rejected.discardBodyLocal':
-    'This unsynced item will be removed from this device so the rest of your songbook can keep syncing.',
+    'This unsynced item—and any local items inside it—will be removed from this device so the rest of your songbook can keep syncing.',
 
   'sync.entity.song': 'Song',
   'sync.entity.arrangement': 'Arrangement',
@@ -936,6 +939,26 @@ export const proposed = {
   'sync.entity.setlistEntry': 'Setlist song',
   'sync.entity.tag': 'Tag',
   'sync.entity.songTag': 'Song tag',
+
+  'sync.field.title': 'Title',
+  'sync.field.alternateTitle': 'Alternate title',
+  'sync.field.language': 'Language',
+  'sync.field.sourceReference': 'Source',
+  'sync.field.notes': 'Notes',
+  'sync.field.isFavorite': 'Favorite',
+  'sync.field.isDraft': 'Draft',
+  'sync.field.isArchived': 'Archived',
+  'sync.field.arrangement': 'Arrangement',
+  'sync.field.chart': 'Chart',
+  'sync.field.name': 'Name',
+  'sync.field.date': 'Date',
+  'sync.field.order': 'Order',
+  'sync.field.keyOverride': 'Key override',
+  'sync.field.capoOverride': 'Capo override',
+  'sync.field.tag': 'Tag',
+  'sync.field.song': 'Song',
+  'sync.value.yes': 'Yes',
+  'sync.value.no': 'No',
 
   'sync.conflict.songBody':
     'This song was also edited on another device while you were offline. Both versions have been kept—choose which one to keep, or save both as separate songs.',
@@ -949,7 +972,7 @@ export const proposed = {
     'You deleted this item on this device, while another device saved newer changes. Choose whether to keep the other device’s version or delete it.',
   'sync.conflict.liveChildrenHeadline': '“{title}” still has items on another device.',
   'sync.conflict.liveChildrenBody':
-    'Another device added or kept items inside this entry while you deleted it offline. Keep the server version so nothing is lost, or remove all of its items together.',
+    'Another device added or kept items inside this entry while you deleted it offline. Keep it for now so those items can finish syncing before you decide whether to delete it.',
   'sync.conflict.multipleHeadline': '{count} items have two versions.',
   'sync.conflict.multipleBody':
     'Changes were made on more than one device while offline. Everything has been kept until you choose what to keep.',
@@ -975,12 +998,16 @@ export const proposed = {
   'action.reviewConflicts': 'Review Conflicts',
   'action.keepThisDevice': 'Keep This Device',
   'action.keepOtherDevice': 'Keep Other Device',
+  'action.keepSong': 'Keep Song',
+  'action.keepSetlist': 'Keep Setlist',
+  'action.keepTag': 'Keep Tag',
   'action.keepBothSongs': 'Keep Both as Songs',
   'action.keepBothSetlists': 'Keep Both as Setlists',
   'action.saveAsNewCopy': 'Save as New Copy',
   'action.keepDeleted': 'Keep Deleted',
-  'action.deleteAnyway': 'Delete Everything',
   'action.discardAndReload': 'Discard & Reload',
+  'action.deleteLocalCopy': 'Delete Local Copy',
+  'action.editItem': 'Open Item',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const

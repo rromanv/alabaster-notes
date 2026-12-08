@@ -6,8 +6,7 @@ import LiveRegion from '@/components/LiveRegion.vue'
 import RecoveryNotice from '@/components/RecoveryNotice.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { format, t, type CopyKey } from '@/copy/en'
-import { localRevOf, TABLE_OF } from '@/db/library/records'
+import { t, type CopyKey } from '@/copy/en'
 import { resolveConflict } from '@/db/library/sync-operations'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { currentOf, navItems } from '@/nav/items'
@@ -15,11 +14,12 @@ import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 import {
-  conflictDisplayTitle,
   conflictSongId,
+  conflictSummaryCopy,
   isLiveArrangementConflict,
   orderConflicts,
 } from '@/sync/conflict-display'
+import { deriveSyncStatus } from '@/sync/state'
 
 const RemoveLocalDataDialog = defineAsyncComponent(
   () => import('@/components/RemoveLocalDataDialog.vue'),
@@ -81,6 +81,27 @@ const showUpdateBanner = computed(
 const openConflicts = computed(() => orderConflicts(library.syncSummary?.openConflicts ?? []))
 const setlistsById = computed(() => library.syncSummary?.setlistsById ?? new Map())
 
+const syncStatus = computed(() =>
+  deriveSyncStatus({
+    online: readiness.online,
+    database: readiness.database,
+    libraryStorage: readiness.libraryStorage,
+    performanceActive: readiness.performanceActive,
+    session: account.session,
+    bootstrap: account.bootstrap,
+    mismatch: account.mismatch,
+    syncPhase: account.syncPhase,
+    syncError: account.syncError,
+    retryCoolingDown: account.retryCoolingDown,
+    pendingCount: account.pendingCount,
+    failedCount: account.failedCount,
+    conflictCount: openConflicts.value.length,
+    lastSyncedAt: account.lastSyncedAt,
+    pullIncomplete: account.pullIncomplete,
+    resyncRequired: account.resyncRequired,
+  }),
+)
+
 /** Suppress global conflict banner on SongView when every open conflict belongs to the viewed song. */
 const allConflictsOnCurrentSong = computed(() => {
   if (route.name !== 'song' || openConflicts.value.length === 0) return false
@@ -103,62 +124,43 @@ const singleLiveArr = computed(
     isLiveArrangementConflict(singleConflict.value, library.songsById),
 )
 
-const conflictBannerHeadline = computed(() => {
-  const c = singleConflict.value
-  if (c === null) {
-    return format('sync.conflict.multipleHeadline', { count: openConflicts.value.length })
-  }
-  const title = conflictDisplayTitle(c, library.songsById, setlistsById.value)
-  if (c.conflictReason === 'live-children') {
-    return format('sync.conflict.liveChildrenHeadline', { title })
-  }
-  if (c.remoteDeleted === true || c.conflictReason === 'parent-deleted') {
-    return format('sync.conflict.remoteDeletedHeadline', { title })
-  }
-  if (c.localDeleted === true) {
-    return format('sync.conflict.localDeletedHeadline', { title })
-  }
-  return format('sync.conflict.headline', { title })
-})
-
-const conflictBannerBody = computed(() => {
-  const c = singleConflict.value
-  if (c === null) return t('sync.conflict.multipleBody')
-  if (c.conflictReason === 'live-children') return t('sync.conflict.liveChildrenBody')
-  if (c.remoteDeleted === true || c.conflictReason === 'parent-deleted') {
-    return t('sync.conflict.remoteDeletedBody')
-  }
-  if (c.localDeleted === true) return t('sync.conflict.localDeletedBody')
-  if (singleLiveArr.value) return t('sync.conflict.body')
-  if (c.entityType === 'song') return t('sync.conflict.songBody')
-  return t('sync.conflict.entityBody')
-})
+const conflictBannerCopy = computed(() =>
+  conflictSummaryCopy(openConflicts.value, library.songsById, setlistsById.value),
+)
 
 const quickResolving = ref(false)
 const quickResolveError = ref<string | null>(null)
+const storageBlocked = computed(
+  () => readiness.resuming || readiness.database !== 'open' || readiness.libraryStorage !== null,
+)
 
 async function onQuickKeepBoth(): Promise<void> {
   const conflict = singleConflict.value
-  if (conflict === null || !singleLiveArr.value || quickResolving.value || readiness.resuming)
+  const snap =
+    conflict === null ? undefined : library.syncSummary?.openConflictSnapshots.get(conflict.id)
+  if (
+    conflict === null ||
+    snap === undefined ||
+    !singleLiveArr.value ||
+    quickResolving.value ||
+    storageBlocked.value
+  ) {
     return
+  }
   const deps = library.writeDeps()
-  const db = library.access()?.library()?.db ?? null
-  if (deps === null || db === null) return
+  if (deps === null) return
   quickResolving.value = true
   quickResolveError.value = null
   try {
-    const liveRec = await db
-      .table<{ readonly deletedAt: number | null; readonly localRev?: number }, string>(
-        TABLE_OF.arrangement,
-      )
-      .get(conflict.entityId)
     const res = await resolveConflict(deps, {
       conflictId: conflict.id,
       choice: 'save-as-new',
-      expectedLocalRev: liveRec === undefined ? null : localRevOf(liveRec),
-      expectedLocalDeleted: liveRec === undefined ? true : liveRec.deletedAt !== null,
+      expectedLocalRev: snap.localRev,
+      expectedLocalDeleted: snap.localDeleted,
       expectedRemoteRevision: conflict.remoteRevision ?? null,
       copySuffix: t('sync.conflict.copySuffix'),
+      fallbackSongTitle: t('sync.entity.song'),
+      fallbackSetlistName: t('sync.entity.setlist'),
     })
     if (res.kind === 'changed') {
       account.openConflictDialog(conflict.id)
@@ -169,6 +171,7 @@ async function onQuickKeepBoth(): Promise<void> {
         res.kind === 'storage-full' ? t('storage.full') : t('sync.conflict.failed')
       return
     }
+    account.syncAnnouncement = t('sync.conflict.resolved')
     if (readiness.online) void account.syncNow()
   } finally {
     quickResolving.value = false
@@ -180,8 +183,7 @@ const showAuthSyncBanner = computed(
     !isPerformance.value &&
     route.name !== 'settings' &&
     readiness.library === 'complete' &&
-    account.session === 'signed-out' &&
-    account.mismatch === null,
+    syncStatus.value.kind === 'auth-required',
 )
 
 const showPausedSyncBanner = computed(
@@ -189,9 +191,7 @@ const showPausedSyncBanner = computed(
     !isPerformance.value &&
     route.name !== 'settings' &&
     readiness.library === 'complete' &&
-    !showAuthSyncBanner.value &&
-    !showConflictBanner.value &&
-    account.syncPhase === 'paused',
+    syncStatus.value.kind === 'paused',
 )
 
 async function onApplyUpdate(): Promise<void> {
@@ -301,8 +301,8 @@ function dismissUpdate(): void {
         data-testid="sync-conflict-banner"
       >
         <div class="flex min-w-0 flex-1 flex-col gap-1">
-          <p class="font-medium">{{ conflictBannerHeadline }}</p>
-          <p class="text-sm leading-relaxed text-muted-foreground">{{ conflictBannerBody }}</p>
+          <p class="font-medium">{{ conflictBannerCopy.headline }}</p>
+          <p class="text-sm leading-relaxed text-muted-foreground">{{ conflictBannerCopy.body }}</p>
           <p
             v-if="quickResolveError"
             class="text-sm text-destructive"
@@ -314,7 +314,7 @@ function dismissUpdate(): void {
         <div class="flex shrink-0 flex-wrap items-center gap-2">
           <Button
             class="min-h-11"
-            :disabled="readiness.resuming || quickResolving"
+            :disabled="storageBlocked || quickResolving"
             data-testid="sync-conflict-compare"
             @click="account.openConflictDialog(singleConflict?.id ?? null)"
           >
@@ -324,7 +324,7 @@ function dismissUpdate(): void {
             v-if="singleLiveArr"
             variant="outline"
             class="min-h-11"
-            :disabled="readiness.resuming || quickResolving"
+            :disabled="storageBlocked || quickResolving"
             data-testid="sync-conflict-keep-both"
             @click="onQuickKeepBoth"
           >
@@ -378,6 +378,12 @@ function dismissUpdate(): void {
       <RouterView v-slot="{ Component }">
         <component :is="Component" :key="songbookKey" />
       </RouterView>
+
+      <LiveRegion
+        :text="account.syncAnnouncement"
+        class="sr-only"
+        data-testid="sync-global-announcement"
+      />
 
       <RemoveLocalDataDialog
         v-if="account.removeDialogOpen"

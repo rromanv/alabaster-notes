@@ -25,7 +25,7 @@ import {
 import { NativeSelect } from '@/components/ui/native-select'
 import { Toggle } from '@/components/ui/toggle'
 import { documentTitle, documentTitleFor, format, t } from '@/copy/en'
-import { localRevOf, TABLE_OF } from '@/db/library/records'
+import { localRevOf } from '@/db/library/records'
 import {
   addArrangement,
   deleteArrangement,
@@ -48,7 +48,12 @@ import { cn } from '@/lib/utils'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
-import { conflictSongId, isLiveArrangementConflict, orderConflicts } from '@/sync/conflict-display'
+import {
+  conflictSongId,
+  conflictSummaryCopy,
+  isLiveArrangementConflict,
+  orderConflicts,
+} from '@/sync/conflict-display'
 
 import { fitUtf16, LIMITS } from '../../shared/limits'
 
@@ -79,66 +84,46 @@ const songSingleLiveArr = computed(() => {
     isLiveArrangementConflict(first, library.songsById)
   )
 })
-const songConflictHeadline = computed(() => {
-  const first = songConflicts.value[0]
-  if (songConflicts.value.length > 1 || first === undefined) {
-    return format('sync.conflict.multipleHeadline', { count: songConflicts.value.length })
-  }
-  const title = song.value?.title ?? 'Song'
-  if (first.conflictReason === 'live-children') {
-    return format('sync.conflict.liveChildrenHeadline', { title })
-  }
-  if (first.remoteDeleted === true || first.conflictReason === 'parent-deleted') {
-    return format('sync.conflict.remoteDeletedHeadline', { title })
-  }
-  if (first.localDeleted === true) {
-    return format('sync.conflict.localDeletedHeadline', { title })
-  }
-  return format('sync.conflict.headline', { title })
-})
-const songConflictBody = computed(() => {
-  const first = songConflicts.value[0]
-  if (songConflicts.value.length > 1 || first === undefined) return t('sync.conflict.multipleBody')
-  if (first.conflictReason === 'live-children') return t('sync.conflict.liveChildrenBody')
-  if (first.remoteDeleted === true || first.conflictReason === 'parent-deleted') {
-    return t('sync.conflict.remoteDeletedBody')
-  }
-  if (first.localDeleted === true) return t('sync.conflict.localDeletedBody')
-  if (songSingleLiveArr.value) return t('sync.conflict.body')
-  if (first.entityType === 'song') return t('sync.conflict.songBody')
-  return t('sync.conflict.entityBody')
-})
+const songConflictCopy = computed(() =>
+  conflictSummaryCopy(
+    songConflicts.value,
+    library.songsById,
+    library.syncSummary?.setlistsById ?? new Map(),
+  ),
+)
 const songQuickResolving = ref(false)
 const songQuickError = ref<string | null>(null)
+const songStorageBlocked = computed(
+  () => readiness.resuming || readiness.database !== 'open' || readiness.libraryStorage !== null,
+)
 
 async function onSongQuickKeepBoth(): Promise<void> {
   const conflict = songConflicts.value[0]
+  const snap =
+    conflict === undefined ? undefined : library.syncSummary?.openConflictSnapshots.get(conflict.id)
   if (
     conflict === undefined ||
+    snap === undefined ||
     !songSingleLiveArr.value ||
     songQuickResolving.value ||
-    readiness.resuming
+    songStorageBlocked.value
   ) {
     return
   }
   const deps = library.writeDeps()
-  const db = library.access()?.library()?.db ?? null
-  if (deps === null || db === null) return
+  if (deps === null) return
   songQuickResolving.value = true
   songQuickError.value = null
   try {
-    const liveRec = await db
-      .table<{ readonly deletedAt: number | null; readonly localRev?: number }, string>(
-        TABLE_OF.arrangement,
-      )
-      .get(conflict.entityId)
     const res = await resolveConflict(deps, {
       conflictId: conflict.id,
       choice: 'save-as-new',
-      expectedLocalRev: liveRec === undefined ? null : localRevOf(liveRec),
-      expectedLocalDeleted: liveRec === undefined ? true : liveRec.deletedAt !== null,
+      expectedLocalRev: snap.localRev,
+      expectedLocalDeleted: snap.localDeleted,
       expectedRemoteRevision: conflict.remoteRevision ?? null,
       copySuffix: t('sync.conflict.copySuffix'),
+      fallbackSongTitle: t('sync.entity.song'),
+      fallbackSetlistName: t('sync.entity.setlist'),
     })
     if (res.kind === 'changed') {
       account.openConflictDialog(conflict.id)
@@ -149,6 +134,7 @@ async function onSongQuickKeepBoth(): Promise<void> {
         res.kind === 'storage-full' ? t('storage.full') : t('sync.conflict.failed')
       return
     }
+    account.syncAnnouncement = t('sync.conflict.resolved')
     if (readiness.online) void account.syncNow()
   } finally {
     songQuickResolving.value = false
@@ -493,14 +479,16 @@ function prepareActive() {
             data-testid="song-conflict-notice"
           >
             <div class="flex min-w-0 flex-1 flex-col gap-1">
-              <p class="font-medium">{{ songConflictHeadline }}</p>
-              <p class="text-sm leading-relaxed text-muted-foreground">{{ songConflictBody }}</p>
+              <p class="font-medium">{{ songConflictCopy.headline }}</p>
+              <p class="text-sm leading-relaxed text-muted-foreground">
+                {{ songConflictCopy.body }}
+              </p>
               <p v-if="songQuickError" class="text-sm text-destructive">{{ songQuickError }}</p>
             </div>
             <div class="flex shrink-0 flex-wrap items-center gap-2">
               <Button
                 class="min-h-11"
-                :disabled="readiness.resuming || songQuickResolving"
+                :disabled="songStorageBlocked || songQuickResolving"
                 data-testid="song-conflict-compare"
                 @click="account.openConflictDialog(songConflicts[0]?.id ?? null)"
               >
@@ -510,7 +498,7 @@ function prepareActive() {
                 v-if="songSingleLiveArr"
                 variant="outline"
                 class="min-h-11"
-                :disabled="readiness.resuming || songQuickResolving"
+                :disabled="songStorageBlocked || songQuickResolving"
                 data-testid="song-conflict-keep-both"
                 @click="onSongQuickKeepBoth"
               >

@@ -94,14 +94,31 @@ function seedStores(
   library.session = { userId: ALICE.userId, libraryId: ALICE.libraryId }
   library.lists = {
     songs: [makeSong()],
-    tags: [],
+    tags: [
+      {
+        id: '30000000-0000-4000-8000-000000000099',
+        libraryId: ALICE.libraryId,
+        label: 'Worship',
+        normalizedLabel: 'worship',
+        revision: 1,
+        updatedAt: 1_767_225_600_000,
+        deletedAt: null,
+      },
+    ],
     songTags: [],
   }
+  const openConflictSnapshots = new Map(
+    (options.conflicts ?? []).map((c) => [
+      c.id,
+      { localRev: 1, localDeleted: c.localDeleted === true },
+    ]),
+  )
   library.syncSummary = {
     pendingCount: options.pendingCount ?? 0,
     failedCount: options.failedEntries?.length ?? 0,
     failedEntries: options.failedEntries ?? [],
     openConflicts: options.conflicts ?? [],
+    openConflictSnapshots,
     setlistsById: new Map(),
     syncMeta: {
       cursor: '10',
@@ -158,7 +175,12 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
       syncNow: syncNowSpy,
     })
 
-    const wrapper = mount(SyncSection, { global: { plugins: [pinia] } })
+    const wrapper = mount(SyncSection, {
+      global: {
+        plugins: [pinia],
+        stubs: { RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } },
+      },
+    })
     expect(wrapper.find('[data-testid="sync-section"]').attributes('data-sync-status')).toBe(
       'conflict',
     )
@@ -312,6 +334,9 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
       failedCount: 0,
       failedEntries: [],
       openConflicts: [makeConflict()],
+      openConflictSnapshots: new Map([
+        ['40000000-0000-4000-8000-000000000001', { localRev: 1, localDeleted: false }],
+      ]),
       setlistsById: new Map(),
       syncMeta: {
         cursor: '1',
@@ -337,5 +362,95 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
     expect(mounted.wrapper.find('[data-testid="sync-conflict-banner"]').exists()).toBe(false)
     expect(account.conflictDialogOpen).toBe(false)
     mounted.wrapper.unmount()
+  })
+
+  it('SyncSection shows Delete Local Copy + Open Item link for local-only rejected items, and ConflictReviewDialog honors live-children & songTag human labels', async () => {
+    const localRejected: OutboxEntry = {
+      seq: 2,
+      opId: '50000000-0000-4000-8000-000000000002',
+      userId: ALICE.userId,
+      libraryId: ALICE.libraryId,
+      entityType: 'song',
+      entityId: SONG_ID,
+      baseRevision: null,
+      mutation: { op: 'put', body: { title: 'Amazing Grace' } },
+      status: 'failed',
+      attempts: 1,
+      createdAt: 90_000,
+      lastErrorCode: 'VALIDATION_FAILED',
+    }
+    const { pinia } = seedStores({ failedEntries: [localRejected] })
+    const wrapper = mount(SyncSection, {
+      global: {
+        plugins: [pinia],
+        stubs: { RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } },
+      },
+    })
+    expect(wrapper.find('[data-testid="sync-rejected-item"]').text()).toContain('Amazing Grace')
+    expect(wrapper.find('[data-testid="sync-rejected-edit"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sync-rejected-discard"]').text()).toBe(
+      t('action.deleteLocalCopy'),
+    )
+    wrapper.unmount()
+
+    // live-children conflict offers ONLY Keep Song (no Delete Everything loop, AM10)!
+    const liveChildConflict = makeConflict({
+      id: '40000000-0000-4000-8000-000000000077',
+      entityType: 'song',
+      entityId: SONG_ID,
+      conflictReason: 'live-children',
+      local: {
+        title: 'Amazing Grace',
+        language: 'en',
+        isFavorite: false,
+        isDraft: false,
+        isArchived: false,
+      },
+      remote: {
+        title: 'Amazing Grace',
+        language: 'en',
+        isFavorite: false,
+        isDraft: false,
+        isArchived: false,
+      },
+      localDeleted: true,
+      remoteDeleted: false,
+    })
+    const envLive = seedStores({ conflicts: [liveChildConflict] })
+    const dlg1 = mount(ConflictReviewDialog, {
+      props: { open: true },
+      attachTo: document.body,
+      global: { plugins: [envLive.pinia] },
+    })
+    await flushPromises()
+    const keepBtn = document.body.querySelector('[data-testid="conflict-keep-remote"]')
+    expect(keepBtn?.textContent.trim()).toBe(t('action.keepSong'))
+    expect(document.body.querySelector('[data-testid="conflict-delete-anyway"]')).toBeNull()
+    dlg1.unmount()
+
+    // songTag + parent-deleted renders human Song title & Tag label (zero raw UUIDs) and ONLY Keep Deleted!
+    const tagId = '30000000-0000-4000-8000-000000000099'
+    const songTagConflict = makeConflict({
+      id: '40000000-0000-4000-8000-000000000088',
+      entityType: 'songTag',
+      entityId: '30000000-0000-4000-8000-000000000089',
+      conflictReason: 'parent-deleted',
+      local: { songId: SONG_ID, tagId },
+      remote: { songId: SONG_ID, tagId },
+      remoteDeleted: true,
+    })
+    const envTag = seedStores({ conflicts: [songTagConflict] })
+    const dlg2 = mount(ConflictReviewDialog, {
+      props: { open: true },
+      attachTo: document.body,
+      global: { plugins: [envTag.pinia] },
+    })
+    await flushPromises()
+    expect(document.body.textContent).toContain('Amazing Grace')
+    expect(document.body.textContent).toContain('Worship')
+    expect(document.body.textContent).not.toContain(tagId)
+    expect(document.body.querySelector('[data-testid="conflict-restore-mine"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="conflict-keep-deleted"]')).not.toBeNull()
+    dlg2.unmount()
   })
 })

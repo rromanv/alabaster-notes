@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 
-import LiveRegion from '@/components/LiveRegion.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -14,7 +13,6 @@ import {
 } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
 import { format, t } from '@/copy/en'
-import { localRevOf, TABLE_OF } from '@/db/library/records'
 import { resolveConflict, type ConflictResolutionChoice } from '@/db/library/sync-operations'
 import type { ConflictRecord } from '@/db/records'
 import { useAccountStore } from '@/stores/account'
@@ -22,17 +20,17 @@ import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 import {
   buildComparisonRows,
-  conflictDisplayTitle,
+  conflictSummaryCopy,
   formatSyncTimestamp,
   isLiveArrangementConflict,
+  keepEntityActionKey,
   orderConflicts,
 } from '@/sync/conflict-display'
 
-import { EntityTypeSchema } from '../../../shared/entities'
-
 /**
  * Side-by-side sync conflict resolver (C3 PLAN.md §3.4, SYN-05, EDT-08, AM3, AM10).
- * Orders parent conflicts before children, verifies live local/remote preconditions before writing,
+ * Captures the exact rendered local/remote preconditions when each conflict loads so an unseen
+ * sibling-tab edit can never be silently overwritten, orders parent conflicts before children,
  * keeps Cancel/Done/Escape interactive during BFCache resume, and restores focus cleanly on finish.
  */
 const open = defineModel<boolean>('open', { required: true })
@@ -43,8 +41,17 @@ const readiness = useReadinessStore()
 
 const resolving = ref(false)
 const feedback = ref<string | null>(null)
-const announcement = ref<string | null>(null)
 const currentIndex = ref(0)
+
+interface ShownPrecondition {
+  readonly conflictId: string
+  readonly expectedLocalRev: number | null
+  readonly expectedLocalDeleted: boolean
+  readonly expectedRemoteRevision: number | null
+}
+
+/** Frozen precondition captured from the exact version rendered on screen (Sol #8, Neon #5). */
+const shownPrecondition = ref<ShownPrecondition | null>(null)
 
 const orderedConflicts = computed<ConflictRecord[]>(() =>
   orderConflicts(library.syncSummary?.openConflicts ?? []),
@@ -55,7 +62,10 @@ const setlistsById = computed(() => library.syncSummary?.setlistsById ?? new Map
 watch(
   () => [open.value, account.focusedConflictId, orderedConflicts.value.length] as const,
   ([isOpen, focusedId]) => {
-    if (!isOpen) return
+    if (!isOpen) {
+      shownPrecondition.value = null
+      return
+    }
     feedback.value = null
     if (focusedId !== null) {
       const idx = orderedConflicts.value.findIndex((c) => c.id === focusedId)
@@ -75,46 +85,49 @@ const active = computed<ConflictRecord | null>(
   () => orderedConflicts.value[currentIndex.value] ?? null,
 )
 
-const displayTitle = computed(() =>
+function captureShownForActive(): void {
+  const c = active.value
+  if (c === null) {
+    shownPrecondition.value = null
+    return
+  }
+  const snap = library.syncSummary?.openConflictSnapshots.get(c.id)
+  shownPrecondition.value = {
+    conflictId: c.id,
+    expectedLocalRev: snap?.localRev ?? null,
+    expectedLocalDeleted: snap?.localDeleted ?? c.localDeleted === true,
+    expectedRemoteRevision: c.remoteRevision ?? null,
+  }
+}
+
+watch(
+  () => [open.value, active.value?.id] as const,
+  ([isOpen, activeId]) => {
+    if (!isOpen || activeId === undefined) {
+      shownPrecondition.value = null
+      return
+    }
+    if (shownPrecondition.value?.conflictId !== activeId) {
+      captureShownForActive()
+    }
+  },
+  { immediate: true },
+)
+
+const summaryCopy = computed(() =>
   active.value === null
-    ? ''
-    : conflictDisplayTitle(active.value, library.songsById, setlistsById.value),
+    ? { headline: '', body: '' }
+    : conflictSummaryCopy([active.value], library.songsById, setlistsById.value),
 )
 
 const isLiveArr = computed(
   () => active.value !== null && isLiveArrangementConflict(active.value, library.songsById),
 )
 
-const headline = computed(() => {
-  const c = active.value
-  if (c === null) return ''
-  if (c.conflictReason === 'live-children') {
-    return format('sync.conflict.liveChildrenHeadline', { title: displayTitle.value })
-  }
-  if (c.remoteDeleted === true || c.conflictReason === 'parent-deleted') {
-    return format('sync.conflict.remoteDeletedHeadline', { title: displayTitle.value })
-  }
-  if (c.localDeleted === true) {
-    return format('sync.conflict.localDeletedHeadline', { title: displayTitle.value })
-  }
-  return format('sync.conflict.headline', { title: displayTitle.value })
-})
-
-const bodyText = computed(() => {
-  const c = active.value
-  if (c === null) return ''
-  if (c.conflictReason === 'live-children') return t('sync.conflict.liveChildrenBody')
-  if (c.remoteDeleted === true || c.conflictReason === 'parent-deleted') {
-    return t('sync.conflict.remoteDeletedBody')
-  }
-  if (c.localDeleted === true) return t('sync.conflict.localDeletedBody')
-  if (isLiveArr.value) return t('sync.conflict.body')
-  if (c.entityType === 'song') return t('sync.conflict.songBody')
-  return t('sync.conflict.entityBody')
-})
-
 const comparisonRows = computed(() =>
-  active.value === null ? [] : buildComparisonRows(active.value),
+  active.value === null
+    ? []
+    : buildComparisonRows(active.value, library.songsById, library.tagLabels),
 )
 
 const actionsDisabled = computed(
@@ -139,6 +152,13 @@ const canKeepBoth = computed(() => {
   )
 })
 
+/** `songTag` cannot create a standalone copy when a parent song or tag was deleted (Neon #2). */
+const canRestoreAsCopy = computed(() => {
+  const c = active.value
+  if (c === null || c.localDeleted === true) return false
+  return !(c.entityType === 'songTag' && c.conflictReason === 'parent-deleted')
+})
+
 const keepBothLabel = computed(() => {
   const c = active.value
   if (c === null) return t('action.saveAsNewCopy')
@@ -159,33 +179,34 @@ function focusMainAfterClose(): void {
 
 async function choose(choice: ConflictResolutionChoice): Promise<void> {
   const conflict = active.value
-  if (conflict === null || actionsDisabled.value) return
+  const shown = shownPrecondition.value
+  if (
+    conflict === null ||
+    shown === null ||
+    shown.conflictId !== conflict.id ||
+    actionsDisabled.value
+  ) {
+    return
+  }
   const deps = library.writeDeps()
-  const db = library.access()?.library()?.db ?? null
-  if (deps === null || db === null) return
-  const parsedType = EntityTypeSchema.safeParse(conflict.entityType)
-  if (!parsedType.success) return
+  if (deps === null) return
 
   resolving.value = true
   feedback.value = null
   try {
-    const liveRec = await db
-      .table<{ readonly deletedAt: number | null; readonly localRev?: number }, string>(
-        TABLE_OF[parsedType.data],
-      )
-      .get(conflict.entityId)
-    const expectedLocalRev = liveRec === undefined ? null : localRevOf(liveRec)
-    const expectedLocalDeleted = liveRec === undefined ? true : liveRec.deletedAt !== null
-
     const result = await resolveConflict(deps, {
       conflictId: conflict.id,
       choice,
-      expectedLocalRev,
-      expectedLocalDeleted,
-      expectedRemoteRevision: conflict.remoteRevision ?? null,
+      expectedLocalRev: shown.expectedLocalRev,
+      expectedLocalDeleted: shown.expectedLocalDeleted,
+      expectedRemoteRevision: shown.expectedRemoteRevision,
       copySuffix: t('sync.conflict.copySuffix'),
+      fallbackSongTitle: t('sync.entity.song'),
+      fallbackSetlistName: t('sync.entity.setlist'),
     })
     if (result.kind === 'changed') {
+      // Refresh captured precondition to the latest observed version so the user reviews it before choosing again.
+      captureShownForActive()
       feedback.value = t('sync.conflict.changedRetry')
       return
     }
@@ -194,7 +215,7 @@ async function choose(choice: ConflictResolutionChoice): Promise<void> {
         result.kind === 'storage-full' ? t('storage.full') : t('sync.conflict.failed')
       return
     }
-    announcement.value = t('sync.conflict.resolved')
+    account.syncAnnouncement = t('sync.conflict.resolved')
     if (readiness.online) void account.syncNow()
 
     // Close and restore focus cleanly once the final conflict resolves.
@@ -239,12 +260,14 @@ function closeDialog(): void {
       <div v-else class="flex flex-col gap-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-col gap-1">
-            <h3 class="text-base font-semibold" data-testid="conflict-headline">{{ headline }}</h3>
+            <h3 class="text-base font-semibold" data-testid="conflict-headline">
+              {{ summaryCopy.headline }}
+            </h3>
             <p class="text-sm leading-relaxed text-muted-foreground" data-testid="conflict-body">
-              {{ bodyText }}
+              {{ summaryCopy.body }}
             </p>
             <p
-              v-if="active.conflictReason === 'parent-deleted'"
+              v-if="active.conflictReason === 'parent-deleted' && canRestoreAsCopy"
               class="text-sm text-muted-foreground"
               data-testid="conflict-parent-deleted-note"
             >
@@ -265,7 +288,12 @@ function closeDialog(): void {
           </p>
         </div>
 
-        <Alert v-if="feedback !== null" role="alert" data-testid="conflict-feedback">
+        <Alert
+          v-if="feedback !== null"
+          role="alert"
+          class="flex flex-col"
+          data-testid="conflict-feedback"
+        >
           <p class="text-sm">{{ feedback }}</p>
         </Alert>
 
@@ -344,7 +372,7 @@ function closeDialog(): void {
         <div class="flex flex-wrap items-center gap-2 pt-2" data-testid="conflict-actions">
           <Spinner v-if="resolving" class="size-4" aria-hidden="true" />
 
-          <!-- Case 1: Live children conflict -->
+          <!-- Case 1 (AM10): Live children conflict — restore parent live so remote children finish syncing. -->
           <template v-if="active.conflictReason === 'live-children'">
             <Button
               class="min-h-11"
@@ -352,23 +380,14 @@ function closeDialog(): void {
               data-testid="conflict-keep-remote"
               @click="choose('use-server')"
             >
-              {{ t('action.keepOtherDevice') }}
-            </Button>
-            <Button
-              variant="destructive"
-              class="min-h-11"
-              :disabled="actionsDisabled"
-              data-testid="conflict-delete-anyway"
-              @click="choose('keep-deleted')"
-            >
-              {{ t('action.deleteAnyway') }}
+              {{ t(keepEntityActionKey(active.entityType)) }}
             </Button>
           </template>
 
           <!-- Case 2: Remote deleted or parent deleted -->
           <template v-else-if="active.remoteDeleted || active.conflictReason === 'parent-deleted'">
             <Button
-              v-if="!active.localDeleted"
+              v-if="canRestoreAsCopy"
               class="min-h-11"
               :disabled="actionsDisabled"
               data-testid="conflict-restore-mine"
@@ -377,7 +396,7 @@ function closeDialog(): void {
               {{ t('action.saveAsNewCopy') }}
             </Button>
             <Button
-              variant="outline"
+              :variant="canRestoreAsCopy ? 'outline' : 'default'"
               class="min-h-11"
               :disabled="actionsDisabled"
               data-testid="conflict-keep-deleted"
@@ -440,8 +459,6 @@ function closeDialog(): void {
           </template>
         </div>
       </div>
-
-      <LiveRegion :text="announcement" data-testid="conflict-announcement" />
 
       <DialogFooter class="gap-2">
         <Button

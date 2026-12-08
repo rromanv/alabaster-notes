@@ -204,6 +204,7 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
       resyncRequired: false,
     }
     expect(deriveSyncStatus(base).kind).toBe('idle')
+    expect(deriveSyncStatus({ ...base, lastSyncedAt: 100, session: 'checking' }).kind).toBe('idle')
     expect(deriveSyncStatus({ ...base, lastSyncedAt: 100 }).kind).toBe('up-to-date')
     expect(deriveSyncStatus({ ...base, lastSyncedAt: 100, pendingCount: 1 }).kind).toBe('pending')
     expect(deriveSyncStatus({ ...base, lastSyncedAt: 100, pullIncomplete: true }).kind).toBe(
@@ -211,6 +212,12 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
     )
     expect(deriveSyncStatus({ ...base, pendingCount: 2, online: false }).kind).toBe('offline')
     expect(deriveSyncStatus({ ...base, online: false, failedCount: 1 }).kind).toBe('error')
+    expect(deriveSyncStatus({ ...base, failedCount: 1, retryCoolingDown: true }).kind).toBe(
+      'paused',
+    )
+    expect(deriveSyncStatus({ ...base, failedCount: 1, session: 'unreachable' }).kind).toBe(
+      'paused',
+    )
     expect(deriveSyncStatus({ ...base, failedCount: 1, performanceActive: true }).kind).toBe(
       'paused',
     )
@@ -244,6 +251,11 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
     expect(
       deriveSyncStatus({ ...base, syncError: 'storage-full', database: 'unavailable' }).kind,
     ).toBe('storage-error')
+    expect(deriveSyncStatus({ ...base, database: 'blocked' }).kind).toBe('storage-error')
+    expect(deriveSyncStatus({ ...base, database: 'newer-version' }).kind).toBe('storage-error')
+    expect(deriveSyncStatus({ ...base, database: 'closed-by-newer-version' }).kind).toBe(
+      'storage-error',
+    )
   })
 
   it('enforces head-op-only push, AM13 parent/child staging, localRev preservation on ack, and unsettled pull barrier', async () => {
@@ -351,11 +363,13 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
     )
     expect(await hasUnsettledAttemptedOutbox(db)).toBe(true)
 
-    // Accept both via already-applied receipts, then delete song locally -> AM13 parent-delete barrier claims child delete FIRST!
+    // Re-claim batch2 and accept both via already-applied receipts, then delete song locally -> AM13 parent-delete barrier claims child delete FIRST!
+    const batch2Retry = await claimPushBatch(db, 2045)
+    expect(batch2Retry).toHaveLength(2)
     await applyPushReceipts(
       db,
       LIBRARY,
-      batch2.map((c, idx) => ({
+      batch2Retry.map((c, idx) => ({
         opId: c.operation.opId,
         status: 'already-applied' as const,
         entityType: c.operation.entityType,
@@ -365,6 +379,8 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
         deletedAt: null,
       })),
       2050,
+      undefined,
+      batch2Retry,
     )
     await deleteSong({ access: env.access, session: env.session }, songId)
     const delBatch1 = await claimPushBatch(db, 2060)
@@ -765,6 +781,421 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
     expect(state.syncPhase).toBe('idle')
 
     runtime.stop()
+    env.registry.dispose()
+  })
+
+  it('recovers stale in-flight rows (Sol #1/Opus B1), protects unsynced children on remote parent delete (Sol #2), preserves post-discard edits (Sol #3), validates receipts (Sol #4), and persists terminal 400/422 (Sol #7)', async () => {
+    const deps = makeIndexedDb()
+    const env = await seedLibrary(deps, '10', {
+      songs: [
+        {
+          id: SONG_ID,
+          libraryId: LIBRARY,
+          title: 'Parent Song',
+          titleSort: 'parent song',
+          language: 'en',
+          isFavorite: 0,
+          isDraft: 0,
+          isArchived: 0,
+          revision: 1,
+          updatedAt: 1000,
+          deletedAt: null,
+        },
+      ],
+      arrangements: [],
+      setlists: [],
+      setlistEntries: [],
+      tags: [],
+      songTags: [],
+    })
+    const db = env.library.db
+    if (db === null) throw new Error('db missing')
+    const tables = libraryTables(db)
+
+    // 1. Stale `'in-flight'` row left by a closed tab recovers with the EXACT same opId (Sol #1, Opus B1)!
+    const staleOpId = '99000000-0000-4000-8000-000000000001'
+    await tables.outbox.add({
+      opId: staleOpId,
+      userId: ALICE,
+      libraryId: LIBRARY,
+      entityType: 'song',
+      entityId: SONG_ID,
+      baseRevision: 1,
+      mutation: {
+        op: 'put',
+        body: {
+          title: 'Recovered After Crash',
+          language: 'en',
+          isFavorite: false,
+          isDraft: false,
+          isArchived: false,
+        },
+      },
+      status: 'in-flight',
+      attempts: 1,
+      createdAt: 1500,
+    })
+    const recovered = await claimPushBatch(db, 2000)
+    expect(recovered).toHaveLength(1)
+    expect(recovered[0]?.operation.opId).toBe(staleOpId)
+
+    // 2. Claimed-batch receipt validation rejects mismatched entity receipt without deleting row (Sol #4)!
+    const badBatch = await applyPushReceipts(
+      db,
+      LIBRARY,
+      [
+        {
+          opId: staleOpId,
+          status: 'accepted',
+          entityType: 'arrangement', // mismatch!
+          entityId: ARR_ID,
+          revision: 2,
+          seq: '11',
+          updatedAt: 2010,
+          deletedAt: null,
+        },
+      ],
+      2010,
+      undefined,
+      recovered,
+    )
+    expect(badBatch.invalidBatch).toBe(true)
+    expect(await tables.outbox.count()).toBe(1)
+
+    // Post-pruning identical-content fallback on conflict receipt converges cleanly (Sol #4, Opus NB #3)!
+    const converged = await applyPushReceipts(
+      db,
+      LIBRARY,
+      [
+        {
+          opId: staleOpId,
+          status: 'conflict',
+          entityType: 'song',
+          entityId: SONG_ID,
+          conflictReason: 'revision-mismatch',
+          serverRevision: 2,
+          serverUpdatedAt: 2020,
+          serverDeletedAt: null,
+          serverData: JSON.stringify({
+            title: 'Recovered After Crash',
+            language: 'en',
+            isFavorite: false,
+            isDraft: false,
+            isArchived: false,
+          }),
+        },
+      ],
+      2020,
+      undefined,
+      recovered,
+    )
+    expect(converged.acceptedCount).toBe(1)
+    expect(await hasUnsettledAttemptedOutbox(db)).toBe(false)
+
+    // 3. Remote parent delete via pull when child has unsynced live record keeps parent live & opens parent conflict (Sol #2)!
+    await tables.arrangements.put({
+      id: ARR_ID,
+      libraryId: LIBRARY,
+      songId: SONG_ID,
+      name: 'Local Child',
+      source: '[C]Unsynced child',
+      revision: null,
+      updatedAt: 2050,
+      deletedAt: null,
+      localRev: 1,
+    })
+    const pullDel = await applyPullPage(
+      db,
+      LIBRARY,
+      {
+        libraryId: LIBRARY,
+        cursor: '12',
+        head: '12',
+        hasMore: false,
+        items: [
+          {
+            type: 'song',
+            id: SONG_ID,
+            revision: 3,
+            seq: '12',
+            updatedAt: 2060,
+            deletedAt: 2060,
+            changeType: 'delete',
+            data: JSON.stringify({
+              title: 'Parent Song',
+              language: 'en',
+              isFavorite: false,
+              isDraft: false,
+              isArchived: false,
+            }),
+            lastOpId: null,
+          },
+        ],
+      },
+      2070,
+    )
+    expect(pullDel.conflictCount).toBe(1)
+    expect((await tables.songs.get(SONG_ID))?.deletedAt).toBeNull()
+
+    // 4. Edit-after-Discard: reconcileFullSnapshot keeps newer post-discard local edit & rebases baseRevision (Sol #3)!
+    await tables.conflicts.clear()
+    await tables.arrangements.clear()
+    await writeSyncMeta(db, LIBRARY, { discardedKeys: [`song:${SONG_ID}`], resyncRequired: true })
+    await tables.songs.update(SONG_ID, { title: 'Edited After Discard', revision: 1 })
+    await tables.outbox.add({
+      opId: '99000000-0000-4000-8000-000000000002',
+      userId: ALICE,
+      libraryId: LIBRARY,
+      entityType: 'song',
+      entityId: SONG_ID,
+      baseRevision: 1,
+      mutation: {
+        op: 'put',
+        body: {
+          title: 'Edited After Discard',
+          language: 'en',
+          isFavorite: false,
+          isDraft: false,
+          isArchived: false,
+        },
+      },
+      status: 'pending',
+      attempts: 0,
+      createdAt: 2100,
+    })
+    await reconcileFullSnapshot(
+      db,
+      LIBRARY,
+      [
+        {
+          type: 'song',
+          id: SONG_ID,
+          revision: 5,
+          updatedAt: 2090,
+          data: JSON.stringify({
+            title: 'Server Old Title',
+            language: 'en',
+            isFavorite: false,
+            isDraft: false,
+            isArchived: false,
+          }),
+        },
+      ],
+      '15',
+      2110,
+    )
+    expect((await tables.songs.get(SONG_ID))?.title).toBe('Edited After Discard')
+    expect((await tables.songs.get(SONG_ID))?.revision).toBe(5)
+    expect((await tables.outbox.toArray())[0]?.baseRevision).toBe(5)
+
+    // 5. Terminal validation failure persists `'failed'` so a second claim does NOT resend (Sol #7)!
+    const claimForVal = await claimPushBatch(db, 2200)
+    expect(claimForVal).toHaveLength(1)
+    await releasePushBatch(
+      db,
+      claimForVal.map((c) => c.seq),
+      'failed',
+      'VALIDATION_FAILED',
+    )
+    expect(await claimPushBatch(db, 2210)).toEqual([])
+    expect((await tables.outbox.toArray())[0]?.status).toBe('failed')
+
+    env.library.dispose()
+    env.registry.dispose()
+  })
+
+  it('persists Retry-After immediately before mid-sleep abort (Sol #6), probes PERFORMING_LOCK before retries (Sol #5), and wakes on mid-probe performance-ended race (AM14/Sol NB)', async () => {
+    const deps = makeIndexedDb()
+    const env = await seedLibrary(deps, '5')
+    const pool = createLockPool()
+    const requests: string[] = []
+    let nowMs = 50_000
+    let meCalls = 0
+    let releaseSleep!: () => void
+    const enteredSleep = new Promise<void>((resolve) => {
+      releaseSleep = resolve
+    })
+
+    const state: AccountState = {
+      profile: null,
+      session: 'unknown',
+      bootstrap: 'idle',
+      progress: null,
+      mismatch: null,
+      counts: null,
+      outbox: 0,
+      library: 'unknown',
+      libraryStorage: null,
+    }
+
+    const listeners: Array<(e: MessageEvent) => void> = []
+    const fakeChannel = () =>
+      ({
+        addEventListener: (_t: string, cb: (e: MessageEvent) => void) => listeners.push(cb),
+        postMessage: (data: unknown) => {
+          for (const cb of listeners) cb({ data } as MessageEvent)
+        },
+        close: () => undefined,
+      }) as unknown as BroadcastChannel
+
+    // 1. Mid-sleep abort after Retry-After: 30 persists `nextRetryAt` before sleeping!
+    const runtime1 = new AccountRuntime({
+      state,
+      registry: env.registry,
+      indexedDb: deps,
+      http: {
+        online: () => true,
+        now: () => nowMs,
+        fetch: (input) => {
+          requests.push(input)
+          if (input.startsWith('/api/me')) {
+            meCalls += 1
+            if (meCalls === 1) {
+              return Promise.resolve(
+                new Response(
+                  JSON.stringify({
+                    error: { code: 'SERVICE_UNAVAILABLE', message: 'busy' },
+                  }),
+                  {
+                    status: 503,
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'Retry-After': '30',
+                    },
+                  },
+                ),
+              )
+            }
+            return Promise.resolve(
+              Response.json({
+                user: { id: ALICE, email: 'alice@example.test' },
+                libraries: [{ id: LIBRARY, name: 'Songbook' }],
+              }),
+            )
+          }
+          return Promise.resolve(
+            Response.json({
+              libraryId: LIBRARY,
+              cursor: '5',
+              head: '5',
+              hasMore: false,
+              items: [],
+            } satisfies ChangesResponse),
+          )
+        },
+      },
+      label: 'Test Device',
+      online: () => true,
+      navigate: () => undefined,
+      locks: pool.locks,
+      openLocks: pool.openLocks,
+      createChannel: fakeChannel,
+      now: () => nowMs,
+      sleep: (_ms, signal) =>
+        new Promise<void>((resolve) => {
+          releaseSleep()
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve()
+            },
+            { once: true },
+          )
+        }),
+      openLibrary: () => env.library,
+    })
+
+    const run1 = runtime1.run('online')
+    await enteredSleep
+    // Enter Performance Mode mid-sleep -> aborts sleep; `nextRetryAt` MUST ALREADY be persisted!
+    runtime1.setPerformanceActive(true)
+    await run1
+    const libDb = env.library.db
+    if (libDb === null) throw new Error('expected library db')
+    expect((await readSyncMeta(libDb)).nextRetryAt).toBe(nowMs + 30_000)
+    // Exit Performance Mode before deadline -> ZERO extra /api/me requests!
+    runtime1.setPerformanceActive(false)
+    await runtime1.syncNow()
+    expect(meCalls).toBe(1)
+
+    // 2. Advance past deadline, hold PERFORMING_LOCK during attempt 1 retry -> retry blocked by per-attempt probe;
+    //    when performance-ended fires mid-probe, deferred sync replays via #perfEndSeq without another trigger!
+    nowMs += 35_000
+    let peerBlockedAttempts = 0
+    let releasePeer!: () => void
+    const peerHeld = new Promise<void>((resolve) => {
+      void pool.openLocks.request(PERFORMING_LOCK, { mode: 'shared' }, async () => {
+        resolve()
+        await new Promise<void>((r) => {
+          releasePeer = r
+        })
+      })
+    })
+    await peerHeld
+
+    const wrappedOpenLocks: WebLockManager = {
+      request(name, options, callback) {
+        if (name === PERFORMING_LOCK && options.mode === 'exclusive' && peerBlockedAttempts === 0) {
+          peerBlockedAttempts += 1
+          return pool.openLocks.request(name, options, async (lock) => {
+            // Simulate peer finishing Performance Mode & broadcasting BEFORE this busy probe resolves!
+            releasePeer()
+            await Promise.resolve()
+            runtime1.broadcastPerformanceEnded()
+            return callback(lock)
+          })
+        }
+        return pool.openLocks.request(name, options, callback)
+      },
+    }
+    runtime1.stop()
+    const freshLibrary = openExistingLibrary(LIBRARY, deps)
+    await freshLibrary.open()
+
+    const runtime2 = new AccountRuntime({
+      state,
+      registry: env.registry,
+      indexedDb: deps,
+      http: {
+        online: () => true,
+        now: () => nowMs,
+        fetch: (input) => {
+          requests.push(input)
+          if (input.startsWith('/api/me')) {
+            return Promise.resolve(
+              Response.json({
+                user: { id: ALICE, email: 'alice@example.test' },
+                libraries: [{ id: LIBRARY, name: 'Songbook' }],
+              }),
+            )
+          }
+          return Promise.resolve(
+            Response.json({
+              libraryId: LIBRARY,
+              cursor: '5',
+              head: '5',
+              hasMore: false,
+              items: [],
+            } satisfies ChangesResponse),
+          )
+        },
+      },
+      label: 'Test Device',
+      online: () => true,
+      navigate: () => undefined,
+      locks: pool.locks,
+      openLocks: wrappedOpenLocks,
+      createChannel: fakeChannel,
+      now: () => nowMs,
+      sleep: () => Promise.resolve(),
+      openLibrary: () => freshLibrary,
+    })
+
+    await runtime2.syncNow()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(requests.some((r) => r.startsWith('/api/sync/changes'))).toBe(true)
+    expect(state.lastSyncedAt).toBe(nowMs)
+    runtime2.stop()
     env.registry.dispose()
   })
 })
