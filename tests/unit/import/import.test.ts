@@ -24,7 +24,9 @@ import {
   stemOf,
 } from '@/import/read-files'
 import { exportSetlistBundle } from '@/setlists/bundle'
+import { parseChartsManifest } from '../../../src/shared/charts-manifest'
 import {
+  arrangementBodyFits,
   candidateFrom,
   defaultArrangementNameOf,
   defaultChoice,
@@ -1140,7 +1142,8 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
     expect(uniqueRes.defaultsByKey.get('c2')).toMatchObject({
       choice: 'arrangement',
       target: { kind: 'song', songId: 's1' },
-      expectedMatchSource: sameChart,
+      expectedMatchSources: [sameChart],
+      expectedTitleKey: 'battle belongs',
     })
 
     // (c) Ambiguous: two songs hold sameChart, OR single song holds it under a different title -> conservative fallback!
@@ -1316,5 +1319,92 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
       expect(survivor.groupKey).toBeUndefined()
       expect(survivor.suggestedArrangementName).toBe('Acoustic')
     }
+  })
+
+  it('validates AM6 body/char limits, parseChartsManifest edge cases, and Backup Restore >64 KiB charts.json redirect', async () => {
+    // 1. AM6: JSON-escaped quotes/newlines exceeding 65,536 bytes even when raw bytes <= MAX_SOURCE_BYTES.
+    const escapedOver = '"'.repeat(33_000)
+    expect(new TextEncoder().encode(escapedOver).byteLength).toBeLessThan(MAX_SOURCE_BYTES)
+    expect(arrangementBodyFits('Original', escapedOver)).toBe(false)
+    const escapedCard = candidateFrom('e1', 'big.chordpro', '.chordpro', escapedOver)
+    expect(describeCandidate(escapedCard, 'Untitled').tooLarge).toBe(true)
+
+    // 2. AM6 (Sol NB2): 60,001-char ASCII chart exceeds LIMITS.chartSource (60,000).
+    const overChars = 'a'.repeat(60_001)
+    expect(arrangementBodyFits('Original', overChars)).toBe(false)
+    const overCharCard = candidateFrom('e2', 'chars.chordpro', '.chordpro', overChars)
+    expect(describeCandidate(overCharCard, 'Untitled').tooLarge).toBe(true)
+
+    // 3. AM6: long typed arrangement name tipping a near-limit JSON-escaped chart over MAX_BODY_BYTES.
+    const nearBody = '"'.repeat(32_680)
+    expect(arrangementBodyFits('A', nearBody)).toBe(true)
+    expect(arrangementBodyFits('A'.repeat(120), nearBody)).toBe(false)
+
+    // 4. parseChartsManifest: BOM tolerance, duplicate/case-colliding files, conflicting songTitle, traversal/slash rejection.
+    const validJson = JSON.stringify({
+      format: 'alabaster-charts',
+      schemaVersion: 1,
+      kind: 'chordpro',
+      entries: [{ file: 'a.chordpro', songIndex: 0, songTitle: 'A', arrangementName: 'Original' }],
+    })
+    expect(parseChartsManifest(`\uFEFF${validJson}`).kind).toBe('ok')
+    expect(
+      parseChartsManifest(
+        JSON.stringify({
+          format: 'alabaster-charts',
+          schemaVersion: 1,
+          kind: 'chordpro',
+          entries: [
+            { file: 'A.chordpro', songIndex: 0, songTitle: 'A', arrangementName: 'Original' },
+            { file: 'a.chordpro', songIndex: 0, songTitle: 'A', arrangementName: 'Acoustic' },
+          ],
+        }),
+      ).kind,
+    ).toBe('invalid')
+    expect(
+      parseChartsManifest(
+        JSON.stringify({
+          format: 'alabaster-charts',
+          schemaVersion: 1,
+          kind: 'chordpro',
+          entries: [
+            { file: 'a.chordpro', songIndex: 0, songTitle: 'A', arrangementName: 'Original' },
+            { file: 'b.chordpro', songIndex: 0, songTitle: 'B', arrangementName: 'Acoustic' },
+          ],
+        }),
+      ).kind,
+    ).toBe('invalid')
+    for (const badFile of ['..', '.', 'dir/a.chordpro', 'a\\b.chordpro']) {
+      expect(
+        parseChartsManifest(
+          JSON.stringify({
+            format: 'alabaster-charts',
+            schemaVersion: 1,
+            kind: 'chordpro',
+            entries: [{ file: badFile, songIndex: 0, songTitle: 'A', arrangementName: 'Original' }],
+          }),
+        ).kind,
+      ).toBe('invalid')
+    }
+
+    // 5. Sol NB1: Backup Restore still redirects charts.json > 64 KiB as chartsExport (not tooLarge).
+    const bigManifestZip = await buildHardenedZipBlob([
+      {
+        name: 'charts.json',
+        text: JSON.stringify({
+          format: 'alabaster-charts',
+          schemaVersion: 1,
+          kind: 'chordpro',
+          entries: Array.from({ length: 700 }, (_, i) => ({
+            file: `song-${i}.chordpro`,
+            songIndex: i,
+            songTitle: `Song Title Number ${i} With Extra Length`,
+            arrangementName: 'Original Arrangement',
+          })),
+        }),
+      },
+    ])
+    const bigManifestBytes = new Uint8Array(await bigManifestZip.arrayBuffer())
+    await expect(parseBackupBytes(bigManifestBytes)).rejects.toMatchObject({ code: 'chartsExport' })
   })
 })

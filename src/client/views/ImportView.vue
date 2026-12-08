@@ -37,6 +37,7 @@ import {
   type RejectReason,
 } from '@/import/read-files'
 import {
+  arrangementBodyFits,
   candidateFrom,
   defaultArrangementNameOf,
   defaultChoice,
@@ -52,6 +53,7 @@ import {
   type CandidateHints,
   type DuplicateIndex,
   type PlanNames,
+  type RemovedGroupEvidence,
 } from '@/import/review'
 import { useOwnerSession } from '@/library/use-owner'
 import { LibraryReadError, useLibraryStore } from '@/stores/library'
@@ -156,9 +158,23 @@ const chosen = reactive(new Set<string>())
 interface AutoLinkMeta {
   readonly kind: 'import' | 'songbook'
   readonly expectedCounts?: readonly ExpectedStoredCount[]
-  readonly expectedMatchSource?: string
+  readonly expectedMatchSources?: readonly string[]
+  readonly expectedTitleKey?: string
 }
 const autoLinkMeta = reactive(new Map<string, AutoLinkMeta>())
+/** Evidence-only records of auto-skipped manifest group members removed via Remove Skipped (Sol B1 / Opus B1). */
+const removedGroupEvidence = new Map<string, RemovedGroupEvidence[]>()
+
+function pruneRemovedGroupEvidence(): void {
+  const activeGroups = new Set(
+    candidates.flatMap((candidate) =>
+      candidate.groupKey === undefined ? [] : [candidate.groupKey],
+    ),
+  )
+  for (const groupKey of removedGroupEvidence.keys()) {
+    if (!activeGroups.has(groupKey)) removedGroupEvidence.delete(groupKey)
+  }
+}
 
 const planNames = computed<PlanNames>(() => ({
   original: t('name.original'),
@@ -238,7 +254,7 @@ function applyDefaults(): void {
 
   // 2. Manifest-grouped cards: re-evaluate the whole group whenever any member is stale (AM1/Opus B3).
   const liveSongIds = new Set(library.songsById.keys())
-  for (const positions of byGroup.values()) {
+  for (const [groupKey, positions] of byGroup) {
     const anyStale = positions.some((position) => {
       const candidate = candidates[position]
       const source = described.value[position]?.source
@@ -258,7 +274,12 @@ function applyDefaults(): void {
     })
     if (members.length === 0) continue
 
-    const resolved = resolveGroupDefaults(members, currentIndex, liveSongIds)
+    const resolved = resolveGroupDefaults(
+      members,
+      currentIndex,
+      liveSongIds,
+      removedGroupEvidence.get(groupKey) ?? [],
+    )
     for (const member of members) {
       if (chosen.has(member.candidate.key)) continue
       const def = resolved.defaultsByKey.get(member.candidate.key)
@@ -269,9 +290,10 @@ function applyDefaults(): void {
         autoLinkMeta.set(member.candidate.key, {
           kind: def.target.kind === 'candidate' ? 'import' : 'songbook',
           ...(def.expectedCounts === undefined ? {} : { expectedCounts: def.expectedCounts }),
-          ...(def.expectedMatchSource === undefined
+          ...(def.expectedMatchSources === undefined
             ? {}
-            : { expectedMatchSource: def.expectedMatchSource }),
+            : { expectedMatchSources: def.expectedMatchSources }),
+          ...(def.expectedTitleKey === undefined ? {} : { expectedTitleKey: def.expectedTitleKey }),
         })
       } else {
         autoLinkMeta.delete(member.candidate.key)
@@ -369,7 +391,7 @@ function targetTitleOf(candidate: Candidate): string | null {
   return baseTitleByKey.value.get(candidate.target.candidateKey) ?? null
 }
 
-// Second pass: full descriptions validating serialized arrangement body bytes against effective name (AM6).
+// Second pass: update only `tooLarge` against the effective arrangement name without re-running convert() (Opus NB2).
 const described = computed(() =>
   candidates.map((candidate, position) => {
     const base = baseDescribed.value[position]
@@ -380,7 +402,8 @@ const described = computed(() =>
       planNames.value,
       targetTitleOf(candidate),
     )
-    return describe(candidate, untitled.value, effectiveName)
+    const tooLarge = !arrangementBodyFits(effectiveName, base.source)
+    return tooLarge === base.tooLarge ? base : { ...base, tooLarge }
   }),
 )
 
@@ -582,7 +605,26 @@ async function clearSkipped(): Promise<void> {
   for (let i = candidates.length - 1; i >= 0; i--) {
     const candidate = candidates[i]
     if (candidate?.choice === 'skip') {
-      if (candidate.groupKey !== undefined) affectedGroups.add(candidate.groupKey)
+      const desc = described.value[i]
+      if (candidate.groupKey !== undefined) {
+        affectedGroups.add(candidate.groupKey)
+        // Preserve match evidence when removing a skipped card so songbook-matched siblings stay
+        // attached across Remove Skipped and later refreshes (Sol B1 / Opus B1).
+        if (desc !== undefined && (duplicates.value[i]?.sameChart.length ?? 0) > 0) {
+          const list = removedGroupEvidence.get(candidate.groupKey) ?? []
+          list.push({
+            source: desc.source,
+            title: desc.title,
+            ...(candidate.suggestedArrangementName === undefined
+              ? {}
+              : { suggestedArrangementName: candidate.suggestedArrangementName }),
+            ...(candidate.songTitleHint === undefined
+              ? {}
+              : { songTitleHint: candidate.songTitleHint }),
+          })
+          removedGroupEvidence.set(candidate.groupKey, list)
+        }
+      }
       candidates.splice(i, 1)
       checkedAt.delete(candidate.key)
       chosen.delete(candidate.key)
@@ -590,7 +632,9 @@ async function clearSkipped(): Promise<void> {
       cards.delete(candidate.key)
     }
   }
-  // Physically removing a skipped parent re-evaluates unchosen group-mates cleanly (AM4).
+  pruneRemovedGroupEvidence()
+  // Re-evaluate unchosen group-mates: promotes survivors of a removed skipped in-batch parent (AM4)
+  // while keeping songbook-matched siblings attached via preserved match evidence (Sol B1 / Opus B1).
   if (affectedGroups.size > 0 && index.value !== null) {
     for (const candidate of candidates) {
       if (candidate.groupKey !== undefined && affectedGroups.has(candidate.groupKey)) {
@@ -611,6 +655,7 @@ async function clearAll(): Promise<void> {
   checkedAt.clear()
   chosen.clear()
   autoLinkMeta.clear()
+  removedGroupEvidence.clear()
   cards.clear()
   rejected.value = []
   readingStatus.value = null
@@ -743,6 +788,7 @@ function autoLinkNoteFor(candidate: Candidate): string | null {
 }
 
 function shouldSuppressSameTitleInImport(candidate: Candidate, position: number): boolean {
+  if (candidate.choice === 'skip') return true
   if (autoLinkNoteFor(candidate) !== null) return true
   if (targetStatusOf(candidate) !== 'ok') return true
   const others = duplicates.value[position]?.sameTitleInImport ?? []
@@ -803,9 +849,12 @@ function itemsOf(shown?: ReadonlyMap<string, Shown>): ImportItem[] {
       const item = importItem(candidate, entry, planNames.value, {
         targetTitle: targetTitleOf(candidate),
         ...(meta?.expectedCounts === undefined ? {} : { expectedCounts: meta.expectedCounts }),
-        ...(meta?.expectedMatchSource === undefined
+        ...(meta?.expectedMatchSources === undefined
           ? {}
-          : { expectedMatchSource: meta.expectedMatchSource }),
+          : { expectedMatchSources: meta.expectedMatchSources }),
+        ...(meta?.expectedTitleKey === undefined
+          ? {}
+          : { expectedTitleKey: meta.expectedTitleKey }),
       })
       if (item === null) return null
       return seen?.matched === false ? { ...item, unmatched: true } : item
@@ -938,6 +987,7 @@ async function runImport(): Promise<void> {
         autoLinkMeta.delete(candidate.key)
       }
     }
+    pruneRemovedGroupEvidence()
     if (hadFocus) {
       await nextTick()
       doneSummary.value?.focus()

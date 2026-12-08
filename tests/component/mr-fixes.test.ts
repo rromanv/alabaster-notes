@@ -1421,4 +1421,132 @@ describe('multi-file ZIP chart import in ImportView', () => {
     expect(matchedCards).toHaveLength(0)
     expect(await tables().songs.count()).toBe(2)
   })
+
+  it('keeps songbook-matched siblings attached across Remove Skipped and refresh (Sol/Opus B1), recovers stale targets in chooseArrangement (Neon B1), and blocks AM6 oversized bodies (Opus B2)', async () => {
+    const origSource = '{title: Grace}\n[G]V1'
+    app = await libraryApp(
+      [song(1, { title: 'Grace' }), chart(1, 1, origSource, 'Original')],
+      '/import',
+    )
+    const input = app.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+
+    // 1. Sol/Opus B1: re-import Grace (Original + Bridge) -> Remove Skipped keeps Bridge attached to Grace
+    //    even across a subsequent songbook change!
+    const graceBatch = await batchFiles(
+      [{ id: '1', title: 'Grace' }],
+      [
+        { songId: '1', name: 'Original', source: origSource },
+        { songId: '1', name: 'Bridge', source: '{title: Grace}\n[A]Bridge' },
+      ],
+      'chordpro',
+      'Untitled',
+    )
+    const graceZip = await zipFile('grace-update.zip', batchZipFiles(graceBatch))
+    const graceBuf = await graceZip.blob.arrayBuffer()
+    const graceFile = new File([graceBuf], 'grace-update.zip', { type: 'application/zip' })
+    Object.defineProperty(graceFile, 'arrayBuffer', { value: () => Promise.resolve(graceBuf) })
+    Object.defineProperty(input.element, 'files', { value: [graceFile], configurable: true })
+    await input.trigger('change')
+    await app.settle()
+
+    let cards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards.map((c) => c.attributes('data-choice'))).toEqual(['skip', 'arrangement'])
+    expect(cards[0]?.text()).not.toContain(t('import.sameTitleInImport'))
+
+    await app.wrapper.get('[data-testid="import-clear-skipped"]').trigger('click')
+    await app.settle()
+    cards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards).toHaveLength(1)
+    expect(cards[0]?.attributes('data-choice')).toBe('arrangement')
+    expect(cards[0]?.get('[data-testid="import-auto-linked"]').text()).toBe(
+      format('import.matchedInSongbook', { title: 'Grace' }),
+    )
+
+    // Trigger a songbook refresh (touch Grace's updatedAt so liveQuery updates library.lists) -> Bridge MUST stay attached to Grace!
+    const storedGrace = must(await tables().songs.get(songId(1)))
+    await tables().songs.put({ ...storedGrace, updatedAt: storedGrace.updatedAt + 1 })
+    await app.settle()
+    cards = app.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards[0]?.attributes('data-choice')).toBe('arrangement')
+    expect(cards[0]?.get('[data-testid="import-auto-linked"]').text()).toBe(
+      format('import.matchedInSongbook', { title: 'Grace' }),
+    )
+
+    await app.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await app.settle()
+    expect(await tables().songs.count()).toBe(1)
+    expect(
+      (await tables().arrangements.where('songId').equals(songId(1)).toArray())
+        .map((a) => a.name)
+        .sort(),
+    ).toEqual(['Bridge', 'Original'])
+
+    // 2. Neon B1: re-selecting Add as an arrangement after a stored target became unavailable picks a live target.
+    const makeLoose = (name: string, body: string) => {
+      const f = new File([body], name, { type: 'text/plain' })
+      const buf = new TextEncoder().encode(body).buffer
+      Object.defineProperty(f, 'arrayBuffer', { value: () => Promise.resolve(buf) })
+      return f
+    }
+    Object.defineProperty(input.element, 'files', {
+      value: [
+        makeLoose('Alpha.chordpro', '{title: Alpha}\n[C]One'),
+        makeLoose('Beta.chordpro', '{title: Beta}\n[D]Two'),
+      ],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await app.settle()
+    cards = app.wrapper.findAll('[data-testid="import-card"]')
+    // Link Beta to Alpha, then switch Beta to Skip, switch Alpha to Skip, then re-pick Add as an arrangement on Beta!
+    const betaArrRadio = must(
+      cards[1]?.findAll('label').find((l) => l.text().includes(t('import.choice.arrangement'))),
+    ).get('input')
+    await betaArrRadio.setValue(true)
+    await app.settle()
+    const betaSkip = must(
+      app.wrapper
+        .findAll('[data-testid="import-card"]')[1]
+        ?.findAll('label')
+        .find((l) => l.text().includes(t('import.choice.skip'))),
+    ).get('input')
+    await betaSkip.setValue(true)
+    const alphaSkip = must(
+      app.wrapper
+        .findAll('[data-testid="import-card"]')[0]
+        ?.findAll('label')
+        .find((l) => l.text().includes(t('import.choice.skip'))),
+    ).get('input')
+    await alphaSkip.setValue(true)
+    await app.settle()
+    const betaArrAgain = must(
+      app.wrapper
+        .findAll('[data-testid="import-card"]')[1]
+        ?.findAll('label')
+        .find((l) => l.text().includes(t('import.choice.arrangement'))),
+    ).get('input')
+    await betaArrAgain.setValue(true)
+    await app.settle()
+    const betaCard = must(app.wrapper.findAll('[data-testid="import-card"]')[1])
+    expect(betaCard.find('[data-testid="target-gone"]').exists()).toBe(false)
+    expect(betaCard.get<HTMLSelectElement>('[data-testid="import-target"]').element.value).toBe(
+      `song:${songId(1)}`,
+    )
+
+    // 3. Opus B2 (AM6): chart exceeding MAX_BODY_BYTES shows import-too-large alert and blocks Import.
+    await app.wrapper.get('[data-testid="import-clear-all"]').trigger('click')
+    await app.settle()
+    Object.defineProperty(input.element, 'files', {
+      value: [makeLoose('Huge.chordpro', '"'.repeat(33_000))],
+      configurable: true,
+    })
+    await input.trigger('change')
+    await app.settle()
+    const hugeCard = must(app.wrapper.findAll('[data-testid="import-card"]')[0])
+    expect(hugeCard.get('[data-testid="import-too-large"]').text()).toBe(t('import.flag.tooLarge'))
+    expect(app.wrapper.get('[data-testid="import-commit"]').attributes('aria-disabled')).toBe(
+      'true',
+    )
+    expect(app.wrapper.get('[data-testid="import-blocked"]').text()).toContain(t('import.fixFirst'))
+  })
 })

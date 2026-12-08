@@ -360,8 +360,10 @@ export type ImportItem = { readonly unmatched?: boolean } & (
       readonly source: string
       /** Reviewed stored counts for auto-linked manifest items; rechecked inside the write (AM2). */
       readonly expectedCounts?: readonly ExpectedStoredCount[]
-      /** Source of a matched arrangement that justified auto-linking to `songId`. */
-      readonly expectedMatchSource?: string
+      /** Matched sources from the manifest group that justified unique auto-linking to `songId`. */
+      readonly expectedMatchSources?: readonly string[]
+      /** Folded group title key that `songId` (primary or alternate title) must still match. */
+      readonly expectedTitleKey?: string
     }
   | {
       readonly kind: 'batch-arrangement'
@@ -370,6 +372,12 @@ export type ImportItem = { readonly unmatched?: boolean } & (
       readonly source: string
     }
 )
+
+function foldedTitleKey(title: string): string {
+  return foldKey(title.normalize('NFC'))
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+}
 
 /** The whole import in one transaction: all of it is saved, or none (B2 PLAN.md §7.4). */
 export function importBatch(
@@ -393,44 +401,76 @@ export function importBatch(
     }
 
     // 2. Checked inside the write, so a copy saved after the musician's last look can't slip in.
-    if (items.some((item) => item.unmatched === true)) {
-      const stored = new Set(
-        (await context.liveAll('arrangement')).map((arrangement) => arrangement.source),
-      )
+    const hasAutoLinkedChecks = items.some(
+      (item) =>
+        item.kind === 'arrangement' &&
+        (item.expectedCounts !== undefined ||
+          item.expectedMatchSources !== undefined ||
+          item.expectedTitleKey !== undefined),
+    )
+    let allLiveArrangements: ArrangementRecord[] | null = null
+    if (items.some((item) => item.unmatched === true) || hasAutoLinkedChecks) {
+      allLiveArrangements = await context.liveAll('arrangement')
+    }
+    if (allLiveArrangements !== null && items.some((item) => item.unmatched === true)) {
+      const stored = new Set(allLiveArrangements.map((arrangement) => arrangement.source))
       if (items.some((item) => item.unmatched === true && stored.has(item.source))) {
         context.changed()
       }
     }
 
-    // 3. Recheck auto-linked songbook destinations and multiset counts inside the transaction (AM2).
-    const cachedSongArrangements = new Map<string, ArrangementRecord[]>()
-    for (const item of items) {
-      if (
-        item.kind !== 'arrangement' ||
-        (item.expectedCounts === undefined && item.expectedMatchSource === undefined)
-      ) {
-        continue
+    // 3. Recheck auto-linked songbook destinations (live, title parity, uniqueness across all live
+    //    songs, and reviewed multiset counts) inside the transaction (AM1/AM2, IMP-03).
+    if (hasAutoLinkedChecks && allLiveArrangements !== null) {
+      const liveArrsBySong = new Map<string, ArrangementRecord[]>()
+      const songIdsBySource = new Map<string, Set<string>>()
+      for (const arrangement of allLiveArrangements) {
+        const list = liveArrsBySong.get(arrangement.songId) ?? []
+        list.push(arrangement)
+        liveArrsBySong.set(arrangement.songId, list)
+        const owners = songIdsBySource.get(arrangement.source) ?? new Set<string>()
+        owners.add(arrangement.songId)
+        songIdsBySource.set(arrangement.source, owners)
       }
-      await context.live('song', item.songId)
-      let liveArrs = cachedSongArrangements.get(item.songId)
-      if (liveArrs === undefined) {
-        liveArrs = await context.liveBy('arrangement', 'songId', item.songId)
-        cachedSongArrangements.set(item.songId, liveArrs)
-      }
-      if (
-        item.expectedMatchSource !== undefined &&
-        !liveArrs.some((arrangement) => arrangement.source === item.expectedMatchSource)
-      ) {
-        context.changed()
-      }
-      if (item.expectedCounts !== undefined) {
-        for (const expected of item.expectedCounts) {
-          const actual = liveArrs.filter(
-            (arrangement) =>
-              normalizeArrangementKey(arrangement.name) === expected.arrangementKey &&
-              arrangement.source === expected.source,
-          ).length
-          if (actual !== expected.count) context.changed()
+
+      for (const item of items) {
+        if (
+          item.kind !== 'arrangement' ||
+          (item.expectedCounts === undefined &&
+            item.expectedMatchSources === undefined &&
+            item.expectedTitleKey === undefined)
+        ) {
+          continue
+        }
+        const liveSong = await context.live('song', item.songId)
+        if (item.expectedTitleKey !== undefined) {
+          const matchesPrimary = foldedTitleKey(liveSong.title) === item.expectedTitleKey
+          const matchesAlternate =
+            typeof liveSong.alternateTitle === 'string' &&
+            foldedTitleKey(liveSong.alternateTitle) === item.expectedTitleKey
+          if (!matchesPrimary && !matchesAlternate) context.changed()
+        }
+        if (item.expectedMatchSources !== undefined && item.expectedMatchSources.length > 0) {
+          const matchedSongIds = new Set<string>()
+          for (const source of item.expectedMatchSources) {
+            const owners = songIdsBySource.get(source)
+            if (owners === undefined) continue
+            for (const ownerSongId of owners) matchedSongIds.add(ownerSongId)
+          }
+          if (matchedSongIds.size !== 1 || !matchedSongIds.has(item.songId)) {
+            context.changed()
+          }
+        }
+        if (item.expectedCounts !== undefined) {
+          const liveArrs = liveArrsBySong.get(item.songId) ?? []
+          for (const expected of item.expectedCounts) {
+            const actual = liveArrs.filter(
+              (arrangement) =>
+                normalizeArrangementKey(arrangement.name) === expected.arrangementKey &&
+                arrangement.source === expected.source,
+            ).length
+            if (actual !== expected.count) context.changed()
+          }
         }
       }
     }

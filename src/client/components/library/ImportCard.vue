@@ -213,9 +213,15 @@ function preferredTarget(): ArrangementTarget | null {
   return null
 }
 
+function hasLiveTarget(target: ArrangementTarget | null): target is ArrangementTarget {
+  if (target === null) return false
+  return target.kind === 'candidate'
+    ? orderedBatchSongs.value.some((entry) => entry.key === target.candidateKey)
+    : orderedLibrarySongs.value.some((song) => song.id === target.songId)
+}
+
 function chooseArrangement(): void {
-  const target =
-    c.value.target !== null && props.targetStatus === 'ok' ? c.value.target : preferredTarget()
+  const target = hasLiveTarget(c.value.target) ? c.value.target : preferredTarget()
   patch({ choice: 'arrangement', target })
 }
 
@@ -478,7 +484,7 @@ const targetSelectValue = computed(() =>
     </Field>
 
     <div v-if="showChart && layout !== null" class="rounded-md border p-4">
-      <ChartView :layout="layout" :display="{ mode: 'chords' }" />
+      <ChartView :layout="layout" />
     </div>
   </article>
 </template>

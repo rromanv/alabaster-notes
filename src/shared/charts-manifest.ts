@@ -57,7 +57,7 @@ export type ParsedChartsManifest =
 export function parseChartsManifest(text: string): ParsedChartsManifest {
   let raw: unknown
   try {
-    raw = JSON.parse(text)
+    raw = JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch {
     return { kind: 'invalid' }
   }

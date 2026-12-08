@@ -421,9 +421,9 @@ export const proposed = {
   'import.reject.setlistManifest':
     '{name}: setlist order isn’t imported here, only individual chart files. Use Setlists to import a setlist bundle.',
   'import.reject.chartsManifest':
-    '{name}: arrangement details couldn’t be read, so these charts are ready to review one by one.',
+    '{name}: arrangement details couldn’t be read, so any charts inside are reviewed one by one.',
   'import.reject.chartsManifestVersion':
-    '{name}: arrangement details were made with a newer version of Alabaster Notes, so these charts are ready to review one by one.',
+    '{name}: arrangement details were made with a newer version of Alabaster Notes, so any charts inside are reviewed one by one.',
   'import.rejectMore.type': '{name}: {count} more unsupported files weren’t imported.',
   'import.rejectMore.tooLarge': '{name}: {count} more charts are too large to import.',
   'import.rejectMore.tooMany': '{name}: {count} more charts are over the {max}-chart limit.',

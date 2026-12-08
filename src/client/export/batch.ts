@@ -2,6 +2,7 @@ import {
   CHARTS_MANIFEST_FILENAME,
   CHARTS_MANIFEST_FORMAT,
   CHARTS_MANIFEST_SCHEMA_VERSION,
+  ChartsManifestSchema,
   MAX_CHARTS_MANIFEST_BYTES,
   type ChartsManifest,
   type ChartsManifestEntry,
@@ -101,6 +102,7 @@ export async function batchFiles(
  */
 export function batchZipFiles(batch: BatchFiles): readonly { name: string; text: string }[] {
   if (batch.manifest === null) return batch.files
+  if (!ChartsManifestSchema.safeParse(batch.manifest).success) return batch.files
   const text = JSON.stringify(batch.manifest, null, 2)
   if (utf8Encoder.encode(text).byteLength > MAX_CHARTS_MANIFEST_BYTES) {
     return batch.files

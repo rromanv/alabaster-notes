@@ -128,6 +128,7 @@ const SAMPLE_UUID = '00000000-0000-4000-8000-000000000000'
 const MAX_SAMPLE_CREATED_AT = 9_999_999_999_999
 
 export function arrangementBodyFits(name: string, source: string): boolean {
+  if (source.length > LIMITS.chartSource) return false
   const bytes = utf8Bytes(
     JSON.stringify({
       songId: SAMPLE_UUID,
@@ -143,16 +144,19 @@ export function arrangementBodyFits(name: string, source: string): boolean {
 function stripTitlePrefix(stem: string, titles: readonly (string | null | undefined)[]): string {
   const cleanStem = stem.normalize('NFC').trim()
   if (cleanStem === '') return ''
-  const lowerStem = cleanStem.toLocaleLowerCase('en')
   for (const rawTitle of titles) {
     const trimmed = rawTitle?.normalize('NFC').trim() ?? ''
     if (trimmed === '') continue
     const variants = [trimmed, sanitizeFilename(trimmed, '')]
     for (const variant of variants) {
       if (variant === '') continue
-      const prefix = `${variant.toLocaleLowerCase('en')} - `
-      if (lowerStem.startsWith(prefix)) {
-        const rest = cleanStem.slice(prefix.length).trim()
+      const prefixLen = variant.length + 3
+      if (cleanStem.length <= prefixLen) continue
+      if (
+        cleanStem.slice(0, prefixLen).toLocaleLowerCase('en') ===
+        `${variant} - `.toLocaleLowerCase('en')
+      ) {
+        const rest = cleanStem.slice(prefixLen).trim()
         if (rest !== '') return rest
       }
     }
@@ -403,12 +407,21 @@ export interface GroupMemberInput {
   readonly duplicates: Duplicates
 }
 
+/** Evidence-only record of a skipped member removed via Remove Skipped (Sol B1 / Opus B1). */
+export interface RemovedGroupEvidence {
+  readonly source: string
+  readonly title: string
+  readonly suggestedArrangementName?: string
+  readonly songTitleHint?: string
+}
+
 export interface GroupMemberDefault {
   readonly choice: Choice
   readonly target: ArrangementTarget | null
-  /** Populated for auto-linked songbook arrangements for transaction-level recheck (AM2). */
+  /** Populated for auto-linked songbook arrangements for transaction-level recheck (AM1/AM2). */
   readonly expectedCounts?: readonly ExpectedStoredCount[]
-  readonly expectedMatchSource?: string
+  readonly expectedMatchSources?: readonly string[]
+  readonly expectedTitleKey?: string
 }
 
 export type GroupMatchKind = 'none' | 'unique' | 'ambiguous'
@@ -421,12 +434,13 @@ export interface ResolvedGroupDefaults {
 
 /**
  * Resolves defaults for one `charts.json` manifest group (AM1, AM2):
- * - `unique`: all exact-chart hits across the group point to one live song `S` present in
- *   `liveSongIds` whose primary/alternate titles include the group's normalized title. Uses
- *   `(normalizedManifestArrangementName, source)` multiset accounting on `S` so identical-byte
- *   siblings (e.g. `Original` + `Original (copy)`) don't silently skip a missing arrangement.
- * - `none`: zero exact-chart hits across the group. The first card in manifest order defaults to
- *   `'new'` and remaining cards default to `{ kind: 'candidate', candidateKey: parent.key }`.
+ * - `unique`: all exact-chart hits across active + removed evidence members point to one live song
+ *   `S` present in `liveSongIds` whose primary/alternate titles include the group's normalized
+ *   title. Uses `(normalizedManifestArrangementName, source)` multiset accounting on `S` so
+ *   identical-byte siblings (e.g. `Original` + `Original (copy)`) don't silently skip a missing
+ *   arrangement.
+ * - `none`: zero exact-chart hits across the group. The first active card in manifest order
+ *   defaults to `'new'` and remaining cards default to `{ kind: 'candidate', candidateKey: parent.key }`.
  * - `ambiguous`: hits span multiple songs, a non-live song, or a title-mismatched song. Falls back
  *   to conservative per-card `sameChart -> skip` / `'new'` with zero automatic linking.
  */
@@ -434,6 +448,7 @@ export function resolveGroupDefaults(
   members: readonly GroupMemberInput[],
   index: DuplicateIndex,
   liveSongIds: ReadonlySet<string>,
+  removedEvidence: readonly RemovedGroupEvidence[] = [],
 ): ResolvedGroupDefaults {
   const defaultsByKey = new Map<string, GroupMemberDefault>()
   const firstMember = members[0]
@@ -442,14 +457,21 @@ export function resolveGroupDefaults(
   }
 
   const allMatchedSongs = new Set<string>()
-  let firstMatchSource: string | undefined
+  const matchedSourcesSet = new Set<string>()
   for (const member of members) {
-    if (member.duplicates.sameChart.length > 0 && firstMatchSource === undefined) {
-      firstMatchSource = member.described.source
+    if (member.duplicates.sameChart.length > 0) {
+      matchedSourcesSet.add(member.described.source)
     }
     for (const songId of member.duplicates.sameChart) {
       allMatchedSongs.add(songId)
     }
+  }
+  for (const ev of removedEvidence) {
+    const hits = (index.sourcesByLength.get(ev.source.length) ?? []).filter(
+      (entry) => entry.source === ev.source,
+    )
+    if (hits.length > 0) matchedSourcesSet.add(ev.source)
+    for (const hit of hits) allMatchedSongs.add(hit.songId)
   }
 
   // Case 1: No exact-chart match in songbook -> in-batch parent + child linking (AM1).
@@ -470,7 +492,10 @@ export function resolveGroupDefaults(
   const [onlyMatchedSongId] = allMatchedSongs
   const candidateSongId =
     allMatchedSongs.size === 1 && onlyMatchedSongId !== undefined ? onlyMatchedSongId : null
-  const groupTitle = firstMember.candidate.songTitleHint ?? firstMember.described.title
+  const groupTitle =
+    firstMember.candidate.songTitleHint ??
+    removedEvidence[0]?.songTitleHint ??
+    firstMember.described.title
   const groupTitleKey = titleKey(groupTitle)
   const titleSongs = new Set(index.byTitle.get(groupTitleKey) ?? [])
   const isUniqueTitleMatch =
@@ -500,36 +525,55 @@ export function resolveGroupDefaults(
     storedCounts.set(key, (storedCounts.get(key) ?? 0) + 1)
   }
 
-  // Track original stored counts for every pair referenced by this group (for AM2 transaction recheck).
   const reviewedCounts: ExpectedStoredCount[] = []
   const seenReviewedPairs = new Set<string>()
   const remaining = new Map(storedCounts)
 
-  for (const member of members) {
-    // Use manifest arrangement name (not user rename edits) so renaming never flips Skip (AM2/Opus NB3).
-    const manifestName = member.candidate.suggestedArrangementName ?? ''
+  const recordPair = (manifestName: string, source: string): string => {
     const arrKey = normalizeArrangementKey(manifestName)
-    const pk = pairKey(arrKey, member.described.source)
+    const pk = pairKey(arrKey, source)
     if (!seenReviewedPairs.has(pk)) {
       seenReviewedPairs.add(pk)
       reviewedCounts.push({
         arrangementKey: arrKey,
-        source: member.described.source,
+        source,
         count: storedCounts.get(pk) ?? 0,
       })
     }
+    return pk
+  }
+
+  // Account for already-removed skipped members first so their stored slots remain consumed.
+  for (const ev of removedEvidence) {
+    const pk = recordPair(ev.suggestedArrangementName ?? '', ev.source)
+    const avail = remaining.get(pk) ?? 0
+    if (avail > 0) remaining.set(pk, avail - 1)
+  }
+
+  const pendingAttachKeys: string[] = []
+  for (const member of members) {
+    // Use manifest arrangement name (not user rename edits) so renaming never flips Skip (AM2/Opus NB3).
+    const pk = recordPair(member.candidate.suggestedArrangementName ?? '', member.described.source)
     const avail = remaining.get(pk) ?? 0
     if (avail > 0) {
       remaining.set(pk, avail - 1)
       defaultsByKey.set(member.candidate.key, { choice: 'skip', target: null })
     } else {
-      defaultsByKey.set(member.candidate.key, {
-        choice: 'arrangement',
-        target: { kind: 'song', songId: candidateSongId },
-        expectedCounts: reviewedCounts,
-        ...(firstMatchSource === undefined ? {} : { expectedMatchSource: firstMatchSource }),
-      })
+      pendingAttachKeys.push(member.candidate.key)
     }
+  }
+
+  // Freeze reviewedCounts snapshot after loop completion (Opus NB7).
+  const frozenCounts: readonly ExpectedStoredCount[] = [...reviewedCounts]
+  const matchedSources: readonly string[] = [...matchedSourcesSet]
+  for (const key of pendingAttachKeys) {
+    defaultsByKey.set(key, {
+      choice: 'arrangement',
+      target: { kind: 'song', songId: candidateSongId },
+      expectedCounts: frozenCounts,
+      expectedMatchSources: matchedSources,
+      expectedTitleKey: groupTitleKey,
+    })
   }
 
   return { matchKind: 'unique', matchedSongId: candidateSongId, defaultsByKey }
@@ -545,7 +589,8 @@ export interface PlanNames {
 export interface ImportItemOptions {
   readonly targetTitle?: string | null
   readonly expectedCounts?: readonly ExpectedStoredCount[]
-  readonly expectedMatchSource?: string
+  readonly expectedMatchSources?: readonly string[]
+  readonly expectedTitleKey?: string
 }
 
 export function importItem(
@@ -572,9 +617,12 @@ export function importItem(
       name,
       source: described.source,
       ...(options.expectedCounts === undefined ? {} : { expectedCounts: options.expectedCounts }),
-      ...(options.expectedMatchSource === undefined
+      ...(options.expectedMatchSources === undefined
         ? {}
-        : { expectedMatchSource: options.expectedMatchSource }),
+        : { expectedMatchSources: options.expectedMatchSources }),
+      ...(options.expectedTitleKey === undefined
+        ? {}
+        : { expectedTitleKey: options.expectedTitleKey }),
     }
   }
   const arrangementName = effectiveArrangementNameOf(candidate, described, names)

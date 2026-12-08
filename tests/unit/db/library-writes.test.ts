@@ -541,7 +541,9 @@ describe('runWrite guards', () => {
     expect(await tables.songs.count()).toBe(songsBefore)
     expect(await tables.outbox.count()).toBe(outboxBefore)
 
-    // 4. AM2 multiset recheck: if another tab added the same (name, source) arrangement after review, returns changed.
+    // 4. AM1/AM2 transaction rechecks: multiset count mismatch, concurrent rename (expectedTitleKey),
+    //    missing match source, and concurrent second song making match ambiguous all return `changed`.
+    const firstSong = must(await tables.songs.get(FIRST))
     const firstArr = must(await tables.arrangements.where('songId').equals(FIRST).first())
     const staleCount = await importBatch(
       deps,
@@ -551,7 +553,8 @@ describe('runWrite guards', () => {
           songId: FIRST,
           name: firstArr.name,
           source: firstArr.source,
-          expectedMatchSource: firstArr.source,
+          expectedMatchSources: [firstArr.source],
+          expectedTitleKey: firstSong.title.toLowerCase(),
           expectedCounts: [
             {
               arrangementKey: firstArr.name.toLowerCase(),
@@ -564,7 +567,74 @@ describe('runWrite guards', () => {
       false,
     )
     expect(staleCount.kind).toBe('changed')
-    expect(await tables.outbox.count()).toBe(outboxBefore)
+
+    const renamedTitle = await importBatch(
+      deps,
+      [
+        {
+          kind: 'arrangement',
+          songId: FIRST,
+          name: 'Acoustic',
+          source: '[D]New',
+          expectedMatchSources: [firstArr.source],
+          expectedTitleKey: 'different title after rename',
+        },
+      ],
+      false,
+    )
+    expect(renamedTitle.kind).toBe('changed')
+
+    const missingSource = await importBatch(
+      deps,
+      [
+        {
+          kind: 'arrangement',
+          songId: FIRST,
+          name: 'Acoustic',
+          source: '[D]New',
+          expectedMatchSources: ['[G]No longer stored'],
+        },
+      ],
+      false,
+    )
+    expect(missingSource.kind).toBe('changed')
+
+    // Add a second song holding firstArr.source -> uniqueness predicate now fails as `changed` (Sol B2).
+    const secondSong = await importBatch(
+      deps,
+      [
+        {
+          kind: 'song',
+          fields: {
+            title: 'Other Song',
+            alternateTitle: null,
+            language: null,
+            notes: null,
+            sourceReference: null,
+          },
+          arrangementName: 'Original',
+          source: firstArr.source,
+        },
+      ],
+      false,
+    )
+    expect(secondSong.kind).toBe('ok')
+    const outboxAfterSecond = await tables.outbox.count()
+    const nowAmbiguous = await importBatch(
+      deps,
+      [
+        {
+          kind: 'arrangement',
+          songId: FIRST,
+          name: 'Acoustic',
+          source: '[D]New',
+          expectedMatchSources: [firstArr.source],
+        },
+      ],
+      false,
+    )
+    expect(nowAmbiguous.kind).toBe('changed')
+    expect(await tables.outbox.count()).toBe(outboxAfterSecond)
     library.close()
   })
 })
