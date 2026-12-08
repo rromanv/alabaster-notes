@@ -27,6 +27,7 @@ export class PerformingLock {
   #active = false
   #generation = 0
   #releaseHold: (() => void) | null = null
+  #inFlightLock: Promise<void> | null = null
 
   readonly #onPageHide = (): void => {
     if (!this.#active) return
@@ -85,14 +86,20 @@ export class PerformingLock {
     return promise
   }
 
-  release(): void {
-    if (!this.#active) return
+  /**
+   * Exits performing state and resolves ONLY once the underlying shared Web Lock request has
+   * actually settled and released the lock (C3 PLAN.md AM15a).
+   */
+  release(): Promise<void> {
+    if (!this.#active) return this.#inFlightLock ?? Promise.resolve()
     this.#active = false
     this.#generation += 1
     this.#win?.removeEventListener('pagehide', this.#onPageHide)
     this.#win?.removeEventListener('pageshow', this.#onPageShow)
+    const pending = this.#inFlightLock
     this.#releaseCurrent()
     this.#flushWaiters(false)
+    return pending ?? Promise.resolve()
   }
 
   #requestShared(): void {
@@ -101,7 +108,7 @@ export class PerformingLock {
       this.#flushWaiters(true)
       return
     }
-    void this.#locks
+    const requestPromise = this.#locks
       .request(PERFORMING_LOCK, { mode: 'shared' }, async () => {
         if (!this.#active || gen !== this.#generation) return
         await new Promise<void>((resolveRelease) => {
@@ -114,6 +121,12 @@ export class PerformingLock {
           this.#flushWaiters(false)
         }
       })
+      .finally(() => {
+        if (this.#inFlightLock === requestPromise) {
+          this.#inFlightLock = null
+        }
+      })
+    this.#inFlightLock = requestPromise
   }
 
   #releaseCurrent(): void {

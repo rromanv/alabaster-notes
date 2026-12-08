@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 
 import type { RemoveLocalOutcome } from '@/bootstrap/runner'
 import LiveRegion from '@/components/LiveRegion.vue'
@@ -147,19 +147,27 @@ async function prepare(): Promise<void> {
   }
 }
 
+let releaseSyncPause: (() => void) | null = null
 watch(
   open,
   (isOpen) => {
     if (isOpen) {
+      releaseSyncPause ??= account.pauseAutoSync()
       errorText.value = null
       draftTooLargeHit.value = false
       void prepare()
     } else {
       prepareGen += 1
+      releaseSyncPause?.()
+      releaseSyncPause = null
     }
   },
   { immediate: true },
 )
+onScopeDispose(() => {
+  releaseSyncPause?.()
+  releaseSyncPause = null
+})
 
 // Close cleanly if another tab switched or cleared the profile while the dialog was idle.
 watch(

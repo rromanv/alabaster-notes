@@ -4,7 +4,11 @@ import { applyApiHeaders } from './headers'
 /** Seconds clients should wait before retrying a 503 (PLAN.md §5.3, §6). */
 export const RETRY_AFTER_SECONDS = 30
 
-const RETRYABLE: ReadonlySet<ErrorCode> = new Set(['AUTH_UNAVAILABLE', 'SERVICE_UNAVAILABLE'])
+const RETRYABLE: ReadonlySet<ErrorCode> = new Set([
+  'RATE_LIMITED',
+  'AUTH_UNAVAILABLE',
+  'SERVICE_UNAVAILABLE',
+])
 
 /** A failure with a stable code. Thrown anywhere; answered by the app's error handler. */
 export class ApiError extends Error {

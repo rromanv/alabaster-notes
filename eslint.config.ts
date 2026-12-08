@@ -146,13 +146,14 @@ export default defineConfigWithVueTs(
     rules: { 'no-restricted-syntax': restrictedSyntax('editorContent') },
   },
   {
-    // Library, setlists, backup, and storage use the light engine entry only (B2 §2, C1 §6, C2 §3).
+    // Library, setlists, backup, sync, and storage use the light engine entry only (B2 §2, C1 §6, C2 §3, C3 §1).
     name: 'app/client-light-engine',
     files: [
       'src/client/library/**/*.ts',
       'src/client/db/**/*.ts',
       'src/client/setlists/**/*.ts',
       'src/client/backup/**/*.ts',
+      'src/client/sync/**/*.ts',
     ],
     plugins: { 'app-local': appLocalPlugin },
     rules: { 'app-local/light-engine-only': 'error' },

@@ -14,6 +14,7 @@ import {
   type BackupPreferenceKey,
   type BackupPreferences,
 } from '@/db/library/preferences'
+import { bodyOf } from '@/db/library/records'
 import type { ArrangementRecord, SetlistEntryRecord } from '@/db/records'
 import type { PreparedFile } from '@/export/download'
 import { arrangementBase, sanitizeFilename, uniqueNames } from '@/export/filename'
@@ -344,7 +345,7 @@ export async function exportFullBackup(
     })
   }
 
-  // Strict portable body projections for open conflicts (AM5, AM13)
+  // Strict portable body projections for open conflicts (C2 AM5/AM13, C3 AM3/AM10)
   const manifestConflicts: BackupOpenConflict[] = []
   for (const conflict of snapshot.openConflicts) {
     const type = conflict.entityType
@@ -358,9 +359,25 @@ export async function exportFullBackup(
     ) {
       continue
     }
-    const local = projectConflictSide(type, conflict.local)
+    const liveLocalRecord =
+      type === 'song'
+        ? snapshot.songs.get(conflict.entityId)
+        : type === 'arrangement'
+          ? snapshot.arrangements.get(conflict.entityId)
+          : type === 'setlist'
+            ? snapshot.setlists.get(conflict.entityId)
+            : type === 'setlistEntry'
+              ? snapshot.setlistEntries.get(conflict.entityId)
+              : type === 'tag'
+                ? snapshot.tags.get(conflict.entityId)
+                : snapshot.songTags.get(conflict.entityId)
+    const rawLocal =
+      liveLocalRecord !== undefined ? bodyOf(type, liveLocalRecord as never) : conflict.local
+    const local = projectConflictSide(type, rawLocal)
     const remote = projectConflictSide(type, conflict.remote)
     if (local === null || remote === null) continue
+    const localDeleted =
+      liveLocalRecord !== undefined ? liveLocalRecord.deletedAt !== null : conflict.localDeleted
     manifestConflicts.push({
       id: conflict.id,
       entityType: type,
@@ -368,6 +385,8 @@ export async function exportFullBackup(
       createdAt: conflict.createdAt,
       local,
       remote,
+      ...(localDeleted === true ? { localDeleted: true } : {}),
+      ...(conflict.remoteDeleted === true ? { remoteDeleted: true } : {}),
     } as BackupOpenConflict)
   }
 

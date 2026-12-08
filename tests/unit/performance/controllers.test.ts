@@ -370,7 +370,7 @@ describe('PERF-08 non-disruptive SW updates, Web-Lock guard, and AccountRuntime 
       expect(heldCount).toBe(1)
     })
 
-    lock.release()
+    await lock.release()
     await vi.waitFor(() => {
       expect(heldCount).toBe(0)
     })
@@ -411,7 +411,7 @@ describe('PERF-08 non-disruptive SW updates, Web-Lock guard, and AccountRuntime 
       expect(resolvedWith).toBe(true)
     })
     expect(lock2.held).toBe(true)
-    lock2.release()
+    await lock2.release()
 
     // Rejected Web Lock must resolve false and never report held = true
     const rejectingLocks = {
@@ -422,7 +422,7 @@ describe('PERF-08 non-disruptive SW updates, Web-Lock guard, and AccountRuntime 
     const lock3 = new PerformingLock({ locks: rejectingLocks, win: new EventTarget() })
     expect(await lock3.acquire()).toBe(false)
     expect(lock3.held).toBe(false)
-    lock3.release()
+    await lock3.release()
   })
 
   it('SW handleApplyUpdate rejects when shared lock is held or pending, and falls back to window messaging', async () => {

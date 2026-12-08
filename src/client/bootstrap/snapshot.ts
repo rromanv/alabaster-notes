@@ -55,6 +55,8 @@ export interface DownloadOptions {
   /** Tests lower this; the app uses MAX_SNAPSHOT_BYTES. */
   readonly maxBytes?: number
   readonly getPage: GetPage
+  /** Optional per-page gate (e.g. cross-tab `PERFORMING_LOCK` probe, C3 AM11); false aborts cleanly. */
+  readonly beforePage?: () => Promise<boolean>
   readonly onProgress?: (received: number, total: number) => void
 }
 
@@ -99,6 +101,9 @@ async function attempt(options: DownloadOptions): Promise<Attempt> {
   let bytes = 0
 
   for (let pages = 0; ; pages++) {
+    if (options.beforePage !== undefined && !(await options.beforePage())) {
+      return { kind: 'stopped', failure: { kind: 'aborted' } }
+    }
     const outcome = await options.getPage(
       cursor === null || after === null ? undefined : { cursor, after },
     )

@@ -48,7 +48,7 @@ function api(deps: AuthDeps): Hono<ApiEnv> {
   app.route('/me', meRoutes)
   app.route('/libraries', libraryRoutes)
   app.route('/devices', deviceRoutes(deps.now))
-  app.route('/sync', syncRoutes)
+  app.route('/sync', syncRoutes(deps.now))
   return app
 }
 

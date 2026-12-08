@@ -1,0 +1,2276 @@
+import type Dexie from 'dexie'
+import type { Table } from 'dexie'
+
+import { utf8Bytes } from '@/bootstrap/snapshot'
+
+import {
+  PUSH_MAX_OPERATIONS,
+  PUSH_TARGET_PAYLOAD_BYTES,
+  type ChangesResponse,
+  type ConflictReason,
+  type PushOperation,
+  type PushReceipt,
+} from '../../../shared/api/sync'
+import type { SnapshotItem } from '../../../shared/api/snapshot'
+import {
+  ENTITY_BODY_SCHEMAS,
+  EntityTypeSchema,
+  MAX_BODY_BYTES,
+  type EntityBody,
+  type EntityType,
+} from '../../../shared/entities'
+import { fitUtf16, LIMITS } from '../../../shared/limits'
+import { MutationSchema, type Mutation } from '../../../shared/mutations'
+import {
+  libraryTables,
+  type ArrangementRecord,
+  type ConflictRecord,
+  type OutboxEntry,
+  type SetlistEntryRecord,
+  type SongRecord,
+  type SongTagRecord,
+} from '../records'
+import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
+import { fitArrangementNameForBody } from './fit-name'
+import { bodyOf, localRevOf, recordOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
+import { checkIdentity, failureOf, type WriteResult } from './writes'
+
+/**
+ * Atomic Dexie sync storage engine (C3 PLAN.md §3.2, AM2, AM3, AM8, AM9, AM10, AM13).
+ * Persists all sync state in existing `meta['sync']`, `outbox`, `conflicts`, and the 6 entity
+ * tables with zero Dexie schema bump (`LIBRARY_SCHEMA` stays v1).
+ */
+export const SYNC_META_KEY = 'sync'
+const BOOTSTRAP_META_KEY = 'bootstrap'
+
+export interface SyncMeta {
+  readonly cursor: string | null
+  readonly lastSyncedAt: number | null
+  readonly lastAttemptAt: number | null
+  readonly consecutiveFailures: number
+  readonly nextRetryAt: number | null
+  readonly resyncRequired: boolean
+  readonly discardedKeys: readonly string[]
+  readonly pullIncomplete: boolean
+}
+
+export const DEFAULT_SYNC_META: SyncMeta = {
+  cursor: null,
+  lastSyncedAt: null,
+  lastAttemptAt: null,
+  consecutiveFailures: 0,
+  nextRetryAt: null,
+  resyncRequired: false,
+  discardedKeys: [],
+  pullIncomplete: false,
+}
+
+export interface ClaimedPushOperation {
+  readonly seq: number
+  readonly operation: PushOperation
+}
+
+export interface PullApplyResult {
+  readonly kind: 'ok' | 'blocked-unsettled'
+  readonly appliedCount: number
+  readonly conflictCount: number
+  readonly rebasedCount: number
+}
+
+export interface ReconcileResult {
+  readonly kind: 'ok' | 'blocked-unsettled'
+  readonly appliedCount: number
+  readonly conflictCount: number
+  readonly rebasedCount: number
+}
+
+export type ConflictResolutionChoice =
+  'keep-mine' | 'use-server' | 'save-as-new' | 'keep-deleted' | 'restore-mine'
+
+export interface ResolveConflictInput {
+  readonly conflictId: string
+  readonly choice: ConflictResolutionChoice
+  readonly expectedLocalRev: number | null
+  readonly expectedLocalDeleted: boolean
+  readonly expectedRemoteRevision: number | null
+  /** Deterministic child-state fingerprint for parent conflicts so sibling-tab child edits trigger `changed` (Sol R2 #2). */
+  readonly expectedDependentToken?: string
+  readonly copySuffix?: string
+  readonly fallbackSongTitle?: string
+  readonly fallbackSetlistName?: string
+}
+
+export interface SyncActionDeps {
+  readonly access: LibraryAccess
+  readonly session: LibrarySession
+  readonly now?: () => number
+  readonly newId?: () => string
+}
+
+const entityKey = (type: string, id: string): string => `${type}:${id}`
+
+function isEntityType(value: string): value is EntityType {
+  return EntityTypeSchema.safeParse(value).success
+}
+
+function normalizeSyncMeta(raw: unknown, fallbackCursor: string | null): SyncMeta {
+  if (typeof raw !== 'object' || raw === null) {
+    return { ...DEFAULT_SYNC_META, cursor: fallbackCursor }
+  }
+  const obj = raw as Record<string, unknown>
+  const cursor =
+    typeof obj.cursor === 'string' && /^(0|[1-9][0-9]*)$/.test(obj.cursor)
+      ? obj.cursor
+      : fallbackCursor
+  const lastSyncedAt =
+    typeof obj.lastSyncedAt === 'number' && Number.isFinite(obj.lastSyncedAt)
+      ? obj.lastSyncedAt
+      : null
+  const lastAttemptAt =
+    typeof obj.lastAttemptAt === 'number' && Number.isFinite(obj.lastAttemptAt)
+      ? obj.lastAttemptAt
+      : null
+  const consecutiveFailures =
+    typeof obj.consecutiveFailures === 'number' &&
+    Number.isInteger(obj.consecutiveFailures) &&
+    obj.consecutiveFailures >= 0
+      ? obj.consecutiveFailures
+      : 0
+  const nextRetryAt =
+    typeof obj.nextRetryAt === 'number' && Number.isFinite(obj.nextRetryAt) ? obj.nextRetryAt : null
+  const resyncRequired = obj.resyncRequired === true
+  const discardedKeys = Array.isArray(obj.discardedKeys)
+    ? obj.discardedKeys.filter((k): k is string => typeof k === 'string')
+    : []
+  const pullIncomplete = obj.pullIncomplete === true
+  return {
+    cursor,
+    lastSyncedAt,
+    lastAttemptAt,
+    consecutiveFailures,
+    nextRetryAt,
+    resyncRequired,
+    discardedKeys,
+    pullIncomplete,
+  }
+}
+
+async function readSyncMetaInTx(db: Dexie): Promise<SyncMeta> {
+  const tables = libraryTables(db)
+  const [syncRow, bootstrapRow] = await Promise.all([
+    tables.meta.get(SYNC_META_KEY),
+    tables.meta.get(BOOTSTRAP_META_KEY),
+  ])
+  const bootstrapObj =
+    typeof bootstrapRow?.value === 'object' && bootstrapRow.value !== null
+      ? (bootstrapRow.value as Record<string, unknown>)
+      : null
+  const fallbackCursor = typeof bootstrapObj?.cursor === 'string' ? bootstrapObj.cursor : null
+  return normalizeSyncMeta(syncRow?.value, fallbackCursor)
+}
+
+async function writeSyncMetaInTx(
+  db: Dexie,
+  libraryId: string,
+  patch: Partial<SyncMeta>,
+): Promise<SyncMeta> {
+  const tables = libraryTables(db)
+  const current = await readSyncMetaInTx(db)
+  const next: SyncMeta = {
+    ...current,
+    ...patch,
+    discardedKeys:
+      patch.discardedKeys !== undefined ? [...new Set(patch.discardedKeys)] : current.discardedKeys,
+  }
+  await tables.meta.put({ key: SYNC_META_KEY, libraryId, value: next })
+  return next
+}
+
+export async function readSyncMeta(db: Dexie): Promise<SyncMeta> {
+  const tables = libraryTables(db)
+  return db.transaction('r', tables.meta, () => readSyncMetaInTx(db))
+}
+
+export async function writeSyncMeta(
+  db: Dexie,
+  libraryId: string,
+  patch: Partial<SyncMeta>,
+): Promise<SyncMeta> {
+  const tables = libraryTables(db)
+  return db.transaction('rw', tables.meta, () => writeSyncMetaInTx(db, libraryId, patch))
+}
+
+/** True while any non-failed outbox row has `attempts >= 1` (unknown server outcome, AM8). */
+export async function hasUnsettledAttemptedOutbox(db: Dexie): Promise<boolean> {
+  const tables = libraryTables(db)
+  const rows = await tables.outbox.toArray()
+  return rows.some((row) => row.status !== 'failed' && row.attempts >= 1)
+}
+
+function parentKeysOfBody(type: EntityType, body: Record<string, unknown>): string[] {
+  switch (type) {
+    case 'arrangement':
+      return typeof body.songId === 'string' ? [entityKey('song', body.songId)] : []
+    case 'setlistEntry':
+      return typeof body.setlistId === 'string' ? [entityKey('setlist', body.setlistId)] : []
+    case 'songTag': {
+      const keys: string[] = []
+      if (typeof body.songId === 'string') keys.push(entityKey('song', body.songId))
+      if (typeof body.tagId === 'string') keys.push(entityKey('tag', body.tagId))
+      return keys
+    }
+    case 'song':
+    case 'setlist':
+    case 'tag':
+      return []
+  }
+}
+
+type WireMutation = PushOperation['mutation']
+
+function parseMutation(raw: unknown): WireMutation | null {
+  const parsed = MutationSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+function isParentType(type: EntityType): boolean {
+  return type === 'song' || type === 'setlist' || type === 'tag'
+}
+
+/**
+ * Atomically claims the next bounded push batch respecting strict head-op-only per entity,
+ * parent/child staging barriers (AM13), open conflicts, failed entities, and discarded keys.
+ */
+export async function claimPushBatch(
+  db: Dexie,
+  now: number,
+  maxOps: number = PUSH_MAX_OPERATIONS,
+  maxBytes: number = PUSH_TARGET_PAYLOAD_BYTES,
+): Promise<ClaimedPushOperation[]> {
+  const tables = libraryTables(db)
+  return db.transaction(
+    'rw',
+    [
+      tables.outbox,
+      tables.conflicts,
+      tables.meta,
+      tables.arrangements,
+      tables.setlistEntries,
+      tables.songTags,
+    ],
+    async () => {
+      const [rawOutbox, allConflicts, meta, arrangements, setlistEntries, songTags] =
+        await Promise.all([
+          tables.outbox.orderBy('seq').toArray(),
+          tables.conflicts.toArray(),
+          readSyncMetaInTx(db),
+          tables.arrangements.toArray(),
+          tables.setlistEntries.toArray(),
+          tables.songTags.toArray(),
+        ])
+
+      // Recover any stale `'in-flight'` rows left behind by a closed/crashed tab while keeping
+      // their original `opId`, payload, `baseRevision`, and `attempts >= 1` intact (Sol #1, Opus B1).
+      const allOutbox: OutboxEntry[] = []
+      for (const row of rawOutbox) {
+        if (row.status === 'in-flight' && row.seq !== undefined) {
+          await tables.outbox.update(row.seq, { status: 'pending' })
+          allOutbox.push({ ...row, status: 'pending' })
+        } else {
+          allOutbox.push(row)
+        }
+      }
+
+      const arrById = new Map(arrangements.map((r) => [r.id, r]))
+      const entryById = new Map(setlistEntries.map((r) => [r.id, r]))
+      const songTagById = new Map(songTags.map((r) => [r.id, r]))
+
+      const parentKeysForEntry = (
+        type: EntityType,
+        id: string,
+        mutation: WireMutation | null,
+      ): string[] => {
+        if (mutation !== null && mutation.op === 'put') {
+          return parentKeysOfBody(type, mutation.body as Record<string, unknown>)
+        }
+        switch (type) {
+          case 'arrangement': {
+            const r = arrById.get(id)
+            return r !== undefined ? [entityKey('song', r.songId)] : []
+          }
+          case 'setlistEntry': {
+            const r = entryById.get(id)
+            return r !== undefined ? [entityKey('setlist', r.setlistId)] : []
+          }
+          case 'songTag': {
+            const r = songTagById.get(id)
+            return r !== undefined ? [entityKey('song', r.songId), entityKey('tag', r.tagId)] : []
+          }
+          default:
+            return []
+        }
+      }
+
+      const openConflictKeys = new Set<string>()
+      const parentsWithChildWork = new Set<string>()
+      const unsettledParentCreates = new Set<string>()
+
+      for (const conflict of allConflicts) {
+        if (conflict.status !== 'open') continue
+        openConflictKeys.add(entityKey(conflict.entityType, conflict.entityId))
+        if (isEntityType(conflict.entityType)) {
+          const body =
+            typeof conflict.local === 'object' && conflict.local !== null
+              ? (conflict.local as Record<string, unknown>)
+              : null
+          const pKeys =
+            body !== null
+              ? parentKeysOfBody(conflict.entityType, body)
+              : parentKeysForEntry(conflict.entityType, conflict.entityId, null)
+          for (const pk of pKeys) parentsWithChildWork.add(pk)
+        }
+      }
+
+      const discardedKeys = new Set(meta.discardedKeys)
+      const headByKey = new Map<string, OutboxEntry>()
+      const blockedKeys = new Set<string>()
+
+      for (const row of allOutbox) {
+        const key = entityKey(row.entityType, row.entityId)
+        if (!headByKey.has(key)) headByKey.set(key, row)
+        if (row.status === 'failed') blockedKeys.add(key)
+
+        if (isEntityType(row.entityType)) {
+          const mut = parseMutation(row.mutation)
+          for (const pk of parentKeysForEntry(row.entityType, row.entityId, mut)) {
+            parentsWithChildWork.add(pk)
+          }
+          if (
+            isParentType(row.entityType) &&
+            row.baseRevision === null &&
+            mut !== null &&
+            mut.op === 'put'
+          ) {
+            unsettledParentCreates.add(key)
+          }
+        }
+      }
+
+      interface Candidate {
+        readonly row: OutboxEntry
+        readonly seq: number
+        readonly op: PushOperation
+        readonly tier: number
+      }
+      const candidates: Candidate[] = []
+
+      for (const [key, row] of headByKey) {
+        if (row.seq === undefined) continue
+        if (row.status === 'failed' || row.status === 'in-flight') continue
+        if (blockedKeys.has(key) || openConflictKeys.has(key) || discardedKeys.has(key)) continue
+        if (!isEntityType(row.entityType)) continue
+        const mutation = parseMutation(row.mutation)
+        if (mutation === null) continue
+
+        // AM13 parent-delete barrier (unsent deletes only; attempted ops replay for their receipt).
+        if (
+          row.attempts === 0 &&
+          mutation.op === 'delete' &&
+          isParentType(row.entityType) &&
+          parentsWithChildWork.has(key)
+        ) {
+          continue
+        }
+
+        // AM13 child-put barrier (unsent puts only; attempted ops replay for their receipt).
+        if (row.attempts === 0 && mutation.op === 'put' && !isParentType(row.entityType)) {
+          const pKeys = parentKeysForEntry(row.entityType, row.entityId, mutation)
+          const parentBlocked = pKeys.some(
+            (pk) =>
+              unsettledParentCreates.has(pk) ||
+              openConflictKeys.has(pk) ||
+              blockedKeys.has(pk) ||
+              discardedKeys.has(pk),
+          )
+          if (parentBlocked) continue
+        }
+
+        // Ordering tiers: 0 = parent puts, 1 = child puts, 2 = child deletes, 3 = parent deletes.
+        const tier =
+          mutation.op === 'put'
+            ? isParentType(row.entityType)
+              ? 0
+              : 1
+            : isParentType(row.entityType)
+              ? 3
+              : 2
+
+        candidates.push({
+          row,
+          seq: row.seq,
+          op: {
+            opId: row.opId,
+            entityType: row.entityType,
+            entityId: row.entityId,
+            baseRevision: row.baseRevision,
+            mutation,
+          },
+          tier,
+        })
+      }
+
+      candidates.sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : a.seq - b.seq))
+
+      const claimed: ClaimedPushOperation[] = []
+      let totalBytes = 128
+      for (const candidate of candidates) {
+        if (claimed.length >= maxOps) break
+        const opBytes = utf8Bytes(JSON.stringify(candidate.op)) + 4
+        if (claimed.length > 0 && totalBytes + opBytes > maxBytes) break
+        totalBytes += opBytes
+        await tables.outbox.update(candidate.seq, {
+          status: 'in-flight',
+          attempts: candidate.row.attempts + 1,
+          lastAttemptAt: now,
+        })
+        claimed.push({ seq: candidate.seq, operation: candidate.op })
+      }
+      return claimed
+    },
+  )
+}
+
+/**
+ * Releases claimed `'in-flight'` rows after a non-OK push response:
+ * - `'retryable'`: returns to `'pending'` keeping `attempts >= 1` so pull stays blocked (AM8).
+ * - `'failed'`: persists terminal `400`/`422` validation failure so it never auto-resends (AM5).
+ */
+export async function releasePushBatch(
+  db: Dexie,
+  seqs: readonly number[],
+  mode: 'retryable' | 'failed' = 'retryable',
+  errorCode?: string,
+): Promise<void> {
+  if (seqs.length === 0) return
+  const tables = libraryTables(db)
+  await db.transaction('rw', tables.outbox, async () => {
+    for (const seq of seqs) {
+      const row = await tables.outbox.get(seq)
+      if (row !== undefined && row.status === 'in-flight') {
+        if (mode === 'failed') {
+          await tables.outbox.update(seq, {
+            status: 'failed',
+            lastErrorCode: errorCode ?? 'VALIDATION_FAILED',
+          })
+        } else {
+          await tables.outbox.update(seq, { status: 'pending' })
+        }
+      }
+    }
+  })
+}
+
+async function touchParentSongIfNeeded(
+  db: Dexie,
+  type: EntityType,
+  record: RecordOfType[EntityType],
+  now: number,
+): Promise<void> {
+  if (type !== 'arrangement' && type !== 'songTag') return
+  const songId = (record as ArrangementRecord | SongTagRecord).songId
+  const tables = libraryTables(db)
+  const song = await tables.songs.get(songId)
+  if (song === undefined || song.deletedAt !== null) return
+  await tables.songs.put({
+    ...song,
+    touchRev: touchRevOf(song) + 1,
+    touchedAt: Math.max(song.touchedAt ?? song.updatedAt, now),
+  })
+}
+
+async function rebaseUnsentFollowUps(
+  outbox: Table<OutboxEntry, number>,
+  type: EntityType,
+  entityId: string,
+  newRevision: number | null,
+  expectedOldBase?: number | null,
+): Promise<void> {
+  const rows = await outbox.where('[entityType+entityId]').equals([type, entityId]).toArray()
+  for (const row of rows) {
+    if (row.seq === undefined) continue
+    // AM8: rebase ONLY strictly unsent follow-ups (status === 'pending' && attempts === 0).
+    if (row.status === 'pending' && row.attempts === 0) {
+      if (expectedOldBase !== undefined && row.baseRevision !== expectedOldBase) continue
+      await outbox.update(row.seq, { baseRevision: newRevision })
+    }
+  }
+}
+
+async function upsertOpenConflict(
+  conflicts: Table<ConflictRecord, string>,
+  params: {
+    readonly libraryId: string
+    readonly entityType: EntityType
+    readonly entityId: string
+    readonly baseRevision: number | null
+    readonly local: unknown
+    readonly remote: unknown
+    readonly localDeleted: boolean
+    readonly remoteDeleted: boolean
+    readonly remoteRevision: number | null
+    readonly remoteUpdatedAt: number
+    readonly remoteDeletedAt: number | null
+    readonly localUpdatedAt: number
+    readonly conflictReason: ConflictReason
+    readonly now: number
+    readonly newId: () => string
+  },
+): Promise<void> {
+  const existing = await conflicts
+    .where('[entityType+entityId]')
+    .equals([params.entityType, params.entityId])
+    .filter((c) => c.status === 'open')
+    .first()
+  if (existing !== undefined) {
+    await conflicts.put({
+      ...existing,
+      local: params.local,
+      remote: params.remote,
+      localDeleted: params.localDeleted,
+      remoteDeleted: params.remoteDeleted,
+      remoteRevision: params.remoteRevision,
+      remoteUpdatedAt: params.remoteUpdatedAt,
+      remoteDeletedAt: params.remoteDeletedAt,
+      localUpdatedAt: params.localUpdatedAt,
+      conflictReason: params.conflictReason,
+    })
+    return
+  }
+  await conflicts.put({
+    id: params.newId(),
+    libraryId: params.libraryId,
+    entityType: params.entityType,
+    entityId: params.entityId,
+    status: 'open',
+    baseRevision: params.baseRevision,
+    local: params.local,
+    remote: params.remote,
+    createdAt: params.now,
+    localDeleted: params.localDeleted,
+    remoteDeleted: params.remoteDeleted,
+    remoteRevision: params.remoteRevision,
+    remoteUpdatedAt: params.remoteUpdatedAt,
+    remoteDeletedAt: params.remoteDeletedAt,
+    localUpdatedAt: params.localUpdatedAt,
+    conflictReason: params.conflictReason,
+  })
+}
+
+function parseServerBody(type: EntityType, json: string): EntityBody<EntityType> | null {
+  try {
+    const raw: unknown = JSON.parse(json)
+    const parsed = ENTITY_BODY_SCHEMAS[type].safeParse(raw)
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Applies push receipts atomically in ONE Dexie transaction (AM2, AM3, AM8, Sol #4, Opus NB #3/#12).
+ * - When `claimed` is supplied, validates every receipt strictly against the claimed batch
+ *   (`opId`, `entityType`, `entityId`, no duplicates) and verifies `(seq, opId, entity, in-flight)`
+ *   in Dexie before touching any row. Any unacknowledged claimed row is returned in `missingSeqs`.
+ * - Never bumps `localRev` on accepted receipts so `ChartEditorView` autosave never falsely pauses.
+ * - Includes post-pruning identical-content convergence fallback on conflict receipts (`attempts >= 1`).
+ */
+export async function applyPushReceipts(
+  db: Dexie,
+  libraryId: string,
+  receipts: readonly PushReceipt[],
+  now: number,
+  newId: () => string = () => crypto.randomUUID(),
+  claimed?: readonly ClaimedPushOperation[],
+): Promise<{
+  readonly acceptedCount: number
+  readonly conflictCount: number
+  readonly rejectedCount: number
+  readonly invalidBatch: boolean
+  readonly missingSeqs: readonly number[]
+}> {
+  const claimedByOpId =
+    claimed !== undefined ? new Map(claimed.map((c) => [c.operation.opId, c])) : null
+  const seenOpIds = new Set<string>()
+  if (claimedByOpId !== null) {
+    // Reject duplicate, mismatched, or incomplete receipt batches atomically BEFORE mutating any row (Sol R2 / Opus NB #1).
+    for (const receipt of receipts) {
+      if (seenOpIds.has(receipt.opId)) {
+        return {
+          acceptedCount: 0,
+          conflictCount: 0,
+          rejectedCount: 0,
+          invalidBatch: true,
+          missingSeqs: claimed?.map((c) => c.seq) ?? [],
+        }
+      }
+      seenOpIds.add(receipt.opId)
+      const match = claimedByOpId.get(receipt.opId)
+      if (
+        match === undefined ||
+        match.operation.entityType !== receipt.entityType ||
+        match.operation.entityId !== receipt.entityId
+      ) {
+        return {
+          acceptedCount: 0,
+          conflictCount: 0,
+          rejectedCount: 0,
+          invalidBatch: true,
+          missingSeqs: claimed?.map((c) => c.seq) ?? [],
+        }
+      }
+    }
+    if (claimed !== undefined && seenOpIds.size !== claimed.length) {
+      return {
+        acceptedCount: 0,
+        conflictCount: 0,
+        rejectedCount: 0,
+        invalidBatch: true,
+        missingSeqs: claimed.map((c) => c.seq),
+      }
+    }
+  }
+
+  const tables = libraryTables(db)
+  const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
+  return db.transaction(
+    'rw',
+    [...entityTables, tables.outbox, tables.conflicts, tables.meta],
+    async () => {
+      let acceptedCount = 0
+      let conflictCount = 0
+      let rejectedCount = 0
+      const acknowledgedSeqs = new Set<number>()
+
+      for (const receipt of receipts) {
+        const expectedClaim = claimedByOpId?.get(receipt.opId)
+        const entry =
+          expectedClaim !== undefined
+            ? await tables.outbox.get(expectedClaim.seq)
+            : await tables.outbox.where('opId').equals(receipt.opId).first()
+        if (entry?.seq === undefined) continue
+        if (
+          entry.opId !== receipt.opId ||
+          entry.entityType !== receipt.entityType ||
+          entry.entityId !== receipt.entityId ||
+          entry.status !== 'in-flight'
+        ) {
+          continue
+        }
+        acknowledgedSeqs.add(entry.seq)
+        const type = receipt.entityType
+        const entityTable = db.table<RecordOfType[typeof type], string>(TABLE_OF[type])
+        const liveRecord = await entityTable.get(receipt.entityId)
+
+        if (receipt.status === 'accepted' || receipt.status === 'already-applied') {
+          await tables.outbox.delete(entry.seq)
+          if (liveRecord !== undefined && receipt.revision !== null) {
+            // AM3: update revision ONLY without bumping localRev.
+            await entityTable.put({
+              ...liveRecord,
+              revision: receipt.revision,
+            })
+          }
+          await rebaseUnsentFollowUps(
+            tables.outbox,
+            type,
+            receipt.entityId,
+            receipt.revision,
+            entry.baseRevision,
+          )
+          acceptedCount += 1
+          continue
+        }
+
+        if (receipt.status === 'conflict') {
+          const remoteBody = parseServerBody(type, receipt.serverData)
+          const mut = parseMutation(entry.mutation)
+
+          // AM2/Sol #4 post-pruning identical-content fallback: if our attempted `put` matches the
+          // live server body identically after applied_operations pruning, converge cleanly!
+          if (
+            entry.attempts >= 1 &&
+            receipt.conflictReason === 'revision-mismatch' &&
+            receipt.serverDeletedAt === null &&
+            receipt.serverRevision !== null &&
+            remoteBody !== null &&
+            mut?.op === 'put' &&
+            bodiesMatchNormalized(type, mut.body, remoteBody)
+          ) {
+            await tables.outbox.delete(entry.seq)
+            if (liveRecord !== undefined) {
+              await entityTable.put({
+                ...liveRecord,
+                revision: receipt.serverRevision,
+              })
+            }
+            await rebaseUnsentFollowUps(
+              tables.outbox,
+              type,
+              receipt.entityId,
+              receipt.serverRevision,
+              entry.baseRevision,
+            )
+            acceptedCount += 1
+            continue
+          }
+
+          await tables.outbox.update(entry.seq, {
+            status: 'failed',
+            lastErrorCode: 'CONFLICT',
+          })
+          const localDeleted =
+            liveRecord !== undefined ? liveRecord.deletedAt !== null : mut?.op === 'delete'
+          const localBody =
+            liveRecord !== undefined
+              ? bodyOf(type, liveRecord as never)
+              : mut?.op === 'put'
+                ? mut.body
+                : remoteBody
+          if (remoteBody !== null && localBody !== null) {
+            await upsertOpenConflict(tables.conflicts, {
+              libraryId,
+              entityType: type,
+              entityId: receipt.entityId,
+              baseRevision: entry.baseRevision,
+              local: localBody,
+              remote: remoteBody,
+              localDeleted,
+              remoteDeleted: receipt.serverDeletedAt !== null,
+              remoteRevision: receipt.serverRevision,
+              remoteUpdatedAt: receipt.serverUpdatedAt,
+              remoteDeletedAt: receipt.serverDeletedAt,
+              localUpdatedAt: liveRecord?.updatedAt ?? now,
+              conflictReason: receipt.conflictReason,
+              now,
+              newId,
+            })
+          }
+          conflictCount += 1
+          continue
+        }
+
+        // Rejected (`VALIDATION_FAILED` / `NOT_FOUND` / `UNPROCESSABLE_ENTITY`)
+        await tables.outbox.update(entry.seq, {
+          status: 'failed',
+          lastErrorCode: receipt.code,
+        })
+        rejectedCount += 1
+      }
+
+      const missingSeqs =
+        claimed !== undefined
+          ? claimed.filter((c) => !acknowledgedSeqs.has(c.seq)).map((c) => c.seq)
+          : []
+      for (const seq of missingSeqs) {
+        const row = await tables.outbox.get(seq)
+        if (row !== undefined && row.status === 'in-flight') {
+          await tables.outbox.update(seq, { status: 'pending' })
+        }
+      }
+
+      return { acceptedCount, conflictCount, rejectedCount, invalidBatch: false, missingSeqs }
+    },
+  )
+}
+
+function bodiesMatchNormalized(
+  type: EntityType,
+  localMutationBody: unknown,
+  remoteParsedBody: EntityBody<EntityType>,
+): boolean {
+  const parsedLocal = ENTITY_BODY_SCHEMAS[type].safeParse(localMutationBody)
+  if (!parsedLocal.success) return false
+  return JSON.stringify(parsedLocal.data) === JSON.stringify(remoteParsedBody)
+}
+
+function buildRemoteRecord<T extends EntityType>(
+  type: T,
+  body: EntityBody<T>,
+  existing: RecordOfType[T] | undefined,
+  envelope: {
+    readonly id: string
+    readonly libraryId: string
+    readonly revision: number
+    readonly updatedAt: number
+    readonly deletedAt: number | null
+  },
+): RecordOfType[T] {
+  const base = recordOf(type, body, envelope)
+  const localRev = existing === undefined ? 1 : localRevOf(existing) + 1
+  if (type === 'song') {
+    const existingSong = existing as SongRecord | undefined
+    return {
+      ...base,
+      localRev,
+      touchRev: existingSong === undefined ? 1 : touchRevOf(existingSong) + 1,
+      touchedAt: Math.max(existingSong?.touchedAt ?? 0, envelope.updatedAt),
+    }
+  }
+  return { ...base, localRev }
+}
+
+/**
+ * Computes parent entity keys (`song:<id>`, `setlist:<id>`, `tag:<id>`) that currently have
+ * dependent local child work (outbox rows, open conflicts, or unsynced live children) so remote
+ * parent tombstones never silently orphan or hide child work (AM10, Sol #2, Opus NB #1).
+ */
+async function parentsWithDependentWorkInTx(
+  db: Dexie,
+  libraryId: string,
+  allOutbox: readonly OutboxEntry[],
+  allConflicts: readonly ConflictRecord[],
+): Promise<Set<string>> {
+  const tables = libraryTables(db)
+  const [arrangements, setlistEntries, songTags] = await Promise.all([
+    tables.arrangements.toArray(),
+    tables.setlistEntries.toArray(),
+    tables.songTags.toArray(),
+  ])
+  const arrById = new Map(arrangements.map((r) => [r.id, r]))
+  const entryById = new Map(setlistEntries.map((r) => [r.id, r]))
+  const songTagById = new Map(songTags.map((r) => [r.id, r]))
+
+  const parents = new Set<string>()
+  const addChildParents = (type: string, id: string, rawBody?: unknown): void => {
+    if (typeof rawBody === 'object' && rawBody !== null && isEntityType(type)) {
+      for (const pk of parentKeysOfBody(type, rawBody as Record<string, unknown>)) parents.add(pk)
+    }
+    if (type === 'arrangement') {
+      const r = arrById.get(id)
+      if (r !== undefined) parents.add(entityKey('song', r.songId))
+    } else if (type === 'setlistEntry') {
+      const r = entryById.get(id)
+      if (r !== undefined) parents.add(entityKey('setlist', r.setlistId))
+    } else if (type === 'songTag') {
+      const r = songTagById.get(id)
+      if (r !== undefined) {
+        parents.add(entityKey('song', r.songId))
+        parents.add(entityKey('tag', r.tagId))
+      }
+    }
+  }
+
+  for (const row of allOutbox) {
+    if (row.libraryId !== libraryId) continue
+    const mut = parseMutation(row.mutation)
+    // Only live child edits/creates protect a remotely deleted parent; tombstoned child deletes do not (Opus R2 NB #3).
+    if (mut?.op === 'delete') continue
+    addChildParents(row.entityType, row.entityId, mut?.op === 'put' ? mut.body : undefined)
+  }
+  for (const conflict of allConflicts) {
+    if (conflict.libraryId !== libraryId || conflict.status !== 'open') continue
+    if (conflict.localDeleted === true) continue
+    addChildParents(conflict.entityType, conflict.entityId, conflict.local)
+  }
+  for (const r of arrangements) {
+    if (r.libraryId === libraryId && r.deletedAt === null && r.revision === null) {
+      parents.add(entityKey('song', r.songId))
+    }
+  }
+  for (const r of setlistEntries) {
+    if (r.libraryId === libraryId && r.deletedAt === null && r.revision === null) {
+      parents.add(entityKey('setlist', r.setlistId))
+    }
+  }
+  for (const r of songTags) {
+    if (r.libraryId === libraryId && r.deletedAt === null && r.revision === null) {
+      parents.add(entityKey('song', r.songId))
+      parents.add(entityKey('tag', r.tagId))
+    }
+  }
+  return parents
+}
+
+/**
+ * Applies one incremental `/api/sync/changes` page atomically in ONE Dexie transaction (AM2, AM8, AM10).
+ * Refuses with `blocked-unsettled` if any non-failed outbox row has `attempts >= 1`.
+ */
+export async function applyPullPage(
+  db: Dexie,
+  libraryId: string,
+  page: ChangesResponse,
+  now: number,
+  newId: () => string = () => crypto.randomUUID(),
+): Promise<PullApplyResult> {
+  const tables = libraryTables(db)
+  const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
+
+  return db.transaction(
+    'rw',
+    [...entityTables, tables.outbox, tables.conflicts, tables.meta],
+    async () => {
+      const [allOutbox, allConflicts, meta] = await Promise.all([
+        tables.outbox.orderBy('seq').toArray(),
+        tables.conflicts.toArray(),
+        readSyncMetaInTx(db),
+      ])
+
+      if (allOutbox.some((row) => row.status !== 'failed' && row.attempts >= 1)) {
+        return { kind: 'blocked-unsettled', appliedCount: 0, conflictCount: 0, rebasedCount: 0 }
+      }
+
+      const parentsWithChildWork = await parentsWithDependentWorkInTx(
+        db,
+        libraryId,
+        allOutbox,
+        allConflicts,
+      )
+      const discarded = new Set(meta.discardedKeys)
+      const outboxByKey = new Map<string, OutboxEntry[]>()
+      for (const row of allOutbox) {
+        const key = entityKey(row.entityType, row.entityId)
+        const list = outboxByKey.get(key)
+        if (list === undefined) outboxByKey.set(key, [row])
+        else list.push(row)
+      }
+      const openConflictByKey = new Map<string, ConflictRecord>()
+      for (const conflict of allConflicts) {
+        if (conflict.status === 'open') {
+          openConflictByKey.set(entityKey(conflict.entityType, conflict.entityId), conflict)
+        }
+      }
+
+      let appliedCount = 0
+      let conflictCount = 0
+      let rebasedCount = 0
+
+      for (const item of page.items) {
+        const type = item.type
+        const parsedBody = parseServerBody(type, item.data)
+        if (parsedBody === null) {
+          throw new Error(`Invalid remote ${type} payload at seq ${item.seq}`)
+        }
+        const key = entityKey(type, item.id)
+        const entityTable = db.table<RecordOfType[typeof type], string>(TABLE_OF[type])
+        const existing = await entityTable.get(item.id)
+        const rows = outboxByKey.get(key) ?? []
+        const openConflict = openConflictByKey.get(key)
+        const wasDiscarded = discarded.has(key)
+
+        // Post-discard newer local edit (AM9/AM13, Sol #3): keep newer local body and rebase!
+        if (wasDiscarded && rows.length > 0) {
+          discarded.delete(key)
+          if (item.changeType === 'upsert') {
+            if (existing !== undefined) {
+              await entityTable.put({ ...existing, revision: item.revision })
+            }
+            await rebaseUnsentFollowUps(tables.outbox, type, item.id, item.revision)
+            appliedCount += 1
+            rebasedCount += 1
+            continue
+          }
+          // Discarded key was deleted remotely while a newer edit exists locally -> preserve as conflict!
+          const head = rows[0]
+          const headMut = head !== undefined ? parseMutation(head.mutation) : null
+          if (head?.seq !== undefined && head.status !== 'failed') {
+            await tables.outbox.update(head.seq, { status: 'failed', lastErrorCode: 'CONFLICT' })
+          }
+          const localBody =
+            existing !== undefined
+              ? bodyOf(type, existing as never)
+              : headMut?.op === 'put'
+                ? headMut.body
+                : parsedBody
+          await upsertOpenConflict(tables.conflicts, {
+            libraryId,
+            entityType: type,
+            entityId: item.id,
+            baseRevision: head?.baseRevision ?? null,
+            local: localBody,
+            remote: parsedBody,
+            localDeleted:
+              existing !== undefined ? existing.deletedAt !== null : headMut?.op === 'delete',
+            remoteDeleted: true,
+            remoteRevision: item.revision,
+            remoteUpdatedAt: item.updatedAt,
+            remoteDeletedAt: item.deletedAt,
+            localUpdatedAt: existing?.updatedAt ?? now,
+            conflictReason: 'deleted',
+            now,
+            newId,
+          })
+          conflictCount += 1
+          continue
+        }
+
+        // Clean or discarded-with-no-newer-edit entity:
+        if (rows.length === 0 && openConflict === undefined) {
+          // AM10 parent-delete child guard (Sol #2): never silently tombstone a parent with child work!
+          if (
+            item.changeType === 'delete' &&
+            isParentType(type) &&
+            parentsWithChildWork.has(key) &&
+            existing !== undefined &&
+            existing.deletedAt === null
+          ) {
+            discarded.delete(key)
+            await upsertOpenConflict(tables.conflicts, {
+              libraryId,
+              entityType: type,
+              entityId: item.id,
+              baseRevision: existing.revision,
+              local: bodyOf(type, existing as never),
+              remote: parsedBody,
+              localDeleted: false,
+              remoteDeleted: true,
+              remoteRevision: item.revision,
+              remoteUpdatedAt: item.updatedAt,
+              remoteDeletedAt: item.deletedAt,
+              localUpdatedAt: existing.updatedAt,
+              conflictReason: 'deleted',
+              now,
+              newId,
+            })
+            conflictCount += 1
+            continue
+          }
+
+          const next = buildRemoteRecord(type, parsedBody as never, existing, {
+            id: item.id,
+            libraryId,
+            revision: item.revision,
+            updatedAt: item.updatedAt,
+            deletedAt: item.deletedAt,
+          })
+          await entityTable.put(next)
+          await touchParentSongIfNeeded(db, type, next, item.updatedAt)
+          discarded.delete(key)
+          appliedCount += 1
+          continue
+        }
+
+        const head = rows[0]
+        const headMut = head !== undefined ? parseMutation(head.mutation) : null
+
+        // Sol #4: Echo match ONLY on exact `lastOpId` (never silently clear deletes without matching `lastOpId`)
+        // or post-pruning identical `put` content when `lastOpId === null`.
+        const headSeq = head?.seq
+        const isEcho =
+          head !== undefined &&
+          head.status !== 'failed' &&
+          ((item.lastOpId !== null && head.opId === item.lastOpId) ||
+            (item.lastOpId === null &&
+              headMut !== null &&
+              headMut.op === 'put' &&
+              item.changeType === 'upsert' &&
+              bodiesMatchNormalized(type, headMut.body, parsedBody)))
+
+        if (isEcho && headSeq !== undefined) {
+          await tables.outbox.delete(headSeq)
+          if (existing !== undefined) {
+            await entityTable.put({
+              ...existing,
+              revision: item.revision,
+              ...(item.changeType === 'delete' ? { deletedAt: item.deletedAt } : {}),
+            })
+          }
+          await rebaseUnsentFollowUps(
+            tables.outbox,
+            type,
+            item.id,
+            item.revision,
+            head.baseRevision,
+          )
+          appliedCount += 1
+          continue
+        }
+
+        // Local pending delete without matching `lastOpId`: keep queued so push confirms explicit receipt (Sol #4).
+        if (
+          openConflict === undefined &&
+          head !== undefined &&
+          head.status === 'pending' &&
+          headMut?.op === 'delete' &&
+          item.changeType === 'delete'
+        ) {
+          continue
+        }
+
+        // Sol R4 (AGENTS.md §Local Data Integrity): Never delete outbox rows without a receipt or
+        // explicit user resolution — update an open `localDeleted` conflict to `remoteDeleted: true`
+        // so the user finishes clearing it explicitly with Keep Deleted (preventing orphan restore).
+        if (
+          openConflict !== undefined &&
+          openConflict.localDeleted === true &&
+          item.changeType === 'delete'
+        ) {
+          await tables.conflicts.put({
+            ...openConflict,
+            remote: parsedBody,
+            remoteDeleted: true,
+            remoteRevision: item.revision,
+            remoteUpdatedAt: item.updatedAt,
+            remoteDeletedAt: item.deletedAt,
+            conflictReason: 'deleted',
+          })
+          conflictCount += 1
+          continue
+        }
+
+        // Already identical base revision (e.g. pull echoes our already-accepted revision before local edit).
+        if (
+          openConflict === undefined &&
+          head !== undefined &&
+          head.status === 'pending' &&
+          head.baseRevision === item.revision &&
+          item.changeType === 'upsert'
+        ) {
+          continue
+        }
+
+        // Genuine divergence between remote change and local work: never overwrite local work!
+        if (head?.seq !== undefined && head.status !== 'failed') {
+          await tables.outbox.update(head.seq, {
+            status: 'failed',
+            lastErrorCode: 'CONFLICT',
+          })
+        }
+        const localDeleted =
+          existing !== undefined ? existing.deletedAt !== null : headMut?.op === 'delete'
+        const localBody =
+          existing !== undefined
+            ? bodyOf(type, existing as never)
+            : headMut?.op === 'put'
+              ? headMut.body
+              : parsedBody
+        await upsertOpenConflict(tables.conflicts, {
+          libraryId,
+          entityType: type,
+          entityId: item.id,
+          baseRevision: head?.baseRevision ?? openConflict?.baseRevision ?? null,
+          local: localBody,
+          remote: parsedBody,
+          localDeleted,
+          remoteDeleted: item.changeType === 'delete',
+          remoteRevision: item.revision,
+          remoteUpdatedAt: item.updatedAt,
+          remoteDeletedAt: item.deletedAt,
+          localUpdatedAt: existing?.updatedAt ?? now,
+          conflictReason: item.changeType === 'delete' ? 'deleted' : 'revision-mismatch',
+          now,
+          newId,
+        })
+        conflictCount += 1
+      }
+
+      await writeSyncMetaInTx(db, libraryId, {
+        cursor: page.cursor,
+        pullIncomplete: page.hasMore,
+        discardedKeys: [...discarded],
+        resyncRequired: false,
+      })
+
+      return { kind: 'ok', appliedCount, conflictCount, rebasedCount }
+    },
+  )
+}
+
+/**
+ * Computes a deterministic child-state token for a parent entity (`song`, `setlist`, `tag`) inside
+ * an active Dexie transaction so parent conflict resolution detects any sibling-tab child edits,
+ * outbox rows, or child conflicts that appeared after the user started reviewing (Sol R2 #2).
+ */
+export async function computeDependentFingerprintInTx(
+  db: Dexie,
+  parentType: EntityType,
+  parentId: string,
+): Promise<string> {
+  if (!isParentType(parentType)) return ''
+  const tables = libraryTables(db)
+  const children: Array<{
+    readonly type: EntityType
+    readonly id: string
+    readonly rev: number
+    readonly del: boolean
+  }> = []
+
+  if (parentType === 'song') {
+    const [arrs, links] = await Promise.all([
+      tables.arrangements.where('songId').equals(parentId).toArray(),
+      tables.songTags.where('songId').equals(parentId).toArray(),
+    ])
+    for (const a of arrs) {
+      children.push({
+        type: 'arrangement',
+        id: a.id,
+        rev: localRevOf(a),
+        del: a.deletedAt !== null,
+      })
+    }
+    for (const l of links) {
+      children.push({ type: 'songTag', id: l.id, rev: localRevOf(l), del: l.deletedAt !== null })
+    }
+  } else if (parentType === 'setlist') {
+    const entries = await tables.setlistEntries.where('setlistId').equals(parentId).toArray()
+    for (const e of entries) {
+      children.push({
+        type: 'setlistEntry',
+        id: e.id,
+        rev: localRevOf(e),
+        del: e.deletedAt !== null,
+      })
+    }
+  } else {
+    const links = await tables.songTags.where('tagId').equals(parentId).toArray()
+    for (const l of links) {
+      children.push({ type: 'songTag', id: l.id, rev: localRevOf(l), del: l.deletedAt !== null })
+    }
+  }
+
+  children.sort((a, b) =>
+    a.type !== b.type ? a.type.localeCompare(b.type) : a.id.localeCompare(b.id),
+  )
+
+  const parts: string[] = []
+  for (const child of children) {
+    const [outboxRows, conflictRows] = await Promise.all([
+      tables.outbox.where('[entityType+entityId]').equals([child.type, child.id]).toArray(),
+      tables.conflicts.where('[entityType+entityId]').equals([child.type, child.id]).toArray(),
+    ])
+    const outboxSig = outboxRows
+      .map((r) => `${r.opId}:${r.status}`)
+      .sort()
+      .join(',')
+    const conflictSig = conflictRows
+      .filter((c) => c.status === 'open')
+      .map((c) => `${c.id}:${String(c.remoteRevision ?? '')}:${String(c.remoteDeleted ?? false)}`)
+      .sort()
+      .join(',')
+    parts.push(
+      `${child.type}:${child.id}:${child.rev}:${child.del ? '1' : '0'}:${outboxSig}:${conflictSig}`,
+    )
+  }
+  return parts.join('|')
+}
+
+/**
+ * Non-destructive full-snapshot reconciliation for `410 CURSOR_EXPIRED`, `Discard` reload, or
+ * `resyncRequired` (AM2, AM8, AM9, AM10, AM13). Preserves all local pending/failed outbox work,
+ * post-discard edits, parent/child integrity, and open conflicts.
+ */
+export async function reconcileFullSnapshot(
+  db: Dexie,
+  libraryId: string,
+  items: readonly SnapshotItem[],
+  snapshotCursor: string,
+  now: number,
+  newId: () => string = () => crypto.randomUUID(),
+): Promise<ReconcileResult> {
+  const tables = libraryTables(db)
+  const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
+
+  return db.transaction(
+    'rw',
+    [...entityTables, tables.outbox, tables.conflicts, tables.meta],
+    async () => {
+      const [allOutbox, allConflicts, meta] = await Promise.all([
+        tables.outbox.orderBy('seq').toArray(),
+        tables.conflicts.toArray(),
+        readSyncMetaInTx(db),
+      ])
+
+      if (allOutbox.some((row) => row.status !== 'failed' && row.attempts >= 1)) {
+        return { kind: 'blocked-unsettled', appliedCount: 0, conflictCount: 0, rebasedCount: 0 }
+      }
+
+      const parentsWithChildWork = await parentsWithDependentWorkInTx(
+        db,
+        libraryId,
+        allOutbox,
+        allConflicts,
+      )
+      const discarded = new Set(meta.discardedKeys)
+      const outboxByKey = new Map<string, OutboxEntry[]>()
+      for (const row of allOutbox) {
+        const key = entityKey(row.entityType, row.entityId)
+        const list = outboxByKey.get(key)
+        if (list === undefined) outboxByKey.set(key, [row])
+        else list.push(row)
+      }
+      const openConflictByKey = new Map<string, ConflictRecord>()
+      for (const conflict of allConflicts) {
+        if (conflict.status === 'open') {
+          openConflictByKey.set(entityKey(conflict.entityType, conflict.entityId), conflict)
+        }
+      }
+
+      const remoteByKey = new Map<string, SnapshotItem>()
+      for (const item of items) {
+        remoteByKey.set(entityKey(item.type, item.id), item)
+      }
+
+      let appliedCount = 0
+      let conflictCount = 0
+      let rebasedCount = 0
+
+      // 1. Reconcile all live remote items.
+      for (const item of items) {
+        const type = item.type
+        const parsedBody = parseServerBody(type, item.data)
+        if (parsedBody === null) {
+          throw new Error(`Invalid snapshot ${type} payload for ${item.id}`)
+        }
+        const key = entityKey(type, item.id)
+        const entityTable = db.table<RecordOfType[typeof type], string>(TABLE_OF[type])
+        const existing = await entityTable.get(item.id)
+        const rows = outboxByKey.get(key) ?? []
+        const openConflict = openConflictByKey.get(key)
+        const wasDiscarded = discarded.has(key)
+
+        // Sol #3 (AM9/AM13): If user saved a NEW edit after Discard, preserve local body & rebase!
+        if (wasDiscarded && rows.length > 0) {
+          if (existing !== undefined) {
+            await entityTable.put({ ...existing, revision: item.revision })
+          }
+          await rebaseUnsentFollowUps(tables.outbox, type, item.id, item.revision)
+          discarded.delete(key)
+          appliedCount += 1
+          rebasedCount += 1
+          continue
+        }
+
+        if (rows.length === 0 && openConflict === undefined) {
+          const unchanged =
+            existing !== undefined &&
+            existing.deletedAt === null &&
+            existing.revision === item.revision &&
+            existing.updatedAt === item.updatedAt &&
+            !wasDiscarded
+          if (!unchanged) {
+            const next = buildRemoteRecord(type, parsedBody as never, existing, {
+              id: item.id,
+              libraryId,
+              revision: item.revision,
+              updatedAt: item.updatedAt,
+              deletedAt: null,
+            })
+            await entityTable.put(next)
+            await touchParentSongIfNeeded(db, type, next, item.updatedAt)
+            appliedCount += 1
+          }
+          discarded.delete(key)
+          continue
+        }
+
+        const head = rows[0]
+        const headMut = head !== undefined ? parseMutation(head.mutation) : null
+
+        // Identical-content convergence after pruning/compaction.
+        if (
+          head?.seq !== undefined &&
+          head.status !== 'failed' &&
+          headMut?.op === 'put' &&
+          bodiesMatchNormalized(type, headMut.body, parsedBody)
+        ) {
+          await tables.outbox.delete(head.seq)
+          if (existing !== undefined) {
+            await entityTable.put({ ...existing, revision: item.revision })
+          }
+          await rebaseUnsentFollowUps(
+            tables.outbox,
+            type,
+            item.id,
+            item.revision,
+            head.baseRevision,
+          )
+          appliedCount += 1
+          continue
+        }
+
+        // Local pending edit based on this exact revision is still valid to push!
+        if (
+          openConflict === undefined &&
+          head !== undefined &&
+          head.status === 'pending' &&
+          head.baseRevision === item.revision
+        ) {
+          continue
+        }
+
+        if (head?.seq !== undefined && head.status !== 'failed') {
+          await tables.outbox.update(head.seq, {
+            status: 'failed',
+            lastErrorCode: 'CONFLICT',
+          })
+        }
+        const localDeleted =
+          existing !== undefined ? existing.deletedAt !== null : headMut?.op === 'delete'
+        const localBody =
+          existing !== undefined
+            ? bodyOf(type, existing as never)
+            : headMut?.op === 'put'
+              ? headMut.body
+              : parsedBody
+        await upsertOpenConflict(tables.conflicts, {
+          libraryId,
+          entityType: type,
+          entityId: item.id,
+          baseRevision: head?.baseRevision ?? openConflict?.baseRevision ?? null,
+          local: localBody,
+          remote: parsedBody,
+          localDeleted,
+          remoteDeleted: false,
+          remoteRevision: item.revision,
+          remoteUpdatedAt: item.updatedAt,
+          remoteDeletedAt: null,
+          localUpdatedAt: existing?.updatedAt ?? now,
+          conflictReason: 'revision-mismatch',
+          now,
+          newId,
+        })
+        conflictCount += 1
+      }
+
+      // 2. Reconcile local live entities absent from remote snapshot (deleted remotely).
+      const allTypes: readonly EntityType[] = [
+        'song',
+        'arrangement',
+        'setlist',
+        'setlistEntry',
+        'tag',
+        'songTag',
+      ]
+      for (const type of allTypes) {
+        const entityTable = db.table<RecordOfType[typeof type], string>(TABLE_OF[type])
+        const localRows = await entityTable.toArray()
+        for (const record of localRows) {
+          if (record.libraryId !== libraryId || record.deletedAt !== null) continue
+          const key = entityKey(type, record.id)
+          if (remoteByKey.has(key)) continue
+          const rows = outboxByKey.get(key) ?? []
+          const openConflict = openConflictByKey.get(key)
+          const wasDiscarded = discarded.has(key)
+
+          // Unsynced local create: preserve untouched so next push uploads it!
+          if (record.revision === null && !wasDiscarded) continue
+
+          // Sol #3: Discarded key missing remotely WITH a newer post-discard edit -> open conflict!
+          if (wasDiscarded && rows.length > 0) {
+            discarded.delete(key)
+            const head = rows[0]
+            if (head?.seq !== undefined && head.status !== 'failed') {
+              await tables.outbox.update(head.seq, { status: 'failed', lastErrorCode: 'CONFLICT' })
+            }
+            const localBody = bodyOf(type, record as never)
+            await upsertOpenConflict(tables.conflicts, {
+              libraryId,
+              entityType: type,
+              entityId: record.id,
+              baseRevision: head?.baseRevision ?? record.revision,
+              local: localBody,
+              remote: openConflict?.remote ?? localBody,
+              localDeleted: false,
+              remoteDeleted: true,
+              remoteRevision: null,
+              remoteUpdatedAt: now,
+              remoteDeletedAt: now,
+              localUpdatedAt: record.updatedAt,
+              conflictReason: 'deleted',
+              now,
+              newId,
+            })
+            conflictCount += 1
+            continue
+          }
+
+          if (rows.length === 0 && openConflict === undefined) {
+            // AM10 parent-delete child guard (Sol #2): never tombstone a parent with dependent child work!
+            if (isParentType(type) && parentsWithChildWork.has(key)) {
+              discarded.delete(key)
+              const localBody = bodyOf(type, record as never)
+              await upsertOpenConflict(tables.conflicts, {
+                libraryId,
+                entityType: type,
+                entityId: record.id,
+                baseRevision: record.revision,
+                local: localBody,
+                remote: localBody,
+                localDeleted: false,
+                remoteDeleted: true,
+                remoteRevision: null,
+                remoteUpdatedAt: now,
+                remoteDeletedAt: now,
+                localUpdatedAt: record.updatedAt,
+                conflictReason: 'deleted',
+                now,
+                newId,
+              })
+              conflictCount += 1
+              continue
+            }
+
+            const tomb = {
+              ...record,
+              deletedAt: now,
+              updatedAt: now,
+              localRev: localRevOf(record) + 1,
+            }
+            await entityTable.put(tomb)
+            await touchParentSongIfNeeded(db, type, tomb, now)
+            discarded.delete(key)
+            appliedCount += 1
+            continue
+          }
+
+          const head = rows[0]
+          const headMut = head !== undefined ? parseMutation(head.mutation) : null
+          // Keep pending delete queued so push confirms explicit server receipt (PLAN.md §3.2 #6, Sol #4).
+          if (head?.seq !== undefined && headMut?.op === 'delete') {
+            continue
+          }
+
+          // Local edit against remotely deleted entity -> open conflict!
+          if (head?.seq !== undefined && head.status !== 'failed') {
+            await tables.outbox.update(head.seq, {
+              status: 'failed',
+              lastErrorCode: 'CONFLICT',
+            })
+          }
+          const localBody = bodyOf(type, record as never)
+          await upsertOpenConflict(tables.conflicts, {
+            libraryId,
+            entityType: type,
+            entityId: record.id,
+            baseRevision: head?.baseRevision ?? openConflict?.baseRevision ?? record.revision,
+            local: localBody,
+            remote: openConflict?.remote ?? localBody,
+            localDeleted: false,
+            remoteDeleted: true,
+            remoteRevision: null,
+            remoteUpdatedAt: now,
+            remoteDeletedAt: now,
+            localUpdatedAt: record.updatedAt,
+            conflictReason: 'deleted',
+            now,
+            newId,
+          })
+          conflictCount += 1
+        }
+      }
+
+      // 3. Sol R3/R4 (AGENTS.md §Local Data Integrity): For any open `localDeleted` conflict whose
+      //    entity is absent from the remote snapshot, mark `remoteDeleted: true` WITHOUT auto-deleting
+      //    outbox rows so the user clears it explicitly with Keep Deleted (never offering orphan restore).
+      for (const [key, conflict] of openConflictByKey) {
+        if (remoteByKey.has(key)) continue
+        if (conflict.localDeleted !== true) continue
+        await tables.conflicts.put({
+          ...conflict,
+          remoteDeleted: true,
+          remoteRevision: null,
+          remoteUpdatedAt: now,
+          remoteDeletedAt: now,
+          conflictReason: 'deleted',
+        })
+        conflictCount += 1
+      }
+
+      await writeSyncMetaInTx(db, libraryId, {
+        cursor: snapshotCursor,
+        resyncRequired: false,
+        pullIncomplete: false,
+        discardedKeys: [],
+      })
+
+      return { kind: 'ok', appliedCount, conflictCount, rebasedCount }
+    },
+  )
+}
+
+class ResolutionChanged extends Error {
+  override readonly name = 'Changed'
+}
+class ResolutionInvalid extends Error {
+  override readonly name = 'Invalid'
+}
+
+/**
+ * Resolves an open sync conflict atomically in ONE Dexie transaction with live preconditions
+ * `(expectedLocalRev, expectedLocalDeleted, expectedRemoteRevision)` and orphan-free child
+ * handling across all 6 entity types (AM3, AM8, AM10, AM13).
+ */
+export async function resolveConflict(
+  deps: SyncActionDeps,
+  input: ResolveConflictInput,
+): Promise<WriteResult<void>> {
+  const now = (deps.now ?? Date.now)()
+  const newId = deps.newId ?? (() => crypto.randomUUID())
+  const suffix = input.copySuffix ?? '(copy)'
+
+  const work = async (): Promise<WriteResult<void>> => {
+    const db = await checkIdentity(deps.access, deps.session)
+    const tables = libraryTables(db)
+    const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
+
+    await db.transaction(
+      'rw',
+      [...entityTables, tables.outbox, tables.conflicts, tables.meta],
+      async () => {
+        const conflict = await tables.conflicts.get(input.conflictId)
+        if (
+          conflict === undefined ||
+          conflict.status !== 'open' ||
+          conflict.libraryId !== deps.session.libraryId ||
+          !isEntityType(conflict.entityType)
+        ) {
+          throw new ResolutionChanged()
+        }
+        const type = conflict.entityType
+        const entityTable = db.table<RecordOfType[typeof type], string>(TABLE_OF[type])
+        const live = await entityTable.get(conflict.entityId)
+
+        const actualLocalRev = live === undefined ? null : localRevOf(live)
+        const actualLocalDeleted = live === undefined ? true : live.deletedAt !== null
+        const actualRemoteRev = conflict.remoteRevision ?? null
+        if (
+          actualLocalRev !== input.expectedLocalRev ||
+          actualLocalDeleted !== input.expectedLocalDeleted ||
+          actualRemoteRev !== input.expectedRemoteRevision
+        ) {
+          throw new ResolutionChanged()
+        }
+        // Sol R2 #2: For parent conflicts, verify dependent child work did not change since review began!
+        if (input.expectedDependentToken !== undefined && isParentType(type)) {
+          const actualDependentToken = await computeDependentFingerprintInTx(
+            db,
+            type,
+            conflict.entityId,
+          )
+          if (actualDependentToken !== input.expectedDependentToken) {
+            throw new ResolutionChanged()
+          }
+        }
+
+        const clearEntityOutbox = async (t: EntityType, id: string): Promise<void> => {
+          const rows = await tables.outbox.where('[entityType+entityId]').equals([t, id]).toArray()
+          for (const row of rows) {
+            if (row.seq !== undefined) await tables.outbox.delete(row.seq)
+          }
+        }
+
+        const resolveEntityConflicts = async (t: EntityType, id: string): Promise<void> => {
+          const rows = await tables.conflicts
+            .where('[entityType+entityId]')
+            .equals([t, id])
+            .toArray()
+          for (const row of rows) {
+            if (row.status === 'open') {
+              await tables.conflicts.put({ ...row, status: 'resolved' })
+            }
+          }
+        }
+
+        const enqueueOp = async (
+          t: EntityType,
+          id: string,
+          baseRevision: number | null,
+          mutation: Mutation,
+        ): Promise<void> => {
+          await tables.outbox.add({
+            opId: newId(),
+            userId: deps.session.userId,
+            libraryId: deps.session.libraryId,
+            entityType: t,
+            entityId: id,
+            baseRevision,
+            mutation,
+            status: 'pending',
+            attempts: 0,
+            createdAt: now,
+          })
+        }
+
+        const putValidatedNewEntity = async <K extends EntityType>(
+          t: K,
+          id: string,
+          body: EntityBody<K>,
+        ): Promise<RecordOfType[K]> => {
+          const parsed = ENTITY_BODY_SCHEMAS[t].safeParse(body)
+          if (!parsed.success || utf8Bytes(JSON.stringify(parsed.data)) > MAX_BODY_BYTES) {
+            throw new ResolutionInvalid(`${t} body`)
+          }
+          const rec = recordOf(t, parsed.data as EntityBody<K>, {
+            id,
+            libraryId: deps.session.libraryId,
+            revision: null,
+            updatedAt: now,
+            deletedAt: null,
+          })
+          const finalRec =
+            t === 'song'
+              ? ({ ...rec, localRev: 1, touchRev: 1, touchedAt: now } as RecordOfType[K])
+              : ({ ...rec, localRev: 1 } as RecordOfType[K])
+          await db.table<RecordOfType[K], string>(TABLE_OF[t]).put(finalRec)
+          await enqueueOp(t, id, null, { op: 'put', body: parsed.data as EntityBody<K> })
+          return finalRec
+        }
+
+        const cascadeDeleteChildren = async (
+          parentType: EntityType,
+          parentId: string,
+          enqueueDeletes: boolean,
+        ): Promise<void> => {
+          const softDeleteChild = async <K extends EntityType>(
+            childType: K,
+            child: RecordOfType[K],
+          ): Promise<void> => {
+            const [existingOutbox, existingConflicts] = await Promise.all([
+              tables.outbox.where('[entityType+entityId]').equals([childType, child.id]).toArray(),
+              tables.conflicts
+                .where('[entityType+entityId]')
+                .equals([childType, child.id])
+                .toArray(),
+            ])
+            const openConflict = existingConflicts.find((c) => c.status === 'open')
+            const hadOutbox = existingOutbox.length > 0
+            const alreadyDeletedRemotely = openConflict?.remoteDeleted === true
+            const targetRev = openConflict?.remoteRevision ?? child.revision
+
+            if (child.deletedAt === null || (targetRev !== null && targetRev !== child.revision)) {
+              const tTable = db.table<RecordOfType[K], string>(TABLE_OF[childType])
+              await tTable.put({
+                ...child,
+                ...(targetRev !== null ? { revision: targetRev } : {}),
+                deletedAt: child.deletedAt ?? now,
+                updatedAt: now,
+                localRev: localRevOf(child) + 1,
+              })
+            }
+            // Always clear queued outbox rows and open conflicts even if child was already tombstoned.
+            await clearEntityOutbox(childType, child.id)
+            await resolveEntityConflicts(childType, child.id)
+            // Sol R2 #1: Re-enqueue child delete at authoritative remote revision when child is still live in the cloud
+            // (including an already-tombstoned child whose earlier delete conflicted with a remote child edit)!
+            if (
+              enqueueDeletes &&
+              !alreadyDeletedRemotely &&
+              targetRev !== null &&
+              (child.deletedAt === null || openConflict !== undefined || hadOutbox)
+            ) {
+              await enqueueOp(childType, child.id, targetRev, { op: 'delete' })
+            }
+          }
+
+          if (parentType === 'song') {
+            const [arrs, links] = await Promise.all([
+              tables.arrangements.where('songId').equals(parentId).toArray(),
+              tables.songTags.where('songId').equals(parentId).toArray(),
+            ])
+            for (const arr of arrs) await softDeleteChild('arrangement', arr)
+            for (const link of links) await softDeleteChild('songTag', link)
+          } else if (parentType === 'setlist') {
+            const entries = await tables.setlistEntries
+              .where('setlistId')
+              .equals(parentId)
+              .toArray()
+            for (const entry of entries) await softDeleteChild('setlistEntry', entry)
+          } else if (parentType === 'tag') {
+            const links = await tables.songTags.where('tagId').equals(parentId).toArray()
+            for (const link of links) await softDeleteChild('songTag', link)
+          }
+        }
+
+        const cloneLocalAsNew = async (addSuffix: boolean): Promise<void> => {
+          const rawLocal = live !== undefined ? bodyOf(type, live as never) : conflict.local
+          const parsedLocal = ENTITY_BODY_SCHEMAS[type].safeParse(rawLocal)
+          if (!parsedLocal.success) throw new ResolutionInvalid('local body')
+
+          if (type === 'song') {
+            const src = parsedLocal.data as EntityBody<'song'>
+            const title = addSuffix ? fitUtf16(`${src.title} ${suffix}`, LIMITS.title) : src.title
+            const newSongId = newId()
+            await putValidatedNewEntity('song', newSongId, { ...src, title })
+            const [arrs, links] = await Promise.all([
+              tables.arrangements.where('songId').equals(conflict.entityId).toArray(),
+              tables.songTags.where('songId').equals(conflict.entityId).toArray(),
+            ])
+            for (const arr of arrs) {
+              if (arr.deletedAt !== null) continue
+              const arrBody = bodyOf('arrangement', arr)
+              const fittedName = fitArrangementNameForBody(
+                newSongId,
+                arrBody.name,
+                arrBody.name,
+                arrBody.source,
+                arrBody.createdAt,
+              )
+              if (fittedName === null) throw new ResolutionInvalid('arrangement clone')
+              await putValidatedNewEntity('arrangement', newId(), {
+                ...arrBody,
+                songId: newSongId,
+                name: fittedName,
+              })
+            }
+            for (const link of links) {
+              if (link.deletedAt !== null) continue
+              const tag = await tables.tags.get(link.tagId)
+              if (tag === undefined || tag.deletedAt !== null) continue
+              await putValidatedNewEntity('songTag', newId(), {
+                songId: newSongId,
+                tagId: link.tagId,
+              })
+            }
+            return
+          }
+
+          if (type === 'arrangement') {
+            const src = parsedLocal.data as EntityBody<'arrangement'>
+            const parentSong = await tables.songs.get(src.songId)
+            let targetSongId = src.songId
+            if (parentSong === undefined || parentSong.deletedAt !== null) {
+              // Parent song was deleted remotely: create a standalone restored song + attach chart!
+              targetSongId = newId()
+              const fallbackTitle = fitUtf16(
+                parentSong !== undefined ? `${parentSong.title} ${suffix}` : src.name,
+                LIMITS.title,
+              )
+              await putValidatedNewEntity('song', targetSongId, {
+                title: fallbackTitle || (input.fallbackSongTitle ?? 'Song'),
+                language: parentSong?.language ?? 'en',
+                isFavorite: false,
+                isDraft: false,
+                isArchived: false,
+              })
+            }
+            const preferredName = addSuffix ? `${src.name} ${suffix}` : src.name
+            const fittedName = fitArrangementNameForBody(
+              targetSongId,
+              preferredName,
+              suffix,
+              src.source,
+              src.createdAt,
+            )
+            if (fittedName === null) throw new ResolutionInvalid('arrangement copy name')
+            const created = await putValidatedNewEntity('arrangement', newId(), {
+              ...src,
+              songId: targetSongId,
+              name: fittedName,
+            })
+            await touchParentSongIfNeeded(db, 'arrangement', created, now)
+            return
+          }
+
+          if (type === 'setlist') {
+            const src = parsedLocal.data as EntityBody<'setlist'>
+            const name = addSuffix
+              ? fitUtf16(`${src.name} ${suffix}`, LIMITS.setlistName)
+              : src.name
+            const newSetlistId = newId()
+            await putValidatedNewEntity('setlist', newSetlistId, { ...src, name })
+            const entries = await tables.setlistEntries
+              .where('setlistId')
+              .equals(conflict.entityId)
+              .toArray()
+            for (const entry of entries) {
+              if (entry.deletedAt !== null) continue
+              const eBody = bodyOf('setlistEntry', entry)
+              await putValidatedNewEntity('setlistEntry', newId(), {
+                ...eBody,
+                setlistId: newSetlistId,
+              })
+            }
+            return
+          }
+
+          if (type === 'setlistEntry') {
+            const src = parsedLocal.data as EntityBody<'setlistEntry'>
+            const parentSetlist = await tables.setlists.get(src.setlistId)
+            let targetSetlistId = src.setlistId
+            if (parentSetlist === undefined || parentSetlist.deletedAt !== null) {
+              targetSetlistId = newId()
+              const name = fitUtf16(
+                parentSetlist !== undefined
+                  ? `${parentSetlist.name} ${suffix}`
+                  : `Setlist ${suffix}`,
+                LIMITS.setlistName,
+              )
+              await putValidatedNewEntity('setlist', targetSetlistId, {
+                name: name || (input.fallbackSetlistName ?? 'Setlist'),
+              })
+            }
+            const siblings = await tables.setlistEntries
+              .where('setlistId')
+              .equals(targetSetlistId)
+              .filter((e: SetlistEntryRecord) => e.deletedAt === null)
+              .toArray()
+            const maxPos = siblings.reduce((m, e) => Math.max(m, e.position), -1)
+            await putValidatedNewEntity('setlistEntry', newId(), {
+              ...src,
+              setlistId: targetSetlistId,
+              position: maxPos + 1,
+            })
+            return
+          }
+
+          if (type === 'tag') {
+            const src = parsedLocal.data as EntityBody<'tag'>
+            const label = addSuffix ? fitUtf16(`${src.label} ${suffix}`, LIMITS.tag) : src.label
+            const newTagId = newId()
+            await putValidatedNewEntity('tag', newTagId, { ...src, label })
+            const links = await tables.songTags.where('tagId').equals(conflict.entityId).toArray()
+            for (const link of links) {
+              if (link.deletedAt !== null) continue
+              const song = await tables.songs.get(link.songId)
+              if (song === undefined || song.deletedAt !== null) continue
+              await putValidatedNewEntity('songTag', newId(), {
+                songId: link.songId,
+                tagId: newTagId,
+              })
+            }
+            return
+          }
+
+          // songTag
+          const src = parsedLocal.data as EntityBody<'songTag'>
+          const [song, tag] = await Promise.all([
+            tables.songs.get(src.songId),
+            tables.tags.get(src.tagId),
+          ])
+          if (
+            song === undefined ||
+            song.deletedAt !== null ||
+            tag === undefined ||
+            tag.deletedAt !== null
+          ) {
+            throw new ResolutionInvalid('songTag parents deleted')
+          }
+          await putValidatedNewEntity('songTag', newId(), src)
+        }
+
+        const applyServerSide = async (): Promise<void> => {
+          await clearEntityOutbox(type, conflict.entityId)
+          if (conflict.remoteDeleted === true) {
+            if (live !== undefined) {
+              const tomb = {
+                ...live,
+                revision: conflict.remoteRevision ?? live.revision,
+                deletedAt: conflict.remoteDeletedAt ?? now,
+                updatedAt: conflict.remoteUpdatedAt ?? now,
+                localRev: localRevOf(live) + 1,
+              }
+              await entityTable.put(tomb)
+              await touchParentSongIfNeeded(db, type, tomb, now)
+            }
+            await cascadeDeleteChildren(type, conflict.entityId, false)
+            return
+          }
+          const parsedRemote = ENTITY_BODY_SCHEMAS[type].safeParse(conflict.remote)
+          if (!parsedRemote.success) throw new ResolutionInvalid('remote body')
+          // Defense-in-depth (Sol R3): never resurrect a child entity under a deleted local parent.
+          if (type === 'arrangement') {
+            const parent = await tables.songs.get(
+              (parsedRemote.data as EntityBody<'arrangement'>).songId,
+            )
+            if (parent === undefined || parent.deletedAt !== null) {
+              throw new ResolutionInvalid('parent song deleted')
+            }
+          } else if (type === 'setlistEntry') {
+            const parent = await tables.setlists.get(
+              (parsedRemote.data as EntityBody<'setlistEntry'>).setlistId,
+            )
+            if (parent === undefined || parent.deletedAt !== null) {
+              throw new ResolutionInvalid('parent setlist deleted')
+            }
+          } else if (type === 'songTag') {
+            const body = parsedRemote.data as EntityBody<'songTag'>
+            const [song, tag] = await Promise.all([
+              tables.songs.get(body.songId),
+              tables.tags.get(body.tagId),
+            ])
+            if (
+              song === undefined ||
+              song.deletedAt !== null ||
+              tag === undefined ||
+              tag.deletedAt !== null
+            ) {
+              throw new ResolutionInvalid('parent deleted')
+            }
+          }
+          const next = buildRemoteRecord(type, parsedRemote.data as never, live, {
+            id: conflict.entityId,
+            libraryId: deps.session.libraryId,
+            revision: conflict.remoteRevision ?? live?.revision ?? 1,
+            updatedAt: conflict.remoteUpdatedAt ?? now,
+            deletedAt: null,
+          })
+          await entityTable.put(next)
+          await touchParentSongIfNeeded(db, type, next, now)
+        }
+
+        if (input.choice === 'use-server') {
+          await applyServerSide()
+        } else if (input.choice === 'keep-deleted') {
+          await clearEntityOutbox(type, conflict.entityId)
+          if (conflict.remoteDeleted === true) {
+            if (live !== undefined) {
+              await entityTable.put({
+                ...live,
+                revision: conflict.remoteRevision ?? live.revision,
+                deletedAt: conflict.remoteDeletedAt ?? now,
+                updatedAt: conflict.remoteUpdatedAt ?? now,
+                localRev: localRevOf(live) + 1,
+              })
+            }
+            await cascadeDeleteChildren(type, conflict.entityId, false)
+          } else {
+            await cascadeDeleteChildren(type, conflict.entityId, true)
+            const targetRev = conflict.remoteRevision ?? live?.revision ?? null
+            if (live !== undefined) {
+              const tomb = {
+                ...live,
+                revision: targetRev,
+                deletedAt: now,
+                updatedAt: now,
+                localRev: localRevOf(live) + 1,
+              }
+              await entityTable.put(tomb)
+              await touchParentSongIfNeeded(db, type, tomb, now)
+            }
+            await enqueueOp(type, conflict.entityId, targetRev, { op: 'delete' })
+          }
+        } else if (input.choice === 'keep-mine' || input.choice === 'restore-mine') {
+          if (
+            actualLocalDeleted ||
+            live === undefined ||
+            conflict.conflictReason === 'live-children'
+          ) {
+            throw new ResolutionInvalid('cannot keep-mine')
+          }
+          if (conflict.remoteDeleted === true || conflict.conflictReason === 'parent-deleted') {
+            // Tombstones are permanent on server (AM3): clone under new IDs and tombstone old ID locally.
+            await cloneLocalAsNew(false)
+            await clearEntityOutbox(type, conflict.entityId)
+            await entityTable.put({
+              ...live,
+              revision: conflict.remoteRevision ?? live.revision,
+              deletedAt: conflict.remoteDeletedAt ?? now,
+              updatedAt: now,
+              localRev: localRevOf(live) + 1,
+            })
+            await cascadeDeleteChildren(type, conflict.entityId, false)
+          } else {
+            const targetRev = conflict.remoteRevision ?? live.revision
+            const localBody = bodyOf(type, live as never)
+            const parsed = ENTITY_BODY_SCHEMAS[type].safeParse(localBody)
+            if (!parsed.success || utf8Bytes(JSON.stringify(parsed.data)) > MAX_BODY_BYTES) {
+              throw new ResolutionInvalid('local body')
+            }
+            await clearEntityOutbox(type, conflict.entityId)
+            await entityTable.put({
+              ...live,
+              revision: targetRev,
+              updatedAt: now,
+              localRev: localRevOf(live) + 1,
+            })
+            await enqueueOp(type, conflict.entityId, targetRev, {
+              op: 'put',
+              body: parsed.data as EntityBody<typeof type>,
+            })
+          }
+        } else {
+          // 'save-as-new': clone local as brand-new copy + accept server version at original ID.
+          if (actualLocalDeleted || live === undefined) throw new ResolutionInvalid('local deleted')
+          await cloneLocalAsNew(true)
+          await applyServerSide()
+        }
+
+        await tables.conflicts.put({ ...conflict, status: 'resolved' })
+      },
+    )
+
+    return { kind: 'ok', value: undefined }
+  }
+
+  try {
+    const locks = deps.access.locks
+    return locks === undefined
+      ? await work()
+      : await locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work)
+  } catch (error: unknown) {
+    if (error instanceof ResolutionChanged) return { kind: 'changed' }
+    if (error instanceof ResolutionInvalid) return { kind: 'invalid' }
+    const inner = (error as { inner?: unknown } | null)?.inner
+    if (inner instanceof ResolutionChanged) return { kind: 'changed' }
+    if (inner instanceof ResolutionInvalid) return { kind: 'invalid' }
+    return failureOf(error)
+  }
+}
+
+/** Retries non-conflict failed outbox entries by resetting them to `pending`, `attempts: 0` with fresh `opId`. */
+export async function retryFailedOutbox(
+  deps: SyncActionDeps,
+  opIds?: readonly string[],
+): Promise<WriteResult<number>> {
+  const newId = deps.newId ?? (() => crypto.randomUUID())
+  const work = async (): Promise<WriteResult<number>> => {
+    const db = await checkIdentity(deps.access, deps.session)
+    const tables = libraryTables(db)
+    const targetSet = opIds !== undefined ? new Set(opIds) : null
+    const count = await db.transaction('rw', tables.outbox, async () => {
+      const rows = await tables.outbox.toArray()
+      let reset = 0
+      for (const row of rows) {
+        if (row.seq === undefined) continue
+        if (row.status !== 'failed' || row.lastErrorCode === 'CONFLICT') continue
+        if (targetSet !== null && !targetSet.has(row.opId)) continue
+        await tables.outbox.update(row.seq, {
+          opId: newId(),
+          status: 'pending',
+          attempts: 0,
+          lastErrorCode: undefined,
+        })
+        reset += 1
+      }
+      return reset
+    })
+    return { kind: 'ok', value: count }
+  }
+  try {
+    const locks = deps.access.locks
+    return locks === undefined
+      ? await work()
+      : await locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work)
+  } catch (error: unknown) {
+    return failureOf(error)
+  }
+}
+
+/**
+ * Discards non-conflict failed outbox entries atomically (PLAN.md §3.2 #8, AM13):
+ * - Deletes ALL outbox rows for each discarded entity (failed row + any follow-ups built on it).
+ * - If `baseRevision === null` (local-only rejected creation): tombstones the local record and
+ *   cascades soft-delete to dependent live children (clearing their outbox & open conflicts).
+ * - If `baseRevision !== null` (previously synced): records `${entityType}:${entityId}` in
+ *   `meta['sync'].discardedKeys` and sets `resyncRequired: true` so the next sync reloads server state.
+ */
+export async function discardFailedOutbox(
+  deps: SyncActionDeps,
+  opIds?: readonly string[],
+): Promise<WriteResult<number>> {
+  const now = (deps.now ?? Date.now)()
+  const work = async (): Promise<WriteResult<number>> => {
+    const db = await checkIdentity(deps.access, deps.session)
+    const tables = libraryTables(db)
+    const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
+    const targetSet = opIds !== undefined ? new Set(opIds) : null
+    const count = await db.transaction(
+      'rw',
+      [...entityTables, tables.outbox, tables.conflicts, tables.meta],
+      async () => {
+        const rows = await tables.outbox.orderBy('seq').toArray()
+        const meta = await readSyncMetaInTx(db)
+        const discarded = new Set(meta.discardedKeys)
+        let needsResync = meta.resyncRequired
+        const targets: OutboxEntry[] = []
+
+        for (const row of rows) {
+          if (row.seq === undefined) continue
+          if (row.status !== 'failed' || row.lastErrorCode === 'CONFLICT') continue
+          if (targetSet !== null && !targetSet.has(row.opId)) continue
+          targets.push(row)
+        }
+
+        const clearEntityWork = async (t: EntityType, id: string): Promise<void> => {
+          const outRows = await tables.outbox
+            .where('[entityType+entityId]')
+            .equals([t, id])
+            .toArray()
+          for (const outRow of outRows) {
+            if (outRow.seq !== undefined) await tables.outbox.delete(outRow.seq)
+          }
+          const cRows = await tables.conflicts
+            .where('[entityType+entityId]')
+            .equals([t, id])
+            .toArray()
+          for (const cRow of cRows) {
+            if (cRow.status === 'open') {
+              await tables.conflicts.put({ ...cRow, status: 'resolved' })
+            }
+          }
+        }
+
+        const tombstoneLocalAndChildren = async (t: EntityType, id: string): Promise<void> => {
+          const tTable = db.table<RecordOfType[typeof t], string>(TABLE_OF[t])
+          const rec = await tTable.get(id)
+          if (rec !== undefined && rec.deletedAt === null) {
+            const tomb = { ...rec, deletedAt: now, updatedAt: now, localRev: localRevOf(rec) + 1 }
+            await tTable.put(tomb)
+            await touchParentSongIfNeeded(db, t, tomb, now)
+          }
+          await clearEntityWork(t, id)
+
+          const softDeleteChild = async <K extends EntityType>(
+            childType: K,
+            child: RecordOfType[K],
+          ): Promise<void> => {
+            if (child.deletedAt === null) {
+              await db.table<RecordOfType[K], string>(TABLE_OF[childType]).put({
+                ...child,
+                deletedAt: now,
+                updatedAt: now,
+                localRev: localRevOf(child) + 1,
+              })
+            }
+            await clearEntityWork(childType, child.id)
+          }
+
+          if (t === 'song') {
+            const [arrs, links] = await Promise.all([
+              tables.arrangements.where('songId').equals(id).toArray(),
+              tables.songTags.where('songId').equals(id).toArray(),
+            ])
+            for (const arr of arrs) await softDeleteChild('arrangement', arr)
+            for (const link of links) await softDeleteChild('songTag', link)
+          } else if (t === 'setlist') {
+            const entries = await tables.setlistEntries.where('setlistId').equals(id).toArray()
+            for (const entry of entries) await softDeleteChild('setlistEntry', entry)
+          } else if (t === 'tag') {
+            const links = await tables.songTags.where('tagId').equals(id).toArray()
+            for (const link of links) await softDeleteChild('songTag', link)
+          }
+        }
+
+        for (const row of targets) {
+          if (!isEntityType(row.entityType)) {
+            if (row.seq !== undefined) await tables.outbox.delete(row.seq)
+            continue
+          }
+          if (row.baseRevision === null) {
+            await tombstoneLocalAndChildren(row.entityType, row.entityId)
+          } else {
+            await clearEntityWork(row.entityType, row.entityId)
+            discarded.add(entityKey(row.entityType, row.entityId))
+            needsResync = true
+          }
+        }
+
+        if (targets.length > 0) {
+          await writeSyncMetaInTx(db, deps.session.libraryId, {
+            discardedKeys: [...discarded],
+            resyncRequired: needsResync,
+          })
+        }
+        return targets.length
+      },
+    )
+    return { kind: 'ok', value: count }
+  }
+  try {
+    const locks = deps.access.locks
+    return locks === undefined
+      ? await work()
+      : await locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work)
+  } catch (error: unknown) {
+    return failureOf(error)
+  }
+}

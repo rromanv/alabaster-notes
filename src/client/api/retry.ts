@@ -1,7 +1,8 @@
 /**
- * Bounded retries (A3 PLAN.md §4.1; AGENTS.md "HTTP Error Envelope"): at most three attempts per
- * run, full jitter over an exponential cap, or the server's Retry-After. A Retry-After longer than
- * a minute ends the run instead of waiting; the next trigger (online, visible, Try Again) resumes.
+ * Bounded retries (A3 PLAN.md §4.1, C3 AM14; AGENTS.md "HTTP Error Envelope"): at most three
+ * attempts per run, full jitter over an exponential cap, or the server's Retry-After. A Retry-After
+ * longer than a minute ends the run and persists `nextRetryAt`; once that cooldown elapses, the
+ * next trigger (online, visible, Sync Now, or Try Again) resumes.
  */
 export const MAX_ATTEMPTS = 3
 const BASE_MS = 1_000

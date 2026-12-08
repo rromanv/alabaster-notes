@@ -171,6 +171,16 @@ Slice C2 adds full offline backup and restore, keeps your backup status truthful
 
 What C2 does not do yet: incremental multi-device sync and two-version conflict resolution arrive in Slice C3. Physical iOS/iPadOS 27 hardware verification for Slice C2 (Files/iCloud Drive Share handoff and Cloudflare Access logout) is tracked in section G of [`docs/device-verification.md`](docs/device-verification.md) (gated under Milestone D).
 
+## What Slice C3 adds (`v0.3.0`)
+
+Slice C3 adds incremental multi-device cloud sync and non-destructive two-version conflict recovery while keeping offline editing and Performance Mode completely uninterrupted.
+
+- **Foreground sync & Performance Mode isolation:** Sync runs strictly in the foreground on launch, reconnect, returning to view, local edits (debounced), and explicit **Sync Now**—never polling in the background and never touching the network or writing to IndexedDB while any tab holds the shared Performance Mode lock (`PERF-08`). When Performance Mode ends, deferred sync resumes automatically once the lock settles.
+- **Two-version conflict recovery:** When two devices edit or delete the same item offline, both versions are preserved untouched—no silent overwrites. Review conflicts side by side in **Compare Versions** (**This device** vs **Other device**, with differing fields highlighted and localized timestamps) and choose **Keep Both as Arrangements** (or **Keep Both as Songs** / **Keep Both as Setlists** / **Save as New Copy**), **Keep This Device**, **Keep Other Device**, or **Keep Deleted** with atomic child cleanup.
+- **Honest 14-state status & recovery (`Settings → Sync`):** Displays the exact sync state across offline, pending, syncing, paused, auth-required, storage-full, conflict, and error states, honors `Retry-After` cooldowns before making requests, and lets you retry, open, or discard rejected changes cleanly.
+- **Atomic D1 sync API & migration (`0002_c3_sync.sql`):** Adds `POST /api/sync/push` and `GET /api/sync/changes` backed by `applied_operations`, `library_sync_state`, and `sync_changes.op_id`. Every push operation runs in a single D1 transaction with optimistic revision preconditions, parent/child integrity guards across all six entity types, and durable idempotent receipts so retried requests never duplicate work. `GET /api/sync/changes` is strictly read-only, returns `lastOpId` for echo matching, and responds with `410 CURSOR_EXPIRED` when compacted history requires a non-destructive full-snapshot reconciliation.
+- **Upgrade tip:** Apply `drizzle/0002_c3_sync.sql` to D1 before deploying the `v0.3.0` Worker. Devices holding offline edits accumulated on `v0.2.0` or earlier should export a full backup from **Settings → Backup & Restore** before their first online sync. Physical iOS/iPadOS 27 hardware verification for Slice C3 is tracked in section H of [`docs/device-verification.md`](docs/device-verification.md) (gated under Milestone D).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -242,7 +252,7 @@ pnpm exec playwright install chromium
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for Slice C2
+- `PLAN.md` — approved technical implementation plan for Slice C3
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate] A3`, B3 in section E, and C1/C2 pending Milestone D checks in sections F and G)
+- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate] A3`, B3 in section E, and C1/C2/C3 pending Milestone D checks in sections F–H)

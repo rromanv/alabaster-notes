@@ -18,6 +18,9 @@ export type ApiOutcome<T> =
   | { readonly kind: 'denied' }
   | { readonly kind: 'no-library' }
   | { readonly kind: 'expired' }
+  | { readonly kind: 'cursor-expired' }
+  | { readonly kind: 'conflict' }
+  | { readonly kind: 'validation' }
   | { readonly kind: 'invalid' }
 
 export type ApiFailure = Exclude<ApiOutcome<unknown>, { kind: 'ok' }>
@@ -109,6 +112,13 @@ async function classifyResponse<T>(
       return { kind: 'no-library' }
     case 'SNAPSHOT_EXPIRED':
       return { kind: 'expired' }
+    case 'CURSOR_EXPIRED':
+      return { kind: 'cursor-expired' }
+    case 'CONFLICT':
+      return { kind: 'conflict' }
+    case 'VALIDATION_FAILED':
+    case 'UNPROCESSABLE_ENTITY':
+      return { kind: 'validation' }
     default:
       return { kind: 'invalid' }
   }

@@ -48,7 +48,11 @@ const PAGE_SQL = `
   WHERE r.rn <= ${SNAPSHOT_PAGE_ITEMS} AND (r.rn = 1 OR r.running <= ${SNAPSHOT_PAGE_BYTES})
   ORDER BY e.entity_id`
 
-const HEAD_SQL = 'SELECT coalesce(max(seq), 0) AS head FROM sync_changes WHERE library_id = ?1'
+export const HEAD_SQL = `
+  SELECT max(
+    coalesce((SELECT max(seq) FROM sync_changes WHERE library_id = ?1), 0),
+    coalesce((SELECT head_seq FROM library_sync_state WHERE library_id = ?1), 0)
+  ) AS head`
 
 const COUNT_SQL = `SELECT count(*) AS n FROM (${CANDIDATE_SQL})`
 

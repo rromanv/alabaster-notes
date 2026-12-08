@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 
 import type {
   BootstrapState,
@@ -11,6 +11,7 @@ import type {
 } from '@/bootstrap/runner'
 import type { LibraryCounts } from '@/db/library-counts'
 import type { OutboxToken } from '@/db/library/live'
+import type { SyncErrorReason, SyncPhase } from '@/sync/state'
 
 /** Actions the runtime provides; components only call the store. */
 export interface AccountServices {
@@ -41,9 +42,14 @@ export interface AccountServices {
   ): Promise<RemoveLocalOutcome>
   readOutboxToken(): Promise<OutboxToken | null>
   retryPendingRemovals(): Promise<void>
+  /** Incremental sync controls (C3 SYN-04, OFF-05, AM8, AM15a). */
+  syncNow?(): Promise<void>
+  notifyLocalChange?(): void
+  pauseAutoSync?(): () => void
+  broadcastPerformanceEnded?(): void
 }
 
-/** Transient account and enrollment state (A3 PLAN.md §4.5, C2 AUTH-06). Nothing here is persisted. */
+/** Transient account, enrollment, and sync state (A3 §4.5, C2 AUTH-06, C3 §3.3). */
 export const useAccountStore = defineStore('account', () => {
   const profile = ref<ProfileSummary | null>(null)
   const session = ref<Session>('unknown')
@@ -58,7 +64,64 @@ export const useAccountStore = defineStore('account', () => {
   const removedNotice = ref<string | null>(null)
   /** Open state for `RemoveLocalDataDialog`, hosted in `AppShell` outside `:key="songbookKey"`. */
   const removeDialogOpen = ref(false)
+
+  // Incremental sync & conflict recovery signals (C3 PLAN.md §3.3, AM15b).
+  const syncPhase = ref<SyncPhase>('idle')
+  const syncError = ref<SyncErrorReason>(null)
+  const syncRetryAfterAt = ref<number | null>(null)
+  const retryCoolingDown = ref(false)
+  const lastSyncedAt = ref<number | null>(null)
+  const pendingCount = ref(0)
+  const failedCount = ref(0)
+  const conflictCount = ref(0)
+  const pullIncomplete = ref(false)
+  const resyncRequired = ref(false)
+  const deviceLabel = ref('')
+  const conflictDialogOpen = ref(false)
+  const focusedConflictId = ref<string | null>(null)
+  /** Always-mounted global status announcement for completed conflict resolution (Neon R1 NB). */
+  const syncAnnouncement = ref<string | null>(null)
+
+  let cooldownTimer: ReturnType<typeof setTimeout> | null = null
   let services: AccountServices | null = null
+
+  function clearCooldownTimer(): void {
+    if (cooldownTimer !== null) {
+      clearTimeout(cooldownTimer)
+      cooldownTimer = null
+    }
+  }
+
+  function updateCooldown(until: number | null): void {
+    clearCooldownTimer()
+    if (until === null) {
+      retryCoolingDown.value = false
+      return
+    }
+    const remaining = until - Date.now()
+    if (remaining <= 0) {
+      retryCoolingDown.value = false
+      return
+    }
+    retryCoolingDown.value = true
+    cooldownTimer = setTimeout(() => {
+      cooldownTimer = null
+      retryCoolingDown.value = false
+      if (syncPhase.value === 'paused') syncPhase.value = 'idle'
+    }, remaining)
+  }
+
+  watch(
+    syncRetryAfterAt,
+    (next) => {
+      updateCooldown(next)
+    },
+    { immediate: true },
+  )
+
+  onScopeDispose(() => {
+    clearCooldownTimer()
+  })
 
   function connect(next: AccountServices): void {
     services = next
@@ -74,6 +137,40 @@ export const useAccountStore = defineStore('account', () => {
 
   function signOut(): void {
     services?.signOut()
+  }
+
+  async function syncNow(): Promise<void> {
+    await services?.syncNow?.()
+  }
+
+  function notifyLocalChange(): void {
+    services?.notifyLocalChange?.()
+  }
+
+  function pauseAutoSync(): () => void {
+    return services?.pauseAutoSync?.() ?? (() => undefined)
+  }
+
+  function broadcastPerformanceEnded(): void {
+    services?.broadcastPerformanceEnded?.()
+  }
+
+  function openConflictDialog(conflictId: string | null = null): void {
+    focusedConflictId.value = conflictId
+    conflictDialogOpen.value = true
+  }
+
+  function announceSync(message: string): void {
+    // Clear first so consecutive resolutions with the same text reliably re-announce to screen readers.
+    syncAnnouncement.value = null
+    queueMicrotask(() => {
+      syncAnnouncement.value = message
+    })
+  }
+
+  function closeConflictDialog(): void {
+    conflictDialogOpen.value = false
+    focusedConflictId.value = null
   }
 
   async function switchAccount(
@@ -132,10 +229,31 @@ export const useAccountStore = defineStore('account', () => {
     pendingDeletion,
     removedNotice,
     removeDialogOpen,
+    syncPhase,
+    syncError,
+    syncRetryAfterAt,
+    retryCoolingDown,
+    lastSyncedAt,
+    pendingCount,
+    failedCount,
+    conflictCount,
+    pullIncomplete,
+    resyncRequired,
+    deviceLabel,
+    conflictDialogOpen,
+    focusedConflictId,
+    syncAnnouncement,
     connect,
     tryAgain,
     signIn,
     signOut,
+    syncNow,
+    notifyLocalChange,
+    pauseAutoSync,
+    broadcastPerformanceEnded,
+    openConflictDialog,
+    closeConflictDialog,
+    announceSync,
     switchAccount,
     removeLocalData,
     readOutboxToken,

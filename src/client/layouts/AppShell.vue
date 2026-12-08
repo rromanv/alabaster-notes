@@ -7,9 +7,19 @@ import RecoveryNotice from '@/components/RecoveryNotice.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { t, type CopyKey } from '@/copy/en'
+import { resolveConflict } from '@/db/library/sync-operations'
+import { isChunkLoadError } from '@/lib/chunk-error'
 import { currentOf, navItems } from '@/nav/items'
 import { useAccountStore } from '@/stores/account'
+import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
+import {
+  conflictSongId,
+  conflictSummaryCopy,
+  isLiveArrangementConflict,
+  orderConflicts,
+} from '@/sync/conflict-display'
+import { deriveSyncStatus } from '@/sync/state'
 
 const RemoveLocalDataDialog = defineAsyncComponent(
   () => import('@/components/RemoveLocalDataDialog.vue'),
@@ -18,6 +28,16 @@ const RemoveLocalDataDialog = defineAsyncComponent(
 const readiness = useReadinessStore()
 const route = useRoute()
 const account = useAccountStore()
+const library = useLibraryStore()
+
+const ConflictReviewDialog = defineAsyncComponent(() =>
+  import('@/components/sync/ConflictReviewDialog.vue').catch((error: unknown) => {
+    account.closeConflictDialog()
+    if (isChunkLoadError(error)) readiness.reportChunkFailure()
+    throw error
+  }),
+)
+
 const songbookKey = computed(() =>
   account.profile === null ? 'none' : `${account.profile.userId}:${account.profile.libraryId}`,
 )
@@ -38,11 +58,21 @@ watch(
 )
 
 watch(
-  () => account.profile,
-  (next) => {
-    if (next !== null) account.removedNotice = null
+  () =>
+    account.profile === null ? null : `${account.profile.userId}:${account.profile.libraryId}`,
+  (nextKey, prevKey) => {
+    // Opus R3 B1: only clear announcements & close review dialog on an actual account/library
+    // change — never when `refresh()` reassigns an identical profile object during sync!
+    if (nextKey === prevKey) return
+    if (nextKey !== null) account.removedNotice = null
+    account.syncAnnouncement = null
+    account.closeConflictDialog()
   },
 )
+
+watch(isPerformance, (performing) => {
+  if (performing) account.closeConflictDialog()
+})
 
 const showUpdateBanner = computed(
   () =>
@@ -50,6 +80,123 @@ const showUpdateBanner = computed(
     readiness.updateReady &&
     readiness.waitingBuildId !== null &&
     dismissedBuildId.value !== readiness.waitingBuildId,
+)
+
+// Calm global sync conflict & auth/paused notices (C3 PLAN.md §3.4, SYN-05, OFF-05).
+const openConflicts = computed(() => orderConflicts(library.syncSummary?.openConflicts ?? []))
+const setlistsById = computed(() => library.syncSummary?.setlistsById ?? new Map())
+
+const syncStatus = computed(() =>
+  deriveSyncStatus({
+    online: readiness.online,
+    database: readiness.database,
+    libraryStorage: readiness.libraryStorage,
+    performanceActive: readiness.performanceActive,
+    session: account.session,
+    bootstrap: account.bootstrap,
+    mismatch: account.mismatch,
+    syncPhase: account.syncPhase,
+    syncError: account.syncError,
+    retryCoolingDown: account.retryCoolingDown,
+    pendingCount: account.pendingCount,
+    failedCount: account.failedCount,
+    conflictCount: openConflicts.value.length,
+    lastSyncedAt: account.lastSyncedAt,
+    pullIncomplete: account.pullIncomplete,
+    resyncRequired: account.resyncRequired,
+  }),
+)
+
+/** Suppress global conflict banner on SongView when every open conflict belongs to the viewed song. */
+const allConflictsOnCurrentSong = computed(() => {
+  if (route.name !== 'song' || openConflicts.value.length === 0) return false
+  const songId = typeof route.params.songId === 'string' ? route.params.songId : null
+  if (songId === null) return false
+  return openConflicts.value.every((c) => conflictSongId(c) === songId)
+})
+
+const showConflictBanner = computed(
+  () => !isPerformance.value && openConflicts.value.length > 0 && !allConflictsOnCurrentSong.value,
+)
+
+const singleConflict = computed(() =>
+  openConflicts.value.length === 1 ? (openConflicts.value[0] ?? null) : null,
+)
+
+const singleLiveArr = computed(
+  () =>
+    singleConflict.value !== null &&
+    isLiveArrangementConflict(singleConflict.value, library.songsById),
+)
+
+const conflictBannerCopy = computed(() =>
+  conflictSummaryCopy(openConflicts.value, library.songsById, setlistsById.value),
+)
+
+const quickResolving = ref(false)
+const quickResolveError = ref<string | null>(null)
+const storageBlocked = computed(
+  () => readiness.resuming || readiness.database !== 'open' || readiness.libraryStorage !== null,
+)
+
+async function onQuickKeepBoth(): Promise<void> {
+  const conflict = singleConflict.value
+  const snap =
+    conflict === null ? undefined : library.syncSummary?.openConflictSnapshots.get(conflict.id)
+  if (
+    conflict === null ||
+    snap === undefined ||
+    !singleLiveArr.value ||
+    quickResolving.value ||
+    storageBlocked.value
+  ) {
+    return
+  }
+  const deps = library.writeDeps()
+  if (deps === null) return
+  quickResolving.value = true
+  quickResolveError.value = null
+  try {
+    const res = await resolveConflict(deps, {
+      conflictId: conflict.id,
+      choice: 'save-as-new',
+      expectedLocalRev: snap.localRev,
+      expectedLocalDeleted: snap.localDeleted,
+      expectedRemoteRevision: conflict.remoteRevision ?? null,
+      copySuffix: t('sync.conflict.copySuffix'),
+      fallbackSongTitle: t('sync.entity.song'),
+      fallbackSetlistName: t('sync.entity.setlist'),
+    })
+    if (res.kind === 'changed') {
+      account.openConflictDialog(conflict.id)
+      return
+    }
+    if (res.kind !== 'ok') {
+      quickResolveError.value =
+        res.kind === 'storage-full' ? t('storage.full') : t('sync.conflict.failed')
+      return
+    }
+    account.announceSync(t('sync.conflict.resolved'))
+    if (readiness.online) void account.syncNow()
+  } finally {
+    quickResolving.value = false
+  }
+}
+
+const showAuthSyncBanner = computed(
+  () =>
+    !isPerformance.value &&
+    route.name !== 'settings' &&
+    readiness.library === 'complete' &&
+    syncStatus.value.kind === 'auth-required',
+)
+
+const showPausedSyncBanner = computed(
+  () =>
+    !isPerformance.value &&
+    route.name !== 'settings' &&
+    readiness.library === 'complete' &&
+    syncStatus.value.kind === 'paused',
 )
 
 async function onApplyUpdate(): Promise<void> {
@@ -152,6 +299,72 @@ function dismissUpdate(): void {
         </div>
       </Alert>
 
+      <Alert
+        v-if="showConflictBanner"
+        role="status"
+        class="mx-auto mb-4 flex max-w-3xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+        data-testid="sync-conflict-banner"
+      >
+        <div class="flex min-w-0 flex-1 flex-col gap-1">
+          <p class="font-medium">{{ conflictBannerCopy.headline }}</p>
+          <p class="text-sm leading-relaxed text-muted-foreground">{{ conflictBannerCopy.body }}</p>
+          <p
+            v-if="quickResolveError"
+            class="text-sm text-destructive"
+            data-testid="sync-quick-error"
+          >
+            {{ quickResolveError }}
+          </p>
+        </div>
+        <div class="flex shrink-0 flex-wrap items-center gap-2">
+          <Button
+            class="min-h-11"
+            :disabled="storageBlocked || quickResolving"
+            data-testid="sync-conflict-compare"
+            @click="account.openConflictDialog(singleConflict?.id ?? null)"
+          >
+            {{ t('action.compareVersions') }}
+          </Button>
+          <Button
+            v-if="singleLiveArr"
+            variant="outline"
+            class="min-h-11"
+            :disabled="storageBlocked || quickResolving"
+            data-testid="sync-conflict-keep-both"
+            @click="onQuickKeepBoth"
+          >
+            {{ t('action.keepBothArrangements') }}
+          </Button>
+        </div>
+      </Alert>
+
+      <Alert
+        v-if="showAuthSyncBanner"
+        role="status"
+        class="mx-auto mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-3"
+        data-testid="sync-auth-banner"
+      >
+        <p class="min-w-0 flex-1 text-sm leading-relaxed">{{ t('sync.authRequired') }}</p>
+        <Button
+          variant="outline"
+          class="min-h-11 shrink-0"
+          :disabled="readiness.resuming || !readiness.online"
+          data-testid="sync-auth-sign-in"
+          @click="account.signIn()"
+        >
+          {{ t('action.signIn') }}
+        </Button>
+      </Alert>
+
+      <Alert
+        v-if="showPausedSyncBanner"
+        role="status"
+        class="mx-auto mb-4 flex max-w-3xl items-center justify-between gap-3"
+        data-testid="sync-paused-banner"
+      >
+        <p class="text-sm leading-relaxed">{{ t('sync.paused') }}</p>
+      </Alert>
+
       <RecoveryNotice
         v-if="readiness.recovery === 'chunk-failed' && !isPerformance"
         class="mx-auto mb-6 max-w-3xl"
@@ -171,9 +384,20 @@ function dismissUpdate(): void {
         <component :is="Component" :key="songbookKey" />
       </RouterView>
 
+      <LiveRegion
+        :text="account.syncAnnouncement"
+        class="sr-only"
+        data-testid="sync-global-announcement"
+      />
+
       <RemoveLocalDataDialog
         v-if="account.removeDialogOpen"
         v-model:open="account.removeDialogOpen"
+      />
+
+      <ConflictReviewDialog
+        v-if="account.conflictDialogOpen && !isPerformance"
+        v-model:open="account.conflictDialogOpen"
       />
     </main>
 

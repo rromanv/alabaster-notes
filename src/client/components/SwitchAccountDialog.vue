@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, useTemplateRef, watch } from 'vue'
 
 import type { Mismatch, SwitchOutcome } from '@/bootstrap/runner'
 
@@ -103,20 +103,31 @@ async function prepare(): Promise<void> {
 }
 /** Set when the dialog reopens with an outcome it already captured, so opening keeps it. */
 let keepShown = false
+let releaseSyncPause: (() => void) | null = null
 watch(
   open,
   (isOpen) => {
-    if (isOpen && !keepShown) {
-      capture()
-      // What this opening checks, and nothing left from an earlier one (Neon R1).
-      unsaved.value = []
-      checked = checkpoint()
-      if (generations().length > 0) void prepare()
+    if (isOpen) {
+      releaseSyncPause ??= account.pauseAutoSync()
+      if (!keepShown) {
+        capture()
+        // What this opening checks, and nothing left from an earlier one (Neon R1).
+        unsaved.value = []
+        checked = checkpoint()
+        if (generations().length > 0) void prepare()
+      }
+    } else {
+      releaseSyncPause?.()
+      releaseSyncPause = null
     }
     keepShown = false
   },
   { immediate: true },
 )
+onScopeDispose(() => {
+  releaseSyncPause?.()
+  releaseSyncPause = null
+})
 
 const owner = computed(() => account.profile?.email ?? '')
 const current = computed(() => shown.value.target?.email ?? '')

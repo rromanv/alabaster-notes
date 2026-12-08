@@ -4,11 +4,24 @@ import { computed } from 'vue'
 import { Button } from '@/components/ui/button'
 import { format, t } from '@/copy/en'
 import type { CopyEntry, RecoveryAction } from '@/readiness/copy-map'
+import { useAccountStore } from '@/stores/account'
+import { useReadinessStore } from '@/stores/readiness'
 
 import DownloadProgress from './DownloadProgress.vue'
 
 const props = defineProps<{ entry: CopyEntry }>()
 const emit = defineEmits<{ action: [action: RecoveryAction] }>()
+
+const account = useAccountStore()
+const readiness = useReadinessStore()
+
+/** Scope Try Again cooldown strictly to complete-library sync cooldowns (C3 AM15b). */
+const actionDisabled = computed(
+  () =>
+    props.entry.action === 'try-again' &&
+    readiness.library === 'complete' &&
+    account.retryCoolingDown,
+)
 
 const actionLabel = computed<string | null>(() => {
   switch (props.entry.action) {
@@ -42,7 +55,13 @@ function onAction(): void {
       </p>
       <DownloadProgress v-if="props.entry.progress" />
     </div>
-    <Button v-if="actionLabel" variant="outline" class="shrink-0" @click="onAction">
+    <Button
+      v-if="actionLabel"
+      variant="outline"
+      class="shrink-0"
+      :disabled="actionDisabled"
+      @click="onAction"
+    >
       {{ actionLabel }}
     </Button>
   </div>

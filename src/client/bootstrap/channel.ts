@@ -9,6 +9,10 @@ export type AccountMessage =
   | { readonly type: 'abort-requested' }
   /** A tab committed local removal intent and is deleting `libraryId` (C2 AUTH-06). */
   | { readonly type: 'library-removal-started'; readonly libraryId: string }
+  /** A tab completed an incremental sync cycle for `libraryId` (C3 SYN-04). */
+  | { readonly type: 'sync-completed'; readonly libraryId: string }
+  /** A tab settled its shared `PERFORMING_LOCK` release after leaving Performance Mode (C3 AM15a). */
+  | { readonly type: 'performance-ended' }
 
 export const ACCOUNT_CHANNEL = 'alabaster-account'
 
@@ -20,9 +24,17 @@ export interface AccountChannel {
 export function parseAccountMessage(data: unknown): AccountMessage | null {
   if (typeof data !== 'object' || data === null) return null
   const { type, libraryId } = data as { type?: unknown; libraryId?: unknown }
-  if (type === 'active-profile-changed' || type === 'abort-requested') return { type }
   if (
-    (type === 'library-completed' || type === 'library-removal-started') &&
+    type === 'active-profile-changed' ||
+    type === 'abort-requested' ||
+    type === 'performance-ended'
+  ) {
+    return { type }
+  }
+  if (
+    (type === 'library-completed' ||
+      type === 'library-removal-started' ||
+      type === 'sync-completed') &&
     typeof libraryId === 'string'
   ) {
     return { type, libraryId }

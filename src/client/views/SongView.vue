@@ -10,6 +10,7 @@ import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import RenameDialog from '@/components/library/RenameDialog.vue'
 import ChartView from '@/components/music/ChartView.vue'
+import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
@@ -33,6 +34,7 @@ import {
   renameArrangement,
   setFlag,
 } from '@/db/library/operations'
+import { resolveConflict } from '@/db/library/sync-operations'
 import type { WriteResult } from '@/db/library/writes'
 import type { ExportKind } from '@/export/batch'
 import { failureKey, languageName } from '@/library/messages'
@@ -43,7 +45,15 @@ import { useOwnerSession } from '@/library/use-owner'
 import { useRouteHeading } from '@/library/use-route-heading'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { cn } from '@/lib/utils'
+import { useAccountStore } from '@/stores/account'
+import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
+import {
+  conflictSongId,
+  conflictSummaryCopy,
+  isLiveArrangementConflict,
+  orderConflicts,
+} from '@/sync/conflict-display'
 
 import { fitUtf16, LIMITS } from '../../shared/limits'
 
@@ -54,9 +64,82 @@ import { fitUtf16, LIMITS } from '../../shared/limits'
 const route = useRoute()
 const router = useRouter()
 const owner = useOwnerSession()
+const account = useAccountStore()
+const library = useLibraryStore()
 const readiness = useReadinessStore()
 
 const songId = computed(() => String(route.params.songId ?? ''))
+
+// Inline conflict notice scoped to this song and its arrangements/tags (C3 PLAN.md §3.4).
+const songConflicts = computed(() =>
+  orderConflicts(
+    (library.syncSummary?.openConflicts ?? []).filter((c) => conflictSongId(c) === songId.value),
+  ),
+)
+const songSingleLiveArr = computed(() => {
+  const first = songConflicts.value[0]
+  return (
+    songConflicts.value.length === 1 &&
+    first !== undefined &&
+    isLiveArrangementConflict(first, library.songsById)
+  )
+})
+const songConflictCopy = computed(() =>
+  conflictSummaryCopy(
+    songConflicts.value,
+    library.songsById,
+    library.syncSummary?.setlistsById ?? new Map(),
+  ),
+)
+const songQuickResolving = ref(false)
+const songQuickError = ref<string | null>(null)
+const songStorageBlocked = computed(
+  () => readiness.resuming || readiness.database !== 'open' || readiness.libraryStorage !== null,
+)
+
+async function onSongQuickKeepBoth(): Promise<void> {
+  const conflict = songConflicts.value[0]
+  const snap =
+    conflict === undefined ? undefined : library.syncSummary?.openConflictSnapshots.get(conflict.id)
+  if (
+    conflict === undefined ||
+    snap === undefined ||
+    !songSingleLiveArr.value ||
+    songQuickResolving.value ||
+    songStorageBlocked.value
+  ) {
+    return
+  }
+  const deps = library.writeDeps()
+  if (deps === null) return
+  songQuickResolving.value = true
+  songQuickError.value = null
+  try {
+    const res = await resolveConflict(deps, {
+      conflictId: conflict.id,
+      choice: 'save-as-new',
+      expectedLocalRev: snap.localRev,
+      expectedLocalDeleted: snap.localDeleted,
+      expectedRemoteRevision: conflict.remoteRevision ?? null,
+      copySuffix: t('sync.conflict.copySuffix'),
+      fallbackSongTitle: t('sync.entity.song'),
+      fallbackSetlistName: t('sync.entity.setlist'),
+    })
+    if (res.kind === 'changed') {
+      account.openConflictDialog(conflict.id)
+      return
+    }
+    if (res.kind !== 'ok') {
+      songQuickError.value =
+        res.kind === 'storage-full' ? t('storage.full') : t('sync.conflict.failed')
+      return
+    }
+    account.announceSync(t('sync.conflict.resolved'))
+    if (readiness.online) void account.syncNow()
+  } finally {
+    songQuickResolving.value = false
+  }
+}
 const detail = useSongDetail(songId)
 const song = computed(() => detail.value?.song ?? null)
 const arrangements = computed(() => detail.value?.arrangements ?? [])
@@ -389,6 +472,41 @@ function prepareActive() {
           </RouterLink>
         </div>
         <article v-else class="flex flex-col gap-4" data-testid="song-view">
+          <Alert
+            v-if="songConflicts.length > 0"
+            role="status"
+            class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+            data-testid="song-conflict-notice"
+          >
+            <div class="flex min-w-0 flex-1 flex-col gap-1">
+              <p class="font-medium">{{ songConflictCopy.headline }}</p>
+              <p class="text-sm leading-relaxed text-muted-foreground">
+                {{ songConflictCopy.body }}
+              </p>
+              <p v-if="songQuickError" class="text-sm text-destructive">{{ songQuickError }}</p>
+            </div>
+            <div class="flex shrink-0 flex-wrap items-center gap-2">
+              <Button
+                class="min-h-11"
+                :disabled="songStorageBlocked || songQuickResolving"
+                data-testid="song-conflict-compare"
+                @click="account.openConflictDialog(songConflicts[0]?.id ?? null)"
+              >
+                {{ t('action.compareVersions') }}
+              </Button>
+              <Button
+                v-if="songSingleLiveArr"
+                variant="outline"
+                class="min-h-11"
+                :disabled="songStorageBlocked || songQuickResolving"
+                data-testid="song-conflict-keep-both"
+                @click="onSongQuickKeepBoth"
+              >
+                {{ t('action.keepBothArrangements') }}
+              </Button>
+            </div>
+          </Alert>
+
           <header class="flex flex-col gap-2">
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex-1">
