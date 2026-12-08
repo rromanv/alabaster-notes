@@ -9,7 +9,7 @@ import type { ChartLayout, ChartNotice, LayoutBlock, LayoutLine } from '@/music'
  * is bound to its word, so lines wrap only at the gaps between words. All content is text
  * interpolation; nothing is ever rendered as HTML.
  */
-const props = defineProps<{ layout: ChartLayout }>()
+const props = defineProps<{ layout: ChartLayout; performance?: boolean }>()
 
 const HEADINGS: Readonly<Record<string, CopyKey>> = {
   verse: 'section.verse',
@@ -62,7 +62,11 @@ const COMMENT_CLASSES = {
 </script>
 
 <template>
-  <article class="space-y-4 text-base leading-relaxed" data-testid="chart">
+  <article
+    class="flex flex-col gap-4 text-base leading-relaxed"
+    data-testid="chart"
+    :data-perf-chart="props.performance ? '' : undefined"
+  >
     <p
       v-for="(notice, index) in notices"
       :key="`notice-${index}`"
@@ -108,6 +112,7 @@ const COMMENT_CLASSES = {
                         layout.changed && segment.mark?.status === 'asWritten',
                     },
                   ]"
+                  :data-chord-status="segment.mark?.status ?? undefined"
                   data-testid="chart-chord"
                   >{{ segment.mark?.text ?? '' }}</span
                 >

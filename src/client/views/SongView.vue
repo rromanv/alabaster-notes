@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronDown, Ellipsis, Pencil, Star } from '@lucide/vue'
+import { ChevronDown, Ellipsis, Pencil, Play, Star } from '@lucide/vue'
 import { useTitle } from '@vueuse/core'
 import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -409,6 +409,20 @@ function prepareActive() {
                 role="group"
                 :aria-label="t('song.actions')"
               >
+                <RouterLink
+                  v-if="arrangement !== null"
+                  :to="{
+                    name: 'perform-song',
+                    params: { songId: song.id },
+                    query: selectedId ? { arrangement: selectedId } : {},
+                  }"
+                  :class="cn(buttonVariants({ variant: 'outline' }), 'px-3')"
+                  :aria-label="t('action.perform')"
+                  data-testid="perform-song"
+                >
+                  <Play class="size-4" aria-hidden="true" />
+                  <span class="hidden sm:inline">{{ t('action.perform') }}</span>
+                </RouterLink>
                 <RouterLink
                   :to="{
                     name: 'song-chart',

@@ -125,8 +125,8 @@ test('E1. enrollment: progress, saved counts, Ready offline, one device, the who
     format('drafts.count.other', { count: ALICE.drafts }),
   )
   await page.getByRole('link', { name: 'Setlists', exact: true }).click()
-  await expect(page.getByTestId('saved-count')).toHaveText(
-    format('saved.setlists.other', { count: ALICE.setlists }),
+  await expect(page.getByTestId('setlist-count')).toHaveText(
+    format('setlists.count.other', { count: ALICE.setlists }),
   )
   await waitForShell(page, 'verified')
   await expectReadyOffline(page)

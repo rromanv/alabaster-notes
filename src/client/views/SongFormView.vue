@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue'
 import { useEventListener, useTitle } from '@vueuse/core'
-import { computed, nextTick, reactive, ref, toRaw, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, reactive, ref, toRaw, useTemplateRef, watch } from 'vue'
 import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -26,6 +26,7 @@ import { documentTitle, documentTitleFor, format, t, type CopyKey } from '@/copy
 import { createSong, updateSong } from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
 import type { WriteFailure } from '@/db/library/writes'
+import { registerDirtyForm } from '@/editor/unsaved'
 import { failureKey } from '@/library/messages'
 import { useSongDetail } from '@/library/use-song'
 import { readHeader, updateDirectives, type DirectiveChange } from '@/music/light'
@@ -526,6 +527,8 @@ onBeforeRouteLeave((to) => {
 useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
   if (!leaving && dirty.value) event.preventDefault()
 })
+const unregisterDirtyForm = registerDirtyForm(() => !leaving && dirty.value)
+onScopeDispose(unregisterDirtyForm)
 
 function removeTag(label: string): void {
   form.tags = form.tags.filter((tag) => tag !== label)

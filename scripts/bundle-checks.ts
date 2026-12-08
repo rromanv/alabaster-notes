@@ -34,8 +34,17 @@ const LAZY = [
   ...HEAVY.filter((entry) => entry.label === PARSER || entry.label === 'JSZip'),
   ...EDITORS,
 ]
+/** Screens that must not pull the full music engine (must use `@/music/light` only). */
+const LIGHT_SCREENS = ['LibraryView', 'SetlistsView', 'SetlistDetailView'] as const
 /** Screens that load no editor library until an editor opens. */
-const SCREENS = ['LibraryView', 'SongView', 'ChartEditorView'] as const
+const SCREENS = [
+  'LibraryView',
+  'SongView',
+  'ChartEditorView',
+  'SetlistsView',
+  'SetlistDetailView',
+  'PerformanceView',
+] as const
 
 /** A chunk and every chunk it imports statically (what loads with it). */
 export function staticClosure(chunks: readonly ChunkRecord[], start: ChunkRecord): ChunkRecord[] {
@@ -68,14 +77,17 @@ export function checkPlacement(
   for (const { label, pattern } of [...HEAVY, ...EDITORS]) {
     if (holds(first, pattern)) failures.push(`The entry chunk loads ${label}; it must stay lazy.`)
   }
-  const library = chunks.find((chunk) =>
-    chunk.modules.some((module) => module.endsWith('src/client/views/LibraryView.vue')),
-  )
-  if (library === undefined) failures.push('No chunk holds LibraryView.')
-  else {
+  for (const screen of LIGHT_SCREENS) {
+    const view = chunks.find((chunk) =>
+      chunk.modules.some((module) => module.endsWith(`src/client/views/${screen}.vue`)),
+    )
+    if (view === undefined) {
+      failures.push(`No chunk holds ${screen}.`)
+      continue
+    }
     for (const { label, pattern } of ENGINE) {
-      if (holds(staticClosure(chunks, library), pattern)) {
-        failures.push(`The Library screen loads ${label}; it must use @/music/light only.`)
+      if (holds(staticClosure(chunks, view), pattern)) {
+        failures.push(`${screen} loads ${label}; it must use @/music/light only.`)
       }
     }
   }
@@ -84,7 +96,9 @@ export function checkPlacement(
       chunk.modules.some((module) => module.endsWith(`src/client/views/${screen}.vue`)),
     )
     if (view === undefined) {
-      if (screen !== 'LibraryView') failures.push(`No chunk holds ${screen}.`)
+      if (!(LIGHT_SCREENS as readonly string[]).includes(screen)) {
+        failures.push(`No chunk holds ${screen}.`)
+      }
       continue
     }
     for (const { label, pattern } of EDITORS) {

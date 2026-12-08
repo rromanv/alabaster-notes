@@ -71,6 +71,24 @@ export function createAppRouter(history: RouterHistory = createWebHistory()): Ro
         meta: { titleKey: 'nav.setlists' },
       },
       {
+        path: '/setlists/:setlistId',
+        name: 'setlist',
+        component: () => import('@/views/SetlistDetailView.vue'),
+        meta: { titleKey: 'nav.setlists' },
+      },
+      {
+        path: '/perform/song/:songId',
+        name: 'perform-song',
+        component: () => import('@/views/PerformanceView.vue'),
+        meta: { titleKey: 'perform.title', performance: true },
+      },
+      {
+        path: '/perform/setlist/:setlistId',
+        name: 'perform-setlist',
+        component: () => import('@/views/PerformanceView.vue'),
+        meta: { titleKey: 'perform.title', performance: true },
+      },
+      {
         path: '/settings',
         name: 'settings',
         component: () => import('@/views/SettingsView.vue'),

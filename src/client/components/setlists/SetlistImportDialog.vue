@@ -1,0 +1,262 @@
+<script setup lang="ts">
+import { ref, shallowRef, watch } from 'vue'
+
+import { Alert } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { NativeSelect } from '@/components/ui/native-select'
+import { Spinner } from '@/components/ui/spinner'
+import { format, t } from '@/copy/en'
+import type { LocalImportSnapshot } from '@/db/library/live'
+import { importSetlistBundle } from '@/db/library/setlist-operations'
+import { failureKey } from '@/library/messages'
+import { useOwnerSession } from '@/library/use-owner'
+import {
+  buildSetlistImportPlan,
+  parseSetlistBundleFile,
+  previewSetlistImport,
+  SetlistBundleError,
+  type ConflictChoice,
+  type ParsedSetlistBundle,
+  type SetlistImportPreview,
+} from '@/setlists/bundle'
+import { readImportSnapshot } from '@/setlists/use-setlists'
+import { useLibraryStore } from '@/stores/library'
+
+const props = defineProps<{ open: boolean }>()
+const emit = defineEmits<{
+  'update:open': [value: boolean]
+  imported: [setlistId: string]
+}>()
+
+const library = useLibraryStore()
+const owner = useOwnerSession()
+
+const reading = ref(false)
+const committing = ref(false)
+const errorText = ref<string | null>(null)
+const parsed = shallowRef<ParsedSetlistBundle | null>(null)
+const snapshot = shallowRef<LocalImportSnapshot | null>(null)
+const preview = shallowRef<SetlistImportPreview | null>(null)
+const choices = ref<Record<string, ConflictChoice>>({})
+
+function reset(): void {
+  reading.value = false
+  committing.value = false
+  errorText.value = null
+  parsed.value = null
+  snapshot.value = null
+  preview.value = null
+  choices.value = {}
+}
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (isOpen) reset()
+  },
+)
+
+function errorMessageFor(error: unknown): string {
+  if (error instanceof SetlistBundleError) {
+    if (error.code === 'notZip') return t('setlist.import.error.notZip')
+    if (error.code === 'tooLarge' || error.code === 'tooManyEntries') {
+      return t('setlist.import.error.tooLarge')
+    }
+  }
+  return t('setlist.import.error.invalid')
+}
+
+async function refreshPreview(): Promise<boolean> {
+  if (parsed.value === null) return false
+  const local = await readImportSnapshot(library)
+  if (local === null) {
+    errorText.value = t(failureKey('failed'))
+    return false
+  }
+  snapshot.value = local
+  const next = previewSetlistImport(parsed.value, local)
+  preview.value = next
+  const nextChoices: Record<string, ConflictChoice> = {}
+  for (const item of next.items) {
+    if (item.status === 'conflict') {
+      nextChoices[item.bundleArrangementId] =
+        choices.value[item.bundleArrangementId] ?? 'import-as-new'
+    }
+  }
+  choices.value = nextChoices
+  return true
+}
+
+async function onFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (file === undefined) return
+  reset()
+  reading.value = true
+  try {
+    parsed.value = await parseSetlistBundleFile(file)
+    await refreshPreview()
+  } catch (error: unknown) {
+    errorText.value = errorMessageFor(error)
+  } finally {
+    reading.value = false
+  }
+}
+
+async function onCommit(): Promise<void> {
+  if (parsed.value === null || snapshot.value === null || committing.value) return
+  const deps = owner.deps()
+  if (deps === null) {
+    errorText.value = t(failureKey('stale'))
+    return
+  }
+  committing.value = true
+  errorText.value = null
+  try {
+    const choiceMap = new Map<string, ConflictChoice>(Object.entries(choices.value))
+    const plan = buildSetlistImportPlan(
+      parsed.value,
+      snapshot.value,
+      choiceMap,
+      t('setlist.importedSuffix'),
+    )
+    const result = await importSetlistBundle(deps, plan)
+    if (result.kind === 'ok') {
+      emit('imported', result.value)
+      emit('update:open', false)
+      return
+    }
+    if (result.kind === 'changed') {
+      await refreshPreview()
+      errorText.value = t('setlist.import.stale')
+      return
+    }
+    errorText.value = t(failureKey(result.kind))
+  } finally {
+    committing.value = false
+  }
+}
+
+function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'): string {
+  switch (status) {
+    case 'reuse':
+      return t('setlist.import.status.reuse')
+    case 'attach-to-song':
+      return t('setlist.import.status.attach')
+    case 'new-song':
+      return t('setlist.import.status.new')
+    case 'conflict':
+      return t('setlist.import.status.conflict')
+  }
+}
+</script>
+
+<template>
+  <Dialog :open="props.open" @update:open="(value) => emit('update:open', value)">
+    <DialogContent class="max-h-[85dvh] flex flex-col" data-testid="setlist-import-dialog">
+      <DialogHeader>
+        <DialogTitle>{{ t('setlist.import.title') }}</DialogTitle>
+        <DialogDescription>{{ t('setlist.import.description') }}</DialogDescription>
+      </DialogHeader>
+
+      <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
+        <Field>
+          <FieldLabel for="setlist-bundle-file">{{ t('setlist.import.chooseFile') }}</FieldLabel>
+          <input
+            id="setlist-bundle-file"
+            type="file"
+            accept=".zip,application/zip"
+            class="min-h-11 rounded-md border border-input bg-background px-3 py-2 text-sm"
+            data-testid="setlist-import-input"
+            @change="onFileChange"
+          />
+        </Field>
+
+        <div v-if="reading" class="flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner />
+          <span>{{ t('setlist.import.reading') }}</span>
+        </div>
+
+        <Alert v-if="errorText" role="alert" variant="destructive" data-testid="setlist-import-error">
+          <p>{{ errorText }}</p>
+        </Alert>
+
+        <div v-if="preview" class="flex flex-col gap-3" data-testid="setlist-import-preview">
+          <div class="flex flex-col gap-1 rounded-lg border bg-card p-3">
+            <p class="font-semibold">{{ preview.setlistName }}</p>
+            <p class="text-sm text-muted-foreground">
+              {{
+                format('setlist.import.summary', {
+                  entries: preview.entryCount,
+                  songs: preview.items.length,
+                })
+              }}
+            </p>
+            <p v-if="preview.importedCopy" class="text-sm text-muted-foreground">
+              {{ t('setlist.import.copyNotice') }}
+            </p>
+            <p v-if="preview.missingEntries > 0" class="text-sm text-muted-foreground">
+              {{ format('setlist.import.missingNotice', { count: preview.missingEntries }) }}
+            </p>
+          </div>
+
+          <ul v-if="preview.items.length > 0" class="flex flex-col gap-2">
+            <li
+              v-for="item in preview.items"
+              :key="item.bundleArrangementId"
+              class="flex flex-col gap-2 rounded-lg border bg-card p-3"
+              data-testid="setlist-import-item"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-medium">{{ `${item.songTitle} · ${item.arrangementName}` }}</span>
+                <Badge :variant="item.status === 'conflict' ? 'outline' : 'secondary'">
+                  {{ statusCopy(item.status) }}
+                </Badge>
+              </div>
+              <NativeSelect
+                v-if="item.status === 'conflict'"
+                :model-value="choices[item.bundleArrangementId] ?? 'import-as-new'"
+                :aria-label="item.songTitle"
+                data-testid="setlist-import-choice"
+                @update:model-value="
+                  (val) => {
+                    if (val === 'import-as-new' || val === 'use-existing') {
+                      choices[item.bundleArrangementId] = val
+                    }
+                  }
+                "
+              >
+                <option value="import-as-new">{{ t('setlist.import.choice.new') }}</option>
+                <option value="use-existing">{{ t('setlist.import.choice.existing') }}</option>
+              </NativeSelect>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <DialogFooter>
+        <Button type="button" variant="outline" :disabled="committing" @click="emit('update:open', false)">
+          {{ t('action.cancel') }}
+        </Button>
+        <Button
+          type="button"
+          :disabled="preview === null || reading || committing"
+          data-testid="setlist-import-confirm"
+          @click="onCommit"
+        >
+          {{ t('setlist.import.confirm') }}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+</template>

@@ -211,7 +211,7 @@ test('11. mid-deploy with the saved page evicted: Try Again, never a Reload loop
   server.setRoot(BUILD_B.dir)
   server.serveFileFrom('/sw.js', BUILD_A.dir)
   await page.goto(`${server.origin}/settings`)
-  await expect(page.getByTestId('app-version')).toContainText(BUILD_B.id)
+  await expect(page.getByTestId('app-build')).toContainText(BUILD_B.id)
   await waitForShell(page, 'incomplete')
   await expect(page.getByTestId('app-line')).toContainText(t('readiness.appIncomplete'))
   await expect(
@@ -235,7 +235,7 @@ test('11. mid-deploy with the saved page evicted: Try Again, never a Reload loop
     .getByRole('button', { name: t('action.reload') })
     .click()
   await waitForShell(page, 'verified')
-  await expect(page.getByTestId('app-version')).toContainText(BUILD_A.id)
+  await expect(page.getByTestId('app-build')).toContainText(BUILD_A.id)
   expect(await session.violations()).toEqual([])
   await session.close()
 })
@@ -259,7 +259,7 @@ test('12. a forward deployment while the saved page is missing: close and reopen
   // page through A's uncached fallback, and B installs and waits behind A.
   server.setRoot(BUILD_B.dir)
   await page.goto(`${server.origin}/settings`)
-  await expect(page.getByTestId('app-version')).toContainText(BUILD_B.id)
+  await expect(page.getByTestId('app-build')).toContainText(BUILD_B.id)
   await expect
     .poll(() => workerStates(page), { timeout: 20_000 })
     .toEqual({ active: 'activated', waiting: 'installed', installing: null })
@@ -275,7 +275,7 @@ test('12. a forward deployment while the saved page is missing: close and reopen
   session = await launch(profile)
   await session.page.goto(`${server.origin}/settings`)
   await waitForShell(session.page, 'verified')
-  await expect(session.page.getByTestId('app-version')).toContainText(BUILD_B.id)
+  await expect(session.page.getByTestId('app-build')).toContainText(BUILD_B.id)
   await session.close()
 
   // And B cold-launches offline.

@@ -1,0 +1,233 @@
+<script setup lang="ts">
+import { Minus, Plus, RotateCcw } from '@lucide/vue'
+import { computed } from 'vue'
+
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { NativeSelect } from '@/components/ui/native-select'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { format, t } from '@/copy/en'
+
+const props = defineProps<{
+  open: boolean
+  instrument: 'guitar' | 'piano'
+  capoApplicable: boolean
+  openingKeyLabel: string | null
+  soundingKeyLabel: string | null
+  shapeKeyLabel: string | null
+  availableKeys: readonly string[]
+  selectedKey: string | null
+  soundingSemitones: number
+  effectiveCapo: number
+  inSetlist: boolean
+  hasSessionChanges: boolean
+  applyMessage: string | null
+}>()
+
+const emit = defineEmits<{
+  'update:open': [value: boolean]
+  'update:instrument': [value: 'guitar' | 'piano']
+  selectKey: [value: string | null]
+  stepSemitone: [delta: -1 | 1]
+  selectCapo: [fret: number]
+  reset: []
+  applyToSetlist: []
+  openSaveAsNew: []
+}>()
+
+const capoOptions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const
+
+const canSaveTransposed = computed(() => props.soundingSemitones !== 0)
+const canApplyToSetlist = computed(
+  () => props.inSetlist && (props.soundingKeyLabel !== null || props.capoApplicable),
+)
+
+const shiftLabel = computed(() => {
+  if (props.soundingSemitones === 0) return null
+  const signed = props.soundingSemitones > 6 ? props.soundingSemitones - 12 : props.soundingSemitones
+  const text = signed > 0 ? `+${signed}` : String(signed)
+  return format('perform.semitoneShift', { delta: text })
+})
+
+function onInstrumentChange(val: unknown): void {
+  if (val === 'guitar' || val === 'piano') emit('update:instrument', val)
+}
+
+function onKeySelect(val: unknown): void {
+  if (typeof val !== 'string') return
+  emit('selectKey', val === '' ? null : val)
+}
+
+function onCapoSelect(val: unknown): void {
+  if (typeof val !== 'string') return
+  const parsed = Number(val)
+  if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 11) emit('selectCapo', parsed)
+}
+</script>
+
+<template>
+  <Dialog :open="props.open" @update:open="(value) => emit('update:open', value)">
+    <DialogContent class="max-h-[85dvh] overflow-y-auto" data-testid="perf-key-dialog">
+      <DialogHeader>
+        <DialogTitle>{{ t('perform.keyAndCapo') }}</DialogTitle>
+        <DialogDescription>{{ t('perform.keyAndCapoDescription') }}</DialogDescription>
+      </DialogHeader>
+
+      <div class="flex flex-col gap-5">
+        <div class="flex items-center justify-between gap-3">
+          <span id="perf-instrument-label" class="text-sm font-medium">
+            {{ t('palette.instrument') }}
+          </span>
+          <ToggleGroup
+            type="single"
+            :model-value="props.instrument"
+            aria-labelledby="perf-instrument-label"
+            data-testid="perf-instrument"
+            @update:model-value="onInstrumentChange"
+          >
+            <ToggleGroupItem value="guitar" data-testid="perf-instrument-guitar">
+              {{ t('instrument.guitar') }}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="piano" data-testid="perf-instrument-piano">
+              {{ t('instrument.piano') }}
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+
+        <div class="flex flex-col gap-3">
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-sm font-medium">{{ t('perform.soundingKey') }}</span>
+            <div class="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                class="size-11"
+                :aria-label="t('perform.transposeDown')"
+                data-testid="perf-transpose-down"
+                @click="emit('stepSemitone', -1)"
+              >
+                <Minus aria-hidden="true" />
+              </Button>
+              <span
+                class="min-w-16 text-center text-base font-semibold tabular-nums"
+                data-testid="perf-sounding-key"
+              >
+                {{ props.soundingKeyLabel ?? shiftLabel ?? t('setlist.entry.keyOriginalUnset') }}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                class="size-11"
+                :aria-label="t('perform.transposeUp')"
+                data-testid="perf-transpose-up"
+                @click="emit('stepSemitone', 1)"
+              >
+                <Plus aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+
+          <Field v-if="props.openingKeyLabel !== null">
+            <FieldLabel for="perf-key-select">{{ t('perform.soundingKey') }}</FieldLabel>
+            <NativeSelect
+              id="perf-key-select"
+              :model-value="props.selectedKey ?? ''"
+              data-testid="perf-key-select"
+              @update:model-value="onKeySelect"
+            >
+              <option value="">
+                {{ format('setlist.entry.keyOriginal', { key: props.openingKeyLabel }) }}
+              </option>
+              <option v-for="k in props.availableKeys" :key="k" :value="k">{{ k }}</option>
+            </NativeSelect>
+          </Field>
+          <p v-else class="text-sm text-muted-foreground">
+            {{ t('perform.keylessNotice') }}
+          </p>
+        </div>
+
+        <Field v-if="props.capoApplicable" data-testid="perf-capo-field">
+          <FieldLabel for="perf-capo-select">{{ t('setlist.entry.capo') }}</FieldLabel>
+          <NativeSelect
+            id="perf-capo-select"
+            :model-value="String(props.effectiveCapo)"
+            data-testid="perf-capo-select"
+            @update:model-value="onCapoSelect"
+          >
+            <option v-for="fret in capoOptions" :key="fret" :value="String(fret)">
+              {{
+                fret === 0
+                  ? t('setlist.entry.capoNone')
+                  : format('setlist.entry.capoFret', { fret })
+              }}
+            </option>
+          </NativeSelect>
+          <p
+            v-if="props.shapeKeyLabel && props.effectiveCapo > 0"
+            class="text-sm text-muted-foreground"
+            data-testid="perf-shape-key"
+          >
+            {{ format('perform.shapeKey', { key: props.shapeKeyLabel }) }}
+          </p>
+        </Field>
+
+        <div class="flex flex-col gap-2 border-t pt-4">
+          <Button
+            v-if="props.hasSessionChanges"
+            type="button"
+            variant="outline"
+            class="min-h-11"
+            data-testid="perf-reset-key"
+            @click="emit('reset')"
+          >
+            <RotateCcw aria-hidden="true" />
+            {{ t('perform.resetKeyCapo') }}
+          </Button>
+
+          <Button
+            v-if="canApplyToSetlist"
+            type="button"
+            variant="outline"
+            class="min-h-11"
+            data-testid="perf-apply-setlist"
+            @click="emit('applyToSetlist')"
+          >
+            {{ t('perform.applyToSetlist') }}
+          </Button>
+          <p v-if="props.applyMessage" class="text-sm text-muted-foreground" role="status">
+            {{ props.applyMessage }}
+          </p>
+
+          <Button
+            type="button"
+            class="min-h-11"
+            :disabled="!canSaveTransposed"
+            data-testid="perf-save-as-new"
+            @click="emit('openSaveAsNew')"
+          >
+            {{ t('perform.saveAsArrangement') }}
+          </Button>
+          <p v-if="!canSaveTransposed" class="text-xs text-muted-foreground">
+            {{ t('perform.saveAsArrangementNoTranspose') }}
+          </p>
+        </div>
+      </div>
+
+      <DialogFooter>
+        <Button type="button" variant="outline" @click="emit('update:open', false)">
+          {{ t('action.done') }}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+</template>

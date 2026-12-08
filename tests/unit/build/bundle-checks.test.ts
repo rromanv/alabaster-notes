@@ -28,9 +28,12 @@ describe('build checks', () => {
   const PM_VIEW = 'node_modules/.pnpm/prosemirror-view@1/node_modules/prosemirror-view/dist/index.js'
   const CM_VIEW = 'node_modules/.pnpm/@codemirror+view@6/node_modules/@codemirror/view/dist/index.js'
   const LAZY = ['/assets/music.js', '/assets/jszip.js', '/assets/visual.js', '/assets/source.js']
-  /** The screens and editor chunks every passing build has (B3 PLAN.md §2.3). */
+  /** The screens and editor chunks every passing build has (B3 PLAN.md §2.3, C1 PLAN.md §6). */
   const editorChunks = (): ChunkRecord[] => [
     chunk('assets/SongView.js', ['src/client/views/SongView.vue']),
+    chunk('assets/SetlistsView.js', ['src/client/views/SetlistsView.vue']),
+    chunk('assets/SetlistDetailView.js', ['src/client/views/SetlistDetailView.vue']),
+    chunk('assets/PerformanceView.js', ['src/client/views/PerformanceView.vue']),
     chunk('assets/ChartEditorView.js', ['src/client/views/ChartEditorView.vue'], {
       dynamicImports: ['assets/visual.js', 'assets/source.js'],
     }),
@@ -58,6 +61,9 @@ describe('build checks', () => {
     const chunks = [
       chunk('assets/index.js', ['src/client/main.ts'], { isEntry: true }),
       chunk('assets/LibraryView.js', ['src/client/views/LibraryView.vue']),
+      chunk('assets/SetlistsView.js', ['src/client/views/SetlistsView.vue']),
+      chunk('assets/SetlistDetailView.js', ['src/client/views/SetlistDetailView.vue']),
+      chunk('assets/PerformanceView.js', ['src/client/views/PerformanceView.vue']),
       chunk('assets/music.js', [PARSER]),
       chunk('assets/jszip.js', [JSZIP]),
       chunk('assets/SongView.js', ['src/client/views/SongView.vue'], {
@@ -91,7 +97,7 @@ describe('build checks', () => {
     expect(checkPlacement(chunks, new Set(['/assets/visual.js', '/assets/source.js']))).toEqual([
       'The entry chunk loads Tonal; it must stay lazy.',
       'The entry chunk loads MiniSearch; it must stay lazy.',
-      'The Library screen loads Tonal; it must use @/music/light only.',
+      'LibraryView loads Tonal; it must use @/music/light only.',
       "assets/music.js (the chart parser) isn't precached, so it wouldn't work offline.",
       'No chunk holds JSZip.',
     ])

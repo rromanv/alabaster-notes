@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 
 import RecoveryNotice from '@/components/RecoveryNotice.vue'
-import { t } from '@/copy/en'
+import { Alert } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { t, type CopyKey } from '@/copy/en'
 import { currentOf, navItems } from '@/nav/items'
 import { useAccountStore } from '@/stores/account'
 import { useReadinessStore } from '@/stores/readiness'
@@ -14,8 +16,49 @@ const account = useAccountStore()
 const songbookKey = computed(() =>
   account.profile === null ? 'none' : `${account.profile.userId}:${account.profile.libraryId}`,
 )
-/** Focused editing hides the mobile bottom tab bar so it never floats above the iOS keyboard. */
-const hideTabBar = computed(() => route.name === 'song-chart')
+const isPerformance = computed(() => route.meta.performance === true)
+/** Focused editing or performance hides the mobile bottom tab bar. */
+const hideTabBar = computed(() => route.name === 'song-chart' || isPerformance.value)
+
+// Non-disruptive Update Ready banner (C1 PERF-08, AM1, AM2): shown strictly outside Performance Mode.
+const dismissedBuildId = ref<string | null>(null)
+const applyingUpdate = ref(false)
+const updateMessage = ref<CopyKey | null>(null)
+
+watch(
+  () => readiness.waitingBuildId,
+  (next) => {
+    if (next === null || next !== dismissedBuildId.value) updateMessage.value = null
+  },
+)
+
+const showUpdateBanner = computed(
+  () =>
+    !isPerformance.value &&
+    readiness.updateReady &&
+    readiness.waitingBuildId !== null &&
+    dismissedBuildId.value !== readiness.waitingBuildId,
+)
+
+async function onApplyUpdate(): Promise<void> {
+  if (applyingUpdate.value) return
+  applyingUpdate.value = true
+  updateMessage.value = null
+  try {
+    const outcome = await readiness.applyUpdate()
+    if (outcome.kind === 'unsaved') updateMessage.value = 'update.blocked.unsaved'
+    else if (outcome.kind === 'performing') updateMessage.value = 'update.blocked.performing'
+    else if (outcome.kind === 'busy') updateMessage.value = 'update.blocked.busy'
+    else if (outcome.kind === 'unavailable') updateMessage.value = 'update.blocked.unavailable'
+  } finally {
+    applyingUpdate.value = false
+  }
+}
+
+function dismissUpdate(): void {
+  dismissedBuildId.value = readiness.waitingBuildId
+  updateMessage.value = null
+}
 </script>
 
 <template>
@@ -26,6 +69,7 @@ const hideTabBar = computed(() => route.name === 'song-chart')
     :data-shell="readiness.shell"
     :data-database="readiness.database"
     :data-library="readiness.library"
+    :data-performance="isPerformance ? 'true' : undefined"
   >
     <a
       href="#main"
@@ -35,6 +79,7 @@ const hideTabBar = computed(() => route.name === 'song-chart')
     </a>
 
     <nav
+      v-if="!isPerformance"
       :aria-label="t('nav.landmark')"
       data-testid="sidebar"
       class="sticky top-0 hidden h-dvh shrink-0 flex-col gap-1 border-r bg-background pt-[max(1rem,env(safe-area-inset-top))] pr-3 pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] md:flex md:w-20 lg:w-60"
@@ -57,18 +102,54 @@ const hideTabBar = computed(() => route.name === 'song-chart')
     <main
       id="main"
       tabindex="-1"
-      :class="[
-        'min-w-0 flex-1 pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))] md:pt-[max(1.5rem,env(safe-area-inset-top))] md:pr-[max(2rem,env(safe-area-inset-right))] md:pb-10 md:pl-8',
-        hideTabBar
-          ? 'pb-[max(1.5rem,env(safe-area-inset-bottom))]'
-          : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]',
-      ]"
+      :class="
+        isPerformance
+          ? 'min-w-0 flex-1'
+          : [
+              'min-w-0 flex-1 pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))] md:pt-[max(1.5rem,env(safe-area-inset-top))] md:pr-[max(2rem,env(safe-area-inset-right))] md:pb-10 md:pl-8',
+              hideTabBar
+                ? 'pb-[max(1.5rem,env(safe-area-inset-bottom))]'
+                : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]',
+            ]
+      "
     >
+      <Alert
+        v-if="showUpdateBanner"
+        role="status"
+        class="mx-auto mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-3"
+        data-testid="update-ready-banner"
+      >
+        <div class="flex flex-1 flex-col gap-1">
+          <p>{{ t('update.ready') }}</p>
+          <p v-if="updateMessage" class="text-sm text-foreground" data-testid="update-blocked">
+            {{ t(updateMessage) }}
+          </p>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          <Button
+            :disabled="applyingUpdate"
+            data-testid="update-refresh"
+            @click="onApplyUpdate"
+          >
+            {{ t('update.refresh') }}
+          </Button>
+          <Button
+            variant="ghost"
+            :disabled="applyingUpdate"
+            data-testid="update-later"
+            @click="dismissUpdate"
+          >
+            {{ t('update.later') }}
+          </Button>
+        </div>
+      </Alert>
+
       <RecoveryNotice
-        v-if="readiness.recovery === 'chunk-failed'"
+        v-if="readiness.recovery === 'chunk-failed' && !isPerformance"
         class="mx-auto mb-6 max-w-3xl"
         @reload="readiness.reload()"
       />
+
       <!-- Every screen belongs to one account's songbook: a switch remounts it, so nothing typed
            for one account can be saved into another (B2 PLAN.md §4.1, AUTH-10). -->
       <RouterView v-slot="{ Component }">

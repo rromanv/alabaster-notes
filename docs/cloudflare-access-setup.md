@@ -121,7 +121,7 @@ Preview first. Before each sign-in check, close **every** private window (or use
 11. **Deploy.** From the merged config pull request:
 
     ```sh
-    pnpm build && pnpm check:deploy-config && pnpm exec wrangler deploy -c wrangler.json --env=preview
+    DEPLOY_CHANNEL=preview pnpm build && pnpm check:deploy-config && pnpm exec wrangler deploy -c wrangler.json --env=preview
     ```
 
     *Expected:* The printed bindings show `ENVIRONMENT ("preview")`, the preview database, and no `ALLOW_MOCK_AUTH`.

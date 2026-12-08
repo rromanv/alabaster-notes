@@ -6,7 +6,10 @@ import ReadinessNotice from '@/components/ReadinessNotice.vue'
 import RecoveryNotice from '@/components/RecoveryNotice.vue'
 import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
 import { t } from '@/copy/en'
+import { formatAppVersion } from '@/lib/version'
 import type { DeviceDatabaseState, LibraryState, ShellState } from '@/readiness/derive'
+import { useAccountStore } from '@/stores/account'
+import { useLibraryStore } from '@/stores/library'
 import SettingsView from '@/views/SettingsView.vue'
 
 import { mountWithApp, type Mounted } from './mount'
@@ -28,8 +31,7 @@ async function gate(
   mounted = await mountWithApp(
     {
       components: { LibraryGate },
-      template:
-        '<LibraryGate empty-headline="empty.setlists.headline" empty-body="empty.setlists.bodyNow" count-kind="setlists" />',
+      template: '<LibraryGate><p data-testid="slot-content">ready</p></LibraryGate>',
     },
     '/library',
     (store) => {
@@ -91,12 +93,27 @@ describe('LibraryGate', () => {
     expect(view.wrapper.text()).toBe(t('readiness.incompleteSetup'))
   })
 
-  // A3 PLAN.md §15 C6: with no records, the COPY.md headline. Since B2 the song screens render
-  // their own lists inside the gate; Setlists keeps the count and empty state until C1.
-  it('shows its content (the empty state) when the library is complete and empty', async () => {
-    const { wrapper } = await gate('open', 'complete')
-    expect(wrapper.get('h2').text()).toBe(t('empty.setlists.headline'))
-    expect(wrapper.text()).toContain(t('empty.setlists.bodyNow'))
+  it('renders its slot content when the library is complete and a session is active', async () => {
+    const view = await mountWithApp(
+      {
+        components: { LibraryGate },
+        template: '<LibraryGate><p data-testid="slot-content">ready</p></LibraryGate>',
+      },
+      '/library',
+      (store) => {
+        store.database = 'open'
+        store.library = 'complete'
+        const account = useAccountStore()
+        account.profile = {
+          userId: 'u1',
+          email: 'alice@example.test',
+          libraryId: 'lib1',
+        }
+        useLibraryStore().session = { userId: 'u1', libraryId: 'lib1' }
+      },
+    )
+    mounted = view
+    expect(view.wrapper.get('[data-testid="slot-content"]').text()).toBe('ready')
   })
 
   it('ignores the shell state', async () => {
@@ -222,14 +239,15 @@ describe('Settings readiness', () => {
     expect(view.services.calls).toEqual(['retryShell'])
   })
 
-  it('shows storage errors as an alert with the version and build id below', async () => {
+  it('shows storage errors as an alert with the semantic version and build id below', async () => {
     const { wrapper } = await settings((store) => {
       store.database = 'unavailable'
     })
     expect(wrapper.get('[role="alert"]').text()).toContain(t('storage.unavailable'))
     expect(wrapper.get('[data-testid="app-version"]').text()).toBe(
-      `${__APP_VERSION__} (${__BUILD_ID__})`,
+      formatAppVersion(__APP_VERSION__, __GIT_SHA__, __DEPLOY_CHANNEL__),
     )
+    expect(wrapper.get('[data-testid="app-build"]').text()).toBe(__BUILD_ID__)
   })
 })
 
