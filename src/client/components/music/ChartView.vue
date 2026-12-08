@@ -17,6 +17,9 @@ const HEADINGS: Readonly<Record<string, CopyKey>> = {
   bridge: 'section.bridge',
   tab: 'section.tab',
   grid: 'section.grid',
+  intro: 'section.intro',
+  instrumental: 'section.instrumental',
+  outro: 'section.outro',
 }
 
 function heading(block: LayoutBlock): string | null {

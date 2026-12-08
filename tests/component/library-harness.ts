@@ -15,7 +15,7 @@ import { useReadinessStore, type ReadinessStore } from '@/stores/readiness'
 
 import type { SnapshotItem } from '../../src/shared/api/snapshot'
 import { ALICE, type Account } from '../support/fake-api'
-import { enrolledLibrary, type EnrolledLibrary } from '../support/library-session'
+import { enrolledLibrary, profileFor, type EnrolledLibrary } from '../support/library-session'
 import { fakeServices } from './mount'
 
 /**
@@ -36,6 +36,8 @@ export interface LibraryApp {
    * names it active, and the account store follows. Returns that library's tables' database.
    */
   switchTo(other: Account, items?: readonly SnapshotItem[]): Promise<EnrolledLibrary>
+  /** Switches back to the first account's songbook, as it was left. */
+  switchBack(): Promise<void>
   close(): void
 }
 
@@ -103,6 +105,7 @@ export async function libraryApp(
   library.connect({
     library: () => current.library(),
     registry: () => current.registry(),
+    registryHandle: () => current.registryHandle?.() ?? null,
   })
   const router = createAppRouter(createMemoryHistory())
   await router.push(path)
@@ -133,6 +136,12 @@ export async function libraryApp(
       account.profile = { userId: other.id, email: other.email, libraryId: other.library }
       await settle()
       return next
+    },
+    async switchBack() {
+      await profileFor(enrolled.registry, ALICE)
+      current = access
+      account.profile = { userId: ALICE.id, email: ALICE.email, libraryId: ALICE.library }
+      await settle()
     },
     close() {
       wrapper.unmount()

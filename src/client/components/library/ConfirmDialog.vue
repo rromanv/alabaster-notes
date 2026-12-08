@@ -18,19 +18,28 @@ import { t } from '@/copy/en'
  * that can't be undone uses the destructive style (MR F17).
  */
 const open = defineModel<boolean>('open', { required: true })
-defineProps<{
+const props = defineProps<{
   title: string
   body: string
   confirm: string
   cancel?: string
   destructive?: boolean
+  /** Optional element to focus when closed without navigating (e.g. a dropdown trigger). */
+  returnFocus?: () => HTMLElement | null
 }>()
 const emit = defineEmits<{ confirm: [] }>()
+
+function onCloseAutoFocus(event: Event): void {
+  const target = props.returnFocus?.() ?? null
+  if (target === null) return
+  event.preventDefault()
+  target.focus()
+}
 </script>
 
 <template>
   <AlertDialog v-model:open="open">
-    <AlertDialogContent data-testid="confirm-dialog">
+    <AlertDialogContent data-testid="confirm-dialog" @close-auto-focus="onCloseAutoFocus">
       <AlertDialogHeader>
         <AlertDialogTitle>{{ title }}</AlertDialogTitle>
         <AlertDialogDescription>{{ body }}</AlertDialogDescription>

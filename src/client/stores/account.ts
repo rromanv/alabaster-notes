@@ -17,13 +17,15 @@ export interface AccountServices {
   /**
    * Switches to this signed-in user only if that is still who is signed in, the account and
    * songbook that were open (`shownFrom`, `shownLibrary`) still are, and the unsynced count the
-   * person saw (`shownOutbox`) is still right (B2 PLAN.md §17 AM5, MR A1).
+   * person saw (`shownOutbox`) is still right (B2 PLAN.md §17 AM5, MR A1), as are the open charts
+   * the warning showed (`stillAsShown`, B3 Sol R7).
    */
   switchAccount(
     targetUserId: string,
     shownOutbox: number,
     shownFrom: string | null,
     shownLibrary: string | null,
+    stillAsShown: () => Promise<boolean>,
   ): Promise<SwitchOutcome>
 }
 
@@ -55,10 +57,16 @@ export const useAccountStore = defineStore('account', () => {
     shownOutbox: number,
     shownFrom: string | null,
     shownLibrary: string | null,
+    stillAsShown: () => Promise<boolean>,
   ): Promise<SwitchOutcome> {
     return (
-      (await services?.switchAccount(targetUserId, shownOutbox, shownFrom, shownLibrary)) ??
-      'not-switched'
+      (await services?.switchAccount(
+        targetUserId,
+        shownOutbox,
+        shownFrom,
+        shownLibrary,
+        stillAsShown,
+      )) ?? 'not-switched'
     )
   }
 

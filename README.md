@@ -133,6 +133,19 @@ A cleanup between Slices B2 and B3 (`PLAN-MIDREVIEW.md`). It adds no new feature
 
 Testing on real iPhones and iPads (`[Human Gate] MR`) is pending.
 
+## What Slice B3 adds
+
+Slice B3 adds the chart editor. Open a song and tap **Edit Chart** to edit its chart offline, in either of two views of the same ChordPro text; each view saves the text on this device as you type.
+
+- **Visual:** Type lyrics as plain text and see chords above the words. Add a chord at the cursor from **Chords**, or tap a chord to replace or remove it. Lines the visual editor can't change (song details, notes, tabs, custom directives) are shown exactly as written, each with a short label saying what it is, and say where to change them. Typing `[` opens the chord field in **Chords**. A chart with formatting the visual editor doesn't support yet opens in Source, with a notice, and Visual asks before opening it.
+- **Source:** Edit the ChordPro text directly, with highlighting, chord suggestions after `[`, and every problem the chart reader finds listed under **Lines to check**, each with its line (or marked as applying to the whole chart). Line endings (CRLF, LF or CR) and a leading BOM are kept exactly; typing never rewrites them.
+- **Preview:** See the chart as the song screen shows it, alongside the editor on a wide screen.
+- **Chords:** Suggestions come from the key at the cursor (or a key you choose for this session), and the chart's own chords are listed too. Pick or type a chord to see its guitar or piano diagram (when one is available); nothing changes until you press Insert, Replace, or Remove. The instrument choice is a device preference and never changes the chart.
+- **Sections:** Add, rename, duplicate, move (with buttons or by dragging) and delete sections. Each change is one exact edit of the chart's lines.
+- **Undo, saving and other windows:** Undo and redo work across both views. Autosave writes about a second after you stop typing (and every few seconds while you keep typing), and says **Saved**, or **Saved on this device** while offline, only once the chart is stored. If a save fails, your text stays on screen, with a way to try again and **Export a Copy**. If another window changes the same chart, a window with no unsaved changes shows the new version; one that has them keeps them and offers **Save as New Arrangement** or **Load Latest**. Leaving the editor saves first. Switching accounts, from Settings or from the notice the editor shows when you're signed in as someone else, saves open charts first and names any that couldn't be saved, with **Export a Copy**; the editor takes no changes while the switch runs.
+
+What B3 does not do yet: transposition and capo controls arrive in Slice C1; resolving sync conflicts between devices arrives in Slice C3. The editors load only when a chart is opened for editing, and are kept on this device for offline use. Testing on real iPhones, iPads and Macs (`[Human Gate] B3`) is the owner's checklist in section E of [`docs/device-verification.md`](docs/device-verification.md), pending.
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -204,7 +217,7 @@ pnpm exec playwright install chromium
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for Slice B1.1
+- `PLAN.md` — approved technical implementation plan for Slice B3
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner's checklist for installing and testing on real devices (`[Human Gate] A3`)
+- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate] A3`, and the chart editor's `[Human Gate] B3` in section E)

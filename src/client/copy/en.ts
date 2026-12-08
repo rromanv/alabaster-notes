@@ -52,6 +52,14 @@ export const approved = {
 
   'import.invalidChart':
     'Some parts of this chart couldn’t be read. Review and correct them before saving.',
+
+  // Slice B3: the chart editor (B3 PLAN.md §11).
+  'save.unsavedShort': 'Unsaved changes',
+  'palette.basedOnKey':
+    'Suggestions based on the key of {key}. Nothing changes until you choose it.',
+  'palette.noKey': 'Choose a key to explore chord suggestions.',
+  'editor.customFormatting':
+    'This chart has custom formatting that the visual editor doesn’t support yet. You can keep editing it safely in Source mode.',
 } as const
 
 export const proposed = {
@@ -167,9 +175,14 @@ export const proposed = {
   'song.favorite': 'Favorite “{title}”',
   'song.notFound': 'This song isn’t in your songbook.',
   'song.backToLibrary': 'Back to Library',
-  'song.noChart': 'This song doesn’t have a chart yet. You can add one from Import Charts.',
+  'song.noChart':
+    'This song doesn’t have a chart yet. Write one with Edit Chart, or add one from Import Charts.',
   'song.arrangement': 'Arrangement',
   'song.actions': 'Song actions',
+  'song.moreActions': 'More song actions',
+  'song.group.song': 'Song',
+  'song.group.arrangement': 'Arrangement',
+  'song.group.export': 'Export',
   'song.tags': 'Tags',
   'song.notes': 'Notes',
   'song.details': 'Details',
@@ -204,6 +217,8 @@ export const proposed = {
   'confirm.leave.title': 'Leave without saving?',
   'confirm.leave.body':
     'Your changes haven’t been saved yet. If you leave now, they won’t be kept.',
+  'confirm.leave.conflictBody':
+    'The chart on screen is no longer the saved version. To keep it, stay and export a copy.',
   'song.actionFailed': 'That change wasn’t saved. Try again in a moment.',
   'song.changedElsewhere':
     'This song changed in another window, so that change wasn’t saved. Check it and try again.',
@@ -383,6 +398,11 @@ export const proposed = {
   'section.bridge': 'Bridge',
   'section.tab': 'Tab',
   'section.grid': 'Chord grid',
+  // Slice B3 (B3 PLAN.md §11), refined in the Voice & Copy pass.
+  'section.intro': 'Intro',
+  'section.instrumental': 'Instrumental',
+  'section.outro': 'Outro',
+  'section.custom': 'Custom',
   'diagram.guitar.label': '{chord} on guitar',
   'diagram.guitar.strings': 'Strings from low to high: {frets}',
   'diagram.guitar.muted': 'muted',
@@ -390,6 +410,149 @@ export const proposed = {
   'diagram.baseFret': 'Fret {fret}',
   'diagram.piano.label': '{chord} on piano: {notes}',
   'diagram.piano.bass': 'Bass {note}',
+
+  // Slice B3: the chart editor (B3 PLAN.md §11).
+  'action.editChart': 'Edit Chart',
+  'action.done': 'Done',
+  'action.undo': 'Undo',
+  'action.redo': 'Redo',
+  'editor.title': 'Edit Chart',
+  'editor.titleOf': 'Edit the chart for “{title}”',
+  'editor.toolbar': 'Chart editing tools',
+  'editor.moreActions': 'More chart actions',
+  'editor.mode.label': 'Editing mode',
+  'editor.mode.visual': 'Visual',
+  'editor.mode.source': 'Source',
+  'editor.mode.preview': 'Preview',
+  'editor.visualLabel': 'Chart, visual editor',
+  'editor.sourceLabel': 'Chart, ChordPro source',
+  'editor.previewHeading': 'Preview',
+  'editor.sideBySide': 'Show Preview Alongside',
+  'editor.hint.syntax': 'That’s part of ChordPro formatting. Use Source mode to add it.',
+  'editor.hint.plainOnly': 'Only plain text can be pasted here.',
+  'editor.hint.lineEnding': 'This line ending can’t be changed here. Edit it in Source mode.',
+  'editor.hint.sourceLineEnding':
+    'That would join two line breaks into one, so nothing changed. To remove a line, select its line break too.',
+  'editor.hint.tooLong':
+    'That would make this chart longer than a chart can be, so nothing changed.',
+  'editor.hint.pasteLineEnding':
+    'That would join two line breaks into one, so nothing was pasted. Paste it in Source mode instead.',
+  'editor.locked.details': 'Change it with Edit Details or in Source mode.',
+  'editor.locked.source': 'Change it in Source mode.',
+  'editor.locked.section': 'Change it with Sections or in Source mode.',
+  'editor.locked.custom': 'Kept as written. Change it in Source mode.',
+  'editor.role.details': 'Song details',
+  'editor.role.meta': 'Chart details',
+  'editor.role.note': 'Note',
+  'editor.role.block': 'Block',
+  'editor.role.custom': 'Kept as written',
+  'editor.chordName': 'Chord {chord}',
+  'editor.cueName': 'Cue {cue}',
+  'editor.sectionEnd': 'End of {name}',
+  'editor.visualUnavailable':
+    'Part of this chart couldn’t be read, so it can be edited only in Source mode.',
+  'editor.visualTooLong':
+    'This chart is too long for the visual editor, so it can be edited only in Source mode.',
+  'editor.switchedToSource':
+    'This version of the chart can be edited only in Source mode, so Source mode is open.',
+  'editor.visualConfirmTitle': 'Switch to the visual editor?',
+  'action.keepSource': 'Keep Editing in Source',
+  'action.switchToVisual': 'Switch to Visual',
+  'editor.tooLong': 'This chart is too long to save. Shorten it, or export a copy to keep it.',
+  'editor.switched':
+    'Another songbook is open on this device now, so this chart can’t be saved here. Export a copy to keep your changes.',
+  'editor.updatedElsewhere': 'This chart was updated in another window.',
+  'editor.changedElsewhere':
+    'This chart changed in another window. Your version is still here — save it as a new arrangement or load the latest version.',
+  'confirm.loadLatest.title': 'Load the latest version?',
+  'confirm.loadLatest.body':
+    'Your version in this window will be replaced. Save it as a new arrangement first to keep both.',
+  'action.keepMine': 'Keep My Version',
+  'action.saveAsArrangement': 'Save as New Arrangement',
+  'editor.savedAsArrangement': 'Saved as the new arrangement “{name}”.',
+  'editor.recovery': 'Unsaved changes from before the account switch are still in this window.',
+  'editor.recoveryDeleted':
+    'The chart for “{title}” from before the account switch is still in this window. The song was deleted, so export a copy to keep it.',
+  'action.restoreThem': 'Restore Them',
+  'action.discard': 'Discard',
+  'switch.checking': 'Checking for unsaved changes…',
+  'switch.conflictChart':
+    'The chart for “{title}” on screen is no longer the saved version. Export a copy before switching to keep it.',
+  'switch.unsavedChart':
+    'Changes to the chart for “{title}” haven’t been saved. Export a copy before switching to keep them.',
+
+  'palette.heading': 'Chords',
+  'palette.keyLabel': 'Key for suggestions',
+  'palette.keyChart': 'As in the chart',
+  'palette.scale': 'Notes in {key}: {notes}',
+  'palette.triads': 'Chords in this key',
+  'palette.sevenths': 'Seventh chords',
+  'palette.inSong': 'Chords in this song',
+  'palette.typeLabel': 'Type a chord',
+  'palette.typeHint': 'For example G, Em7, Dsus4 or D/F♯.',
+  'palette.invalid':
+    'This isn’t a chord Alabaster Notes recognizes yet. Try something like G, Em7 or D/F♯.',
+  'palette.current': 'Now: {chord}',
+  'palette.candidate': 'New: {chord}',
+  'palette.instrument': 'Instrument',
+  'palette.placeCursor': 'Place the cursor in a lyric line to add a chord.',
+  'palette.inPreview': 'Switch to Visual or Source to add a chord.',
+  'action.insertChord': 'Insert {chord}',
+  'action.insertAChord': 'Insert Chord',
+  'action.replaceOnly': 'Replace {chord}',
+  'action.replaceChord': 'Replace {from} with {to}',
+  'action.removeChord': 'Remove {chord}',
+  'instrument.guitar': 'Guitar',
+  'instrument.piano': 'Piano',
+
+  'sections.heading': 'Sections',
+  'sections.empty': 'This chart has no sections yet.',
+  'sections.kindLabel': 'Kind of section',
+  'sections.customName': 'Section name',
+  'sections.verseN': 'Verse {n}',
+  'sections.malformed':
+    'Some sections in this chart can’t be read cleanly, so they can be changed only in Source mode.',
+  'sections.boundary':
+    'This section shares a line with other text, so it can be moved, duplicated, or deleted only in Source mode.',
+  'sections.attribute': 'This section’s name is written in a way only Source mode can change.',
+  'sections.nameError': 'Section names can’t use curly braces.',
+  'sections.emptyName': 'Give the section a name.',
+  'sections.renameTitle': 'Rename section',
+  'sections.renameDescription': 'The new name shows as this section’s heading.',
+  'sections.lineEnding':
+    'That would join two line breaks into one, so nothing changed. Edit these lines in Source mode.',
+  'sections.changedMeanwhile':
+    'The chart changed while this was open, so nothing was changed. Try again.',
+  'action.addSection': 'Add Section',
+  'action.renameSection': 'Rename “{name}”',
+  'action.duplicateSection': 'Duplicate “{name}”',
+  'action.moveUp': 'Move “{name}” up',
+  'action.moveDown': 'Move “{name}” down',
+  'action.deleteSection': 'Delete “{name}”',
+  'confirm.deleteSection.title': 'Delete the section “{name}”?',
+  'confirm.deleteSection.body':
+    'Its lyrics and chords are removed from this chart. You can bring them back with Undo.',
+  'action.delete': 'Delete',
+  'action.duplicate': 'Duplicate',
+
+  'source.issues': 'Lines to check',
+  'source.issueLine': 'Line {line}: {message}',
+  'source.issueChart': 'Whole chart: {message}',
+  'action.goToLine': 'Go to Line {line}',
+  'lint.unreadableLine': 'This line can’t be read as ChordPro, so it’s shown exactly as written.',
+  'lint.sectionMismatch': 'A section opens or closes out of order here.',
+  'lint.unclosedBlock': 'A block (such as a tab or chord grid) never closes.',
+  'lint.invalidKey': 'This key can’t be read. Use a key like G or Em.',
+  'lint.invalidCapo': 'Use a capo fret from 0 to 11.',
+  'lint.unsupportedChord':
+    '“{text}” isn’t a chord Alabaster Notes recognizes, so it stays as written.',
+  'lint.unrecognizedQuality':
+    '“{text}” looks like a chord, but Alabaster Notes doesn’t know its type, so it stays as written.',
+  'lint.solfegeChords': 'This chart uses solfège chord names, so its chords stay as written.',
+  'lint.transposeInstruction': 'This transpose instruction isn’t applied automatically.',
+  'lint.capoHint': 'This chart suggests capo {text}. Its chords aren’t adjusted automatically.',
+  'lint.tooLarge': 'This chart is too long to read, so it’s shown exactly as written.',
+  'lint.unreadable': 'Part of this chart couldn’t be read, so it’s shown exactly as written.',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const

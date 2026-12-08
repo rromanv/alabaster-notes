@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 
-import type { Mismatch } from '@/bootstrap/runner'
+import type { Mismatch, SwitchOutcome } from '@/bootstrap/runner'
 
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import {
@@ -16,6 +16,16 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { format, t } from '@/copy/en'
+import { readOutboxCount } from '@/db/library/live'
+import {
+  beginConfirmedSwitch,
+  confirmedSwitchRunning,
+  flushAll,
+  checkpoint,
+  generations,
+  unsavedEditors,
+  type OpenEditor,
+} from '@/editor/unsaved'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
@@ -27,6 +37,10 @@ import { useReadinessStore } from '@/stores/readiness'
  * switches on exactly that (PR #5 review, B2 §17 AM5, MR A1). A count that can't be read offers
  * Try Again instead of the switch, and nothing else: a songbook that is reconnecting or reported
  * a storage error has no count yet, and only a fresh count or a confirmed absence clears that.
+ *
+ * Open chart editors are saved first, and the count is read again after that save (B3 PLAN.md
+ * §9.5, §18 AM2); a chart that still couldn't be saved is named, with Export a Copy. From Switch
+ * until the outcome, editors are read-only, so nothing typed meanwhile is lost unseen.
  */
 const open = defineModel<boolean>('open', { required: true })
 
@@ -48,12 +62,43 @@ function countIsCurrent(): boolean {
   if (account.profile === null) return true
   return readiness.libraryStorage === null && readiness.library !== 'unknown'
 }
-function capture(readable = countIsCurrent()): void {
+function capture(readable = countIsCurrent(), count: number = account.outbox): void {
   shown.value = {
     target: account.mismatch,
     from: account.profile?.userId ?? null,
     library: account.profile?.libraryId ?? null,
-    outbox: readable ? account.outbox : null,
+    outbox: readable ? count : null,
+  }
+}
+
+/**
+ * Open editors whose text couldn't be saved, and why, as the dialog last checked them: the line
+ * stays what was checked until the next check (Opus R7).
+ */
+const unsaved = ref<{ readonly editor: OpenEditor; readonly conflict: boolean }[]>([])
+const checking = ref(false)
+let checked = ''
+
+/** Saves every open editor, then counts unsynced edits from storage, not the live count. */
+async function prepare(): Promise<void> {
+  checking.value = true
+  try {
+    await flushAll()
+    const db = library.access()?.library()?.db ?? null
+    if (db !== null && countIsCurrent()) {
+      // A count that can't be read again is unknown, never the one from before the save.
+      const count = await readOutboxCount(db).catch(() => null)
+      capture(count !== null, count ?? 0)
+    } else {
+      capture()
+    }
+    unsaved.value = unsavedEditors().map((editor) => ({
+      editor,
+      conflict: editor.risk() === 'conflict',
+    }))
+    checked = checkpoint()
+  } finally {
+    checking.value = false
   }
 }
 /** Set when the dialog reopens with an outcome it already captured, so opening keeps it. */
@@ -61,7 +106,13 @@ let keepShown = false
 watch(
   open,
   (isOpen) => {
-    if (isOpen && !keepShown) capture()
+    if (isOpen && !keepShown) {
+      capture()
+      // What this opening checks, and nothing left from an earlier one (Neon R1).
+      unsaved.value = []
+      checked = checkpoint()
+      if (generations().length > 0) void prepare()
+    }
     keepShown = false
   },
   { immediate: true },
@@ -86,10 +137,34 @@ async function exportSongs() {
 async function confirm(): Promise<void> {
   const { target, from, library: outgoing, outbox } = shown.value
   const userId = target?.userId
-  if (userId === undefined || outbox === null) return
+  if (userId === undefined || outbox === null || checking.value || confirmedSwitchRunning()) return
+  // A chart that changed after the check: check again rather than switch on an old warning.
+  if (checkpoint() !== checked) {
+    keepShown = true
+    open.value = true
+    await nextTick()
+    keepShown = false
+    await prepare()
+    return
+  }
+  // One switch at a time, from any dialog (Sol R8): a second would cancel the first, whose end
+  // would then unlock the editors while the second still ran.
+  const hold = beginConfirmedSwitch()
+  if (hold === null) return
   open.value = false
-  // The person confirmed with the warning they saw; if it changed meanwhile, ask again (AM5).
-  const outcome = await account.switchAccount(userId, outbox, from, outgoing)
+  let outcome: SwitchOutcome = 'not-switched'
+  try {
+    // The person confirmed with the warning they saw; if it changed meanwhile, ask again (AM5).
+    outcome = await account.switchAccount(userId, outbox, from, outgoing, () => hold.stillAsShown())
+    // After a switch, every editor has been replaced by the next render; only then is it let go.
+    if (outcome === 'switched') await nextTick()
+  } catch {
+    // A switch that failed to run didn't happen: the notice still offers it (Opus, Neon R9).
+    outcome = 'not-switched'
+  } finally {
+    // Whatever happened, the charts and every Switch are free again.
+    hold.release()
+  }
   if (outcome === 'ask-again' || outcome === 'unreadable') {
     // The runner just counted (or failed to): show that, not a count from before.
     capture(outcome === 'ask-again')
@@ -98,6 +173,8 @@ async function confirm(): Promise<void> {
     // The open watcher has run by the next tick; the flag never outlives this reopen.
     await nextTick()
     keepShown = false
+    // An open chart may be why it asks again (Sol R7): name what's at risk now.
+    if (outcome === 'ask-again' && generations().length > 0) await prepare()
   }
 }
 
@@ -117,7 +194,9 @@ async function tryAgain(): Promise<void> {
   try {
     await readiness.retryStorage()
     keepFocus = hadFocus()
-    capture()
+    // Open charts are saved and named again once the songbook can be read.
+    if (generations().length > 0) await prepare()
+    else capture()
   } finally {
     retrying.value = false
   }
@@ -143,6 +222,12 @@ async function tryAgain(): Promise<void> {
           <span v-if="shown.outbox !== null && shown.outbox > 0">{{
             format('account.switch.unsynced', { owner })
           }}</span>
+          <span v-if="checking" data-testid="switch-checking">{{ t('switch.checking') }}</span>
+          <span v-for="(entry, index) in checking ? [] : unsaved" :key="`unsaved-${index}`">{{
+            format(entry.conflict ? 'switch.conflictChart' : 'switch.unsavedChart', {
+              title: entry.editor.title(),
+            })
+          }}</span>
         </AlertDialogDescription>
       </AlertDialogHeader>
       <ExportPanel
@@ -151,6 +236,17 @@ async function tryAgain(): Promise<void> {
         :prepare="exportSongs"
         :note="t('export.notBackup')"
       />
+      <div v-if="!checking && unsaved.length > 0" class="flex flex-wrap gap-2">
+        <Button
+          v-for="(entry, index) in unsaved"
+          :key="`export-${index}`"
+          variant="outline"
+          data-testid="switch-export-chart"
+          @click="entry.editor.exportCopy()"
+        >
+          {{ t('action.exportCopy') }}
+        </Button>
+      </div>
       <AlertDialogFooter>
         <AlertDialogCancel>{{ t('action.cancel') }}</AlertDialogCancel>
         <Button
@@ -161,7 +257,13 @@ async function tryAgain(): Promise<void> {
           @click="tryAgain"
           >{{ t('action.tryAgain') }}</Button
         >
-        <AlertDialogAction v-else ref="switchAction" @click="confirm">
+        <AlertDialogAction
+          v-else
+          ref="switchAction"
+          :disabled="checking || confirmedSwitchRunning()"
+          data-testid="switch-confirm"
+          @click="confirm"
+        >
           {{ t('account.switch.confirm') }}
         </AlertDialogAction>
       </AlertDialogFooter>

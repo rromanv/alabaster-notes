@@ -132,6 +132,14 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 /** Triggers that denied/blocked stop (§15 C4). Only `visible` is throttled (§4.5). */
 const AUTOMATIC: ReadonlySet<Trigger> = new Set(['online', 'visible', 'pageshow'])
 
+/** What the person saw when they confirmed a switch, rechecked before it happens. */
+interface Shown {
+  readonly library: string | null
+  readonly outbox: number
+  /** Whether the open charts are still as the warning showed them (B3 Sol R7). */
+  readonly stillAsShown: () => Promise<boolean>
+}
+
 export class AccountRuntime {
   readonly #deps: AccountRuntimeDeps
   readonly #state: AccountState
@@ -702,6 +710,9 @@ export class AccountRuntime {
     shownOutbox = 0,
     shownFrom: string | null = this.#state.profile?.userId ?? null,
     shownLibrary: string | null = this.#state.profile?.libraryId ?? null,
+    // Only the switch dialog confirms a switch, and it always passes its check: the store and its
+    // services require it (B3 Opus R8). The default is for callers with no open chart to check.
+    stillAsShown: () => Promise<boolean> = () => Promise.resolve(true),
   ): Promise<SwitchOutcome> {
     if (this.#disposed || !this.#deps.online()) return 'not-switched'
     const from = this.#state.profile?.userId ?? null
@@ -716,12 +727,13 @@ export class AccountRuntime {
     // than replacing its controller, so pagehide (suspend) and stop() abort the switch.
     const abort = new AbortController()
     this.#abort = abort
+    const shown = { library: shownLibrary, outbox: shownOutbox, stillAsShown }
     const switching =
       previous === null
-        ? this.#switch(from, shownLibrary, targetUserId, shownOutbox, abort.signal)
+        ? this.#switch(from, shown, targetUserId, abort.signal)
         : previous
             .catch(() => undefined)
-            .then(() => this.#switch(from, shownLibrary, targetUserId, shownOutbox, abort.signal))
+            .then(() => this.#switch(from, shown, targetUserId, abort.signal))
     const settled = switching.then(
       () => undefined,
       () => undefined,
@@ -748,9 +760,8 @@ export class AccountRuntime {
 
   #switch(
     from: string | null,
-    shownLibrary: string | null,
+    shown: Shown,
     targetUserId: string,
-    shownOutbox: number,
     signal: AbortSignal,
   ): Promise<SwitchOutcome> {
     return this.#withLock(async () => {
@@ -777,9 +788,7 @@ export class AccountRuntime {
         this.#state.session = 'signed-in'
         return 'not-switched'
       }
-      return this.#withAccountLock(() =>
-        this.#activateFor(registry, me.data, from, shownLibrary, shownOutbox),
-      )
+      return this.#withAccountLock(() => this.#activateFor(registry, me.data, from, shown))
     }).catch((error: unknown): SwitchOutcome => {
       this.#onRegistryFailure(error)
       return 'not-switched'
@@ -821,11 +830,10 @@ export class AccountRuntime {
     registry: NonNullable<ManagedDatabase['db']>,
     me: MeResponse,
     from: string | null,
-    shownLibrary: string | null,
-    shownOutbox: number,
+    shown: Shown,
   ): Promise<SwitchOutcome> {
     // Rechecked under the exclusive lock: the songbook counted is the one the person saw.
-    if (!this.#isOutgoing(this.#state.profile?.userId ?? null, from, shownLibrary)) {
+    if (!this.#isOutgoing(this.#state.profile?.userId ?? null, from, shown.library)) {
       return 'not-switched'
     }
     const chosen = profileFor(me, await readProfile(registry, me.user.id), this.#now(), this.#newId)
@@ -838,10 +846,14 @@ export class AccountRuntime {
     // never authorizes the switch (MR A1).
     const pending = from === null ? 0 : await this.#outgoingOutbox()
     if (pending === null) return 'unreadable'
-    if (pending !== shownOutbox) {
+    if (pending !== shown.outbox) {
       this.#state.outbox = pending
       return 'ask-again'
     }
+    // The open charts are still as the warning showed them: one deleted or replaced elsewhere
+    // while the switch waited isn't let go unseen (Sol R7). Writes wait on this lock, so what
+    // storage says now is what the switch would leave behind.
+    if (!(await shown.stillAsShown().catch(() => false))) return 'ask-again'
     if (!(await activateProfile(registry, chosen.profile, from))) {
       await this.refresh()
       return 'not-switched'

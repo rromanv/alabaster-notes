@@ -31,6 +31,7 @@ import { useSongDetail } from '@/library/use-song'
 import { readHeader, updateDirectives, type DirectiveChange } from '@/music/light'
 import { useOwnerSession } from '@/library/use-owner'
 import { validateSongForm } from '@/library/song-form'
+import { KEYS } from '@/library/key-options'
 import { useRouteHeading } from '@/library/use-route-heading'
 import { useReadinessStore } from '@/stores/readiness'
 
@@ -49,33 +50,6 @@ const readiness = useReadinessStore()
 const isNew = computed(() => route.name === 'song-new')
 const songId = computed(() => String(route.params.songId ?? ''))
 const detail = useSongDetail(songId)
-
-const KEYS = [
-  'C',
-  'Db',
-  'D',
-  'Eb',
-  'E',
-  'F',
-  'F#',
-  'G',
-  'Ab',
-  'A',
-  'Bb',
-  'B',
-  'Cm',
-  'C#m',
-  'Dm',
-  'Ebm',
-  'Em',
-  'Fm',
-  'F#m',
-  'Gm',
-  'G#m',
-  'Am',
-  'Bbm',
-  'Bm',
-]
 
 interface FormState {
   title: string
@@ -228,7 +202,9 @@ const languageOptions = computed(() => {
 })
 const keyOptions = computed(() => {
   const current = initial.value.key
-  return current !== '' && !KEYS.includes(current) ? [current, ...KEYS] : KEYS
+  return current !== '' && !(KEYS as readonly string[]).includes(current)
+    ? [current, ...KEYS]
+    : [...KEYS]
 })
 
 // Validation ---------------------------------------------------------------------------------

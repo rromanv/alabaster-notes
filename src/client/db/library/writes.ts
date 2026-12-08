@@ -25,11 +25,18 @@ export type WriteResult<T> =
   | { readonly kind: 'ok'; readonly value: T }
   | { readonly kind: 'changed' }
   | { readonly kind: 'invalid' }
-  | { readonly kind: 'stale' }
+  | { readonly kind: 'stale'; readonly reason: StaleReason }
   | { readonly kind: 'storage-full' }
   | { readonly kind: 'failed' }
 
 export type WriteFailure = Exclude<WriteResult<unknown>, { kind: 'ok' }>['kind']
+
+/**
+ * Why a write found no songbook to write to (B3 PLAN.md §9.1, §18 AM7). `closed`: the songbook is
+ * briefly unavailable (a back/forward-cache suspend, a reconnect) while this account is still the
+ * active one, so a later attempt can succeed. `switched`: another account's songbook is active now.
+ */
+export type StaleReason = 'closed' | 'switched'
 
 /** A precondition failed: something changed since the musician last saw it. */
 class Changed extends Error {
@@ -47,6 +54,11 @@ class Invalid extends Error {
 
 class Stale extends Error {
   override readonly name = 'Stale'
+  readonly reason: StaleReason
+  constructor(reason: StaleReason) {
+    super(reason)
+    this.reason = reason
+  }
 }
 
 type Kind = 'put' | 'delete' | 'touch'
@@ -86,17 +98,29 @@ function keyOf(type: EntityType, id: string): string {
   return `${type}:${id}`
 }
 
-async function checkIdentity(access: LibraryAccess, session: LibrarySession): Promise<Dexie> {
+/**
+ * The songbook this write may touch. The active profile is checked first (§18 AM7): during a
+ * switch the library handle closes, and that must read as `switched`, not as a brief closure.
+ */
+export async function checkIdentity(
+  access: LibraryAccess,
+  session: LibrarySession,
+): Promise<Dexie> {
+  const registry = access.registry()
+  if (registry !== null) {
+    // A registry that can't be read now is a brief closure, not a switch (§18 AM7).
+    const active = await readActiveProfile(registry).catch(() => {
+      throw new Stale('closed')
+    })
+    if (active?.userId !== session.userId || active.libraryId !== session.libraryId) {
+      throw new Stale('switched')
+    }
+  }
   const handle = access.library()
   const db = handle?.db ?? null
-  if (handle === null || handle.state !== 'open' || db === null) throw new Stale('not open')
-  if (db.name !== libraryDbName(session.libraryId)) throw new Stale('other library')
-  const registry = access.registry()
-  if (registry === null) throw new Stale('no registry')
-  const active = await readActiveProfile(registry)
-  if (active?.userId !== session.userId || active.libraryId !== session.libraryId) {
-    throw new Stale('switched')
-  }
+  if (handle === null || handle.state !== 'open' || db === null) throw new Stale('closed')
+  if (db.name !== libraryDbName(session.libraryId)) throw new Stale('switched')
+  if (registry === null) throw new Stale('closed')
   return db
 }
 
@@ -257,14 +281,19 @@ export async function runWrite<T>(
       ? work()
       : locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work))
   } catch (error: unknown) {
-    if (error instanceof Changed) return { kind: 'changed' }
-    if (error instanceof Invalid) return { kind: 'invalid' }
-    if (error instanceof Stale) return { kind: 'stale' }
-    if (isQuotaError(error)) return { kind: 'storage-full' }
-    // Dexie wraps errors thrown inside the transaction callback; unwrap one level.
-    const inner = (error as { inner?: unknown } | null)?.inner
-    if (inner instanceof Changed) return { kind: 'changed' }
-    if (inner instanceof Invalid) return { kind: 'invalid' }
-    return { kind: 'failed' }
+    return failureOf(error)
   }
+}
+
+/** The result a failed write reports, for `runWrite` and the preference writes (B3 §6.4). */
+export function failureOf(error: unknown): Exclude<WriteResult<never>, { kind: 'ok' }> {
+  if (error instanceof Changed) return { kind: 'changed' }
+  if (error instanceof Invalid) return { kind: 'invalid' }
+  if (error instanceof Stale) return { kind: 'stale', reason: error.reason }
+  if (isQuotaError(error)) return { kind: 'storage-full' }
+  // Dexie wraps errors thrown inside the transaction callback; unwrap one level.
+  const inner = (error as { inner?: unknown } | null)?.inner
+  if (inner instanceof Changed) return { kind: 'changed' }
+  if (inner instanceof Invalid) return { kind: 'invalid' }
+  return { kind: 'failed' }
 }

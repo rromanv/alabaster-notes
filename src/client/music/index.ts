@@ -34,4 +34,7 @@ export { guitar, type GuitarDiagram } from './instruments/guitar/adapter'
 export { piano, type PianoDiagram, type PianoKey } from './instruments/piano/adapter'
 export type { InstrumentAdapter, InstrumentContext, Unavailable } from './instruments/types'
 export { MAX_CHART_CHARS } from './limits'
+// The editor (B3 PLAN.md §2.2) reads lines and tokens exactly as the parser does.
+export { lexLine, literalLines, type LexToken, type LiteralBlocks } from './source/lexer'
+export { splitLines } from './source/lines'
 export type * from './types'

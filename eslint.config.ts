@@ -52,6 +52,13 @@ const noDexieOutsideDb = { name: 'dexie', message: 'Only src/client/db/** talks 
 
 const FETCH_ONLY_IN_HTTP = 'Network calls go through src/client/api/http.ts only (A3 PLAN.md §4.1).'
 
+/** The chart editor's libraries stay inside the editor (B3 PLAN.md §12). */
+const editorLibraries = {
+  group: ['@tiptap/*', '@codemirror/*', '@lezer/*', 'prosemirror-*', 'style-mod'],
+  message:
+    'Editor libraries are used only in src/client/editor and src/client/components/editor (B3 PLAN.md §12).',
+}
+
 /** Page code (everything in src/client outside sw/) never imports worker modules. */
 const pageImportBoundaries = {
   paths: [
@@ -114,10 +121,29 @@ export default defineConfigWithVueTs(
         'error',
         {
           paths: [...pageImportBoundaries.paths, noDexieOutsideDb],
+          patterns: [...pageImportBoundaries.patterns, editorLibraries],
+        },
+      ],
+    },
+  },
+  {
+    name: 'app/client-editor',
+    files: ['src/client/editor/**/*.ts', 'src/client/components/editor/**/*.vue'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [...pageImportBoundaries.paths, noDexieOutsideDb],
           patterns: pageImportBoundaries.patterns,
         },
       ],
     },
+  },
+  {
+    // The only place a Tiptap editor and its content are built (B3 PLAN.md §2.4, §18 AM12).
+    name: 'app/client-editor-create',
+    files: ['src/client/editor/visual/create.ts'],
+    rules: { 'no-restricted-syntax': restrictedSyntax('editorContent') },
   },
   {
     // Library logic and storage use the light engine entry only (B2 PLAN.md §2, §17 AM9).

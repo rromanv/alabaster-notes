@@ -320,7 +320,14 @@ describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
     const dialog = await openSwitch()
     buttonNamed(t('account.switch.confirm')).click()
     await app.settle()
-    expect(switching).toHaveBeenCalledWith(BOB.id, 0, ALICE.id, must(app.account.profile).libraryId)
+    // The fifth argument rechecks the open charts just before the switch (B3 Sol R7).
+    expect(switching).toHaveBeenCalledWith(
+      BOB.id,
+      0,
+      ALICE.id,
+      must(app.account.profile).libraryId,
+      expect.any(Function),
+    )
     const reopened = must(document.querySelector('[data-testid="switch-dialog"]'))
     expect(reopened.textContent).toContain(
       format('account.switch.unsyncedUnknown', { owner: ALICE.email }),
@@ -962,14 +969,24 @@ describe('busy actions run once (A5)', () => {
   })
 })
 
+async function chooseSongAction(label: string): Promise<void> {
+  document.querySelector<HTMLButtonElement>('[data-testid="song-more"]')?.click()
+  await app?.settle()
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (entry) => entry.textContent.trim() === label,
+  )
+  if (item === undefined) throw new Error(`no menu item ${label}`)
+  item.click()
+  await app?.settle()
+}
+
 describe('status lines live in regions that were already there (F12)', () => {
   it('the export status is announced in the same node that was mounted, empty, before', async () => {
     app = await libraryApp([song(1), chart(1, 1, '[G]Luz')], `/songs/${songId(1)}`)
     const panel = app.wrapper.get('[data-testid="export-panel"]')
     const region = panel.get('[role="status"]').element
     expect(region.textContent.trim()).toBe('')
-    await panel.get('button').trigger('click')
-    await app.settle()
+    await chooseSongAction(t('export.chordpro'))
     expect(panel.get('[role="status"]').element).toBe(region)
     expect(region.textContent).toContain('.chordpro')
   })
@@ -1043,16 +1060,14 @@ describe('copies are named without splitting a character (F30)', () => {
       [song(1, { title }), chart(1, 1, '[G]Luz', '🎸'.repeat(60))],
       `/songs/${songId(1)}`,
     )
-    buttonNamed(t('action.duplicateSong')).click()
-    await app.settle()
+    await chooseSongAction(t('action.duplicateSong'))
     const songs = await tables().songs.toArray()
     const copy = must(songs.find((entry) => entry.id !== songId(1)))
     expect(copy.title.length).toBeLessThanOrEqual(300)
     expect(/[\uD800-\uDBFF]$/.test(copy.title)).toBe(false)
     await app.router.push(`/songs/${songId(1)}`)
     await app.settle()
-    buttonNamed(t('action.addArrangement')).click()
-    await app.settle()
+    await chooseSongAction(t('action.addArrangement'))
     const names = (await tables().arrangements.where('songId').equals(songId(1)).toArray()).map(
       (entry) => entry.name,
     )

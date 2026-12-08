@@ -90,3 +90,33 @@ Record one line per step, for example:
 | B1 | <model>, iOS <version> | Safari | Google | <what happened> |
 
 When every step has a recorded result, mark `[Human Gate] A3` complete in the A3 pull request.
+
+## E. Slice B3: the chart editor (`[Human Gate] B3`)
+
+Run on a deployed build that includes Slice B3, on a physical iPhone and iPad (iOS/iPadOS 27, the installed app) and in the Mac Safari web app, signed in to a songbook with songs. Record the device, OS and browser, and the result of each step in the table below. The automated tests cover the editor flows in Chromium and, in CI, the touch smoke tests and the light and dark accessibility checks in WebKit. They don’t cover real Apple keyboards, dictation, gestures or the installed app, and don’t replace this checklist.
+
+1. **Typing.** Turn on airplane mode, open a song, tap **Edit Chart**. In Visual, type a lyric line with the software keyboard (autocorrect and predictive text on), dictate a line, type a Spanish line with accents (`corazón`, `ñandú`), and type two spaces in a row.
+   *Expected:* the text matches what you typed, including both spaces.
+2. **Chords from the palette.** Tap inside a word and insert a chord from **Chords**; tap a chord and replace it, then remove it.
+   *Expected:* the words around it don't change, and each label sits above the point it was inserted.
+3. **Copy and paste.** Select text with the selection handles, copy it, and paste it into another line, then into Source.
+   *Expected:* both pastes match what you copied.
+4. **Source.** On a song with a key or chords, switch to Source, type `[`, and choose a chord from the suggestions. Type a key line that can’t be read, such as `{key: Q}`.
+   *Expected:* the chord is inserted with its `]`; the problem is listed under **Lines to check** without hovering.
+5. **Undo and redo** with the toolbar, with shake to undo (iPhone) or the three-finger gesture (iPad), and with Cmd-Z / Shift-Cmd-Z on the Mac.
+   *Expected:* each undoes and redoes the last change, across Visual and Source.
+6. **Sections.** Open **Sections**; add, rename, move and delete a section with the buttons.
+   *Expected:* each change shows at once in the chart and in Preview; Delete asks first.
+7. **Saved offline.** Type, wait for **Saved on this device**, force-quit the app, and reopen it in airplane mode.
+   *Expected:* the edit is there.
+   *Record (observation only):* whether an edit made just before switching to another app survives.
+8. **Look.** Check both editors in portrait and landscape, light and dark.
+   *Expected:* both are fully styled (no unstyled Source editor; wavy underlines under problems), and nothing is hidden behind the keyboard.
+9. **Mac.** With a wide window, check that **Show Preview Alongside** is on (it is by default), turn it off and on again, and try the keyboard shortcuts and Cmd-S.
+   *Expected:* the preview follows typing; Cmd-S saves at once.
+
+| Step | Device and OS | Browser or app | Result |
+| --- | --- | --- | --- |
+| E1 | <model>, iOS <version> | Installed app | <what happened> |
+
+When every step has a recorded result, mark `[Human Gate] B3` complete in the B3 pull request.

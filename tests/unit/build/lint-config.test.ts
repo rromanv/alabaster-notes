@@ -59,6 +59,29 @@ describe('eslint.config.ts boundaries at real paths', () => {
     expect(await ruleIds(code, filePath)).toContain('app-local/no-dynamic-import')
   })
 
+  it.each(['@tiptap/core', '@tiptap/pm/state', '@codemirror/view', '@lezer/common', 'prosemirror-model'])(
+    'editor libraries stay in the editor: %s (B3 PLAN.md §12)',
+    async (name) => {
+      const code = `import * as dep from '${name}'\nexport const x = dep\n`
+      expect(await ruleIds(code, 'src/client/library/messages.ts')).toContain(
+        'no-restricted-imports',
+      )
+      expect(await ruleIds(code, 'src/client/editor/visual/schema.ts')).not.toContain(
+        'no-restricted-imports',
+      )
+    },
+  )
+
+  it('builds a Tiptap editor only in visual/create.ts (B3 §18 AM12)', async () => {
+    const code = "import { Editor } from '@tiptap/core'\nexport const e = new Editor({})\n"
+    expect(await ruleIds(code, 'src/client/editor/visual/commands.ts')).toContain(
+      'no-restricted-syntax',
+    )
+    expect(await ruleIds(code, 'src/client/editor/visual/create.ts')).not.toContain(
+      'no-restricted-syntax',
+    )
+  })
+
   it('src/shared allows relative imports that stay inside it', async () => {
     const code = "import { IdSchema } from '../ids'\nexport const x = IdSchema\n"
     expect(await ruleIds(code, 'src/shared/api/me.ts')).toEqual([])

@@ -2,12 +2,18 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { chromium, expect, type BrowserContext, type Page } from '@playwright/test'
+import { chromium, expect, webkit, type BrowserContext, type Page } from '@playwright/test'
 
 import { format, t } from '../../../src/client/copy/en.ts'
 
 /**
- * Persistent Chromium profiles stand in for app relaunches (PLAN.md §12 E2E).
+ * The browser engine: Chromium, or WebKit when `E2E_BROWSER=webkit` (B3 PLAN.md §18 AM14). CI
+ * runs the B3 specs tagged `@webkit` again on WebKit; this host can't install it.
+ */
+export const ENGINE = process.env.E2E_BROWSER === 'webkit' ? 'webkit' : 'chromium'
+
+/**
+ * Persistent browser profiles stand in for app relaunches (PLAN.md §12 E2E).
  * Every page records CSP violations from the first byte, through an init script
  * that CSP cannot block.
  */
@@ -43,7 +49,8 @@ export async function removeProfile(profile: string): Promise<void> {
 }
 
 export async function launch(profile: string, options: LaunchOptions = {}): Promise<AppSession> {
-  const context = await chromium.launchPersistentContext(profile, {
+  const browser = ENGINE === 'webkit' ? webkit : chromium
+  const context = await browser.launchPersistentContext(profile, {
     offline: options.offline ?? false,
     colorScheme: options.colorScheme ?? 'light',
     viewport: options.viewport ?? { width: 1280, height: 800 },

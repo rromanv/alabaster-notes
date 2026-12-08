@@ -848,6 +848,38 @@ describe('AccountRuntime accounts and tabs', () => {
     close(tab)
   })
 
+  it('an open chart no longer as the warning showed it makes the switch ask again (B3 Sol R7)', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const tab = await openTab(idb, api)
+    await tab.runtime.run('launch')
+    api.signedIn = BOB
+    await tab.runtime.run('try-again')
+    // Checked under the exclusive lock, after the count, just before the pointer moves.
+    let checks = 0
+    const changed = () => {
+      checks += 1
+      return Promise.resolve(false)
+    }
+    const unreadable = () => Promise.reject(new Error('unreadable'))
+    expect(await tab.runtime.switchAccount(BOB.id, 0, ALICE.id, ALICE.library, changed)).toBe(
+      'ask-again',
+    )
+    expect(checks).toBe(1)
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    expect(await tab.runtime.switchAccount(BOB.id, 0, ALICE.id, ALICE.library, unreadable)).toBe(
+      'ask-again',
+    )
+    expect(tab.state.profile?.userId).toBe(ALICE.id)
+    // Still as shown: it switches.
+    const asShown = () => Promise.resolve(true)
+    expect(await tab.runtime.switchAccount(BOB.id, 0, ALICE.id, ALICE.library, asShown)).toBe(
+      'switched',
+    )
+    expect(tab.state.profile?.userId).toBe(BOB.id)
+    close(tab)
+  })
+
   it('an edit queued while /api/me is still answering makes the switch ask again (AM5, Round 1)', async () => {
     const idb = freshIndexedDb()
     const api = fakeApi()

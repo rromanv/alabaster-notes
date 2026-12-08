@@ -29,7 +29,14 @@
     "verify": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm build && pnpm test:e2e"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lint": "6.9.8",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
     "@lucide/vue": "1.85.0",
+    "@tiptap/core": "3.35.1",
+    "@tiptap/pm": "3.35.1",
     "@tonaljs/chord": "6.8.1",
     "@tonaljs/interval": "5.2.1",
     "@tonaljs/key": "4.14.1",
