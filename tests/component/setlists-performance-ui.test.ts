@@ -1,0 +1,169 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import AppShell from '@/layouts/AppShell.vue'
+import SetlistEntryRow from '@/components/setlists/SetlistEntryRow.vue'
+import { format, t } from '@/copy/en'
+import type { ResolvedSetlistEntry } from '@/db/library/live'
+import { formatAppVersion } from '@/lib/version'
+import { useAccountStore } from '@/stores/account'
+import { useLibraryStore } from '@/stores/library'
+import SettingsView from '@/views/SettingsView.vue'
+
+import { mountWithApp, type Mounted } from './mount'
+
+let mounted: Mounted | undefined
+
+afterEach(() => {
+  mounted?.wrapper.unmount()
+  mounted = undefined
+  document.body.innerHTML = ''
+})
+
+describe('AppShell Update Ready & Performance chrome suppression (PERF-01, PERF-08)', () => {
+  it('shows Update Ready banner outside performance mode and hides chrome & banner on /perform/*', async () => {
+    mounted = await mountWithApp(AppShell, '/library', (store) => {
+      store.updateReady = true
+      store.waitingBuildId = '20260101000001-bbbbbbbb'
+    })
+    const { wrapper, router, services } = mounted
+    expect(wrapper.find('[data-testid="sidebar"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="update-ready-banner"]').text()).toContain(t('update.ready'))
+
+    // Clicking Refresh invokes applyUpdate; blocked response surfaces calm copy
+    services.applyUpdate = () => Promise.resolve({ kind: 'unsaved' })
+    await wrapper.get('[data-testid="update-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="update-blocked"]').text()).toBe(t('update.blocked.unsaved'))
+
+    // Entering Performance Mode hides sidebar, tab bar, and Update Ready banner
+    await router.push('/perform/song/50000001-0000-4000-8000-000000000001')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="tab-bar"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="update-ready-banner"]').exists()).toBe(false)
+
+    // Returning to /library brings the banner back; Later dismisses for that build
+    await router.push('/library')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="update-ready-banner"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="update-later"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="update-ready-banner"]').exists()).toBe(false)
+  })
+})
+
+describe('SettingsView Preferences & SemVer visibility (MUS-07)', () => {
+  it('shows Instrument toggle when a songbook session is open, plus semantic version and build ID', async () => {
+    mounted = await mountWithApp(SettingsView, '/settings', (store) => {
+      store.database = 'open'
+      store.library = 'complete'
+      useAccountStore().profile = {
+        userId: 'u1',
+        email: 'alice@example.test',
+        libraryId: 'lib1',
+      }
+      useLibraryStore().session = { userId: 'u1', libraryId: 'lib1' }
+    })
+    const { wrapper } = mounted
+    expect(wrapper.find('[data-testid="settings-preferences"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="settings-instrument-guitar"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="settings-instrument-piano"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="app-version"]').text()).toBe(
+      formatAppVersion(__APP_VERSION__, __GIT_SHA__, __DEPLOY_CHANNEL__),
+    )
+    expect(wrapper.get('[data-testid="app-build"]').text()).toBe(__BUILD_ID__)
+  })
+})
+
+describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
+  const baseEntry: ResolvedSetlistEntry = {
+    entry: {
+      id: 'e1',
+      libraryId: 'l1',
+      revision: 1,
+      updatedAt: 1,
+      deletedAt: null,
+      setlistId: 'sl1',
+      position: 0,
+      arrangementId: 'a1',
+      keyOverride: 'A',
+      capoOverride: 2,
+      notes: 'Intro softly',
+      arrangementName: 'Acoustic',
+      songTitle: 'Grace',
+    },
+    status: 'missing',
+    arrangement: null,
+    song: null,
+    siblings: [],
+  }
+
+  it('renders COPY.md missing-arrangement notice with explicit resolution actions', () => {
+    const wrapper = mount(SetlistEntryRow, {
+      props: {
+        item: baseEntry,
+        index: 0,
+        total: 1,
+        setlistId: 'sl1',
+        showCapo: true,
+      },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    })
+    expect(wrapper.get('[data-testid="entry-missing-notice"]').text()).toContain(
+      format('setlist.missingArrangement', { name: 'Acoustic' }),
+    )
+    expect(wrapper.find('[data-testid="entry-pick-another"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('shows capo control on guitar and hides it on piano (MUS-07)', async () => {
+    const okEntry: ResolvedSetlistEntry = {
+      ...baseEntry,
+      status: 'ok',
+      arrangement: {
+        id: 'a1',
+        libraryId: 'l1',
+        revision: 1,
+        updatedAt: 1,
+        deletedAt: null,
+        songId: 's1',
+        name: 'Acoustic',
+        source: '{title: Grace}\n{key: G}\n[G]Grace',
+      },
+      song: {
+        id: 's1',
+        libraryId: 'l1',
+        revision: 1,
+        updatedAt: 1,
+        deletedAt: null,
+        title: 'Grace',
+        titleSort: 'grace',
+        language: 'en',
+        isFavorite: 0,
+        isDraft: 0,
+        isArchived: 0,
+      },
+      siblings: [],
+    }
+
+    const guitarRow = mount(SetlistEntryRow, {
+      props: { item: okEntry, index: 0, total: 1, setlistId: 'sl1', showCapo: true },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    })
+    await guitarRow.get('[data-testid="entry-expand"]').trigger('click')
+    expect(guitarRow.find('[data-testid="entry-capo-select"]').exists()).toBe(true)
+    expect(guitarRow.get('[data-testid="entry-override-note"]').text()).toBe(
+      t('setlist.overrideNote'),
+    )
+    guitarRow.unmount()
+
+    const pianoRow = mount(SetlistEntryRow, {
+      props: { item: okEntry, index: 0, total: 1, setlistId: 'sl1', showCapo: false },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    })
+    await pianoRow.get('[data-testid="entry-expand"]').trigger('click')
+    expect(pianoRow.find('[data-testid="entry-capo-select"]').exists()).toBe(false)
+    pianoRow.unmount()
+  })
+})

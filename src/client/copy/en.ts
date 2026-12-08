@@ -65,7 +65,8 @@ export const approved = {
   'empty.setlists.body':
     'Gather songs for your next rehearsal or service, each in the key that fits.',
   'action.createSetlist': 'Create Setlist',
-  'setlist.overrideNote': 'Adjusted for this setlist only. Your original arrangement stays untouched.',
+  'setlist.overrideNote':
+    'Adjusted for this setlist only. Your original arrangement stays untouched.',
   'perform.wakeLockUnavailable':
     'This device may still dim or lock the screen. Check your display settings before you play.',
   'update.ready':
@@ -615,7 +616,8 @@ export const proposed = {
   'setlist.copySuffix': '(copy)',
   'setlist.importedSuffix': '(imported)',
   'setlist.archivedBadge': 'Archived',
-  'setlist.emptyEntries': 'No songs in this setlist yet. Add songs from your library to build the order.',
+  'setlist.emptyEntries':
+    'No songs in this setlist yet. Add songs from your library to build the order.',
   'setlist.confirmDelete.title': 'Delete “{name}”?',
   'setlist.confirmDelete.body':
     'This setlist and its order will be removed. Your songs and arrangements stay in your library.',
@@ -635,7 +637,8 @@ export const proposed = {
   'setlist.entry.remove': 'Remove from Setlist',
   'setlist.entry.pickAnother': 'Pick Another Arrangement',
   'setlist.entry.restoreSong': 'Restore Song',
-  'setlist.entry.archivedNotice': 'This song is archived in your library. Restore it, pick another arrangement, or keep it as is.',
+  'setlist.entry.archivedNotice':
+    'This song is archived in your library. Restore it, pick another arrangement, or keep it as is.',
   'setlist.entry.saveNotes': 'Save Notes',
   'setlist.entry.editOverrides': 'Key, Capo & Notes',
 
@@ -654,8 +657,10 @@ export const proposed = {
   'setlist.import.chooseFile': 'Choose a .zip bundle',
   'setlist.import.reading': 'Checking setlist bundle…',
   'setlist.import.summary': '{entries} entries · {songs} songs',
-  'setlist.import.copyNotice': 'A setlist with this reference already exists, so it will be added as a separate copy.',
-  'setlist.import.missingNotice': '{count} entries refer to charts not included in this bundle and will appear as missing until resolved.',
+  'setlist.import.copyNotice':
+    'A setlist with this reference already exists, so it will be added as a separate copy.',
+  'setlist.import.missingNotice':
+    '{count} entries refer to charts not included in this bundle and will appear as missing until resolved.',
   'setlist.import.status.reuse': 'Matches your songbook',
   'setlist.import.status.attach': 'Adds arrangement to existing song',
   'setlist.import.status.new': 'New song',
@@ -667,7 +672,8 @@ export const proposed = {
     'Your songbook changed while this preview was open. Review the updated summary before importing.',
   'setlist.import.error.notZip': 'Choose a .zip setlist bundle.',
   'setlist.import.error.tooLarge': 'This bundle is too large to import safely.',
-  'setlist.import.error.invalid': 'This bundle couldn’t be read. Your existing songbook hasn’t changed.',
+  'setlist.import.error.invalid':
+    'This bundle couldn’t be read. Your existing songbook hasn’t changed.',
 
   'action.perform': 'Perform',
   'perform.title': 'Performance',
@@ -713,7 +719,6 @@ export const proposed = {
   'perform.autoScroll.start': 'Start Auto-scroll',
   'perform.autoScroll.pause': 'Pause Auto-scroll',
   'perform.autoScroll.reset': 'Back to Top',
-  'perform.autoScroll.speed': 'Scroll speed',
   'perform.autoScroll.speedValue': 'Speed {speed}',
   'perform.autoScroll.slower': 'Slower scroll',
   'perform.autoScroll.faster': 'Faster scroll',
@@ -743,15 +748,23 @@ export const proposed = {
   'perform.notFound': 'This chart isn’t available in your songbook.',
   'perform.dismissNotice': 'Dismiss notice',
 
-  'perform.saveRefused.unreadable': 'Part of this chart couldn’t be read cleanly, so it can’t be saved transposed automatically.',
-  'perform.saveRefused.unclosedBlock': 'A section or block in this chart isn’t closed, so it can’t be saved transposed automatically.',
-  'perform.saveRefused.ambiguousChord': 'One of the transposed chords would read ambiguously, so nothing was saved.',
-  'perform.saveRefused.transposeInstruction': 'This chart contains an inline transpose directive, so it can’t be saved transposed automatically.',
-  'perform.saveRefused.chordGrid': 'This chart includes a chord grid that can’t be rewritten automatically.',
-  'perform.saveRefused.conditionalKey': 'This chart uses a conditional key directive that can’t be rewritten automatically.',
-  'perform.saveRefused.invalidKey': 'This chart’s key line couldn’t be read, so it can’t be saved transposed automatically.',
+  'perform.saveRefused.unreadable':
+    'Part of this chart couldn’t be read cleanly, so it can’t be saved transposed automatically.',
+  'perform.saveRefused.unclosedBlock':
+    'A section or block in this chart isn’t closed, so it can’t be saved transposed automatically.',
+  'perform.saveRefused.ambiguousChord':
+    'One of the transposed chords would read ambiguously, so nothing was saved.',
+  'perform.saveRefused.transposeInstruction':
+    'This chart contains an inline transpose directive, so it can’t be saved transposed automatically.',
+  'perform.saveRefused.chordGrid':
+    'This chart includes a chord grid that can’t be rewritten automatically.',
+  'perform.saveRefused.conditionalKey':
+    'This chart uses a conditional key directive that can’t be rewritten automatically.',
+  'perform.saveRefused.invalidKey':
+    'This chart’s key line couldn’t be read, so it can’t be saved transposed automatically.',
   'perform.saveRefused.noKey': 'This chart has no key set, so it can’t be saved to a named key.',
-  'perform.saveRefused.modeMismatch': 'The target key’s major or minor mode doesn’t match this chart.',
+  'perform.saveRefused.modeMismatch':
+    'The target key’s major or minor mode doesn’t match this chart.',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const

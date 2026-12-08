@@ -30,7 +30,9 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
-  submit: [payload: { readonly name: string; readonly date: string | null; readonly notes: string | null }]
+  submit: [
+    payload: { readonly name: string; readonly date: string | null; readonly notes: string | null },
+  ]
 }>()
 
 const name = ref('')
@@ -103,7 +105,9 @@ function onSubmit(): void {
     <DialogContent data-testid="setlist-form-dialog">
       <DialogHeader>
         <DialogTitle>
-          {{ props.mode === 'create' ? t('setlist.form.createTitle') : t('setlist.form.editTitle') }}
+          {{
+            props.mode === 'create' ? t('setlist.form.createTitle') : t('setlist.form.editTitle')
+          }}
         </DialogTitle>
         <DialogDescription>{{ t('setlist.form.description') }}</DialogDescription>
       </DialogHeader>

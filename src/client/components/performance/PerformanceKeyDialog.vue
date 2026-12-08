@@ -52,7 +52,8 @@ const canApplyToSetlist = computed(
 
 const shiftLabel = computed(() => {
   if (props.soundingSemitones === 0) return null
-  const signed = props.soundingSemitones > 6 ? props.soundingSemitones - 12 : props.soundingSemitones
+  const signed =
+    props.soundingSemitones > 6 ? props.soundingSemitones - 12 : props.soundingSemitones
   const text = signed > 0 ? `+${signed}` : String(signed)
   return format('perform.semitoneShift', { delta: text })
 })

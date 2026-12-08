@@ -187,7 +187,12 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
           <span>{{ t('setlist.import.reading') }}</span>
         </div>
 
-        <Alert v-if="errorText" role="alert" variant="destructive" data-testid="setlist-import-error">
+        <Alert
+          v-if="errorText"
+          role="alert"
+          variant="destructive"
+          data-testid="setlist-import-error"
+        >
           <p>{{ errorText }}</p>
         </Alert>
 
@@ -245,7 +250,12 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
       </div>
 
       <DialogFooter>
-        <Button type="button" variant="outline" :disabled="committing" @click="emit('update:open', false)">
+        <Button
+          type="button"
+          variant="outline"
+          :disabled="committing"
+          @click="emit('update:open', false)"
+        >
           {{ t('action.cancel') }}
         </Button>
         <Button

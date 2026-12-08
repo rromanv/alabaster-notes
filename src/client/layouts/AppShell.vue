@@ -126,11 +126,7 @@ function dismissUpdate(): void {
           </p>
         </div>
         <div class="flex shrink-0 items-center gap-2">
-          <Button
-            :disabled="applyingUpdate"
-            data-testid="update-refresh"
-            @click="onApplyUpdate"
-          >
+          <Button :disabled="applyingUpdate" data-testid="update-refresh" @click="onApplyUpdate">
             {{ t('update.refresh') }}
           </Button>
           <Button

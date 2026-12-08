@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue'
 import { useEventListener, useTitle } from '@vueuse/core'
-import { computed, nextTick, onScopeDispose, reactive, ref, toRaw, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onScopeDispose,
+  reactive,
+  ref,
+  toRaw,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'

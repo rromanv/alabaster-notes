@@ -82,9 +82,7 @@ function semitoneDelta(from: MusicKey, to: MusicKey): number {
  * Never mutates the parsed chart, safely handles keyless charts and mode mismatches, and gates
  * capo shape-shifting strictly on the active instrument adapter's `supportsCapo`.
  */
-export function resolvePerformanceDisplay(
-  input: PerformanceKeyInput,
-): ResolvedPerformanceDisplay {
+export function resolvePerformanceDisplay(input: PerformanceKeyInput): ResolvedPerformanceDisplay {
   const capoApplicable = supportsCapoFor(input.instrument)
   const rawCapo = input.sessionCapo ?? input.entryCapoOverride ?? 0
   const effectiveCapo = capoApplicable ? Math.min(11, Math.max(0, rawCapo)) : 0

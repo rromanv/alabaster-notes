@@ -59,9 +59,7 @@ const headingEl = useTemplateRef<HTMLElement>('headingEl')
 useRouteHeading(headingEl)
 useTitle(
   computed(() =>
-    setlist.value === null
-      ? documentTitle('nav.setlists')
-      : documentTitleFor(setlist.value.name),
+    setlist.value === null ? documentTitle('nav.setlists') : documentTitleFor(setlist.value.name),
   ),
 )
 
@@ -208,7 +206,12 @@ async function onRemoveEntry(item: ResolvedSetlistEntry): Promise<void> {
 
 async function reorderByIndices(fromIndex: number, toIndex: number): Promise<void> {
   if (setlist.value === null || fromIndex === toIndex) return
-  if (fromIndex < 0 || toIndex < 0 || fromIndex >= entries.value.length || toIndex >= entries.value.length) {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= entries.value.length ||
+    toIndex >= entries.value.length
+  ) {
     return
   }
   const deps = owner.deps()
@@ -402,7 +405,11 @@ function onExportDismiss(): void {
                   {{ t('setlist.archivedBadge') }}
                 </Badge>
               </div>
-              <p v-if="setlist.date" class="text-sm text-muted-foreground" data-testid="setlist-date">
+              <p
+                v-if="setlist.date"
+                class="text-sm text-muted-foreground"
+                data-testid="setlist-date"
+              >
                 {{ setlist.date }}
               </p>
             </div>

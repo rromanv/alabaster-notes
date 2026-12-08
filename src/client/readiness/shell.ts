@@ -395,25 +395,20 @@ export class ShellTracker {
       reply.missing > 0 &&
       waiting !== null &&
       waiting.buildId !== reply.buildId
-    this.#setWaiting(waiting)
+    this.#setWaiting(waiting !== null && waiting.buildId !== this.#options.buildId ? waiting : null)
     this.#set(this.#classify(reply, controlled, superseded))
   }
 
   /**
-   * Verifies a waiting worker (`installed`) has a complete copy of a different build than this
-   * page's `buildId`. Feeds both `superseded` (when current cache has missing files) and
-   * `updateReady` (for the non-disruptive Update Ready banner outside performance mode).
+   * Verifies a waiting worker (`installed`) has a complete saved copy. Feeds `superseded`
+   * (comparing against the active worker's `reply.buildId`, preserving eviction Test 12) and
+   * `updateReady` (comparing against this page's `this.#options.buildId`).
    */
   async #probeWaiting(): Promise<WaitingUpdate | null> {
     const waiting = this.#registration?.waiting ?? null
     if (waiting?.state !== 'installed') return null
     const other = await this.#ask(waiting, checkPrecacheMessage, this.#timeoutMs)
-    if (
-      other === null ||
-      other.total === 0 ||
-      other.missing > 0 ||
-      other.buildId === this.#options.buildId
-    ) {
+    if (other === null || other.total === 0 || other.missing > 0) {
       return null
     }
     return { worker: waiting, buildId: other.buildId }

@@ -378,8 +378,7 @@ export class AccountRuntime {
   run(trigger: Trigger): Promise<void> {
     if (this.#disposed) return Promise.resolve()
     if (this.#performanceActive && PERFORMANCE_SUPPRESSED.has(trigger)) {
-      this.#deferredTrigger =
-        trigger === 'launch' ? 'launch' : (this.#deferredTrigger ?? trigger)
+      this.#deferredTrigger = trigger === 'launch' ? 'launch' : (this.#deferredTrigger ?? trigger)
       return Promise.resolve()
     }
     if (!this.#deps.online()) {

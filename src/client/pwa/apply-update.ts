@@ -58,8 +58,7 @@ function resolveLocks(deps: ApplyUpdateDeps): LockManagerLike | null {
   if ('locks' in deps) return deps.locks ?? null
   if (typeof navigator !== 'undefined' && 'locks' in navigator) {
     const candidate = (navigator as { locks?: unknown }).locks as
-      | Partial<LockManagerLike>
-      | undefined
+      Partial<LockManagerLike> | undefined
     if (candidate !== undefined && typeof candidate.request === 'function') {
       return candidate as LockManagerLike
     }

@@ -23,7 +23,10 @@ export interface WakeLockDeps {
 
 export class WakeLockController {
   readonly #wakeLock: WakeLockApiLike | null
-  readonly #doc: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'> | null
+  readonly #doc: Pick<
+    Document,
+    'visibilityState' | 'addEventListener' | 'removeEventListener'
+  > | null
   readonly #listeners = new Set<(state: WakeLockState) => void>()
 
   #active = false
@@ -44,8 +47,7 @@ export class WakeLockController {
       this.#wakeLock = deps.wakeLock ?? null
     } else if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
       const candidate = (navigator as { wakeLock?: unknown }).wakeLock as
-        | Partial<WakeLockApiLike>
-        | undefined
+        Partial<WakeLockApiLike> | undefined
       this.#wakeLock =
         candidate !== undefined && typeof candidate.request === 'function'
           ? (candidate as WakeLockApiLike)

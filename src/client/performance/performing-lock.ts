@@ -43,8 +43,7 @@ export class PerformingLock {
       this.#locks = deps.locks ?? null
     } else if (typeof navigator !== 'undefined' && 'locks' in navigator) {
       const candidate = (navigator as { locks?: unknown }).locks as
-        | Partial<LockManagerLike>
-        | undefined
+        Partial<LockManagerLike> | undefined
       this.#locks =
         candidate !== undefined && typeof candidate.request === 'function'
           ? (candidate as LockManagerLike)

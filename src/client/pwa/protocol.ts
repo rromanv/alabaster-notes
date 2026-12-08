@@ -127,10 +127,17 @@ export function parseUpdateApplied(data: unknown, nonce: string): UpdateAppliedM
   if (!isRecord(data)) return null
   const { type, ok, reason } = data
   if (type !== UPDATE_APPLIED || data.nonce !== nonce || typeof ok !== 'boolean') return null
-  if (reason !== undefined && reason !== 'mismatch' && reason !== 'incomplete' && reason !== 'performing') {
+  if (
+    reason !== undefined &&
+    reason !== 'mismatch' &&
+    reason !== 'incomplete' &&
+    reason !== 'performing'
+  ) {
     return null
   }
-  return reason === undefined ? { type: UPDATE_APPLIED, nonce, ok } : { type: UPDATE_APPLIED, nonce, ok, reason }
+  return reason === undefined
+    ? { type: UPDATE_APPLIED, nonce, ok }
+    : { type: UPDATE_APPLIED, nonce, ok, reason }
 }
 
 export function parseCheckPerforming(data: unknown): CheckPerformingMessage | null {

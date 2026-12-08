@@ -25,7 +25,12 @@ import { arrangementBase, sanitizeFilename, uniqueNames } from '@/export/filenam
 import { decodeText, fitsLimits, MAX_SOURCE_BYTES } from '@/import/read-files'
 import { isKeyValue } from '@/music/light'
 
-import { CalendarDateSchema, MAX_BODY_BYTES, SetlistBodySchema, SongBodySchema } from '../../shared/entities'
+import {
+  CalendarDateSchema,
+  MAX_BODY_BYTES,
+  SetlistBodySchema,
+  SongBodySchema,
+} from '../../shared/entities'
 import { IdSchema } from '../../shared/ids'
 import { fitUtf16, LIMITS } from '../../shared/limits'
 
@@ -306,7 +311,10 @@ function parseBundleEntries(entries: Map<string, Uint8Array>): ParsedSetlistBund
       isDraft: song.isDraft,
       isArchived: false,
     }
-    if (!SongBodySchema.safeParse(body).success || utf8Bytes(JSON.stringify(body)) > MAX_BODY_BYTES) {
+    if (
+      !SongBodySchema.safeParse(body).success ||
+      utf8Bytes(JSON.stringify(body)) > MAX_BODY_BYTES
+    ) {
       throw new SetlistBundleError('invalidManifest', `Song ${song.title} exceeds storage limits.`)
     }
   }
@@ -333,7 +341,10 @@ function parseBundleEntries(entries: Map<string, Uint8Array>): ParsedSetlistBund
       throw new SetlistBundleError('invalidManifest', `Duplicate arrangement ID ${arr.id}.`)
     }
     if (!songIds.has(arr.songId)) {
-      throw new SetlistBundleError('invalidManifest', `Arrangement ${arr.id} references unknown song.`)
+      throw new SetlistBundleError(
+        'invalidManifest',
+        `Arrangement ${arr.id} references unknown song.`,
+      )
     }
     if (chartPaths.has(arr.chart)) {
       throw new SetlistBundleError('duplicatePath', `Duplicate chart path ${arr.chart}.`)
@@ -389,7 +400,8 @@ const bundleZipLimits = {
   maxArchiveBytes: MAX_ZIP_BYTES,
   maxEntries: MAX_ZIP_ENTRIES,
   maxExpandedBytes: MAX_EXPANDED_BYTES,
-  maxEntryBytes: (name: string) => (name === 'setlist.json' ? MAX_MANIFEST_BYTES : MAX_SOURCE_BYTES),
+  maxEntryBytes: (name: string) =>
+    name === 'setlist.json' ? MAX_MANIFEST_BYTES : MAX_SOURCE_BYTES,
 } as const
 
 export async function parseSetlistBundleBytes(bytes: Uint8Array): Promise<ParsedSetlistBundle> {
@@ -571,7 +583,8 @@ export function buildSetlistImportPlan(
   const arrangements: PlannedArrangement[] = manifest.arrangements.map((arr) => {
     const source = chartsByArrangementId.get(arr.id) ?? ''
     const existingSong = local.songs.get(arr.songId)
-    const liveSong = existingSong !== undefined && existingSong.deletedAt === null ? existingSong : null
+    const liveSong =
+      existingSong !== undefined && existingSong.deletedAt === null ? existingSong : null
     const existingArr = local.arrangements.get(arr.id)
     const liveSameSong =
       existingArr !== undefined &&

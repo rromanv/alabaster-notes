@@ -255,12 +255,7 @@ function saveNotes(): void {
         >
           {{ t('setlist.entry.pickAnother') }}
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          :disabled="props.busy"
-          @click="emit('remove')"
-        >
+        <Button type="button" variant="outline" :disabled="props.busy" @click="emit('remove')">
           {{ t('setlist.entry.remove') }}
         </Button>
       </div>
@@ -284,20 +279,10 @@ function saveNotes(): void {
         >
           {{ t('setlist.entry.restoreSong') }}
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          :disabled="props.busy"
-          @click="emit('pickAnother')"
-        >
+        <Button type="button" variant="outline" :disabled="props.busy" @click="emit('pickAnother')">
           {{ t('setlist.entry.pickAnother') }}
         </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          :disabled="props.busy"
-          @click="emit('remove')"
-        >
+        <Button type="button" variant="ghost" :disabled="props.busy" @click="emit('remove')">
           {{ t('setlist.entry.remove') }}
         </Button>
       </div>

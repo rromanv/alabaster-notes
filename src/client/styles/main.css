@@ -389,16 +389,36 @@ html[data-perf-contrast='high'][data-perf-theme='dark'] {
   --perf-chord-contrast: oklch(0.9 0.12 220);
 }
 
-[data-perf-font='14'] { --perf-font-size: 0.875rem; }
-[data-perf-font='16'] { --perf-font-size: 1rem; }
-[data-perf-font='18'] { --perf-font-size: 1.125rem; }
-[data-perf-font='20'] { --perf-font-size: 1.25rem; }
-[data-perf-font='22'] { --perf-font-size: 1.375rem; }
-[data-perf-font='24'] { --perf-font-size: 1.5rem; }
-[data-perf-font='26'] { --perf-font-size: 1.625rem; }
-[data-perf-font='28'] { --perf-font-size: 1.75rem; }
-[data-perf-font='30'] { --perf-font-size: 1.875rem; }
-[data-perf-font='32'] { --perf-font-size: 2rem; }
+[data-perf-font='14'] {
+  --perf-font-size: 0.875rem;
+}
+[data-perf-font='16'] {
+  --perf-font-size: 1rem;
+}
+[data-perf-font='18'] {
+  --perf-font-size: 1.125rem;
+}
+[data-perf-font='20'] {
+  --perf-font-size: 1.25rem;
+}
+[data-perf-font='22'] {
+  --perf-font-size: 1.375rem;
+}
+[data-perf-font='24'] {
+  --perf-font-size: 1.5rem;
+}
+[data-perf-font='26'] {
+  --perf-font-size: 1.625rem;
+}
+[data-perf-font='28'] {
+  --perf-font-size: 1.75rem;
+}
+[data-perf-font='30'] {
+  --perf-font-size: 1.875rem;
+}
+[data-perf-font='32'] {
+  --perf-font-size: 2rem;
+}
 
 [data-perf-spacing='compact'] {
   --perf-line-height: 1.35;

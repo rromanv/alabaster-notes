@@ -118,11 +118,7 @@ function validateRawPath(raw: string): { readonly isDir: boolean; readonly canon
   return { isDir, canonicalKey: trimmed.toLowerCase() }
 }
 
-function checkExtraFields(
-  extra: Uint8Array,
-  rawNameBytes: Uint8Array,
-  rawName: string,
-): void {
+function checkExtraFields(extra: Uint8Array, rawNameBytes: Uint8Array, rawName: string): void {
   const view = new DataView(extra.buffer, extra.byteOffset, extra.byteLength)
   let pos = 0
   while (pos + 4 <= extra.length) {
@@ -209,6 +205,7 @@ function preflightArchive(bytes: Uint8Array, limits: Required<ZipReadLimits>): P
   const seenRaw = new Set<string>()
   const seenCanonical = new Set<string>()
   let declaredTotal = 0
+  let minLocalHeaderOffset = Number.POSITIVE_INFINITY
   let pos = cdOffset
 
   for (let index = 0; index < totalEntries; index++) {
@@ -260,6 +257,7 @@ function preflightArchive(bytes: Uint8Array, limits: Required<ZipReadLimits>): P
     seenCanonical.add(canonicalKey)
 
     // Verify Local File Header parity (AM3).
+    if (localHeaderOffset < minLocalHeaderOffset) minLocalHeaderOffset = localHeaderOffset
     if (localHeaderOffset + 30 > cdOffset || view.getUint32(localHeaderOffset, true) !== SIG_LH) {
       throw new ZipError('corrupted', `Invalid Local File Header for ${rawName}.`)
     }
@@ -324,6 +322,9 @@ function preflightArchive(bytes: Uint8Array, limits: Required<ZipReadLimits>): P
 
   if (pos !== eocdOffset) {
     throw new ZipError('corrupted', 'Trailing data inside Central Directory.')
+  }
+  if (entries.length > 0 && minLocalHeaderOffset !== 0) {
+    throw new ZipError('corrupted', 'Unexpected prepended bytes before first ZIP member.')
   }
   return entries
 }

@@ -25,7 +25,10 @@ function isElement(node: EventTarget | null): node is HTMLElement {
   return typeof HTMLElement !== 'undefined' && node instanceof HTMLElement
 }
 
-function insideInteractiveOrScrollable(target: EventTarget | null, boundary: EventTarget | null): boolean {
+function insideInteractiveOrScrollable(
+  target: EventTarget | null,
+  boundary: EventTarget | null,
+): boolean {
   if (!isElement(target)) return false
   if (target.closest(INTERACTIVE_SELECTOR) !== null) return true
   let node: HTMLElement | null = target

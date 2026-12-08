@@ -21,11 +21,7 @@ export interface ScrollableElement {
   readonly scrollHeight: number
   readonly clientHeight: number
   addEventListener(type: string, listener: EventListener, options?: AddEventListenerOptions): void
-  removeEventListener(
-    type: string,
-    listener: EventListener,
-    options?: EventListenerOptions,
-  ): void
+  removeEventListener(type: string, listener: EventListener, options?: EventListenerOptions): void
 }
 
 export interface AutoScrollerDeps {
@@ -53,7 +49,10 @@ export function speedToPxPerSec(speed: number): number {
 export class AutoScroller {
   readonly #raf: (cb: (now: number) => void) => number
   readonly #cancelRaf: (id: number) => void
-  readonly #doc: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'> | null
+  readonly #doc: Pick<
+    Document,
+    'visibilityState' | 'addEventListener' | 'removeEventListener'
+  > | null
   readonly #listeners = new Set<(running: boolean) => void>()
 
   #target: ScrollableElement | null = null

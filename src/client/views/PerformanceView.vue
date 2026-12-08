@@ -548,10 +548,23 @@ const missingEntryName = computed(() =>
             {{ chartTitle }}
           </h1>
           <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span v-if="isSetlistMode && setlistEntries.length > 0" class="tabular-nums" data-testid="perf-position">
-              {{ format('perform.position', { current: currentEntryIndex + 1, total: setlistEntries.length }) }}
+            <span
+              v-if="isSetlistMode && setlistEntries.length > 0"
+              class="tabular-nums"
+              data-testid="perf-position"
+            >
+              {{
+                format('perform.position', {
+                  current: currentEntryIndex + 1,
+                  total: setlistEntries.length,
+                })
+              }}
             </span>
-            <span v-if="keySummaryBadge" class="font-medium text-foreground" data-testid="perf-key-summary">
+            <span
+              v-if="keySummaryBadge"
+              class="font-medium text-foreground"
+              data-testid="perf-key-summary"
+            >
               {{ keySummaryBadge }}
             </span>
           </div>
@@ -681,7 +694,10 @@ const missingEntryName = computed(() =>
           >
             <p class="text-muted-foreground">{{ t('setlists.notFound') }}</p>
             <div>
-              <RouterLink :to="{ name: 'setlists' }" :class="buttonVariants({ variant: 'outline' })">
+              <RouterLink
+                :to="{ name: 'setlists' }"
+                :class="buttonVariants({ variant: 'outline' })"
+              >
                 {{ t('setlists.backToList') }}
               </RouterLink>
             </div>
