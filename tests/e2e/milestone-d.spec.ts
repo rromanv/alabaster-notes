@@ -52,7 +52,7 @@ async function targetsAtLeast44(page: Page): Promise<string[]> {
       ) {
         continue
       }
-      if (box.width < 43.5 || box.height < 43.5) {
+      if (box.width < 44 || box.height < 44) {
         const label =
           target.getAttribute('aria-label') ??
           target.textContent.trim().replace(/\s+/g, ' ').slice(0, 40)
@@ -538,14 +538,14 @@ test.describe('Milestone D — MD-2: quota/outage resilience (429/503) & stale-d
     expect(pushes200.length).toBeGreaterThanOrEqual(1)
     const last429 = pushes429.at(-1)
     const first503 = pushes503[0]
-    if (last429 !== undefined && first503 !== undefined) {
-      expect(first503.at - last429.at).toBeGreaterThanOrEqual(4_000)
-    }
+    expect(last429).toBeDefined()
+    expect(first503).toBeDefined()
+    expect((first503?.at ?? 0) - (last429?.at ?? 0)).toBeGreaterThanOrEqual(4_900)
     const last503 = pushes503.at(-1)
     const first200 = pushes200[0]
-    if (last503 !== undefined && first200 !== undefined) {
-      expect(first200.at - last503.at).toBeGreaterThanOrEqual(3_000)
-    }
+    expect(last503).toBeDefined()
+    expect(first200).toBeDefined()
+    expect((first200?.at ?? 0) - (last503?.at ?? 0)).toBeGreaterThanOrEqual(3_900)
 
     const outboxAfter = (await readDatabase(page, `alabaster-library-${ALICE_LIBRARY}`))?.counts
       .outbox
@@ -798,16 +798,30 @@ test.describe('Milestone D — MD-3: multi-viewport responsive, touch-target, a1
       await expect(page.getByTestId('chart')).toContainText('fortress')
       await assertResponsiveAndClean(page, `${vp.name} /songs (headerless)`, vp.width)
 
-      // Verify PerformanceView on the headerless chart: perf-title present, perf-key-summary absent, +/- transpose works!
+      // Verify PerformanceView on the headerless chart: perf-title present, perf-key-summary absent, +/- transpose changes chords!
       await page.getByTestId('perform-song').click()
       await expect(page.getByTestId('perf-title')).toHaveText('headerless-hymn')
       await expect(page.getByTestId('perf-key-summary')).toHaveCount(0)
+      const firstRealChord = page
+        .locator('[data-testid="chart-chord"][data-chord-status="ok"]')
+        .first()
+      const firstChordBefore = await firstRealChord.innerText()
+      expect(firstChordBefore).toBe('C')
       await page.getByTestId('perf-open-key').click()
       await page.getByTestId('perf-transpose-up').click()
       await page.getByRole('button', { name: t('action.done') }).click()
+      await expect(firstRealChord).not.toHaveText(firstChordBefore)
       await assertResponsiveAndClean(page, `${vp.name} /perform (light/dark)`, vp.width)
 
-      // Also check dark + high contrast in PerformanceView
+      // Check light + high-contrast and dark + high-contrast in PerformanceView (all 4 contrast modes)
+      await page.getByTestId('perf-open-display').click()
+      await page.getByTestId('perf-theme-light').click()
+      await page.getByTestId('perf-contrast-high').click()
+      await page.getByRole('button', { name: t('action.done') }).click()
+      expect(await seriousAxeViolations(page, `${vp.name} /perform (light high-contrast)`)).toEqual(
+        [],
+      )
+
       await page.getByTestId('perf-open-display').click()
       await page.getByTestId('perf-theme-dark').click()
       await page.getByTestId('perf-contrast-high').click()
@@ -825,6 +839,7 @@ test.describe('Milestone D — MD-3: multi-viewport responsive, touch-target, a1
       await page.getByRole('searchbox').fill('Joyful, Joyful')
       await page.getByRole('link', { name: /Joyful, Joyful, We Adore Thee/ }).click()
       await expect(page.getByTestId('chart')).toBeVisible()
+      await expect(page.getByTestId('chart')).toContainText('<script>alert(1)</script>')
       expect(
         await page.locator('[data-testid="chart"] img, [data-testid="chart"] script').count(),
       ).toBe(0)

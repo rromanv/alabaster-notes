@@ -6,6 +6,7 @@ import { BACKUP_ZIP_LIMITS, MAX_BACKUP_MANIFEST_BYTES } from '@/backup/schema'
 import { restoreBackup } from '@/db/library/backup-operations'
 import { readBackupRestoreSnapshot } from '@/db/library/live'
 import { readFiles } from '@/import/read-files'
+import { parseChart } from '@/music'
 
 import {
   buildManifestArrangementsZip,
@@ -56,40 +57,75 @@ describe('Physical-device test-pack generator (Milestone D AM7, AM14)', () => {
     expect(amazingGroup[0]?.groupKey).toBe(amazingGroup[1]?.groupKey)
   })
 
-  it('representative-5000-backup.zip stays within BACKUP_ZIP_LIMITS and parses/plans cleanly', { timeout: 60_000 }, async () => {
-    const built = await buildRepresentativeBackupZip(5000)
-    expect(built.entryCount).toBe(5001)
-    expect(built.entryCount).toBeLessThanOrEqual(BACKUP_ZIP_LIMITS.maxEntries)
-    expect(built.bytes.byteLength).toBeLessThanOrEqual(BACKUP_ZIP_LIMITS.maxArchiveBytes)
-    expect(built.expandedBytes).toBeLessThanOrEqual(BACKUP_ZIP_LIMITS.maxExpandedBytes)
-    expect(built.manifestBytes).toBeLessThanOrEqual(MAX_BACKUP_MANIFEST_BYTES)
+  it(
+    'representative-5000-backup.zip stays within BACKUP_ZIP_LIMITS, contains clean balanced ~2.5-3.5 KB charts, and matches documented §I.3 search examples',
+    { timeout: 60_000 },
+    async () => {
+      const built = await buildRepresentativeBackupZip(5000)
+      expect(built.entryCount).toBe(5001)
+      expect(built.entryCount).toBeLessThanOrEqual(BACKUP_ZIP_LIMITS.maxEntries)
+      expect(built.bytes.byteLength).toBeLessThanOrEqual(BACKUP_ZIP_LIMITS.maxArchiveBytes)
+      expect(built.expandedBytes).toBeLessThanOrEqual(BACKUP_ZIP_LIMITS.maxExpandedBytes)
+      expect(built.manifestBytes).toBeLessThanOrEqual(MAX_BACKUP_MANIFEST_BYTES)
 
-    const parsed = await parseBackupBytes(built.bytes)
-    expect(parsed.manifest.songs).toHaveLength(5000)
-    expect(parsed.manifest.arrangements).toHaveLength(5000)
-    expect(parsed.manifest.setlists).toHaveLength(10)
-    expect(parsed.manifest.setlistEntries).toHaveLength(50)
-    expect(parsed.chartsByArrangementId.size).toBe(5000)
+      const parsed = await parseBackupBytes(built.bytes)
+      expect(parsed.manifest.songs).toHaveLength(5000)
+      expect(parsed.manifest.arrangements).toHaveLength(5000)
+      expect(parsed.manifest.setlists).toHaveLength(10)
+      expect(parsed.manifest.setlistEntries).toHaveLength(50)
+      expect(parsed.chartsByArrangementId.size).toBe(5000)
 
-    const emptyLocal = {
-      songs: new Map(),
-      arrangements: new Map(),
-      setlists: new Map(),
-      setlistEntries: new Map(),
-      tags: new Map(),
-      songTags: new Map(),
-      preferences: [],
-    }
-    const plan = buildBackupRestorePlan(parsed, emptyLocal, RESTORE_OPTIONS)
-    expect(plan.preview.localEmpty).toBe(true)
-    expect(plan.preview.backupCounts.songs).toBe(5000)
-    expect(plan.preview.backupCounts.arrangements).toBe(5000)
-    expect(plan.preview.backupCounts.setlists).toBe(10)
-  })
+      // Worship Hymn 1 (the §I.3 example chart) is a finished (non-draft) song.
+      expect(parsed.manifest.songs[0]?.title).toBe('Worship Hymn 1')
+      expect(parsed.manifest.songs[0]?.isDraft).toBe(false)
 
-  it('generated representative backup restores end-to-end into a real fake-indexeddb library', async () => {
+      // Verify documented §I.3 search terms ("grace" & "santo") match hundreds of songs and no <script> text leaks.
+      let graceMatches = 0
+      let santoMatches = 0
+      for (const source of parsed.chartsByArrangementId.values()) {
+        const lower = source.toLowerCase()
+        if (lower.includes('grace')) graceMatches += 1
+        if (lower.includes('santo')) santoMatches += 1
+        expect(source).not.toContain('<script>')
+      }
+      expect(graceMatches).toBeGreaterThan(500)
+      expect(santoMatches).toBeGreaterThan(500)
+
+      const emptyLocal = {
+        songs: new Map(),
+        arrangements: new Map(),
+        setlists: new Map(),
+        setlistEntries: new Map(),
+        tags: new Map(),
+        songTags: new Map(),
+        preferences: [],
+      }
+      const plan = buildBackupRestorePlan(parsed, emptyLocal, RESTORE_OPTIONS)
+      expect(plan.preview.localEmpty).toBe(true)
+      expect(plan.preview.backupCounts.songs).toBe(5000)
+      expect(plan.preview.backupCounts.arrangements).toBe(5000)
+      expect(plan.preview.backupCounts.setlists).toBe(10)
+    },
+  )
+
+  it('every generated representative chart parses cleanly with single title, zero issues, realistic ~2.5-4 KB size, and restores end-to-end into fake-indexeddb', async () => {
     const built = await buildRepresentativeBackupZip(50)
     const parsed = await parseBackupBytes(built.bytes)
+    const encoder = new TextEncoder()
+
+    for (const arr of parsed.manifest.arrangements) {
+      const source = parsed.chartsByArrangementId.get(arr.id)
+      expect(source).toBeDefined()
+      if (source === undefined) continue
+      const bytes = encoder.encode(source).byteLength
+      expect(bytes).toBeGreaterThanOrEqual(2_400)
+      expect(bytes).toBeLessThanOrEqual(4_200)
+      const chart = parseChart(source)
+      expect(chart.mode).toBe('structured')
+      expect(chart.metadata.title).toHaveLength(1)
+      expect(chart.issues).toEqual([])
+    }
+
     const env = await enrolledLibrary()
     try {
       const { access, handle } = await env.connection()

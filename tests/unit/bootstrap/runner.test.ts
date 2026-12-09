@@ -1035,7 +1035,7 @@ describe('switching away from a songbook whose unsynced edits can’t be counted
     close(tab)
   })
 
-  it('a run aborted while waiting for ACCOUNT_LOCK never drains, calls refresh, or supersedes a newer refresh (Milestone D AM12)', async () => {
+  it('a run aborted while waiting for LOCK_NAME (alabaster-enrollment) never drains, calls refresh, or supersedes a newer refresh (Milestone D AM12)', async () => {
     const idb = freshIndexedDb()
     const api = fakeApi()
     const registry = createDeviceRegistry(idb.deps)
@@ -1077,7 +1077,7 @@ describe('switching away from a songbook whose unsynced edits can’t be counted
     }
     const runPromise = runtime.run('launch')
     await lockEntered
-    // Abort via suspend() while run('launch') is blocked on ACCOUNT_LOCK.
+    // Abort via suspend() while run('launch') is blocked on LOCK_NAME (alabaster-enrollment).
     runtime.suspend()
     releaseLock()
     await runPromise

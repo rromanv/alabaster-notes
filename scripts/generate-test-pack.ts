@@ -59,6 +59,52 @@ const SANTO_KEY_C = `{title: ¡Santo! ¡Santo! ¡Santo!}
 {end_of_verse}
 `
 
+interface CleanTemplate {
+  readonly key: string
+  readonly tempo: string
+  readonly time: string
+  readonly body: string
+}
+
+const HEADER_DIRECTIVE_RE =
+  /^\s*\{\s*(?:title|t|subtitle|st|artist|composer|lyricist|key|tempo|time|capo|meta|copyright|x_[\w-]+|diagrams|columns|colb|image)\b[^}]*\}\s*$/i
+
+function stripHeaderDirectives(raw: string): string {
+  return raw
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((line) => !HEADER_DIRECTIVE_RE.test(line))
+    .join('\n')
+    .trim()
+}
+
+function extractSections(body: string): string[] {
+  const sections: string[] = []
+  const re = /\{start_of_([a-z]+)[^}]*\}[\s\S]*?\{end_of_\1\}/gi
+  for (const match of body.matchAll(re)) {
+    const block = match[0].trim()
+    if (block.length > 0) sections.push(block)
+  }
+  return sections
+}
+
+/** Builds a clean, balanced ~2.6–3.3 KB body by repeating whole balanced ChordPro sections. */
+function buildBalancedBody(raw: string, targetBytes = 2800): string {
+  const cleaned = stripHeaderDirectives(raw)
+  const sections = extractSections(cleaned)
+  if (sections.length === 0) return cleaned
+  const encoder = new TextEncoder()
+  const parts: string[] = [cleaned]
+  let idx = 0
+  while (encoder.encode(parts.join('\n\n')).byteLength < targetBytes) {
+    const next = sections[idx % sections.length]
+    if (next === undefined) break
+    parts.push(next)
+    idx += 1
+  }
+  return parts.join('\n\n')
+}
+
 function deterministicUuid(prefixHex: number, index: number): string {
   const head = prefixHex.toString(16).padStart(8, '0')
   const tail = index.toString(16).padStart(12, '0')
@@ -177,25 +223,28 @@ const KEY_OVERRIDES = ['G', 'A', 'C', 'D', 'E', 'F', 'Bb', 'Em'] as const
 
 /**
  * Valid C2 `alabaster-backup` v1 ZIP with `songCount` songs × 1 arrangement each (`songCount + 1`
- * entries, staying strictly within `BACKUP_ZIP_LIMITS`), deterministic UUIDs, ~2.5–3.5 KB charts,
- * 8 tags, songTags, and 10 setlists with 5 entries each.
+ * entries, staying strictly within `BACKUP_ZIP_LIMITS`), deterministic UUIDs, clean balanced ~2.6–3.5 KB
+ * language-matched ChordPro charts (zero nested/truncated directives), 8 tags, songTags, and 10 setlists.
  */
 export async function buildRepresentativeBackupZip(
   songCount = 5000,
 ): Promise<BuiltRepresentativeBackup> {
   const appVersion = await readAppVersion()
-  const baseTemplates = await Promise.all(
-    [
-      'amazing-grace.chordpro',
-      'holy-holy-holy.chordpro',
-      'joyful-joyful.chordpro',
-      'santo-santo-santo.chordpro',
-      'castillo-fuerte.chordpro',
-    ].map(async (name) => {
-      const raw = (await readFile(join(CORPUS_DIR, name), 'utf8')).replace(/^\uFEFF/, '')
-      return `${raw}\n\n{start_of_verse: Reprise}\n${raw.slice(0, 1100)}\n{end_of_verse}\n`
-    }),
-  )
+  const [amazingRaw, holyRaw, santoRaw, castilloRaw] = await Promise.all([
+    readFile(join(CORPUS_DIR, 'amazing-grace.chordpro'), 'utf8'),
+    readFile(join(CORPUS_DIR, 'holy-holy-holy.chordpro'), 'utf8'),
+    readFile(join(CORPUS_DIR, 'santo-santo-santo.chordpro'), 'utf8'),
+    readFile(join(CORPUS_DIR, 'castillo-fuerte.chordpro'), 'utf8'),
+  ])
+
+  const englishTemplates: readonly CleanTemplate[] = [
+    { key: 'G', tempo: '72', time: '3/4', body: buildBalancedBody(amazingRaw) },
+    { key: 'D', tempo: '88', time: '4/4', body: buildBalancedBody(holyRaw) },
+  ]
+  const spanishTemplates: readonly CleanTemplate[] = [
+    { key: 'D', tempo: '88', time: '4/4', body: buildBalancedBody(santoRaw) },
+    { key: 'C', tempo: '92', time: '4/4', body: buildBalancedBody(castilloRaw) },
+  ]
 
   const baseTs = 1_767_225_600_000
   const tags = BACKUP_TAGS.map((label, index) => ({
@@ -211,14 +260,26 @@ export async function buildRepresentativeBackupZip(
   const encoder = new TextEncoder()
   let expandedBytes = 0
   let songTagCounter = 0
+  const draftCutoff = songCount - Math.min(20, Math.floor(songCount / 10))
 
   for (let i = 1; i <= songCount; i += 1) {
     const songId = deterministicUuid(0xd5000000, i)
     const arrId = deterministicUuid(0xd6000000, i)
     const isSpanish = i % 3 === 0
     const title = isSpanish ? `Himno de Alabanza ${i}` : `Worship Hymn ${i}`
-    const template = baseTemplates[i % baseTemplates.length] ?? ''
-    const source = `{title: ${title}}\n{meta: language ${isSpanish ? 'es' : 'en'}}\n${template}`
+    const pool = isSpanish ? spanishTemplates : englishTemplates
+    const tpl = pool[Math.floor((i - 1) / (isSpanish ? 3 : 1)) % pool.length] ?? pool[0]
+    if (tpl === undefined) throw new Error('missing template')
+    const source = [
+      `{title: ${title}}`,
+      `{key: ${tpl.key}}`,
+      `{tempo: ${tpl.tempo}}`,
+      `{time: ${tpl.time}}`,
+      `{meta: language ${isSpanish ? 'es' : 'en'}}`,
+      '',
+      tpl.body,
+      '',
+    ].join('\n')
     const chartPath = `charts/${arrId}.chordpro`
 
     songs.push({
@@ -229,7 +290,7 @@ export async function buildRepresentativeBackupZip(
       notes: null,
       sourceReference: 'Public Domain Benchmark Pack',
       isFavorite: i % 25 === 0,
-      isDraft: i <= Math.min(20, Math.floor(songCount / 10)),
+      isDraft: i > draftCutoff,
       isArchived: false,
       updatedAt: baseTs + i,
     })

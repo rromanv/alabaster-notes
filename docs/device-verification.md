@@ -226,14 +226,14 @@ This creates three gitignored archives under `.test-packs/`:
 > **CRITICAL SAFETY PROTOCOL for `representative-5000-backup.zip`:**
 > - Run this **ONLY on preview** — confirm Settings → About shows `v0.5.1-preview.<sha>` and preview D1 is `alabaster-notes-preview` (`b8396471-…`), **never production**.
 > - Use a **dedicated allowlisted test account** (never run **Replace Songbook** on your real personal songbook; export a backup first of any preview library you want to keep).
-> - Turn on **airplane mode** before restoring `representative-5000-backup.zip` to measure local cold launch, search, and chart render without uploading ~10,000 outbox mutations to preview D1.
+> - Turn on **airplane mode** before restoring `representative-5000-backup.zip` to measure local cold launch, search, and chart render without uploading ~15,000 outbox mutations to preview D1.
 > - If you also test syncing the 5,000-song library across devices, restore it on **one device only** and let other devices pull it via sync (never restore identical deterministic IDs on multiple synced devices, which creates conflicts), and watch preview D1 daily write usage.
-> - **Cleanup afterward:** When done measuring on the test account, use **Settings → Account → Remove Local Data** on each test device (and reset or remove the test account's rows in `alabaster-notes-preview` if synced).
+> - **Cleanup afterward:** When done measuring offline on the test account, run **Settings → Account → Remove Local Data** **while still in airplane mode** so those ~15,000 restored outbox operations never push to preview D1 when connectivity returns (and reset or remove the test account's rows in `alabaster-notes-preview` if you also tested online sync).
 
 1. **Real-world chart import smoke:** Import `.test-packs/public-domain-charts.zip` and `.test-packs/public-domain-arrangements.zip` offline on preview. Verify OnSong `Key: [G]`/`[D]` headers convert cleanly, Spanish accents/BOM/CRLF render cleanly, `headerless-hymn.chordpro` renders cleanly in Song View and Performance Mode, and multi-arrangement linking works.
 2. **Measured 5,000-song hardware targets (`PRD §7`):** After restoring `.test-packs/representative-5000-backup.zip` offline on the preview test account, force-quit and cold-launch in airplane mode on physical iPhone, iPad, and Mac, recording actual timings:
    - Cold launch to usable library: **target `< 3 s`**
-   - Search first results (e.g., query `mercy` or `gracia` after index warmup): **target `< 300 ms`**
+   - Search first results (e.g., query `grace` or `santo` after index warmup): **target `< 300 ms`**
    - Open typical chart (`Worship Hymn 1`): **target `< 250 ms`**
 3. **Physical usability & accessibility review (`§10` #22):** Check VoiceOver navigation, Dynamic Type scaling, safe-area insets in portrait & landscape, keyboard scrolling in Performance Mode, Screen Wake Lock behavior (including Low Power Mode notice), and auto-scroll smoothness on real hardware.
 4. **Cloudflare free-tier consumption (`§10` #22):** Record Cloudflare Workers requests/CPU, D1 storage/reads/writes, and Cloudflare Access seat count in the Cloudflare dashboard **before** and **after** testing to verify comfort within `$0` free-tier limits.

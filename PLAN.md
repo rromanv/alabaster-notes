@@ -120,6 +120,7 @@
 | `tests/e2e/backup-restore.spec.ts` | Edit | Read version dynamically from `package.json` |
 | `tests/e2e/sync.spec.ts` | Edit | Read version dynamically from `package.json` |
 | `tests/unit/backup/backup.test.ts` | Edit | Tighten zip-slip assertion (`../evil.txt`) to `code: 'unsafePath'` (`AM13`) |
+| `tests/unit/bootstrap/runner.test.ts` | Edit | Deterministic regression test proving an aborted `#run()` never drains or calls `refresh()` (`AM12`) |
 | `tests/unit/import/import.test.ts` | Edit | Exhaustive OnSong `Key: [X]` positive, negative, unicode & `.txt` side-effect tests (`AM2`) |
 | `tests/fixtures/chordpro/public-domain/*` | Add (12 charts + `SOURCES.md`) | Verified pre-1929 public-domain English & Spanish corpus + provenance ledger with source editions (`AM3`) |
 | `tests/unit/music/corpus-regression.test.ts` | Add | Full-pipeline corpus regression (`project()`/`blocksText()`) + 1:1 `SOURCES.md` check (`AM3`) |

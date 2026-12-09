@@ -18,24 +18,47 @@ const SIZE = 5000
 const WORDS = ['gracia', 'luz', 'camino', 'mercy', 'river', 'morning', 'corazón', 'alba', 'paz']
 const CORPUS_DIR = resolve(process.cwd(), 'tests/fixtures/chordpro/public-domain')
 
+const HEADER_DIRECTIVE_RE =
+  /^\s*\{\s*(?:title|t|subtitle|st|artist|composer|lyricist|key|tempo|time|capo|meta|copyright|x_[\w-]+|diagrams|columns|colb|image)\b[^}]*\}\s*$/i
+
 function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b)
   const mid = Math.floor(sorted.length / 2)
   return sorted[mid] ?? 0
 }
 
+function buildCleanBody(raw: string, targetBytes = 2800): string {
+  const cleaned = raw
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((line) => !HEADER_DIRECTIVE_RE.test(line))
+    .join('\n')
+    .trim()
+  const sections: string[] = []
+  for (const match of cleaned.matchAll(/\{start_of_([a-z]+)[^}]*\}[\s\S]*?\{end_of_\1\}/gi)) {
+    const block = match[0].trim()
+    if (block.length > 0) sections.push(block)
+  }
+  const encoder = new TextEncoder()
+  const parts = [cleaned]
+  let idx = 0
+  while (sections.length > 0 && encoder.encode(parts.join('\n\n')).byteLength < targetBytes) {
+    const next = sections[idx % sections.length]
+    if (next === undefined) break
+    parts.push(next)
+    idx += 1
+  }
+  return parts.join('\n\n')
+}
+
 function realisticTemplates(): readonly string[] {
   const names = [
     'amazing-grace.chordpro',
     'holy-holy-holy.chordpro',
-    'joyful-joyful.chordpro',
     'santo-santo-santo.chordpro',
     'castillo-fuerte.chordpro',
   ]
-  return names.map((name) => {
-    const raw = readFileSync(resolve(CORPUS_DIR, name), 'utf8').replace(/^\uFEFF/, '')
-    return `${raw}\n\n{start_of_verse: Refrain Repeat}\n${raw.slice(0, 1200)}\n{end_of_verse}\n`
-  })
+  return names.map((name) => buildCleanBody(readFileSync(resolve(CORPUS_DIR, name), 'utf8')))
 }
 
 function items() {
@@ -44,7 +67,17 @@ function items() {
   for (let i = 1; i <= SIZE; i += 1) {
     const word = WORDS[i % WORDS.length] ?? 'song'
     const base = templates[i % templates.length] ?? ''
-    const source = `{title: Song ${i} ${word}}\n{key: G}\n${base}\n[G]Sing of ${word} and line ${i}\n`
+    const source = [
+      `{title: Song ${i} ${word}}`,
+      '{key: G}',
+      '',
+      base,
+      '',
+      '{start_of_verse: Tag}',
+      `[G]Sing of ${word} and line ${i}`,
+      '{end_of_verse}',
+      '',
+    ].join('\n')
     out.push(song(i, { title: `Song ${i} ${word}` }))
     out.push(chart(i, i, source))
   }
