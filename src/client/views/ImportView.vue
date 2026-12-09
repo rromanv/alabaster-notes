@@ -123,6 +123,11 @@ watch(
     library.session === null ? null : `${library.session.userId}:${library.session.libraryId}`,
   () => {
     sessionGeneration += 1
+    invalidations++
+    readAt = -1
+    index.value = null
+    reading = null
+    backgroundRefresh = null
     readingStatus.value = null
   },
 )
@@ -143,13 +148,30 @@ const readFailed = ref(false)
 /**
  * Duplicate checks (IMP-03). The index is read straight from storage, one read at a time. Any
  * songbook change the lists see (from this window or another), every write here and every press of
- * Import mark it stale, and a read made stale while it ran publishes nothing and reads again.
+ * Import mark it stale. A read made stale mid-flight publishes nothing while retries remain; after
+ * `MAX_INDEX_READS` reads under continuous churn, the latest completed read is published (keeping
+ * `readAt < invalidations`) so Import stays bounded while `importBatch` verifies submitted items
+ * atomically and unchecked auto-skip/group defaults stop without writing.
  */
+const MAX_INDEX_READS = 3
+
+interface IndexReadResult {
+  readonly index: DuplicateIndex
+  readonly at: number
+  readonly gen: number
+}
+
+interface EnsureIndexResult {
+  readonly index: DuplicateIndex
+  readonly settled: boolean
+}
+
 let invalidations = 0
 /** The invalidation count the published index was read at; behind `invalidations` means stale. */
 let readAt = -1
-let reading: Promise<void> | null = null
+let reading: { readonly gen: number; readonly promise: Promise<IndexReadResult> } | null = null
 let indexRev = 0
+let backgroundRefresh: { readonly gen: number; pending: boolean } | null = null
 /** The index and the chart text each card was last checked against. */
 const checkedAt = new Map<string, { readonly rev: number; readonly source: string }>()
 /** Cards whose choice or target the musician explicitly set; a fresh check leaves those alone. */
@@ -182,13 +204,27 @@ const planNames = computed<PlanNames>(() => ({
   imported: t('name.imported'),
 }))
 
-async function readIndex(): Promise<void> {
+function publishIndex(next: DuplicateIndex, at: number, gen: number): DuplicateIndex {
+  if (!isSessionCurrent(gen)) return next
+  if (readAt >= at && index.value !== null) return index.value
+  index.value = next
+  readAt = at
+  indexRev++
+  return next
+}
+
+interface EnsureIndexOptions {
+  readonly fresh?: boolean
+  readonly shouldContinue?: () => boolean
+  readonly allowStalePublish?: () => boolean
+}
+
+async function readIndex(gen: number): Promise<IndexReadResult> {
   const at = invalidations
   const songs = await library.songsNow()
+  if (!isSessionCurrent(gen)) return { index: duplicateIndex([], []), at, gen }
   const arrangements = await library.arrangementsOf(songs.map((song) => song.id))
-  // Made stale while it ran: publish nothing; the caller reads again.
-  if (at !== invalidations) return
-  index.value = duplicateIndex(
+  const next = duplicateIndex(
     songs.map((song) => ({
       id: song.id,
       title: song.title,
@@ -200,19 +236,51 @@ async function readIndex(): Promise<void> {
       source: arrangement.source,
     })),
   )
-  readAt = at
-  indexRev++
+  // Made stale while it ran: publish nothing; the caller reads again.
+  if (at !== invalidations || !isSessionCurrent(gen)) return { index: next, at, gen }
+  publishIndex(next, at, gen)
+  return { index: next, at, gen }
+}
+
+function startRead(gen: number): {
+  readonly gen: number
+  readonly promise: Promise<IndexReadResult>
+} {
+  const current = {
+    gen,
+    promise: readIndex(gen).finally(() => {
+      if (reading === current) reading = null
+    }),
+  }
+  reading = current
+  return current
 }
 
 /** The duplicate index for the songbook as stored now; `fresh` reads again whatever is cached. */
-async function ensureIndex(fresh = false): Promise<DuplicateIndex> {
-  if (fresh) invalidations++
+async function ensureIndex(options: EnsureIndexOptions = {}): Promise<EnsureIndexResult | null> {
+  const gen = sessionGeneration
+  if (options.fresh === true) invalidations++
+  const since = invalidations
+  let reads = 0
+  let latest: IndexReadResult | null = null
   for (;;) {
-    if (readAt === invalidations && reading === null && index.value !== null) return index.value
-    reading ??= readIndex().finally(() => {
-      reading = null
-    })
-    await reading
+    if (!isSessionCurrent(gen)) throw new LibraryReadError('The songbook changed.')
+    if (options.shouldContinue !== undefined && !options.shouldContinue()) return null
+    if (readAt === invalidations && reading === null && index.value !== null) {
+      return { index: index.value, settled: true }
+    }
+    if (reads >= MAX_INDEX_READS && latest !== null) {
+      if (options.allowStalePublish?.() === false && index.value !== null) {
+        return { index: index.value, settled: false }
+      }
+      return { index: publishIndex(latest.index, latest.at, gen), settled: false }
+    }
+    const current = reading !== null && reading.gen === gen ? reading : startRead(gen)
+    const result = await current.promise
+    if (result.gen === gen && result.at >= since) {
+      reads++
+      latest = result
+    }
   }
 }
 
@@ -358,13 +426,48 @@ function differsFrom(shown: ReadonlyMap<string, Shown>): boolean {
   })
 }
 
-async function refresh(): Promise<void> {
-  if (candidates.length === 0) return
+async function refreshNow(): Promise<boolean> {
+  if (candidates.length === 0) return true
+  const gen = sessionGeneration
   try {
-    await ensureIndex(true)
+    await ensureIndex({ fresh: true })
+    if (!isSessionCurrent(gen)) return false
     applyDefaults()
+    return true
   } catch {
     // Kept until Import tries again; the current cards stay editable.
+    return false
+  }
+}
+
+function canBackgroundRefresh(gen: number): boolean {
+  return isSessionCurrent(gen) && !importing.value && candidates.length > 0
+}
+
+async function refreshInBackground(): Promise<void> {
+  const gen = sessionGeneration
+  if (!canBackgroundRefresh(gen)) return
+  if (backgroundRefresh !== null && backgroundRefresh.gen === gen) {
+    backgroundRefresh.pending = true
+    return
+  }
+  const run = { gen, pending: false }
+  backgroundRefresh = run
+  let failed = false
+  try {
+    const result = await ensureIndex({ shouldContinue: () => canBackgroundRefresh(gen) })
+    if (result === null || !canBackgroundRefresh(gen)) return
+    applyDefaults()
+  } catch {
+    failed = true
+    // Kept until Import tries again; the current cards stay editable.
+  } finally {
+    if (backgroundRefresh === run) {
+      backgroundRefresh = null
+      if (!failed && run.pending && readAt < invalidations && canBackgroundRefresh(gen)) {
+        void refreshInBackground()
+      }
+    }
   }
 }
 
@@ -373,7 +476,7 @@ watch(
   () => library.lists,
   () => {
     invalidations++
-    if (candidates.length > 0 && !importing.value) void refresh()
+    if (candidates.length > 0 && !importing.value) void refreshInBackground()
   },
 )
 
@@ -437,12 +540,14 @@ watch(
 )
 
 /** Reads the songbook before adding cards; reports failure if it can't be read. */
-async function indexed(): Promise<boolean> {
+async function indexed(gen: number): Promise<boolean> {
   try {
-    await ensureIndex()
+    await ensureIndex({ allowStalePublish: () => !importing.value })
+    if (!isSessionCurrent(gen)) return false
     readFailed.value = false
     return true
   } catch (error) {
+    if (!isSessionCurrent(gen)) return false
     readFailed.value = !(error instanceof LibraryReadError)
     return false
   }
@@ -467,7 +572,7 @@ async function addTexts(
   readonly overflow: RejectedResult[]
 }> {
   if (entries.length === 0) return { added: 0, overflow: [] }
-  if (!(await indexed())) return { added: -1, overflow: [] }
+  if (!(await indexed(gen))) return { added: -1, overflow: [] }
   if (!isSessionCurrent(gen)) return { added: 0, overflow: [] }
 
   // If the remaining cap splits any incoming manifest group, strip its `groupKey` so partial groups
@@ -509,6 +614,8 @@ async function addTexts(
     added += 1
   }
   applyDefaults()
+  // If churn left the index unsettled while the queue was empty, catch up once cards are on screen.
+  if (added > 0 && readAt < invalidations && canBackgroundRefresh(gen)) void refreshInBackground()
   // What the last Import said (imported, or nothing imported) stays true when cards are added, so it
   // stays; Import clears it when pressed again.
   return { added, overflow }
@@ -603,12 +710,25 @@ async function onPaste(): Promise<void> {
   if (added > 0) pasted.value = ''
 }
 
+function isConfirmedAutoSkip(candidate: Candidate): boolean {
+  return (
+    index.value !== null &&
+    readAt === invalidations &&
+    reading === null &&
+    checkedAt.get(candidate.key)?.rev === indexRev
+  )
+}
+
 async function clearSkipped(): Promise<void> {
   if (importing.value || readingFiles.value) return
   const affectedGroups = new Set<string>()
+  let removed = 0
   for (let i = candidates.length - 1; i >= 0; i--) {
     const candidate = candidates[i]
-    if (candidate?.choice === 'skip') {
+    if (
+      candidate?.choice === 'skip' &&
+      (chosen.has(candidate.key) || isConfirmedAutoSkip(candidate))
+    ) {
       const desc = described.value[i]
       if (candidate.groupKey !== undefined) {
         affectedGroups.add(candidate.groupKey)
@@ -633,8 +753,10 @@ async function clearSkipped(): Promise<void> {
       chosen.delete(candidate.key)
       autoLinkMeta.delete(candidate.key)
       cards.delete(candidate.key)
+      removed += 1
     }
   }
+  if (removed === 0) return
   pruneRemovedGroupEvidence()
   // Re-evaluate unchosen group-mates: promotes survivors of a removed skipped in-batch parent (AM4)
   // while keeping songbook-matched siblings attached via preserved match evidence (Sol B1 / Opus B1).
@@ -940,49 +1062,95 @@ const doneSummary = useTemplateRef<HTMLElement>('doneSummary')
 async function commit(): Promise<void> {
   if (importing.value) return
   importing.value = true
+  let refreshAfter = false
   try {
-    await runImport()
+    refreshAfter = await runImport()
   } finally {
     importing.value = false
   }
+  if (refreshAfter) void refreshInBackground()
 }
 
-async function runImport(): Promise<void> {
+/** True when any reviewed card relies on an automatic default `importBatch` cannot recheck. */
+function hasUncheckedStaleAssumptions(shown: ReadonlyMap<string, Shown>): boolean {
+  const checkedGroups = new Map<string, boolean>()
+  const groupFullyVerifiedByUnmatched = (groupKey: string): boolean => {
+    const cached = checkedGroups.get(groupKey)
+    if (cached !== undefined) return cached
+    const ok =
+      (removedGroupEvidence.get(groupKey)?.length ?? 0) === 0 &&
+      candidates.every(
+        (member) =>
+          member.groupKey !== groupKey ||
+          (member.choice !== 'skip' && shown.get(member.key)?.matched === false),
+      )
+    checkedGroups.set(groupKey, ok)
+    return ok
+  }
+
+  for (const candidate of candidates) {
+    if (!shown.has(candidate.key) || chosen.has(candidate.key)) continue
+    if (candidate.choice === 'skip') return true
+    if (
+      candidate.groupKey !== undefined &&
+      autoLinkMeta.get(candidate.key)?.kind !== 'songbook' &&
+      !groupFullyVerifiedByUnmatched(candidate.groupKey)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+async function runImport(): Promise<boolean> {
+  const gen = sessionGeneration
+  const needsBackgroundRefresh = () =>
+    isSessionCurrent(gen) && candidates.length > 0 && readAt < invalidations
+  // Prevent an already in-flight background read from publishing during flush/nextTick before `shownNow()`.
+  if (reading !== null) invalidations++
   for (const card of cards.values()) card.flush()
   await nextTick()
+  if (!isSessionCurrent(gen)) return false
   // The cards as they were when Import was pressed, and what each showed; one that arrives
   // meanwhile waits for review.
   const shown = shownNow()
   const reviewed = new Set(shown.keys())
-  if (blocked.value || items.value.length === 0 || !reviewedSetValid(shown)) return
+  if (blocked.value || items.value.length === 0 || !reviewedSetValid(shown)) {
+    return needsBackgroundRefresh()
+  }
   // A line from an earlier review or import no longer describes anything once Import is pressed.
   readFailed.value = false
   // Every card is checked against the songbook as stored now, read fresh, before anything is
   // written (IMP-03). If that read fails, nothing is written; if a card no longer shows what the
   // musician saw, nothing is written and the line says to check the choices.
+  let checked: EnsureIndexResult | null
   try {
-    await ensureIndex(true)
+    checked = await ensureIndex({ fresh: true })
   } catch {
-    outcome.value = { kind: 'failed', reason: 'other' }
-    return
+    if (isSessionCurrent(gen)) outcome.value = { kind: 'failed', reason: 'other' }
+    return false
   }
+  if (!isSessionCurrent(gen) || checked === null) return false
   applyDefaults()
-  if (differsFrom(shown) || !reviewedSetValid(shown)) {
+  if (
+    differsFrom(shown) ||
+    !reviewedSetValid(shown) ||
+    (!checked.settled && hasUncheckedStaleAssumptions(shown))
+  ) {
     outcome.value = { kind: 'failed', reason: 'rechecked' }
-    return
+    return needsBackgroundRefresh()
   }
   const toImport = itemsOf(shown)
-  if (toImport.length === 0) return
+  if (toImport.length === 0) return needsBackgroundRefresh()
   const deps = owner.deps()
   if (deps === null) {
     outcome.value = { kind: 'failed', reason: 'other' }
-    return
+    return false
   }
   outcome.value = { kind: 'idle' }
   const result = await importBatch(deps, toImport, drafts.value)
   if (result.kind === 'ok') {
-    const hadFocus = document.activeElement === importButton.value?.$el
-    outcome.value = { kind: 'done', ids: result.value }
+    const hadFocus = isSessionCurrent(gen) && document.activeElement === importButton.value?.$el
     // Any card still waiting for review stays; only the ones just reviewed are cleared.
     for (let i = candidates.length - 1; i >= 0; i--) {
       const candidate = candidates[i]
@@ -991,17 +1159,21 @@ async function runImport(): Promise<void> {
         checkedAt.delete(candidate.key)
         chosen.delete(candidate.key)
         autoLinkMeta.delete(candidate.key)
+        cards.delete(candidate.key)
       }
     }
     pruneRemovedGroupEvidence()
+    if (!isSessionCurrent(gen)) return false
+    invalidations++
+    outcome.value = { kind: 'done', ids: result.value }
     if (hadFocus) {
       await nextTick()
+      if (!isSessionCurrent(gen)) return false
       doneSummary.value?.focus()
     }
-    // A card read while this import ran was checked against the songbook before it: check again,
-    // still frozen, so a chart identical to one just imported is marked and skipped.
-    await refresh()
+    return needsBackgroundRefresh()
   } else {
+    if (!isSessionCurrent(gen)) return false
     outcome.value = {
       kind: 'failed',
       reason: result.kind === 'changed' || result.kind === 'storage-full' ? result.kind : 'other',
@@ -1010,9 +1182,13 @@ async function runImport(): Promise<void> {
     // If that read fails, the cards and the changed line stay; Import reads again. A stored copy
     // of a chart that showed no match is the songbook changing under the cards, not a target.
     if (result.kind === 'changed') {
-      await refresh()
-      if (differsFrom(shown)) outcome.value = { kind: 'failed', reason: 'rechecked' }
+      const refreshed = await refreshNow()
+      if (isSessionCurrent(gen) && differsFrom(shown)) {
+        outcome.value = { kind: 'failed', reason: 'rechecked' }
+      }
+      return refreshed && needsBackgroundRefresh()
     }
+    return needsBackgroundRefresh()
   }
 }
 
