@@ -408,6 +408,90 @@ describe('issue #11: bounded fresh songbook check under continuous library.lists
     expect(faults.importCalls).toBe(0)
     expect(calls).toBe(4)
   })
+
+  it('allows a brand-new charts.json group with no removed evidence or skips to import under sync churn (Opus R2 NB4)', async () => {
+    app = await libraryApp([song(1), chart(1, 1, '[G]Existing')], '/import')
+    const current = app
+
+    const exported = await batchFiles(
+      [{ id: '2', title: 'Fresh Anthem' }],
+      [
+        { songId: '2', name: 'Original', source: '{title: Fresh Anthem}\n[C]First' },
+        { songId: '2', name: 'Acoustic', source: '{title: Fresh Anthem}\n[C]Second' },
+      ],
+      'chordpro',
+      'Untitled',
+    )
+    const prepared = await zipFile('fresh.zip', batchZipFiles(exported))
+    const zipBytes = await prepared.blob.arrayBuffer()
+    const picked = new File([zipBytes], 'fresh.zip', { type: 'application/zip' })
+    Object.defineProperty(picked, 'arrayBuffer', { value: () => Promise.resolve(zipBytes) })
+
+    const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    Object.defineProperty(input.element, 'files', { value: [picked], configurable: true })
+    await input.trigger('change')
+    await current.settle()
+
+    const read = current.library.songsNow.bind(current.library)
+    let calls = 0
+    vi.spyOn(current.library, 'songsNow').mockImplementation(async () => {
+      calls += 1
+      const rows = await read()
+      await churnSongbook(current)
+      return rows
+    })
+
+    await current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await vi.waitFor(() => {
+      expect(current.wrapper.find('[data-testid="import-done"]').exists()).toBe(true)
+    })
+    await current.settle()
+
+    expect(calls).toBe(3)
+    expect((await tables().songs.toArray()).map((row) => row.title).sort()).toEqual([
+      'Fresh Anthem',
+      'Song 1',
+    ])
+    const saved = must((await tables().songs.toArray()).find((row) => row.title === 'Fresh Anthem'))
+    const arrs = (await tables().arrangements.where('songId').equals(saved.id).toArray()).sort(
+      (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0),
+    )
+    expect(arrs.map((a) => a.name)).toEqual(['Original', 'Acoustic'])
+  })
+
+  it('catches up in the background when a chart is added to an empty queue during final-page sync churn (Neon/Opus R2 NB1)', async () => {
+    const text = '{title: Synced Last}\n[G]Synced Last'
+    app = await libraryApp([song(1), chart(1, 1, '[C]Existing')], '/import')
+    const current = app
+
+    const origSongs = current.library.songsNow.bind(current.library)
+    const origArr = current.library.arrangementsOf.bind(current.library)
+    let calls = 0
+    vi.spyOn(current.library, 'songsNow').mockImplementation(async () => {
+      calls += 1
+      const rows = await origSongs()
+      if (calls <= 2) await churnSongbook(current)
+      return rows
+    })
+    vi.spyOn(current.library, 'arrangementsOf').mockImplementation(async (ids) => {
+      const rows = await origArr(ids)
+      if (calls === 3) {
+        // Final sync page stores the matching chart after Read #3 captures arrangements, while queue is still empty.
+        await storeElsewhere(text, '6')
+        await churnSongbook(current)
+      }
+      return rows
+    })
+
+    await current.wrapper.get('[data-testid="import-paste"]').setValue(text)
+    buttonNamed(t('action.reviewPaste')).click()
+    await vi.waitFor(() => {
+      const card = current.wrapper.get('[data-testid="import-card"]')
+      expect(card.text()).toContain(t('import.sameChart'))
+      expect(card.attributes('data-choice')).toBe('skip')
+    })
+    expect(calls).toBe(4)
+  })
 })
 
 describe('issue #12: unfreeze remaining cards before the post-write songbook re-read finishes', () => {
@@ -680,6 +764,89 @@ describe('issue #12: unfreeze remaining cards before the post-write songbook re-
     expect(afterAcoustic.attributes('data-choice')).toBe('skip')
     expect(afterAcoustic.find('[data-testid="import-auto-linked"]').exists()).toBe(false)
   })
+
+  it('retains unconfirmed automatic skips on Remove Skipped while post-write refresh is pending, still removes explicit skips, and restores deleted copies (Sol R2 B1)', async () => {
+    const storedB = '{title: Song B}\n[G]Stored B'
+    app = await libraryApp([song(1, { title: 'Song B' }), chart(1, 1, storedB)], '/import')
+    const current = app
+    await reviewPaste('{title: Chart A}\n[C]Chart A')
+
+    const lateB = await heldFile('b.chordpro', storedB)
+    const lateC = await heldFile('c.chordpro', '{title: Chart C}\n[D]Chart C')
+    const lateD = await heldFile('d.chordpro', '{title: Chart D}\n[E]Chart D')
+    const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    Object.defineProperty(input.element, 'files', {
+      value: [lateB.file, lateC.file, lateD.file],
+      configurable: true,
+    })
+    void input.trigger('change')
+
+    let finishWrite = () => {}
+    faults.importHeld = new Promise<void>((resolve) => {
+      finishWrite = resolve
+    })
+    void current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await flushPromises()
+    lateB.finish()
+    lateC.finish()
+    lateD.finish()
+    await vi.waitFor(() => {
+      expect(current.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(4)
+    })
+
+    // Sync deletes stored Song B before Chart A's write returns, while post-write refresh is held.
+    const existingB = must(await tables().songs.get(songId(1)))
+    const existingBArr = must((await tables().arrangements.toArray())[0])
+    await tables().arrangements.put({ ...existingBArr, deletedAt: Date.now() })
+    await tables().songs.put({ ...existingB, deletedAt: Date.now() })
+
+    const read = current.library.songsNow.bind(current.library)
+    let postWriteCalls = 0
+    let releasePostWrite = () => {}
+    const postWriteHeld = new Promise<void>((resolve) => {
+      releasePostWrite = resolve
+    })
+    vi.spyOn(current.library, 'songsNow').mockImplementation(async () => {
+      postWriteCalls += 1
+      if (postWriteCalls === 1) await postWriteHeld
+      return read()
+    })
+
+    finishWrite()
+    await vi.waitFor(() => {
+      expect(current.wrapper.find('[data-testid="import-done"]').exists()).toBe(true)
+      expect(postWriteCalls).toBe(1)
+    })
+    await nextTick()
+
+    // B is auto-skipped based on the stale pre-write check; user explicitly sets D to Skip while unlocked.
+    const cardsBefore = current.wrapper.findAll('[data-testid="import-card"]')
+    expect(cardsBefore).toHaveLength(3)
+    const cardB = must(cardsBefore.find((card) => card.text().includes('b.chordpro')))
+    const cardD = must(cardsBefore.find((card) => card.text().includes('d.chordpro')))
+    expect(cardB.attributes('data-choice')).toBe('skip')
+    const dSkip = must(
+      cardD.findAll('label').find((label) => label.text().includes(t('import.choice.skip'))),
+    ).get('input')
+    await dSkip.setValue(true)
+    await nextTick()
+
+    // Click Remove Skipped while the post-write refresh is still pending:
+    // explicit skip D IS removed, while unconfirmed auto-skip B MUST be retained.
+    await current.wrapper.get('[data-testid="import-clear-skipped"]').trigger('click')
+    await nextTick()
+    const afterClear = current.wrapper.findAll('[data-testid="import-card"]')
+    expect(afterClear.map((card) => card.find('h2').text())).toEqual(['b.chordpro', 'c.chordpro'])
+
+    // Release post-write refresh: B flips to New because stored B was deleted.
+    releasePostWrite()
+    await vi.waitFor(() => {
+      const cardsAfter = current.wrapper.findAll('[data-testid="import-card"]')
+      const refreshedB = must(cardsAfter.find((card) => card.text().includes('b.chordpro')))
+      expect(refreshedB.attributes('data-choice')).toBe('new')
+      expect(refreshedB.text()).not.toContain(t('import.sameChart'))
+    })
+  })
 })
 
 describe('background refresh cancellation, coalescing, and session isolation', () => {
@@ -889,6 +1056,163 @@ describe('background refresh cancellation, coalescing, and session isolation', (
     ])
     expect(current.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(0)
     expect(current.wrapper.find('[data-testid="import-done"]').exists()).toBe(false)
+  })
+
+  it('does not publish a stale fallback from a late file review while runImport waits on a newer read that fails (Sol R2 NB)', async () => {
+    app = await libraryApp([song(1), chart(1, 1, '[G]Luz')], '/import')
+    const current = app
+    await reviewPaste('[G]Luz')
+    await reviewPaste('{title: Nueva}\n[D]Nueva')
+
+    const cards = () => current.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards()[0]?.text()).toContain(t('import.sameChart'))
+    expect(cards()[0]?.attributes('data-choice')).toBe('skip')
+
+    const origSongs = current.library.songsNow.bind(current.library)
+    const origArr = current.library.arrangementsOf.bind(current.library)
+    let songCalls = 0
+    let releaseRead1 = () => {}
+    const holdRead1 = new Promise<void>((resolve) => {
+      releaseRead1 = resolve
+    })
+    let releaseRead4 = () => {}
+    const holdRead4 = new Promise<void>((resolve) => {
+      releaseRead4 = resolve
+    })
+
+    vi.spyOn(current.library, 'songsNow').mockImplementation(async () => {
+      songCalls += 1
+      if (songCalls === 1) await holdRead1
+      if (songCalls === 4) {
+        await holdRead4
+        throw new TypeError('read failed')
+      }
+      const rows = await origSongs()
+      if (songCalls <= 3) await churnSongbook(current)
+      return rows
+    })
+    vi.spyOn(current.library, 'arrangementsOf').mockImplementation(async (ids) => origArr(ids))
+
+    // Delete Song 1 -> Read #1 runs with [] and blocks before returning.
+    const existing = must(await tables().songs.get(songId(1)))
+    await tables().songs.put({ ...existing, deletedAt: Date.now() })
+    await vi.waitFor(() => {
+      expect(songCalls).toBe(1)
+    })
+
+    // Late file joins Read #1 via indexed(gen) (hits MAX_INDEX_READS on Read #3 while importing === true).
+    const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    const late = new File(['{title: Tarde}\n[D]Tarde'], 'tarde.chordpro', { type: 'text/plain' })
+    const bytes = await late.arrayBuffer()
+    Object.defineProperty(late, 'arrayBuffer', { value: () => Promise.resolve(bytes) })
+    Object.defineProperty(input.element, 'files', { value: [late], configurable: true })
+    void input.trigger('change')
+    await flushPromises()
+
+    // Press Import -> runImport needs Reads #2..#4; Read #4 will fail.
+    void current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+    await flushPromises()
+
+    releaseRead1()
+    await vi.waitFor(() => {
+      expect(songCalls).toBe(4)
+      expect(current.wrapper.text()).toContain('tarde.chordpro')
+    })
+    await flushPromises()
+    await nextTick()
+
+    // Late file's bounded fallback must NOT have published stale [] to existing cards while Read #4 is pending or failed.
+    expect(cards()[0]?.text()).toContain(t('import.sameChart'))
+    releaseRead4()
+    await vi.waitFor(() => {
+      expect(current.wrapper.text()).toContain(t('import.failed'))
+    })
+    expect(cards()[0]?.text()).toContain(t('import.sameChart'))
+    expect(cards()[0]?.attributes('data-choice')).toBe('skip')
+  })
+
+  it('invalidates an in-flight background read before shownNow() so a user-chosen New card never drops unmatched (Opus R2 NB2)', async () => {
+    const text = '{title: Luz}\n[G]Luz'
+    app = await libraryApp([song(1), chart(1, 1, '[C]Existing')], '/import')
+    const current = app
+    await reviewPaste(text)
+
+    // User explicitly sets Skip -> New (chosen = true, matched = false).
+    const radio = (key: 'import.choice.new' | 'import.choice.skip') =>
+      must(
+        current.wrapper
+          .get('[data-testid="import-card"]')
+          .findAll('label')
+          .find((label) => label.text().includes(t(key))),
+      ).get('input')
+    await radio('import.choice.skip').setValue(true)
+    await radio('import.choice.new').setValue(true)
+    await current.settle()
+
+    const origArr = current.library.arrangementsOf.bind(current.library)
+    let arrCalls = 0
+    let releaseArr1 = () => {}
+    vi.spyOn(current.library, 'arrangementsOf').mockImplementation(async (ids) => {
+      arrCalls += 1
+      const rows = await origArr(ids)
+      if (arrCalls === 1) {
+        return new Promise((resolve) => {
+          releaseArr1 = () => {
+            resolve(rows)
+          }
+        })
+      }
+      return rows
+    })
+
+    // Another window saves a copy -> background refresh reads it and pauses right before returning.
+    await storeElsewhere(text, '9')
+    await churnSongbook(current)
+    await vi.waitFor(() => {
+      expect(arrCalls).toBe(1)
+    })
+
+    // Release the background read and click Import in the same tick so readIndex resumes before runImport's nextTick() finishes.
+    releaseArr1()
+    void current.wrapper.get('[data-testid="import-commit"]').trigger('click')
+
+    await vi.waitFor(() => {
+      expect(current.wrapper.text()).toContain(t('import.rechecked'))
+    })
+    expect(await tables().songs.count()).toBe(1)
+    expect(current.wrapper.get('[data-testid="import-card"]').text()).toContain(
+      t('import.sameChart'),
+    )
+  })
+
+  it('does not leak readFailed across an account switch when a prior session paste read rejects (Opus R2 NB3)', async () => {
+    app = await libraryApp([song(1)], '/import')
+    const current = app
+
+    let rejectAlicePaste: (error: Error) => void = () => {}
+    const origSongs = current.library.songsNow.bind(current.library)
+    let calls = 0
+    vi.spyOn(current.library, 'songsNow').mockImplementation(() => {
+      calls += 1
+      if (calls === 1) {
+        return new Promise((_, reject) => {
+          rejectAlicePaste = reject
+        })
+      }
+      return origSongs()
+    })
+
+    await current.wrapper.get('[data-testid="import-paste"]').setValue('{title: Alice}\n[G]Alice')
+    buttonNamed(t('action.reviewPaste')).click()
+    await vi.waitFor(() => {
+      expect(calls).toBe(1)
+    })
+
+    await current.switchTo(BOB, [song(2, { title: 'Bob Song' })])
+    rejectAlicePaste(new TypeError('prior session read failed'))
+    await current.settle()
+
+    expect(current.wrapper.text()).not.toContain(t('import.readFailed'))
   })
 })
 

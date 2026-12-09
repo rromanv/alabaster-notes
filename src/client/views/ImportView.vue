@@ -213,9 +213,16 @@ function publishIndex(next: DuplicateIndex, at: number, gen: number): DuplicateI
   return next
 }
 
+interface EnsureIndexOptions {
+  readonly fresh?: boolean
+  readonly shouldContinue?: () => boolean
+  readonly allowStalePublish?: () => boolean
+}
+
 async function readIndex(gen: number): Promise<IndexReadResult> {
   const at = invalidations
   const songs = await library.songsNow()
+  if (!isSessionCurrent(gen)) return { index: duplicateIndex([], []), at, gen }
   const arrangements = await library.arrangementsOf(songs.map((song) => song.id))
   const next = duplicateIndex(
     songs.map((song) => ({
@@ -250,22 +257,22 @@ function startRead(gen: number): {
 }
 
 /** The duplicate index for the songbook as stored now; `fresh` reads again whatever is cached. */
-async function ensureIndex(
-  fresh = false,
-  shouldContinue?: () => boolean,
-): Promise<EnsureIndexResult | null> {
+async function ensureIndex(options: EnsureIndexOptions = {}): Promise<EnsureIndexResult | null> {
   const gen = sessionGeneration
-  if (fresh) invalidations++
+  if (options.fresh === true) invalidations++
   const since = invalidations
   let reads = 0
   let latest: IndexReadResult | null = null
   for (;;) {
     if (!isSessionCurrent(gen)) throw new LibraryReadError('The songbook changed.')
-    if (shouldContinue !== undefined && !shouldContinue()) return null
+    if (options.shouldContinue !== undefined && !options.shouldContinue()) return null
     if (readAt === invalidations && reading === null && index.value !== null) {
       return { index: index.value, settled: true }
     }
     if (reads >= MAX_INDEX_READS && latest !== null) {
+      if (options.allowStalePublish?.() === false && index.value !== null) {
+        return { index: index.value, settled: false }
+      }
       return { index: publishIndex(latest.index, latest.at, gen), settled: false }
     }
     const current = reading !== null && reading.gen === gen ? reading : startRead(gen)
@@ -423,7 +430,7 @@ async function refreshNow(): Promise<boolean> {
   if (candidates.length === 0) return true
   const gen = sessionGeneration
   try {
-    await ensureIndex(true)
+    await ensureIndex({ fresh: true })
     if (!isSessionCurrent(gen)) return false
     applyDefaults()
     return true
@@ -448,7 +455,7 @@ async function refreshInBackground(): Promise<void> {
   backgroundRefresh = run
   let failed = false
   try {
-    const result = await ensureIndex(false, () => canBackgroundRefresh(gen))
+    const result = await ensureIndex({ shouldContinue: () => canBackgroundRefresh(gen) })
     if (result === null || !canBackgroundRefresh(gen)) return
     applyDefaults()
   } catch {
@@ -535,7 +542,7 @@ watch(
 /** Reads the songbook before adding cards; reports failure if it can't be read. */
 async function indexed(gen: number): Promise<boolean> {
   try {
-    await ensureIndex()
+    await ensureIndex({ allowStalePublish: () => !importing.value })
     if (!isSessionCurrent(gen)) return false
     readFailed.value = false
     return true
@@ -607,6 +614,8 @@ async function addTexts(
     added += 1
   }
   applyDefaults()
+  // If churn left the index unsettled while the queue was empty, catch up once cards are on screen.
+  if (added > 0 && readAt < invalidations && canBackgroundRefresh(gen)) void refreshInBackground()
   // What the last Import said (imported, or nothing imported) stays true when cards are added, so it
   // stays; Import clears it when pressed again.
   return { added, overflow }
@@ -701,12 +710,25 @@ async function onPaste(): Promise<void> {
   if (added > 0) pasted.value = ''
 }
 
+function isConfirmedAutoSkip(candidate: Candidate): boolean {
+  return (
+    index.value !== null &&
+    readAt === invalidations &&
+    reading === null &&
+    checkedAt.get(candidate.key)?.rev === indexRev
+  )
+}
+
 async function clearSkipped(): Promise<void> {
   if (importing.value || readingFiles.value) return
   const affectedGroups = new Set<string>()
+  let removed = 0
   for (let i = candidates.length - 1; i >= 0; i--) {
     const candidate = candidates[i]
-    if (candidate?.choice === 'skip') {
+    if (
+      candidate?.choice === 'skip' &&
+      (chosen.has(candidate.key) || isConfirmedAutoSkip(candidate))
+    ) {
       const desc = described.value[i]
       if (candidate.groupKey !== undefined) {
         affectedGroups.add(candidate.groupKey)
@@ -731,8 +753,10 @@ async function clearSkipped(): Promise<void> {
       chosen.delete(candidate.key)
       autoLinkMeta.delete(candidate.key)
       cards.delete(candidate.key)
+      removed += 1
     }
   }
+  if (removed === 0) return
   pruneRemovedGroupEvidence()
   // Re-evaluate unchosen group-mates: promotes survivors of a removed skipped in-batch parent (AM4)
   // while keeping songbook-matched siblings attached via preserved match evidence (Sol B1 / Opus B1).
@@ -1049,10 +1073,29 @@ async function commit(): Promise<void> {
 
 /** True when any reviewed card relies on an automatic default `importBatch` cannot recheck. */
 function hasUncheckedStaleAssumptions(shown: ReadonlyMap<string, Shown>): boolean {
+  const checkedGroups = new Map<string, boolean>()
+  const groupFullyVerifiedByUnmatched = (groupKey: string): boolean => {
+    const cached = checkedGroups.get(groupKey)
+    if (cached !== undefined) return cached
+    const ok =
+      (removedGroupEvidence.get(groupKey)?.length ?? 0) === 0 &&
+      candidates.every(
+        (member) =>
+          member.groupKey !== groupKey ||
+          (member.choice !== 'skip' && shown.get(member.key)?.matched === false),
+      )
+    checkedGroups.set(groupKey, ok)
+    return ok
+  }
+
   for (const candidate of candidates) {
     if (!shown.has(candidate.key) || chosen.has(candidate.key)) continue
     if (candidate.choice === 'skip') return true
-    if (candidate.groupKey !== undefined && autoLinkMeta.get(candidate.key)?.kind !== 'songbook') {
+    if (
+      candidate.groupKey !== undefined &&
+      autoLinkMeta.get(candidate.key)?.kind !== 'songbook' &&
+      !groupFullyVerifiedByUnmatched(candidate.groupKey)
+    ) {
       return true
     }
   }
@@ -1082,7 +1125,7 @@ async function runImport(): Promise<boolean> {
   // musician saw, nothing is written and the line says to check the choices.
   let checked: EnsureIndexResult | null
   try {
-    checked = await ensureIndex(true)
+    checked = await ensureIndex({ fresh: true })
   } catch {
     if (isSessionCurrent(gen)) outcome.value = { kind: 'failed', reason: 'other' }
     return false
