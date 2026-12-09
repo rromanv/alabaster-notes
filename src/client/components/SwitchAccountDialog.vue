@@ -136,13 +136,13 @@ const complete = computed(() => readiness.library === 'complete')
 /** Every song's charts as ChordPro files (B2 PLAN.md §4.1): not a full backup, and it says so. */
 async function exportSongs() {
   const songs = library.listSongs.map((song) => ({ id: song.id, title: song.title }))
-  const [{ batchFiles }, { zipFile, batchName }] = await Promise.all([
+  const [{ batchFiles, batchZipFiles }, { zipFile, batchName }] = await Promise.all([
     import('@/export/batch'),
     import('@/export/download'),
   ])
   const arrangements = await library.arrangementsOf(songs.map((song) => song.id))
   const batch = await batchFiles(songs, arrangements, 'chordpro', t('name.untitled'))
-  return batch.files.length === 0 ? null : zipFile(batchName(new Date()), batch.files)
+  return batch.files.length === 0 ? null : zipFile(batchName(new Date()), batchZipFiles(batch))
 }
 
 async function confirm(): Promise<void> {

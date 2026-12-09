@@ -186,6 +186,7 @@ function mapBackupError(error: unknown): string {
       ? (error as { code?: unknown }).code
       : undefined
   if (code === 'setlistBundle') return t('backup.restore.error.setlistBundle')
+  if (code === 'chartsExport') return t('backup.restore.error.chartsExport')
   if (code === 'unsupportedVersion') return t('backup.restore.error.unsupportedVersion')
   if (code === 'notZip') return t('backup.restore.error.notZip')
   if (code === 'tooLarge' || code === 'tooManyEntries') return t('backup.restore.error.tooLarge')

@@ -200,8 +200,20 @@ test('B2-2. offline: a batch ZIP of chart files, and the licenses page', async (
   expect(zip.name).toMatch(/^alabaster-charts-\d{4}-\d{2}-\d{2}\.zip$/)
   const archive = await JSZip.loadAsync(zip.bytes)
   const names = Object.keys(archive.files)
-  expect(names.length).toBe(ALICE_SONGS)
-  expect(names.every((name) => name.endsWith('.chordpro'))).toBe(true)
+  const chartNames = names.filter((name) => name.endsWith('.chordpro'))
+  expect(chartNames.length).toBe(ALICE_SONGS)
+  expect(names).toContain('charts.json')
+  expect(names.length).toBe(ALICE_SONGS + 1)
+  const manifestText = await archive.file('charts.json')?.async('string')
+  expect(manifestText).toBeDefined()
+  const parsedManifest = JSON.parse(manifestText ?? '') as {
+    format: string
+    schemaVersion: number
+    entries: unknown[]
+  }
+  expect(parsedManifest.format).toBe('alabaster-charts')
+  expect(parsedManifest.schemaVersion).toBe(1)
+  expect(parsedManifest.entries.length).toBe(ALICE_SONGS)
 
   await page.goto(`${proxy.origin}/settings`)
   await page.getByTestId('notices').getByRole('link', { name: 'dexie 4.4.7 · Apache-2.0' }).click()

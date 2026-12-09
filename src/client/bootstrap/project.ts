@@ -19,6 +19,13 @@ export function foldKey(text: string): string {
   return text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('en')
 }
 
+/** Title match key: folded, punctuation removed, spaces collapsed. */
+export function titleKey(title: string): string {
+  return foldKey(title.normalize('NFC'))
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+}
+
 const flag = (value: boolean): Flag => (value ? 1 : 0)
 
 export function emptyRecords(): {

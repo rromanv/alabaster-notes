@@ -164,7 +164,7 @@ async function prepareBatch(kind: 'chordpro' | 'text') {
     .map((id) => library.songsById.get(id))
     .filter((song) => song !== undefined)
     .map((song) => ({ id: song.id, title: song.title }))
-  const [{ batchFiles }, { zipFile, batchName }] = await Promise.all([
+  const [{ batchFiles, batchZipFiles }, { zipFile, batchName }] = await Promise.all([
     import('@/export/batch'),
     import('@/export/download'),
   ])
@@ -172,7 +172,7 @@ async function prepareBatch(kind: 'chordpro' | 'text') {
   if (round !== selectionRound) return null
   leftOut.value = batch.leftOut
   if (batch.files.length === 0) return null
-  return zipFile(batchName(new Date()), batch.files)
+  return zipFile(batchName(new Date()), batchZipFiles(batch))
 }
 
 function clearSearch(): void {

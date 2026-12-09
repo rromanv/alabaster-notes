@@ -620,6 +620,9 @@ export function openHardenedZip(bytes: Uint8Array, limits: ZipOpenLimits = {}): 
     uncompressedSize: item.uncompressedSize,
   }))
 
+  let cachedZipFiles: Promise<Record<string, JsZipEntryLike>> | null = null
+  let cumulativeRead = 0
+
   return {
     entries,
     async extractSelected(
@@ -627,22 +630,28 @@ export function openHardenedZip(bytes: Uint8Array, limits: ZipOpenLimits = {}): 
       extractLimits: ZipExtractLimits,
     ): Promise<Map<string, Uint8Array>> {
       if (selectedNames.size === 0) return new Map()
-      const zipFiles = await loadAndVerifyJsZip(bytes, preflight)
+      cachedZipFiles ??= loadAndVerifyJsZip(bytes, preflight).catch((error: unknown) => {
+        cachedZipFiles = null
+        throw error
+      })
+      const zipFiles = await cachedZipFiles
       const out = new Map<string, Uint8Array>()
-      let totalRead = 0
       for (const meta of preflight) {
         if (meta.isDir || !selectedNames.has(meta.name)) continue
         const loaded = zipFiles[meta.name]
         if (loaded === undefined) {
           throw new ZipError('corrupted', `Missing archive entry ${meta.name}.`)
         }
-        const remaining = extractLimits.maxExpandedBytes - totalRead
+        const remaining = extractLimits.maxExpandedBytes - cumulativeRead
+        if (remaining < 0) {
+          throw new ZipError('tooLarge', 'Archive uncompressed size exceeds limit.')
+        }
         const data = await extractBounded(
           loaded,
           { ...meta, maxBytes: extractLimits.maxEntryBytes },
           remaining,
         )
-        totalRead += data.byteLength
+        cumulativeRead += data.byteLength
         out.set(meta.name, data)
       }
       return out

@@ -21,6 +21,7 @@ import { arrangementBase, sanitizeFilename, uniqueNames } from '@/export/filenam
 import { decodeText } from '@/import/read-files'
 import { isKeyValue } from '@/music/light'
 
+import { MAX_CHARTS_MANIFEST_BYTES } from '../../shared/charts-manifest'
 import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityType } from '../../shared/entities'
 import { LIMITS } from '../../shared/limits'
 
@@ -445,6 +446,7 @@ function mapZipError(error: unknown): never {
 
 function entryByteLimit(name: string): number {
   if (name === 'backup.json') return MAX_BACKUP_MANIFEST_BYTES
+  if (name === 'charts.json') return MAX_CHARTS_MANIFEST_BYTES
   if (name.startsWith('charts/') || name.startsWith('drafts/')) return MAX_BACKUP_CHART_BYTES
   return MAX_BACKUP_CHART_BYTES
 }
@@ -463,6 +465,12 @@ function parseMembers(members: ReadonlyMap<string, Uint8Array>): ParsedBackup {
       throw new BackupError(
         'setlistBundle',
         'This file is a portable setlist bundle, not a full library backup.',
+      )
+    }
+    if (members.has('charts.json')) {
+      throw new BackupError(
+        'chartsExport',
+        'This file is a set of exported charts, not a full library backup.',
       )
     }
     throw new BackupError('invalidManifest', 'Backup is missing backup.json.')
