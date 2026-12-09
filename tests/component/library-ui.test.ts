@@ -790,10 +790,56 @@ describe('changes made while an earlier one is pending', () => {
         await new Promise((resolve) => setTimeout(resolve, 200))
       }
     })
-    await type('[data-testid="library-search"]', 'Amazing')
+    // Trigger search input directly without settle() so the 120ms debounce is guaranteed pending.
+    await app.wrapper.get('[data-testid="library-search"]').setValue('Amazing')
     const failure = await app.router.push(`/songs/${songId(1)}`)
+    await new Promise((resolve) => setTimeout(resolve, 150))
     await app.settle()
     expect(failure).toBeUndefined()
     expect(app.router.currentRoute.value.path).toBe(`/songs/${songId(1)}`)
+    expect(app.router.currentRoute.value.query).toEqual({})
+  })
+
+  it('flushes pending search typing and clearing when another filter or sort changes within 120ms', async () => {
+    app = await libraryApp(
+      [
+        song(1, { title: 'Amazing Grace', isFavorite: true }),
+        song(2, { title: 'Morning Song', isFavorite: true }),
+        song(3, { title: 'Evening Hymn', isFavorite: false }),
+      ],
+      '/library',
+    )
+    // Typing then changing sort within 120ms preserves both search text and new sort.
+    await app.wrapper.get('[data-testid="library-search"]').setValue('Morning')
+    await app.wrapper.get('#library-sort').setValue('recent')
+    await new Promise((resolve) => setTimeout(resolve, 160))
+    await app.settle()
+    expect(value('[data-testid="library-search"]')).toBe('Morning')
+    expect(app.router.currentRoute.value.query.q).toBe('Morning')
+    expect(app.router.currentRoute.value.query.sort).toBe('recent')
+    expect(app.wrapper.findAll('[data-testid="song-row"]').map((r) => r.text())).toEqual([
+      expect.stringContaining('Morning Song'),
+    ])
+
+    // Clearing the search then toggling Favorites within 120ms clears q and shows both favorites.
+    await app.wrapper.get('[data-testid="library-search"]').setValue('')
+    await app.wrapper.get('[role="checkbox"]').trigger('click')
+    await new Promise((resolve) => setTimeout(resolve, 160))
+    await app.settle()
+    expect(value('[data-testid="library-search"]')).toBe('')
+    expect(app.router.currentRoute.value.query.q).toBeUndefined()
+    expect(app.router.currentRoute.value.query.fav).toBe('1')
+    const rows = app.wrapper.findAll('[data-testid="song-row"]').map((r) => r.text())
+    expect(rows).toHaveLength(2)
+  })
+
+  it('cancels a pending search debounce and resyncs input on a same-route Library reset', async () => {
+    app = await libraryApp(LIBRARY, '/library?fav=1')
+    await app.wrapper.get('[data-testid="library-search"]').setValue('Morning')
+    await app.router.push('/library')
+    await new Promise((resolve) => setTimeout(resolve, 160))
+    await app.settle()
+    expect(app.router.currentRoute.value.fullPath).toBe('/library')
+    expect(value('[data-testid="library-search"]')).toBe('')
   })
 })

@@ -314,7 +314,9 @@ test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility'
     const tab2 = await context.newPage()
     await tab2.goto(`${server.origin}/library`)
     await waitForShell(tab2, 'verified')
-    await expect(tab2.getByRole('button', { name: t('action.signIn') })).toBeVisible()
+    await expect(
+      tab2.getByTestId('library-gate').getByRole('button', { name: t('action.signIn') }),
+    ).toBeVisible()
     await tab2.evaluate((id) => {
       // Navigate through Vue Router via link click simulation on same-document history
       const a = document.createElement('a')
@@ -342,11 +344,13 @@ test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility'
     await expect(tab1.getByTestId('update-blocked')).toHaveText(t('update.blocked.performing'))
     await expect(tab1.getByTestId('app-build')).toHaveText(BUILD_A.id)
 
-    // Tab 2 exits Performance Mode via in-app Back button -> wait for route exit, SongView mount & shared lock release
+    // Tab 2 exits Performance Mode via in-app Back button -> wait for route exit, SongView LibraryGate mount & shared lock release
     await tab2.getByTestId('perf-exit').click()
     await expect(tab2.getByTestId('performance-view')).toHaveCount(0)
     await expect(tab2).not.toHaveURL(/\/perform\//)
-    await expect(tab2.getByRole('button', { name: t('action.signIn') })).toBeVisible()
+    await expect(
+      tab2.getByTestId('library-gate').getByRole('button', { name: t('action.signIn') }),
+    ).toBeVisible()
     await expect.poll(isPerformingLockHeld, { timeout: 10_000 }).toBe(false)
 
     // Tab 1 clicks Refresh again -> Build B activates and Tab 1 reloads cleanly onto Build B

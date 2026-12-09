@@ -111,6 +111,7 @@
 | `src/client/import/detect.ts` | Edit | Export `normalizeOnSongKeyValue` and wire into `hasHeaderShape` / `isOnSongHeader` |
 | `src/client/import/convert.ts` | Edit | Use `normalizeOnSongKeyValue` in `headerDirective` |
 | `src/client/bootstrap/runner.ts` | Edit | Guard `isAborted(signal)` before `#drainPendingDeletionsLocked()` and `refresh()` inside `#run()` (`AM12`) |
+| `src/client/components/library/SongList.vue` | Edit | Cancel search debounce on route leave/update and flush pending `search.value` inside `update()` so filter/sort changes never drop typed search text |
 | `src/client/pwa/apply-update.ts` | Edit | Increase `DEFAULT_CONTROLLER_TIMEOUT_MS` (`2_000` → `5_000`) for slow CI worker activation |
 | `src/client/views/PerformanceView.vue` | Edit | Fix WCAG 2.2 AA `scrollable-region-focusable` on `perf-scroll-area` (`role="region"`, `:aria-label`, `tabindex="0"`, focus ring) uncovered by MD-3 |
 | `tests/e2e/support/access-proxy.ts` | Edit | Add `at: number` timestamp to `ProxyEntry` for deterministic MD-2 `Retry-After` gap verification |
@@ -127,6 +128,7 @@
 | `tests/unit/build/mvp-boundaries.test.ts` | Add | Automated `PRD §10 #20` boundary checks reusing `checkDeployConfig` (`AM9`) |
 | `tests/unit/build/test-pack.test.ts` | Add | Validates all 3 generated packs via `readFiles`, `parseBackupBytes` → `buildBackupRestorePlan` → `restoreBackup` (`AM7`, `AM14`) |
 | `tests/component/library-benchmark.test.ts` | Edit | Realistic ~3 KB corpus charts + median-of-5 index query (`< 300 ms`) & `ChartView` render (`< 250 ms`) (`AM8`) |
+| `tests/component/library-ui.test.ts` | Edit | Regression tests pinning `SongList.vue` search-debounce cancellation on route leave/reset and search-flush on rapid filter/sort changes |
 | `tests/e2e/milestone-d.spec.ts` | Add | Isolated-Wrangler MD-1 (fresh install, merge union, bad ZIPs), MD-2 (`429`/`503` + stale deletion), MD-3 (3-viewport responsive/44px/a11y/CSP/headerless/untrusted sweep) |
 | `tests/e2e/milestone-d-webkit.spec.ts` | Add | Standalone `@webkit` offline Setlist/Performance/Backup smoke (`AM6`) |
 | `.github/workflows/ci.yml` | Edit | Add `tests/e2e/milestone-d-webkit.spec.ts` to WebKit CI command (`AM6`) and set `NODE_OPTIONS: --max-old-space-size=4096` on the `pnpm lint` step |
