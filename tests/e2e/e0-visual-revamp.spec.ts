@@ -59,12 +59,14 @@ async function touchSwipe(
   direction: 'left' | 'right',
   distance = 130,
 ): Promise<void> {
+  const viewportWidth = locator.page().viewportSize()?.width ?? 390
+  await expect.poll(async () => Math.abs((await locator.boundingBox())?.x ?? 999)).toBeLessThan(60)
   const box = await locator.boundingBox()
   if (box === null) throw new Error('missing swipe target bounding box')
   const startX =
     direction === 'right'
       ? Math.max(48, box.x + 60)
-      : Math.min(box.x + box.width - 48, box.x + box.width - 60)
+      : Math.min(viewportWidth - 48, box.x + box.width - 60)
   const endX = direction === 'right' ? startX + distance : startX - distance
   const y = box.y + box.height / 2
 
