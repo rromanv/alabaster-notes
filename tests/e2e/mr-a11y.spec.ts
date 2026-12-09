@@ -301,29 +301,32 @@ test('MR-10. a 60-character tag with no spaces wraps on a phone, clipped nowhere
   const page = await enrolled({ viewport: { width: 390, height: 844 }, touch: true })
   // The longest tag allowed, as one word: nothing to break at but the letters.
   const longTag = 'Adoración'.repeat(7).slice(0, LIMITS.tag)
+  const longAlternateTitle = 'Subtitulo'.repeat(9).slice(0, 74)
   expect(longTag).toHaveLength(LIMITS.tag)
+  expect(longAlternateTitle).toHaveLength(74)
   await page.getByTestId('song-row').first().getByRole('link').first().click()
   await chooseSongAction(page, t('action.editDetails'))
-  await page.locator('input[name="alternateTitle"]').fill('Subtitulo'.repeat(9).slice(0, 74))
+  await page.locator('input[name="alternateTitle"]').fill(longAlternateTitle)
   await page.locator('input[name="newTags"]').fill(longTag)
   await page.getByRole('button', { name: t('action.save') }).click()
   await expect(page.getByTestId('song-view')).toBeVisible()
-  // Even a 74-character unbroken alternate title wraps inside the narrow phone viewport.
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
-  await page.getByTestId('toggle-details').click()
-  await expect(page.getByTestId('song-details-panel')).toBeVisible()
 
   /**
-   * Every element showing the tag keeps its text inside its own box, with nothing scrolled away,
-   * and the page is no wider than the phone (the layout viewport grows with content, so 390).
+   * Every element showing a long value keeps its text inside its own box, with nothing scrolled
+   * away, and the page is no wider than the phone (the layout viewport grows with content, so 390).
    */
-  const allFit = () =>
-    page.evaluate((tag) => {
-      const holders = [...document.querySelectorAll<HTMLElement>('main *')].filter((element) =>
-        [...element.childNodes].some(
-          (node) => node.nodeType === Node.TEXT_NODE && node.textContent?.includes(tag),
-        ),
-      )
+  const allFit = (value: string) =>
+    page.evaluate((needle) => {
+      const holders = [...document.querySelectorAll<HTMLElement>('main *')].filter((element) => {
+        const box = element.getBoundingClientRect()
+        return (
+          box.width > 0 &&
+          box.height > 0 &&
+          [...element.childNodes].some(
+            (node) => node.nodeType === Node.TEXT_NODE && node.textContent?.includes(needle),
+          )
+        )
+      })
       const clipped = holders.filter((element) => {
         const box = element.getBoundingClientRect()
         const range = document.createRange()
@@ -340,22 +343,28 @@ test('MR-10. a 60-character tag with no spaces wraps on a phone, clipped nowhere
         clipped: clipped.map((element) => element.outerHTML.slice(0, 80)),
         page: document.documentElement.scrollWidth,
       }
-    }, longTag)
-  const expectFits = async (screen: string) => {
-    const result = await allFit()
-    expect(result.holders, screen).toBeGreaterThan(0)
+    }, value)
+  const expectFits = async (screen: string, expectedHolders: number, value = longTag) => {
+    const result = await allFit(value)
+    expect(result.holders, screen).toBe(expectedHolders)
     expect(result.clipped, screen).toEqual([])
     expect(result.page, screen).toBeLessThanOrEqual(390)
   }
 
-  await expectFits('song screen badge')
+  // Even a 74-character unbroken alternate title wraps inside the narrow phone viewport.
+  await expectFits('song screen alternate title', 1, longAlternateTitle)
+  await page.getByTestId('toggle-details').click()
+  await expect(page.getByTestId('song-details-panel')).toBeVisible()
+  await expectFits('song screen badge', 1)
   await chooseSongAction(page, t('action.editDetails'))
   await expect(page.getByTestId('song-form')).toBeVisible()
-  await expectFits('edit form tag chip')
+  await expectFits('edit form tag chip', 1)
   await page.getByRole('link', { name: t('nav.library') }).click()
   await expect(page.getByTestId('song-row').filter({ hasText: longTag })).toBeVisible()
-  // The library shows the tag twice: on the row and as a filter.
-  await expectFits('library row badge and tag filter')
+  await expect(page.getByRole('button', { name: longTag })).toBeVisible()
+  // The library shows the tag twice (on the row and as a filter) and the alternate title once.
+  await expectFits('library row badge and tag filter', 2)
+  await expectFits('library row alternate title', 1, longAlternateTitle)
 })
 
 test('MR-11. an invalid Rename keeps the dialog open and moves focus to the name (F10)', async () => {
