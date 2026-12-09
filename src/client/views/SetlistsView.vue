@@ -353,70 +353,104 @@ async function onConfirmDelete(): Promise<void> {
                   type="button"
                   :class="
                     cn(
-                      'flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 bg-primary text-xs font-medium text-primary-foreground transition-all duration-150',
-                      commit ? 'flex-1 px-3' : 'w-[84px] px-1',
+                      'flex min-h-11 min-w-[84px] flex-1 flex-col items-center justify-center gap-0.5 bg-primary px-2 text-xs font-medium text-primary-foreground',
+                      commit && 'font-semibold',
                     )
                   "
                   :aria-label="format('setlists.swipe.perform', { name: item.setlist.name })"
                   data-testid="setlist-swipe-perform"
                   @click="onSwipePerform(item.setlist.id, close)"
                 >
-                  <Play class="size-4" aria-hidden="true" />
-                  <span>{{ t('action.perform') }}</span>
+                  <Play
+                    :class="
+                      cn(
+                        'size-4 transition-transform duration-150 motion-reduce:transition-none',
+                        commit && 'scale-110',
+                      )
+                    "
+                    aria-hidden="true"
+                  />
+                  <span class="whitespace-nowrap">{{ t('action.perform') }}</span>
                 </button>
               </template>
 
-              <template #end-actions="{ close, commit }">
+              <template #end-actions="{ close, commit, progress, dragging }">
                 <button
                   v-if="item.setlist.isArchived"
                   type="button"
+                  :style="{
+                    width: `${Math.round(72 * (1 - progress))}px`,
+                    opacity: Number((1 - progress).toFixed(2)),
+                  }"
                   :class="
                     cn(
-                      'flex min-h-11 flex-col items-center justify-center gap-0.5 bg-secondary text-xs font-medium text-secondary-foreground transition-all duration-150',
-                      commit
-                        ? 'w-0 overflow-hidden px-0 opacity-0 pointer-events-none'
-                        : 'min-w-11 w-[72px] px-1',
+                      'flex min-h-11 shrink-0 items-center justify-center overflow-hidden bg-secondary text-xs font-medium text-secondary-foreground',
+                      !dragging &&
+                        'transition-[width,opacity] duration-150 ease-out motion-reduce:transition-none',
+                      progress === 0 && 'min-w-11',
+                      commit && 'pointer-events-none',
                     )
                   "
                   :aria-label="format('setlists.swipe.restore', { name: item.setlist.name })"
                   data-testid="setlist-swipe-restore"
                   @click="onSwipeRestore(item.setlist.id, item.setlist.name, close)"
                 >
-                  <ArchiveRestore class="size-4" aria-hidden="true" />
-                  <span>{{ t('action.restore') }}</span>
+                  <span
+                    class="flex w-[72px] shrink-0 flex-col items-center justify-center gap-0.5 px-1"
+                  >
+                    <ArchiveRestore class="size-4" aria-hidden="true" />
+                    <span class="whitespace-nowrap">{{ t('action.restore') }}</span>
+                  </span>
                 </button>
                 <button
                   v-else
                   type="button"
+                  :style="{
+                    width: `${Math.round(72 * (1 - progress))}px`,
+                    opacity: Number((1 - progress).toFixed(2)),
+                  }"
                   :class="
                     cn(
-                      'flex min-h-11 flex-col items-center justify-center gap-0.5 bg-secondary text-xs font-medium text-secondary-foreground transition-all duration-150',
-                      commit
-                        ? 'w-0 overflow-hidden px-0 opacity-0 pointer-events-none'
-                        : 'min-w-11 w-[72px] px-1',
+                      'flex min-h-11 shrink-0 items-center justify-center overflow-hidden bg-secondary text-xs font-medium text-secondary-foreground',
+                      !dragging &&
+                        'transition-[width,opacity] duration-150 ease-out motion-reduce:transition-none',
+                      progress === 0 && 'min-w-11',
+                      commit && 'pointer-events-none',
                     )
                   "
                   :aria-label="format('setlists.swipe.archive', { name: item.setlist.name })"
                   data-testid="setlist-swipe-archive"
                   @click="openSwipeArchive(item.setlist.id, item.setlist.name, close)"
                 >
-                  <Archive class="size-4" aria-hidden="true" />
-                  <span>{{ t('action.archive') }}</span>
+                  <span
+                    class="flex w-[72px] shrink-0 flex-col items-center justify-center gap-0.5 px-1"
+                  >
+                    <Archive class="size-4" aria-hidden="true" />
+                    <span class="whitespace-nowrap">{{ t('action.archive') }}</span>
+                  </span>
                 </button>
                 <button
                   type="button"
                   :class="
                     cn(
-                      'flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 bg-destructive text-xs font-medium text-destructive-foreground transition-all duration-150',
-                      commit ? 'flex-1 px-3' : 'w-[72px] px-1',
+                      'flex min-h-11 min-w-[72px] flex-1 flex-col items-center justify-center gap-0.5 bg-destructive px-2 text-xs font-medium text-destructive-foreground',
+                      commit && 'font-semibold',
                     )
                   "
                   :aria-label="format('setlists.swipe.delete', { name: item.setlist.name })"
                   data-testid="setlist-swipe-delete"
                   @click="openSwipeDelete(item.setlist.id, item.setlist.name, close)"
                 >
-                  <Trash2 class="size-4" aria-hidden="true" />
-                  <span>{{ t('action.delete') }}</span>
+                  <Trash2
+                    :class="
+                      cn(
+                        'size-4 transition-transform duration-150 motion-reduce:transition-none',
+                        commit && 'scale-110',
+                      )
+                    "
+                    aria-hidden="true"
+                  />
+                  <span class="whitespace-nowrap">{{ t('action.delete') }}</span>
                 </button>
               </template>
 

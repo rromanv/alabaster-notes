@@ -267,7 +267,7 @@ test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, a
   test.setTimeout(120_000)
   const { page } = await enrolled({ viewport: { width: 390, height: 844 }, touch: true })
 
-  // Create a multi-section song with Capo hint via Import Paste so Song Map & section cards exercise all tones.
+  // Create a multi-section song with Capo hint, CCLI metadata, and mixed {c:} + explicit sections.
   await page.goto(`${proxy.origin}/import`)
   await page
     .getByTestId('import-paste')
@@ -279,15 +279,19 @@ test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, a
         '{capo: 2}',
         '{tempo: 72}',
         '{time: 4/4}',
-        '{start_of_verse: Verse 1}',
+        '{ccli: 7148126}',
+        '{c: Intro}',
+        '[G]   [C2]   [D]',
+        '',
+        '{c: Verse 1}',
         '[G]Open our eyes to see',
-        '{end_of_verse}',
+        '',
         '{start_of_chorus: Chorus}',
         '[C]Holy is Your [G]name',
         '{end_of_chorus}',
-        '{start_of_bridge: Bridge}',
+        '',
+        '{c: Bridge}',
         '[Em]Worthy of all [D]praise',
-        '{end_of_bridge}',
       ].join('\n'),
     )
   await page.getByRole('button', { name: t('action.reviewPaste') }).click()
@@ -304,19 +308,24 @@ test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, a
   await page.getByTestId('song-row').first().getByRole('link').first().click()
   await expect(page.getByTestId('song-view')).toBeVisible()
 
-  // Verify compact musical header pills, left-accented section cards, and Song Map jump.
+  // Verify compact musical header pills, unified section cards, and Song Map jump.
   await expect(page.getByTestId('song-key-pill')).toHaveText('G')
   await expect(page.getByTestId('song-capo-pill')).toHaveText('Capo 2')
-  await expect(page.getByTestId('chart-section-card')).toHaveCount(3)
+  await expect(page.getByTestId('chart-section-card')).toHaveCount(4)
   await expect(page.getByTestId('song-map-ribbon')).toBeVisible()
-  const bridgeChip = page.getByTestId('song-map-chip').nth(2)
+  const bridgeChip = page.getByTestId('song-map-chip').nth(3)
   await bridgeChip.click()
   await expect(bridgeChip).toHaveAttribute('aria-current', 'location')
-  await expect(page.getByTestId('chart-section-card').nth(2).locator('h3')).toBeFocused()
+  await expect(page.getByTestId('chart-section-card').nth(3).locator('h3')).toBeFocused()
 
-  // Edit Chart -> Done -> Back restores filtered Library in 1 click.
+  // Edit Chart opens directly in Visual mode with tonal section cards + all 4 sections in Sections panel.
   await page.getByTestId('edit-chart').click()
   await expect(page.getByTestId('chart-editor')).toBeVisible()
+  await expect(page.getByTestId('visual-editor')).toBeVisible()
+  await expect(page.getByTestId('editor-notice')).toHaveCount(0)
+  await expect(page.getByTestId('visual-editor').locator('.ce-card-start')).toHaveCount(4)
+  await page.getByTestId('toggle-sections').click()
+  await expect(page.getByTestId('section-row')).toHaveCount(4)
   await page.getByTestId('editor-done').click()
   await expect(page.getByTestId('song-view')).toBeVisible()
   await page.getByTestId('song-back').click()

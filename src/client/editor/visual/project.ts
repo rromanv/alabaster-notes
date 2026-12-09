@@ -1,3 +1,4 @@
+import { inferCommentSectionKind, parseCommentSectionHeading } from '@/library/section-map'
 import {
   lexLine,
   literalLines,
@@ -50,6 +51,34 @@ export const BOM = '\uFEFF'
 
 /** Directives Edit Details edits (B2 `EditableField`); the first key change is handled apart. */
 const DETAILS = new Set(['title', 'artist', 'composer', 'tempo', 'time', 'copyright', 'language'])
+
+/**
+ * Common song-header metadata directives emitted by SongSelect, OnSong, and Planning Center
+ * exports that carry no layout/formatting behavior and are safely locked as `Chart details`.
+ */
+const COMMON_META_DIRECTIVES = new Set([
+  'ccli',
+  'cc',
+  'ccli_number',
+  'ccli_song_number',
+  'flow',
+  'bpm',
+  'time_signature',
+  'original_key',
+  'key_actual',
+  'keywords',
+  'tags',
+  'book',
+  'number',
+  'author',
+  'topic',
+  'scripture',
+  'restrictions',
+  'midi',
+  'midi-index',
+  'footer',
+  'header',
+])
 
 /** A lyric line's text and chords, if the lexer reads it as nothing else. */
 export function lyricContent(text: string): Inline[] | null {
@@ -106,8 +135,11 @@ function roleOf(parsed: ParsedChart, directive: DirectiveRef, index: number): Ke
     case 'chorusRecall':
       return 'note'
     case 'transposeInstruction':
-    case 'kept':
       return 'custom'
+    case 'kept':
+      return directive.selector === null && COMMON_META_DIRECTIVES.has(directive.name)
+        ? 'meta'
+        : 'custom'
   }
 }
 
@@ -131,6 +163,16 @@ function keptLine(
   if (role === 'sectionStart' || role === 'sectionEnd') {
     const section = line.section === null ? undefined : parsed.sections[line.section]
     return { role, label: section?.label ?? null, kind: section?.kind ?? null }
+  }
+  if (role === 'note' && line.section === null && directive.kind === 'comment') {
+    const heading = parseCommentSectionHeading({
+      kind: 'comment',
+      style: directive.commentStyle ?? 'plain',
+      text: directive.value,
+    })
+    if (heading !== null) {
+      return { role, label: heading, kind: inferCommentSectionKind(heading) }
+    }
   }
   return { role, label: null, kind: null }
 }

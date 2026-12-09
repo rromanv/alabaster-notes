@@ -617,6 +617,7 @@ export const proposed = {
     'This section shares a line with other text, so it can be moved, duplicated, or deleted only in Source mode.',
   'sections.attribute': 'This section’s name is written in a way only Source mode can change.',
   'sections.nameError': 'Section names can’t use curly braces.',
+  'sections.commentNameError': 'Use a standard section name like Verse 2, Chorus, or Bridge.',
   'sections.emptyName': 'Give the section a name.',
   'sections.renameTitle': 'Rename section',
   'sections.renameDescription': 'The new name shows as this section’s heading.',

@@ -134,4 +134,75 @@ describe('sections', () => {
     expect(moveSection(broken, 0, 1)).toEqual({ ok: false, reason: 'malformed' })
     expect(addSection(broken, 'verse', 'Verse 2', null)).toEqual({ ok: false, reason: 'malformed' })
   })
+
+  it('lists, renames, duplicates, moves, and deletes comment-style sections alongside explicit blocks', () => {
+    const mixed = [
+      '{title: Battle Belongs}',
+      '{c: Intro}',
+      '[G]  [C2]',
+      '',
+      '{c: Verse 1}',
+      '[G]When all I see',
+      '',
+      '{start_of_chorus: Chorus}',
+      '[C2]So when I fight',
+      '{end_of_chorus}',
+      '',
+      '{c: Bridge}',
+      '[C2]Almighty fortress',
+    ].join('\n')
+    const list = readSections(mixed)
+    expect(list.malformed).toBe(false)
+    expect(list.rows.map((row) => [row.origin, row.kind, row.label, row.whole])).toEqual([
+      ['comment', 'intro', 'Intro', true],
+      ['comment', 'verse', 'Verse 1', true],
+      ['block', 'chorus', 'Chorus', true],
+      ['comment', 'bridge', 'Bridge', true],
+    ])
+
+    // Rename comment heading in place; reject non-section labels on comment headings.
+    expect(ok(renameSection(mixed, 1, 'Verse 2'))).toBe(
+      mixed.replace('{c: Verse 1}', '{c: Verse 2}'),
+    )
+    expect(renameSection(mixed, 1, 'Not A Section Label')).toEqual({ ok: false, reason: 'name' })
+
+    // Duplicate and move comment sections cleanly, and round-trip moves.
+    const dup = ok(duplicateSection(mixed, 0))
+    expect(readSections(dup).rows.map((row) => row.label)).toEqual([
+      'Intro',
+      'Intro',
+      'Verse 1',
+      'Chorus',
+      'Bridge',
+    ])
+    const moved = ok(moveSection(mixed, 2, -1))
+    expect(readSections(moved).rows.map((row) => row.label)).toEqual([
+      'Intro',
+      'Chorus',
+      'Verse 1',
+      'Bridge',
+    ])
+    expect(ok(moveSection(moved, 1, 1))).toBe(mixed)
+
+    // Delete comment section cleanly.
+    const deleted = ok(deleteSection(mixed, 3))
+    expect(readSections(deleted).rows.map((row) => row.label)).toEqual([
+      'Intro',
+      'Verse 1',
+      'Chorus',
+    ])
+
+    // Refuse moving a comment section above non-blank loose text between sections.
+    const withLoose = [
+      '{start_of_verse: Verse 1}',
+      '[G]One',
+      '{end_of_verse}',
+      '',
+      'Loose lyric line',
+      '',
+      '{c: Bridge}',
+      '[C]Two',
+    ].join('\n')
+    expect(moveSection(withLoose, 1, -1)).toEqual({ ok: false, reason: 'boundary' })
+  })
 })

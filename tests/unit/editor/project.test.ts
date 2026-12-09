@@ -183,4 +183,43 @@ describe('visual projection', () => {
     ])
     expect(splitLines(blocksText(must(projection))).length).toBe(1)
   })
+
+  it('treats common worship metadata as meta (not custom) and labels comment section headings', () => {
+    const source = [
+      '{title: Battle Belongs}',
+      '{artist: Phil Wickham}',
+      '{key: G}',
+      '{ccli: 7148126}',
+      '{flow: I V1 C V2 B}',
+      '{c: Intro}',
+      '[G]   [C2]',
+      '{c: Verse 2}',
+      '[G]And as I walk',
+      '{c: Softly}',
+    ].join('\n')
+    const projection = must(project(source))
+    expect(projection.hasCustom).toBe(false)
+    expect(blocksText(projection)).toBe(source)
+    expect(roles(projection)).toEqual([
+      'details',
+      'details',
+      'details',
+      'meta',
+      'meta',
+      'note',
+      'lyric',
+      'note',
+      'lyric',
+      'note',
+    ])
+    const intro = projection.blocks[5]
+    const verse2 = projection.blocks[7]
+    const softly = projection.blocks[9]
+    expect(intro?.type === 'kept' ? [intro.label, intro.kind] : null).toEqual(['Intro', 'intro'])
+    expect(verse2?.type === 'kept' ? [verse2.label, verse2.kind] : null).toEqual([
+      'Verse 2',
+      'verse',
+    ])
+    expect(softly?.type === 'kept' ? [softly.label, softly.kind] : null).toEqual([null, null])
+  })
 })

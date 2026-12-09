@@ -11,6 +11,7 @@ import { COMMAND, FROM_SESSION } from './meta'
 import { NormalizeEndings } from './normalize'
 import type { Projection } from './project'
 import { CHART_NODES, toContent } from './schema'
+import { SectionCards } from './section-cards'
 import { docText } from './serialize'
 import { spaceChords } from './spacing'
 
@@ -128,6 +129,7 @@ export function createVisualEditor(options: VisualOptions): Editor {
       }),
       NormalizeEndings,
       Keys,
+      SectionCards,
       Spacing,
     ],
     content: toContent(options.projection),

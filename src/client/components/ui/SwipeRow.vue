@@ -79,6 +79,16 @@ const startCommit = computed(
 const endCommit = computed(
   () => props.fullSwipeEnd && dragging.value && offset.value <= -endCommitThreshold(),
 )
+const startProgress = computed(() => {
+  if (!props.fullSwipeStart || !dragging.value || offset.value <= props.startWidth) return 0
+  const span = Math.max(1, startCommitThreshold() - props.startWidth)
+  return Math.min(1, Math.max(0, (offset.value - props.startWidth) / span))
+})
+const endProgress = computed(() => {
+  if (!props.fullSwipeEnd || !dragging.value || offset.value >= -props.endWidth) return 0
+  const span = Math.max(1, endCommitThreshold() - props.endWidth)
+  return Math.min(1, Math.max(0, (-offset.value - props.endWidth) / span))
+})
 
 const foregroundStyle = computed<CSSProperties>(() => ({
   transform: offset.value === 0 ? undefined : `translate3d(${offset.value}px, 0, 0)`,
@@ -380,28 +390,48 @@ onBeforeUnmount(() => {
       v-if="showStart"
       ref="startDrawerEl"
       :style="startDrawerStyle"
-      class="absolute inset-y-0 left-0 flex items-stretch group-first/row:[&>:first-child]:rounded-tl-[11px] group-last/row:[&>:first-child]:rounded-bl-[11px]"
+      class="absolute inset-y-0 left-0 flex items-stretch overflow-hidden group-first/row:rounded-tl-[11px] group-last/row:rounded-bl-[11px]"
+      :class="
+        dragging ? '' : 'transition-[width] duration-150 ease-out motion-reduce:transition-none'
+      "
       :data-commit="startCommit ? 'true' : undefined"
       data-testid="swipe-start-actions"
     >
-      <slot name="start-actions" :close="() => close(true)" :commit="startCommit" />
+      <slot
+        name="start-actions"
+        :close="() => close(true)"
+        :commit="startCommit"
+        :progress="startProgress"
+        :dragging="dragging"
+      />
     </div>
 
     <div
       v-if="showEnd"
       ref="endDrawerEl"
       :style="endDrawerStyle"
-      class="absolute inset-y-0 right-0 flex items-stretch group-first/row:[&>:last-child]:rounded-tr-[11px] group-last/row:[&>:last-child]:rounded-br-[11px]"
+      class="absolute inset-y-0 right-0 flex items-stretch overflow-hidden group-first/row:rounded-tr-[11px] group-last/row:rounded-br-[11px]"
+      :class="
+        dragging ? '' : 'transition-[width] duration-150 ease-out motion-reduce:transition-none'
+      "
       :data-commit="endCommit ? 'true' : undefined"
       data-testid="swipe-end-actions"
     >
-      <slot name="end-actions" :close="() => close(true)" :commit="endCommit" />
+      <slot
+        name="end-actions"
+        :close="() => close(true)"
+        :commit="endCommit"
+        :progress="endProgress"
+        :dragging="dragging"
+      />
     </div>
 
     <div
       ref="foregroundEl"
       class="relative z-[1] touch-pan-y bg-card group-first/row:rounded-t-[11px] group-last/row:rounded-b-[11px]"
-      :class="dragging ? '' : 'transition-transform duration-150 ease-out'"
+      :class="
+        dragging ? '' : 'transition-transform duration-150 ease-out motion-reduce:transition-none'
+      "
       :style="foregroundStyle"
       data-testid="swipe-foreground"
       @pointerdown="onPointerDown"

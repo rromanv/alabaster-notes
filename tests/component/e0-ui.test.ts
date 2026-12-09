@@ -160,7 +160,55 @@ describe('SwipeRow (E0-04)', () => {
     expect(wrapper.emitted('full-swipe-end')).toHaveLength(1)
     expect(openId).toBeNull()
 
+    // Continuous drag progress grows between drawer width and commit threshold, then resets on snap.
+    fg.dispatchEvent(pointerEvent('pointerdown', { clientX: 40, clientY: 20 }))
+    fg.dispatchEvent(pointerEvent('pointermove', { clientX: 206, clientY: 20 }))
+    await nextTick()
+    const startDrawer = wrapper.get('[data-testid="swipe-start-actions"]').element as HTMLElement
+    expect(Number.parseInt(startDrawer.style.width, 10)).toBe(166)
+    expect(startDrawer.dataset.commit).toBeUndefined()
+    fg.dispatchEvent(pointerEvent('pointermove', { clientX: 236, clientY: 20 }))
+    await nextTick()
+    expect(startDrawer.dataset.commit).toBe('true')
+    // Pull back before release: stays open instead of committing.
+    fg.dispatchEvent(pointerEvent('pointermove', { clientX: 160, clientY: 20 }))
+    fg.dispatchEvent(pointerEvent('pointerup', { clientX: 160, clientY: 20 }))
+    await nextTick()
+    expect(wrapper.emitted('full-swipe-start')).toHaveLength(1)
+    expect(openId).toBe('row-1')
+
     wrapper.unmount()
+  })
+
+  it('shrinks the sibling action proportionally while the default SongRow swipe action grows flex-1', async () => {
+    app = await libraryApp([song(1, { title: 'Battle Belongs' })], '/library')
+    const fg = app.wrapper.get('[data-testid="swipe-foreground"]').element as HTMLElement
+
+    // Drag left past 144px to 166px (halfway to the 188px threshold in JSDOM): Archive shrinks to ~36px, Delete stays flex-1.
+    fg.dispatchEvent(pointerEvent('pointerdown', { clientX: 340, clientY: 20 }))
+    fg.dispatchEvent(pointerEvent('pointermove', { clientX: 174, clientY: 20 }))
+    await nextTick()
+    const archive = app.wrapper.get('[data-testid="swipe-archive"]').element as HTMLElement
+    const del = app.wrapper.get('[data-testid="swipe-delete"]').element as HTMLElement
+    expect(Number.parseInt(archive.style.width, 10)).toBe(36)
+    expect(Number.parseFloat(archive.style.opacity)).toBe(0.5)
+    expect(del.className).toContain('flex-1')
+
+    // Drag past commit threshold (196px): Archive collapses to 0px and Delete owns the full area.
+    fg.dispatchEvent(pointerEvent('pointermove', { clientX: 144, clientY: 20 }))
+    await nextTick()
+    expect(Number.parseInt(archive.style.width, 10)).toBe(0)
+    expect(Number.parseFloat(archive.style.opacity)).toBe(0)
+    expect(app.wrapper.get('[data-testid="swipe-end-actions"]').attributes('data-commit')).toBe(
+      'true',
+    )
+
+    // Pull back to 150px and release: snaps open at 144px with Archive restored to full 72px.
+    fg.dispatchEvent(pointerEvent('pointermove', { clientX: 190, clientY: 20 }))
+    fg.dispatchEvent(pointerEvent('pointerup', { clientX: 190, clientY: 20 }))
+    await nextTick()
+    expect(Number.parseInt(archive.style.width, 10)).toBe(72)
+    expect(Number.parseFloat(archive.style.opacity)).toBe(1)
   })
 })
 

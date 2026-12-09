@@ -55,7 +55,19 @@ const OUTRO_RE = /^(?:outro|ending|final|coda)\b/i
 const INSTRUMENTAL_RE = /^(?:instrumental|interlude|interludio|solo|turnaround)\b/i
 const TRAILING_NUM_RE = /\b(\d+)\s*$/
 const SECTION_COMMENT_RE =
-  /^(?:intro(?:ducci[oó]n)?|verse|estrofa|verso|pre[\s-]?(?:chorus|coro)|post[\s-]?(?:chorus|coro)|chorus|coro|refrain|estribillo|refr[aá]n|bridge|puente|instrumental|interlude|interludio|solo|turnaround|tag|vamp|coda|outro|ending|final)(?:\s+(?:\d+[a-z]?|[a-z]|\(\d+x\)|\d+x))?\s*:?$/i
+  /^(?:intro(?:ducci[oó]n)?|verse|estrofa|verso|pre[\s-]?(?:chorus|coro)|post[\s-]?(?:chorus|coro)|chorus|coro|refrain|estribillo|refr[aá]n|bridge|puente|instrumental|interlude|interludio|solo|turnaround|breakdown|reprise|tag|vamp|coda|outro|ending|final)(?:\s+(?:\d+[a-z]?|[a-z]|\(\d+x\)|\d+x))?\s*:?$/i
+
+export function inferCommentSectionKind(label: string): string {
+  const trimmed = label.trim()
+  if (PRE_CHORUS_RE.test(trimmed)) return 'prechorus'
+  if (INTRO_RE.test(trimmed)) return 'intro'
+  if (VERSE_RE.test(trimmed)) return 'verse'
+  if (CHORUS_RE.test(trimmed)) return 'chorus'
+  if (BRIDGE_RE.test(trimmed)) return 'bridge'
+  if (INSTRUMENTAL_RE.test(trimmed)) return 'instrumental'
+  if (OUTRO_RE.test(trimmed)) return 'outro'
+  return 'part'
+}
 
 export function parseCommentSectionHeading(line: DisplayLineLike): string | null {
   if (line.kind !== 'comment') return null

@@ -1,4 +1,5 @@
-import { parseChart, splitLines, type ParsedChart } from '@/music'
+import { inferCommentSectionKind, parseCommentSectionHeading } from '@/library/section-map'
+import { parseChart, splitLines, type DirectiveRef, type ParsedChart } from '@/music'
 
 /**
  * Section changes (B3 PLAN.md §7.2, EDT-06). Each is a pure function of the chart's text: it moves,
@@ -30,6 +31,8 @@ const WRITTEN: Readonly<Record<SectionKind, string>> = {
 
 export interface SectionRow {
   readonly index: number
+  /** `block` for `{start_of_...}`/`{end_of_...}` pairs; `comment` for `{c: Verse 1}` headings. */
+  readonly origin: 'block' | 'comment'
   /** As the parser reads it: `verse`, `chorus`, `tab`, `part`, … */
   readonly kind: string
   readonly label: string | null
@@ -106,10 +109,33 @@ function directiveAlone(parsed: ParsedChart, line: number): boolean {
   return text.slice(directive.start, directive.end) === text.trim()
 }
 
-function startDirective(parsed: ParsedChart, line: number) {
+function startDirective(parsed: ParsedChart, line: number): DirectiveRef | undefined {
   return parsed.directives.find(
     (directive) => directive.line === line && directive.kind === 'sectionStart',
   )
+}
+
+function commentHeadingAt(
+  parsed: ParsedChart,
+  line: number,
+): { readonly directive: DirectiveRef; readonly label: string } | null {
+  const chartLine = parsed.chartLines[line]
+  if (
+    chartLine?.kind !== 'directive' ||
+    chartLine.section !== null ||
+    chartLine.directives.length !== 1 ||
+    !directiveAlone(parsed, line)
+  ) {
+    return null
+  }
+  const directive = parsed.directives[chartLine.directives[0] ?? -1]
+  if (directive?.kind !== 'comment') return null
+  const label = parseCommentSectionHeading({
+    kind: 'comment',
+    style: directive.commentStyle ?? 'plain',
+    text: directive.value,
+  })
+  return label === null ? null : { directive, label }
 }
 
 export function readSections(
@@ -121,7 +147,9 @@ export function readSections(
     parsed.issues.some(
       (issue) => issue.code === 'sectionMismatch' || issue.code === 'unclosedBlock',
     )
-  const rows = parsed.sections.map((section, index): SectionRow => {
+  const explicitStarts = new Set<number>()
+  const unsorted: Omit<SectionRow, 'index'>[] = parsed.sections.map((section) => {
+    explicitStarts.add(section.startLine)
     const start = startDirective(parsed, section.startLine)
     // `trim` also sets aside a leading BOM, which the parser keeps in line 0's text.
     const whole =
@@ -129,7 +157,7 @@ export function readSections(
       directiveAlone(parsed, section.startLine) &&
       directiveAlone(parsed, section.endLine)
     return {
-      index,
+      origin: 'block',
       kind: section.kind,
       label: section.label,
       startLine: section.startLine,
@@ -138,12 +166,59 @@ export function readSections(
       renamable: start !== undefined && start.attributes.label === undefined,
     }
   })
+
+  const commentStarts = new Set<number>()
+  const commentEntries: Array<{
+    readonly line: number
+    readonly directive: DirectiveRef
+    readonly label: string
+  }> = []
+  for (let line = 0; line < parsed.lines.length; line += 1) {
+    const match = commentHeadingAt(parsed, line)
+    if (match === null) continue
+    commentStarts.add(line)
+    commentEntries.push({ line, ...match })
+  }
+
+  for (const entry of commentEntries) {
+    let cursor = entry.line + 1
+    while (cursor < parsed.lines.length) {
+      if (
+        explicitStarts.has(cursor) ||
+        commentStarts.has(cursor) ||
+        parsed.chartLines[cursor]?.section !== null
+      ) {
+        break
+      }
+      cursor += 1
+    }
+    let endLine = cursor - 1
+    while (endLine > entry.line && parsed.chartLines[endLine]?.kind === 'blank') {
+      endLine -= 1
+    }
+    if (endLine > entry.line) {
+      unsorted.push({
+        origin: 'comment',
+        kind: inferCommentSectionKind(entry.label),
+        label: entry.label,
+        startLine: entry.line,
+        endLine,
+        whole: true,
+        renamable: entry.directive.attributes.label === undefined,
+      })
+    }
+  }
+
+  unsorted.sort((a, b) => a.startLine - b.startLine)
+  const rows: SectionRow[] = unsorted.map((row, index) => ({ ...row, index }))
   return { rows, malformed }
 }
 
 /** The sections a changed chart must have, as kind and label pairs. */
 function shape(parsed: ParsedChart): string[] {
-  return parsed.sections.map((section) => JSON.stringify([section.kind, section.label]))
+  return readSections(parsed.source, parsed).rows.map((row) =>
+    JSON.stringify([row.kind, row.label]),
+  )
 }
 
 function checked(
@@ -235,11 +310,26 @@ export function renameSection(source: string, index: number, label: string): Sec
   const row = usable(list, index, false)
   if (!isRow(row)) return row
   if (!row.renamable) return { ok: false, reason: 'attribute' }
-  const directive = startDirective(parsed, row.startLine)
+  const directive =
+    row.origin === 'block'
+      ? startDirective(parsed, row.startLine)
+      : commentHeadingAt(parsed, row.startLine)?.directive
   const line = parsed.lines[row.startLine]
   if (directive === undefined || line === undefined) return { ok: false, reason: 'malformed' }
   const text = line.text
   const name = label.trim()
+  let expectedKind = row.kind
+  let expectedLabel = name
+  if (row.origin === 'comment') {
+    const parsedLabel = parseCommentSectionHeading({
+      kind: 'comment',
+      style: directive.commentStyle ?? 'plain',
+      text: name,
+    })
+    if (parsedLabel === null) return { ok: false, reason: 'name' }
+    expectedKind = inferCommentSectionKind(parsedLabel)
+    expectedLabel = parsedLabel
+  }
   // `{start_of_chorus}` gains `: Refrain`; a value or a `:` already there keeps its form.
   const before = text.slice(directive.start + 1, directive.valueStart)
   const value =
@@ -257,7 +347,7 @@ export function renameSection(source: string, index: number, label: string): Sec
     result,
     (current) =>
       current.map((entry, position) =>
-        position === index ? JSON.stringify([row.kind, label.trim()]) : entry,
+        position === index ? JSON.stringify([expectedKind, expectedLabel]) : entry,
       ),
     row.startLine,
   )
@@ -297,6 +387,9 @@ export function moveSection(source: string, index: number, direction: -1 | 1): S
   const { bom, lines, eol } = linesOf(source)
   const a = lines.slice(first.startLine, first.endLine + 1)
   const between = lines.slice(first.endLine + 1, second.startLine)
+  if (second.origin === 'comment' && between.some((line) => line.text.trim() !== '')) {
+    return { ok: false, reason: 'boundary' }
+  }
   const b = lines.slice(second.startLine, second.endLine + 1)
   const changed = [
     ...lines.slice(0, first.startLine),
