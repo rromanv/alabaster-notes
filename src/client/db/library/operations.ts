@@ -280,15 +280,203 @@ export function duplicateSong(
   })
 }
 
+/**
+ * Snapshots current song title & arrangement name onto every live setlist entry pointing at any
+ * arrangement of `song` so setlists keep readable names after deletion (SET-04). Never removes
+ * `setlistEntry` rows.
+ */
+async function snapshotEntryNames(
+  context: WriteContext,
+  song: SongRecord,
+  arrangements: readonly ArrangementRecord[],
+): Promise<void> {
+  for (const arrangement of arrangements) {
+    const entries = await context.liveBy('setlistEntry', 'arrangementId', arrangement.id)
+    for (const entry of entries) {
+      if (
+        entry.arrangementName === arrangement.name &&
+        entry.songTitle === song.title &&
+        (entry.arrangementName ?? '') !== '' &&
+        (entry.songTitle ?? '') !== ''
+      ) {
+        continue
+      }
+      const body: EntityBody<'setlistEntry'> = {
+        ...bodyOf('setlistEntry', entry),
+        arrangementName: arrangement.name,
+        songTitle: song.title,
+      }
+      context.put('setlistEntry', {
+        ...entry,
+        ...recordOf('setlistEntry', body, {
+          id: entry.id,
+          libraryId: entry.libraryId,
+          revision: entry.revision,
+          updatedAt: entry.updatedAt,
+          deletedAt: entry.deletedAt,
+        }),
+      })
+    }
+  }
+}
+
 export function deleteSong(deps: WriteDeps, songId: string): Promise<WriteResult<void>> {
   return run(deps, async (context) => {
     const song = await context.live('song', songId)
-    for (const arrangement of await context.liveBy('arrangement', 'songId', song.id)) {
+    const arrangements = await context.liveBy('arrangement', 'songId', song.id)
+    await snapshotEntryNames(context, song, arrangements)
+    for (const arrangement of arrangements) {
       context.remove('arrangement', arrangement)
     }
-    for (const link of await context.liveBy('songTag', 'songId', song.id))
+    for (const link of await context.liveBy('songTag', 'songId', song.id)) {
       context.remove('songTag', link)
+    }
     context.remove('song', song)
+  })
+}
+
+export type BulkSongFlag = 'isFavorite' | 'isArchived'
+
+export interface DeleteSongsResult {
+  readonly deletedCount: number
+  readonly skippedCount: number
+}
+
+/**
+ * Deletes multiple songs atomically in one `runWrite` (E0-05). Snapshots live setlist entry names
+ * before soft-deleting children (`arrangement`, `songTag`) and then each `song` (FIFO outbox).
+ */
+export function deleteSongs(
+  deps: WriteDeps,
+  songIds: readonly string[],
+): Promise<WriteResult<DeleteSongsResult>> {
+  return run(deps, async (context) => {
+    const unique = [...new Set(songIds)]
+    let deletedCount = 0
+    let skippedCount = 0
+
+    for (const songId of unique) {
+      const song = await context.get('song', songId)
+      if (song === undefined || song.deletedAt !== null || song.libraryId !== context.libraryId) {
+        skippedCount += 1
+        continue
+      }
+      const arrangements = await context.liveBy('arrangement', 'songId', song.id)
+      await snapshotEntryNames(context, song, arrangements)
+      for (const arrangement of arrangements) {
+        context.remove('arrangement', arrangement)
+      }
+      for (const link of await context.liveBy('songTag', 'songId', song.id)) {
+        context.remove('songTag', link)
+      }
+      context.remove('song', song)
+      deletedCount += 1
+    }
+
+    return { deletedCount, skippedCount }
+  })
+}
+
+export interface SetSongsFlagResult {
+  readonly updatedCount: number
+  readonly skippedCount: number
+}
+
+/**
+ * Updates `isFavorite` or `isArchived` across multiple songs in one transaction, skipping missing,
+ * foreign, deleted, and already-matching rows so no-op rows never queue unnecessary outbox writes.
+ */
+export function setSongsFlag(
+  deps: WriteDeps,
+  songIds: readonly string[],
+  flag: BulkSongFlag,
+  value: boolean,
+): Promise<WriteResult<SetSongsFlagResult>> {
+  return run(deps, async (context) => {
+    const unique = [...new Set(songIds)]
+    let updatedCount = 0
+    let skippedCount = 0
+
+    for (const songId of unique) {
+      const song = await context.get('song', songId)
+      if (song === undefined || song.deletedAt !== null || song.libraryId !== context.libraryId) {
+        skippedCount += 1
+        continue
+      }
+      if ((song[flag] === 1) === value) {
+        skippedCount += 1
+        continue
+      }
+      context.put('song', patchSong(song, { [flag]: value }))
+      updatedCount += 1
+    }
+
+    return { updatedCount, skippedCount }
+  })
+}
+
+export interface AddTagToSongsResult {
+  readonly taggedCount: number
+  readonly skippedCount: number
+}
+
+/**
+ * Links a single tag label across multiple live songs in one atomic `runWrite`. Resolves live
+ * songs before creating any `TagRecord`, skips already-linked songs, and touches only newly linked
+ * songs.
+ */
+export function addTagToSongs(
+  deps: WriteDeps,
+  songIds: readonly string[],
+  rawLabel: string,
+): Promise<WriteResult<AddTagToSongsResult>> {
+  return run(deps, async (context, newId) => {
+    const label = rawLabel.trim()
+    if (label.length === 0 || label.length > LIMITS.tag) context.invalid()
+
+    const unique = [...new Set(songIds)]
+    const liveSongs: SongRecord[] = []
+    let skippedCount = 0
+
+    for (const songId of unique) {
+      const song = await context.get('song', songId)
+      if (song === undefined || song.deletedAt !== null || song.libraryId !== context.libraryId) {
+        skippedCount += 1
+        continue
+      }
+      liveSongs.push(song)
+    }
+
+    if (liveSongs.length === 0) return { taggedCount: 0, skippedCount }
+
+    const folded = foldKey(label)
+    const created = new Map<string, TagRecord>()
+    let tag = (await context.liveBy('tag', 'normalizedLabel', folded))[0]
+    let taggedCount = 0
+
+    for (const song of liveSongs) {
+      const links = await context.liveBy('songTag', 'songId', song.id)
+      if (tag !== undefined && links.some((link) => link.tagId === tag?.id)) {
+        skippedCount += 1
+        continue
+      }
+      if (tag === undefined) {
+        tag = created.get(folded)
+        if (tag === undefined) {
+          tag = recordOf('tag', { label }, envelope(context, newId()))
+          created.set(folded, tag)
+          context.put('tag', tag)
+        }
+      }
+      context.put(
+        'songTag',
+        recordOf('songTag', { songId: song.id, tagId: tag.id }, envelope(context, newId())),
+      )
+      context.touch(song)
+      taggedCount += 1
+    }
+
+    return { taggedCount, skippedCount }
   })
 }
 

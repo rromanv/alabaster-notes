@@ -1,0 +1,179 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { format, t } from '@/copy/en'
+import { addTagToSongs } from '@/db/library/operations'
+import { failureKey } from '@/library/messages'
+import { useOwnerSession } from '@/library/use-owner'
+import { useReadinessStore } from '@/stores/readiness'
+
+import { LIMITS } from '../../../shared/limits'
+
+const open = defineModel<boolean>('open', { required: true })
+const props = defineProps<{
+  songIds: readonly string[]
+  existingTags: readonly string[]
+}>()
+
+const emit = defineEmits<{
+  tagged: [
+    payload: {
+      readonly tag: string
+      readonly taggedCount: number
+      readonly skippedCount: number
+    },
+  ]
+}>()
+
+const owner = useOwnerSession()
+const readiness = useReadinessStore()
+
+const snapshot = ref<readonly string[]>([])
+const label = ref('')
+const saving = ref(false)
+const fieldError = ref<string | null>(null)
+const formError = ref<string | null>(null)
+
+const titleText = computed(() => {
+  const count = snapshot.value.length
+  return count === 1
+    ? t('library.bulk.tagDialogTitle.one')
+    : format('library.bulk.tagDialogTitle.other', { count })
+})
+
+watch(open, (isOpen) => {
+  if (!isOpen) return
+  snapshot.value = [...props.songIds]
+  label.value = ''
+  fieldError.value = null
+  formError.value = null
+})
+
+function pickExisting(tag: string): void {
+  label.value = tag
+  fieldError.value = null
+  formError.value = null
+}
+
+async function focusInput(): Promise<void> {
+  await nextTick()
+  document.getElementById('bulk-tag-input')?.focus()
+}
+
+async function onSubmit(): Promise<void> {
+  if (readiness.resuming || saving.value) return
+  fieldError.value = null
+  formError.value = null
+
+  const trimmed = label.value.trim()
+  if (trimmed.length === 0) {
+    fieldError.value = t('library.bulk.tagEmpty')
+    await focusInput()
+    return
+  }
+  if (trimmed.length > LIMITS.tag) {
+    fieldError.value = format('library.bulk.tagTooLong', { max: LIMITS.tag })
+    await focusInput()
+    return
+  }
+
+  const deps = owner.deps()
+  if (deps === null) {
+    formError.value = t(failureKey('stale'))
+    return
+  }
+
+  saving.value = true
+  try {
+    const result = await addTagToSongs(deps, snapshot.value, trimmed)
+    if (result.kind !== 'ok') {
+      formError.value = t(failureKey(result.kind))
+      return
+    }
+    open.value = false
+    emit('tagged', {
+      tag: trimmed,
+      taggedCount: result.value.taggedCount,
+      skippedCount: result.value.skippedCount,
+    })
+  } finally {
+    saving.value = false
+  }
+}
+</script>
+
+<template>
+  <Dialog v-model:open="open">
+    <DialogContent data-testid="bulk-tag-dialog">
+      <DialogHeader>
+        <DialogTitle>{{ titleText }}</DialogTitle>
+        <DialogDescription>{{ t('library.bulk.tagDialogDescription') }}</DialogDescription>
+      </DialogHeader>
+
+      <form class="flex flex-col gap-4" novalidate @submit.prevent="onSubmit">
+        <Field>
+          <FieldLabel for="bulk-tag-input">{{ t('library.bulk.tagLabel') }}</FieldLabel>
+          <Input
+            id="bulk-tag-input"
+            v-model="label"
+            data-testid="bulk-tag-input"
+            :placeholder="t('library.bulk.tagPlaceholder')"
+            :aria-invalid="fieldError !== null"
+          />
+          <FieldError v-if="fieldError">{{ fieldError }}</FieldError>
+        </Field>
+
+        <div v-if="existingTags.length > 0" class="flex flex-col gap-2">
+          <span class="text-sm font-medium text-muted-foreground">
+            {{ t('library.bulk.tagExisting') }}
+          </span>
+          <div class="flex flex-wrap gap-2">
+            <Button
+              v-for="tag in existingTags"
+              :key="tag"
+              type="button"
+              variant="outline"
+              class="h-auto max-w-full min-h-11 py-2 text-left wrap-anywhere whitespace-normal"
+              @click="pickExisting(tag)"
+            >
+              {{ tag }}
+            </Button>
+          </div>
+        </div>
+
+        <p
+          v-if="formError"
+          role="alert"
+          class="text-sm text-destructive"
+          data-testid="bulk-tag-error"
+        >
+          {{ formError }}
+        </p>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" :disabled="saving" @click="open = false">
+            {{ t('action.cancel') }}
+          </Button>
+          <Button
+            type="submit"
+            :disabled="readiness.resuming || saving"
+            data-testid="bulk-tag-submit"
+          >
+            {{ t('action.addTag') }}
+          </Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>
+</template>

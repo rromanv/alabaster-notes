@@ -6,9 +6,9 @@
 | --- | --- |
 | Product | Alabaster Notes |
 | Short name | Alabaster |
-| Version | 1.3 (draft) |
-| Date | December 5, 2026 |
-| Status | Proposed for implementation |
+| Version | 1.4 (Post-MVP P1 Roadmap) |
+| Date | December 9, 2026 |
+| Status | MVP v1.0.0 shipped; P1 active |
 | Delivery | Private, installable, local-first progressive web app (PWA) |
 | Primary platforms | iPhone and iPad (iOS/iPadOS 27); Mac (Safari and compatible browsers) |
 | Cost target | $0 recurring infrastructure cost within free-tier quotas |
@@ -75,10 +75,15 @@ Paper charts are difficult to search, transpose, update, and organize. Proprieta
 | Touch-based song navigation, adjustable display, wake-lock request | P0 |
 | Backup/restore, incremental device sync, conflict recovery | P0 |
 | Key-aware chord suggestions, guitar voicing and basic piano chord display | P0 |
-| Camera/PDF-to-text OCR, batch conversion | P1 |
-| Advanced voicing generation, harmonic substitutions, Nashville numbers | P1 |
-| Bluetooth keyboard-compatible page turners and pedals | P1; explicitly excluded from MVP |
-| Additional instrument-specific tools, shared libraries | P2 |
+| Visual refresh, compact lists, swipe actions, bulk management & Song/Chart view (`E0`) | P1 |
+| Stage popover, next-up footer, section jump, HID pedals, BPM pulse & offline tuner (`E1`–`E2`) | P1 |
+| Pure-CSS Print / PDF export (`E3`), multi-notation display & richer ChordPro directives (`E4`) | P1 |
+| Advanced guitar voicings, substitutions, Ukulele & Bass adapters (`E5`), Spanish UI (`E6`) | P1 |
+| Catalog quality audit, mobile Source toolbar & importer polish (`E7`) | P1 |
+| Multi-set setlists, templates, stage annotations, revision history & linked translations (`F1`–`F2`) | P1 |
+| Camera/PDF-to-text OCR, batch conversion (`G1`, scheduled last in P1) | P1 |
+| Optional offline app lock (`AUTH-07`) | Excluded (owner decision) |
+| Additional alternate tunings, richer keyboard voicings, shared libraries | P2 |
 
 ### 2.4 Non-goals
 
@@ -142,7 +147,7 @@ Paper charts are difficult to search, transpose, update, and organize. Proprieta
 | AUTH-04 | P0 | After a successful online enrollment, permit offline use without a mandatory periodic login. Store a local enrollment record; this is a usability mechanism, not a tamper-proof license. |
 | AUTH-05 | P0 | On session expiry, preserve local access and unsynced work. Request reauthentication only when online operations need it; do not interrupt performance mode. |
 | AUTH-06 | P0 | Provide a local sign-out/remove-device option with explicit confirmation before deleting local data. Warn about pending changes and offer backup first. |
-| AUTH-07 | P1 | Optional offline app lock or local encryption for sensitive personal compositions; define key recovery before enabling encryption. Cloudflare passkeys are not an offline app lock. |
+| AUTH-07 | Deferred (Excluded) | Optional offline app lock or local encryption for sensitive personal compositions; excluded from P1 per owner decision (December 9, 2026). Cloudflare passkeys are not an offline app lock. |
 | AUTH-08 | P0 | Enable personal Google account sign-in using Cloudflare’s Google integration, native Cloudflare Access passkeys (WebAuthn), and one-time email PIN as a recovery or alternative login method. Non-Google addresses can be individually invited. No Google Workspace or Sign in with Apple dependency. |
 | AUTH-09 | P0 | Support passkey enrollment after identity verification and subsequent sign-in using supported authenticators (e.g., Face ID, Touch ID or Windows Hello). Test actual installed PWA login and recovery on target devices; do not require biometrics where device PIN or another supported authenticator is used. |
 | AUTH-10 | P0 | Map verified Access identities to a stable internal user ID across login methods. Do not silently merge distinct accounts or libraries; isolate local data and pending changes by user and require confirmation before switching accounts or clearing data. |
@@ -209,7 +214,7 @@ The engine must distinguish three concepts: **transposition** (change the soundi
 | MUS-08 | P1 | Generate and rank playable guitar voicings by fret span, muted/open strings, bass note, finger feasibility, common tones, and transition movement. Allow saved favorites. |
 | MUS-09 | P1 | Suggest optional substitutions, inversions, extensions, and progression variations with an explanation of changed tones or function. Include acoustic, contemporary worship, simplified, and general presets based on original rules. |
 | MUS-10 | P1 | Nashville Number System and Roman numeral views with correct major/minor context; provide explicit handling of unsupported notation. |
-| MUS-11 | P2 | Extend instrument adapters to bass, ukulele, other tunings, and richer keyboard voicings without redesigning the song format. |
+| MUS-11 | P1 (Ukulele & Bass in `E5`) / P2 (other tunings & richer keyboard) | Extend instrument adapters to ukulele and bass in P1 (`E5`), and to alternate tunings and richer keyboard voicings in P2 without redesigning the song format. |
 
 **Music validation:** suggested chord shapes must contain the intended essential chord tones and specified bass (when present); omitted optional tones must follow explicit rules. A chord substitution is a creative suggestion, not a guarantee of compatibility with an unrecorded melody. Unit tests cover all keys, enharmonic spelling, slash chords, and capo offsets.
 
@@ -293,7 +298,7 @@ The engine must distinguish three concepts: **transposition** (change the soundi
 
 - Name: **Alabaster Notes**; short icon label: **Alabaster**.
 - Tagline: **Every note, a fragrant offering.**
-- Visual direction: calm, minimal, music-focused; optional alabaster vessel motif and warm neutral palette. Dark performance theme must meet contrast requirements.
+- Visual direction: calm, minimal, music-focused; warm alabaster & terracotta identity using an **Integrated Accent Bridge** across themes (Dark Mode: obsidian-alabaster `#141210` / `#1C1916` / `#26221E` with Warm Gold `#D9A441` primary, `#EAB354` chords, and Terracotta `#E08A5E` bridge accent; Light Mode: parchment `#FCF8F3` / `#FFFFFF` / `#F4ECE4` with Terracotta `#B04A22` primary, `#9A4A18` chords, and Warm Gold `#D9A441` decorative bridge accent paired with AA text and star outline `#85560B` across light surfaces). Song/Chart screens feature a compact musical header, clickable color-coded section map ribbon, and left-accented section cards without any bottom playback bar. Both themes meet WCAG 2.2 AA contrast.
 - Do not copy OnSong branding or screen designs. Final visual identity and trademark clearance remain separate decisions before public distribution.
 
 ## 6. Proposed technical architecture
@@ -507,12 +512,35 @@ The following are proposed engineering targets, not measured performance claims.
 - **[Human Gate]** Repeat physical iOS/iPadOS 27 installed-PWA checks, including airplane-mode cold launch, editing, performance, wake lock, login/recovery and synchronization; verify the Mac web app as well. Review physical-device usability, measured performance and actual free-tier usage in the deployment account.
 - **[Human Gate]** Owner approves private MVP release only after all P0 checks and pending human gates pass. No OCR or pedal integration required for MVP launch; text import is the initial digitization workflow.
 
-### Next release (P1)
+### Post-MVP Release Roadmap (P1 — Owner-Approved Sequence)
 
-- In-app temporary camera/PDF scanning, local OCR and batch text conversion.
-- Advanced chord substitutions, voicing ranking, Nashville numbers, revision history, print/PDF export.
-- **Bluetooth page turners:** explore keyboard-emulating HID pedals using configurable key bindings for previous/next page or song, debounce repeated events, avoid interfering with editor input, and validate offline on physical iPhone/iPad devices. Direct Web Bluetooth/GATT is not assumed; compatibility is evaluated before committing to supported hardware.
-- Spanish UI and optional local app lock.
+Each slice below is an independently reviewable PR built on top of the `v1.0.0` MVP baseline. Milestones **E** and **G** require zero D1 migrations; schema-changing features are isolated in Milestone **F**. Song lifecycle remains the shipped **Draft / Finished / Archived** model (no 4-state migration), per-song stage zoom/scroll overrides stay device-local, song duration lives in ChordPro `{duration: M:SS}`, `AUTH-07` (Offline App Lock) is excluded, and OCR (`G1`) runs last.
+
+#### Milestone E — Client-First Visuals, Stage, Music, Print, Bilingual & Hygiene (Zero D1 Migrations)
+
+| Slice | PR scope | Automated exit criteria |
+| --- | --- | --- |
+| E0 — Visual revamp, compact lists, swipe actions, bulk management & Song/Chart view (`E0-01`–`E0-08`) | Hybrid Warm Gold (Dark) / Terracotta (Light) Integrated Accent Bridge OKLCH tokens across app + all 7 Performance Mode theme/chord-color/high-contrast contexts (`E0-01`), slim 2-row Library/Drafts header with portaled Filter & Sort popover + Favorites control (`E0-02`), compact ~62 px `@container` rows with `min-h-11` stretched links (`E0-03`), edge-safe touch `SwipeRow` actions on Library, Drafts & Setlists with non-swipe parity (`E0-04`), atomic Dexie + outbox bulk management (`deleteSongs` with `SET-04` entry snapshots, `setSongsFlag`, `addTagToSongs`, `addSongsToSetlist` capped at 249 entries) + sticky `BulkActionBar` preserving `ExportPanel` (`E0-05`), and ChartBuilder/`open-setlist`-inspired `SongView` header (`Back` via recorded list origin) + `<nav>` `SongMapRibbon` + left-accented `ChartView` section cards with no bottom playback bar (`E0-06`–`E0-08`). | OKLCH + OKLab tint-blended contrast unit tests across Light, Dark, and all 7 Performance Mode contexts (`>= 4.5:1` text, Neutral chord chroma `<= 0.02`, `>= 3:1` light star outline), atomic bulk Dexie/outbox unit tests (incl. `SET-04` snapshots, stale/foreign IDs, no-op skip, open conflicts, ≥250-song scale), swipe, `Back` navigation, & bulk component tests, Song Map & section-card tests, zero-overflow & 44×44 touch-target Playwright sweeps across 390/820/1280 in light & dark modes, Chromium + WebKit CI green. **`[Human Gate] E0`:** physical iPhone/iPad swipe feel, edge-back/forward non-conflict, dark/light visual check & VoiceOver parity. |
+| E1 — Stage performance & pedals (`PERF-09` jump, `PERF-10`) | Tap-any-chord diagram popover in Song View & Performance Mode (honoring transpose/capo), "Next up" stage footer (title, effective key/capo, tempo, cue), section-jump drawer, smart 15%-overlap page-turn scrolling with `e.repeat` debounce, configurable Bluetooth HID pedal bindings, device-local per-song zoom & auto-scroll speed, and `{duration}`-derived scroll + total setlist runtime. | Popover, footer, overlap-scroll, debounce, HID key-binding, and duration-rollup unit/component/E2E tests. **`[Human Gate] E1`:** physical Bluetooth HID pedal & iPad stage test. |
+| E2 — Stage timing & offline tuner | Drift-free Web Audio visual BPM pulse strip, optional audible sine click & 1-bar count-in driven by `{tempo}`/`{time}`, plus built-in offline chromatic/instrument microphone tuner (autocorrelation + cents gauge; guitar/bass/ukulele/violin presets; zero dependencies; microphone audio processed strictly in-memory on device and never recorded, stored, or transmitted). | Scheduler timing, silent fallback, and synthetic-waveform pitch-detection unit/component/E2E tests. **`[Human Gate] E2`:** physical iOS Safari audio unlock & microphone permission test. |
+| E3 — Print & PDF export (`BAK-06`) | Pure CSS `@media print` layouts (zero PDF library): Single Transposed Chart, Setlist Stage Floor Sheet (large-print 1 page per set), and Setlist Chart Booklet (TOC with effective keys/BPM/durations + one chart per page). | Print-layout calculation unit tests, `@media print` Playwright rendering tests, zero runtime dependency check. |
+| E4 — Notation systems & ChordPro directives (`MUS-10`, `EDT-11`) | Device-local display notation switcher (English, Latin/Solfège `Do Re Mi`, German `H`, Nashville `1 4 5`, Roman `I IV V`) keeping canonical English storage + Solfège key import normalization; `{define}` custom chord shapes, `{chorus}` recall expansion, pre-lyric `{comment}` setup banner, and `{soh}…{eoh}` vocal cues with Visual/Source round-trip safety. | 12-key notation conversion, `{define}`, `{chorus}` recall, Visual/Source round-trip, and E2E tests. |
+| E5 — Advanced voicings, substitutions, Ukulele & Bass (`MUS-08`, `MUS-09`, `MUS-11`) | Algorithmic playable guitar voicing generator/ranker with favorite shapes, deterministic harmonic substitutions/inversions with tone/function explanations and worship/acoustic/simplified/general presets, plus Ukulele and Bass chord diagram adapters. | Voicing feasibility/chord-tone/slash-bass validation, substitution rule tests, Ukulele/Bass adapter tests, and UI tests. |
+| E6 — Spanish UI (`PRD §5.2`) | Complete `src/client/copy/es.ts` (type-checked 1:1 against `en.ts`), in-app English/Spanish language switcher, localized dates/numbers, and Spanish Playwright smoke coverage. | Catalog parity & typography tests for `es.ts`, language-switch component & E2E tests. |
+| E7 — Catalog quality audit, mobile Source toolbar & importer polish | Catalog Quality Audit & Artist/Tag Spelling Unifier (`"Hillsong"` vs `"HILLSONG"`), iOS keyboard-preserving pointer-down quick-insert bar + inline ChordPro cheat-sheet in Source Editor, and importer upgrades (`{new_song}` multi-song split, UTF-16/HTML entity cleanup, Setlist Helper CSV/HTML import). | Audit/unifier unit tests, atomic unification tests, importer corpus tests, and Source toolbar E2E tests. |
+
+#### Milestone F — Synced Data Extensions (Forward-Only D1 + Dexie + Backup/Sync Migrations)
+
+| Slice | PR scope | Automated exit criteria |
+| --- | --- | --- |
+| F1 — Multi-set setlists, templates & stage annotations (`SET-06`, `PERF-09`) | Named sets inside setlists with per-set notes & stage interstitial banners, reusable rehearsal/service templates, optional per-entry pinned revision, and synced text-based performance annotations. | Forward-only D1 & Dexie migration tests, backup/restore round-trip, multi-client sync & conflict tests, and E2E tests. |
+| F2 — Revision history & linked translations (`EDT-10`, `LIB-07`) | Bounded per-arrangement revision snapshots with diff comparison and restore (within D1 500 MB free tier), plus linked translated/related songs and non-destructive duplicate hints. | Retention-bound, diff/restore, linked-song sync/backup, and E2E tests. |
+
+#### Milestone G — Local OCR & Digitization (Zero D1 Migrations; Final P1 Slice)
+
+| Slice | PR scope | Automated exit criteria |
+| --- | --- | --- |
+| G1 — Temporary camera/image/PDF OCR & batch conversion (`IMP-05`–`08`) | Selectable PDF text extraction + opt-in lazy-loaded local OCR Web Worker (same-origin hosted `eng`/`spa` traineddata per `OFF-01`, cached only when requested; zero external CDN downloads), bounding-box chord-to-lyric matching with uncertainty flags, side-by-side review, batch conversion, and strict temporary blob/URL cleanup (never stored or synced). | License compliance & bundle-isolation checks, same-origin asset verification, PDF/OCR alignment unit tests, zero-stored-scan verification, and E2E tests. **`[Human Gate] G1`:** physical iOS camera capture & real paper-chart OCR test. |
 
 ### Future expansion (P2)
 

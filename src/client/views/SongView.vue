@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { ChevronDown, Ellipsis, Pencil, Play, Star } from '@lucide/vue'
+import { ArrowLeft, ChevronDown, Ellipsis, Pencil, Play, Star } from '@lucide/vue'
 import { useTitle } from '@vueuse/core'
-import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
+import AddToSetlistDialog from '@/components/library/AddToSetlistDialog.vue'
 import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import RenameDialog from '@/components/library/RenameDialog.vue'
 import ChartView from '@/components/music/ChartView.vue'
+import SongMapRibbon from '@/components/music/SongMapRibbon.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -25,7 +27,6 @@ import {
 import { NativeSelect } from '@/components/ui/native-select'
 import { Toggle } from '@/components/ui/toggle'
 import { documentTitle, documentTitleFor, format, t } from '@/copy/en'
-import { localRevOf } from '@/db/library/records'
 import {
   addArrangement,
   deleteArrangement,
@@ -34,17 +35,21 @@ import {
   renameArrangement,
   setFlag,
 } from '@/db/library/operations'
+import { localRevOf } from '@/db/library/records'
+import type { AddSongsToSetlistItem } from '@/db/library/setlist-operations'
 import { resolveConflict } from '@/db/library/sync-operations'
 import type { WriteResult } from '@/db/library/writes'
 import type { ExportKind } from '@/export/batch'
 import { failureKey, languageName } from '@/library/messages'
-import { useSongDetail } from '@/library/use-song'
-import type { ChartLayout } from '@/music'
-import { readHeader } from '@/music/light'
+import { buildSongMap } from '@/library/section-map'
 import { useOwnerSession } from '@/library/use-owner'
 import { useRouteHeading } from '@/library/use-route-heading'
+import { useSongDetail } from '@/library/use-song'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { cn } from '@/lib/utils'
+import type { ChartLayout } from '@/music'
+import { readHeader } from '@/music/light'
+import { getSongListOrigin } from '@/router'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
@@ -58,8 +63,8 @@ import {
 import { fitUtf16, LIMITS } from '../../shared/limits'
 
 /**
- * One song (B2 PLAN.md §6.2): its details, its arrangements, the chart as written, and every
- * song action. Destructive actions are confirmed; nothing is called saved until it was.
+ * One song (B2 PLAN.md §6.2, E0-06–E0-08): responsive musical header with reliable Back button,
+ * metadata/capo pills, clickable Song Map ribbon, left-accented section cards, and song actions.
  */
 const route = useRoute()
 const router = useRouter()
@@ -68,6 +73,7 @@ const account = useAccountStore()
 const library = useLibraryStore()
 const readiness = useReadinessStore()
 
+const sectionIdPrefix = useId()
 const songId = computed(() => String(route.params.songId ?? ''))
 
 // Inline conflict notice scoped to this song and its arrangements/tags (C3 PLAN.md §3.4).
@@ -140,6 +146,7 @@ async function onSongQuickKeepBoth(): Promise<void> {
     songQuickResolving.value = false
   }
 }
+
 const detail = useSongDetail(songId)
 const song = computed(() => detail.value?.song ?? null)
 const arrangements = computed(() => detail.value?.arrangements ?? [])
@@ -201,16 +208,9 @@ function onExportDismiss(): void {
   })
 }
 
-const summaryLine = computed(() => {
-  const parts: string[] = []
-  const h = header.value
-  if (h !== null) {
-    if (h.artists.length > 0) parts.push(h.artists.join(', '))
-    if (h.key !== null) parts.push(h.key)
-    if (h.tempo !== null) parts.push(h.tempo)
-    if (h.time !== null) parts.push(h.time)
-  }
-  return parts.join(' · ')
+const artistsText = computed(() => {
+  const artists = header.value?.artists ?? []
+  return artists.length > 0 ? artists.join(', ') : null
 })
 
 const hasExtraDetails = computed(
@@ -237,8 +237,54 @@ watch(
   { immediate: true },
 )
 
+const capoHint = computed(() => {
+  const fret = layout.value?.capoHint ?? null
+  return fret !== null && fret > 0 ? fret : null
+})
+
+const hasHeaderMeta = computed(
+  () =>
+    artistsText.value !== null ||
+    header.value?.key != null ||
+    header.value?.tempo != null ||
+    header.value?.time != null ||
+    capoHint.value !== null,
+)
+
+const songMapEntries = computed(() =>
+  layout.value === null ? [] : buildSongMap(layout.value.blocks),
+)
+
+function onBack(): void {
+  const origin = getSongListOrigin()
+  const historyBack =
+    typeof window !== 'undefined' && typeof window.history.state?.back === 'string'
+      ? (window.history.state.back as string)
+      : null
+  if (origin !== null && historyBack === origin.fullPath) {
+    router.back()
+    return
+  }
+  void router.push(
+    origin !== null ? { name: origin.name, query: origin.query } : { name: 'library' },
+  )
+}
+
 function chooseArrangement(id: string): void {
   void router.replace({ query: { ...route.query, arrangement: id } })
+}
+
+// Add to Setlist -------------------------------------------------------------------------------
+
+const setlistDialogOpen = ref(false)
+const statusMessage = ref<string | null>(null)
+const addToSetlistItems = computed<readonly AddSongsToSetlistItem[]>(() => {
+  if (song.value === null || arrangement.value === null) return []
+  return [{ songId: song.value.id, arrangementId: arrangement.value.id }]
+})
+
+function onAddedToSetlist(payload: { readonly setlistName: string }): void {
+  statusMessage.value = format('library.bulk.addedToSetlist.one', { name: payload.setlistName })
 }
 
 // Actions ----------------------------------------------------------------------------------------
@@ -310,8 +356,6 @@ function addOne(): void {
   )
 }
 
-// The rename is checked against the arrangement as it was when the dialog opened, so a change
-// made elsewhere while the dialog is open comes back as `changed` (B2 PLAN.md §5.2).
 const renaming = ref(false)
 const renameFrom = ref<{ id: string; localRev: number } | null>(null)
 function startRename(): void {
@@ -329,9 +373,6 @@ function rename(name: string): void {
   })
 }
 
-// What the open dialog confirms. It outlives the dialog's own close, which runs before the click.
-// An arrangement is captured when the dialog opens, so confirming never acts on whatever happens to
-// be selected by then (LIB-01, §6.2).
 const confirming = ref<'song' | 'arrangement' | 'archive' | null>(null)
 const confirmTarget = ref<{ id: string; name: string } | null>(null)
 const confirmOpen = ref(false)
@@ -343,7 +384,6 @@ function ask(what: 'song' | 'arrangement' | 'archive'): void {
   confirming.value = what
   confirmOpen.value = true
 }
-// The captured arrangement went away while the dialog was open: there is nothing left to confirm.
 watch(
   () => arrangements.value.map((entry) => entry.id),
   (ids) => {
@@ -420,8 +460,6 @@ function onConfirm(): void {
 const headingElement = useTemplateRef<HTMLElement>('headingElement')
 useRouteHeading(headingElement)
 
-// The song's own title once it's read; the screen's title until then, so it's never empty. It
-// reads nothing from the route, so leaving the screen can't overwrite the next one's (MR F27).
 useTitle(
   computed(() => {
     if (detail.value?.song) return documentTitleFor(detail.value.song.title)
@@ -471,7 +509,7 @@ function prepareActive() {
             {{ t('song.backToLibrary') }}
           </RouterLink>
         </div>
-        <article v-else class="flex flex-col gap-4" data-testid="song-view">
+        <article v-else class="flex flex-col gap-3.5" data-testid="song-view">
           <Alert
             v-if="songConflicts.length > 0"
             role="status"
@@ -508,20 +546,18 @@ function prepareActive() {
           </Alert>
 
           <header class="flex flex-col gap-2">
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0 flex-1">
-                <h1
-                  id="song-heading"
-                  ref="headingElement"
-                  tabindex="-1"
-                  class="text-xl font-semibold tracking-tight wrap-anywhere sm:text-2xl"
-                >
-                  {{ song.title }}
-                </h1>
-                <p v-if="song.alternateTitle" class="text-sm text-muted-foreground wrap-anywhere">
-                  {{ song.alternateTitle }}
-                </p>
-              </div>
+            <div class="flex items-center justify-between gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                class="-ml-2 shrink-0 px-2.5 text-muted-foreground"
+                data-testid="song-back"
+                @click="onBack"
+              >
+                <ArrowLeft class="size-4" aria-hidden="true" />
+                <span>{{ t('action.back') }}</span>
+              </Button>
+
               <div
                 class="flex shrink-0 items-center gap-1.5"
                 role="group"
@@ -562,7 +598,17 @@ function prepareActive() {
                   :aria-label="format('song.favorite', { title: song.title })"
                   @update:model-value="(value) => toggle('isFavorite', value)"
                 >
-                  <Star :class="cn(song.isFavorite === 1 && 'fill-current')" aria-hidden="true" />
+                  <Star
+                    :class="
+                      cn(
+                        'size-4',
+                        song.isFavorite === 1
+                          ? 'fill-star-fill stroke-star-stroke'
+                          : 'text-muted-foreground',
+                      )
+                    "
+                    aria-hidden="true"
+                  />
                 </Toggle>
                 <DropdownMenu>
                   <DropdownMenuTrigger as-child>
@@ -593,6 +639,12 @@ function prepareActive() {
                         "
                       >
                         {{ t('action.editDetails') }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        v-if="arrangement !== null"
+                        @select="setlistDialogOpen = true"
+                      >
+                        {{ t('action.addToSetlist') }}
                       </DropdownMenuItem>
                       <DropdownMenuItem @select="toggle('isDraft', song.isDraft !== 1)">
                         {{ song.isDraft === 1 ? t('action.markFinished') : t('action.markDraft') }}
@@ -649,7 +701,56 @@ function prepareActive() {
               </div>
             </div>
 
-            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+            <div class="flex flex-col gap-0.5">
+              <h1
+                id="song-heading"
+                ref="headingElement"
+                tabindex="-1"
+                class="text-2xl font-semibold tracking-tight wrap-anywhere"
+              >
+                {{ song.title }}
+              </h1>
+              <p v-if="song.alternateTitle" class="text-sm text-muted-foreground wrap-anywhere">
+                {{ song.alternateTitle }}
+              </p>
+              <p
+                v-if="artistsText"
+                class="text-sm text-muted-foreground wrap-anywhere"
+                data-testid="song-artist"
+              >
+                {{ artistsText }}
+              </p>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5 text-sm">
+              <span
+                v-if="header?.key"
+                class="rounded-md bg-key-pill px-2 py-0.5 font-mono text-xs font-semibold text-key-pill-fg"
+                data-testid="song-key-pill"
+              >
+                {{ header.key }}
+              </span>
+              <span
+                v-if="capoHint !== null"
+                class="rounded-md bg-raised px-2 py-0.5 text-xs font-medium text-foreground"
+                data-testid="song-capo-pill"
+              >
+                {{ format('setlist.entry.capoFret', { fret: capoHint }) }}
+              </span>
+              <span
+                v-if="header?.tempo"
+                class="rounded-md bg-raised px-2 py-0.5 text-xs font-medium text-foreground"
+                data-testid="song-tempo-pill"
+              >
+                {{ header.tempo }}
+              </span>
+              <span
+                v-if="header?.time"
+                class="rounded-md bg-raised px-2 py-0.5 text-xs font-medium text-foreground"
+                data-testid="song-time-pill"
+              >
+                {{ header.time }}
+              </span>
               <Badge variant="outline" data-testid="song-status">{{
                 song.isArchived === 1
                   ? t('song.archived')
@@ -657,8 +758,9 @@ function prepareActive() {
                     ? t('song.draft')
                     : t('song.finished')
               }}</Badge>
-              <span v-if="summaryLine" class="min-w-0 break-words">{{ summaryLine }}</span>
-              <span v-else>{{ lastEdited }}</span>
+              <span v-if="!hasHeaderMeta" class="text-xs text-muted-foreground">
+                {{ lastEdited }}
+              </span>
               <button
                 v-if="hasExtraDetails"
                 type="button"
@@ -681,7 +783,7 @@ function prepareActive() {
             v-if="detailsOpen && hasExtraDetails"
             id="song-details-panel"
             aria-labelledby="song-details-heading"
-            class="rounded-lg border bg-card p-3 text-sm"
+            class="rounded-xl border bg-card p-3.5 text-sm"
             data-testid="song-details-panel"
           >
             <h2 id="song-details-heading" class="sr-only">{{ t('song.details') }}</h2>
@@ -704,7 +806,12 @@ function prepareActive() {
             </div>
           </section>
 
-          <LiveRegion role="alert" :text="message" class="text-destructive" />
+          <LiveRegion role="alert" :text="message" class="text-sm text-destructive" />
+          <LiveRegion
+            :text="statusMessage"
+            class="sr-only"
+            data-testid="song-status-announcement"
+          />
 
           <ExportPanel
             v-if="arrangement !== null"
@@ -731,7 +838,12 @@ function prepareActive() {
                   </option>
                 </NativeSelect>
               </label>
-              <ChartView v-if="layout" :layout="layout" />
+              <SongMapRibbon
+                v-if="layout && songMapEntries.length >= 2"
+                :entries="songMapEntries"
+                :section-id-prefix="sectionIdPrefix"
+              />
+              <ChartView v-if="layout" :layout="layout" :section-id-prefix="sectionIdPrefix" />
               <RenameDialog
                 v-model:open="renaming"
                 :name="arrangement.name"
@@ -740,6 +852,12 @@ function prepareActive() {
               />
             </template>
           </section>
+
+          <AddToSetlistDialog
+            v-model:open="setlistDialogOpen"
+            :items="addToSetlistItems"
+            @added="onAddedToSetlist"
+          />
 
           <ConfirmDialog
             v-model:open="confirmOpen"

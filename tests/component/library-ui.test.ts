@@ -59,7 +59,9 @@ describe('Library', () => {
       format('library.count.other', { count: 3 }),
     )
     expect(app.wrapper.findAll('[data-testid="song-row"]')).toHaveLength(3)
-    expect(text()).toContain('Ana Ruiz · G')
+    const corazonRow = app.wrapper.get(`[data-testid="song-row"][data-song="${songId(1)}"]`)
+    expect(corazonRow.text()).toContain('Ana Ruiz')
+    expect(corazonRow.get('[data-testid="song-key-pill"]').text()).toBe('G')
     await type('[data-testid="library-search"]', 'corazon doy')
     await vi.waitFor(() => {
       const rows = app?.wrapper.findAll('[data-testid="song-row"]') ?? []
@@ -810,8 +812,13 @@ describe('changes made while an earlier one is pending', () => {
       '/library',
     )
     // Typing then changing sort within 120ms preserves both search text and new sort.
+    await app.wrapper.get('[data-testid="filters-trigger"]').trigger('click')
+    await app.settle()
     await app.wrapper.get('[data-testid="library-search"]').setValue('Morning')
-    await app.wrapper.get('#library-sort').setValue('recent')
+    const sortSelect = document.querySelector<HTMLSelectElement>('#library-sort')
+    if (sortSelect === null) throw new Error('missing #library-sort')
+    sortSelect.value = 'recent'
+    sortSelect.dispatchEvent(new Event('change', { bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 160))
     await app.settle()
     expect(value('[data-testid="library-search"]')).toBe('Morning')
@@ -823,7 +830,7 @@ describe('changes made while an earlier one is pending', () => {
 
     // Clearing the search then toggling Favorites within 120ms clears q and shows both favorites.
     await app.wrapper.get('[data-testid="library-search"]').setValue('')
-    await app.wrapper.get('[role="checkbox"]').trigger('click')
+    await app.wrapper.get('[data-testid="filter-favorites"]').trigger('click')
     await new Promise((resolve) => setTimeout(resolve, 160))
     await app.settle()
     expect(value('[data-testid="library-search"]')).toBe('')

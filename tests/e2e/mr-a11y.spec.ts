@@ -317,7 +317,9 @@ test('MR-10. a 60-character tag with no spaces wraps on a phone, clipped nowhere
    */
   const allFit = (value: string) =>
     page.evaluate((needle) => {
-      const holders = [...document.querySelectorAll<HTMLElement>('main *')].filter((element) => {
+      const holders = [
+        ...document.querySelectorAll<HTMLElement>('main *, [data-slot="popover-content"] *'),
+      ].filter((element) => {
         const box = element.getBoundingClientRect()
         return (
           box.width > 0 &&
@@ -361,8 +363,10 @@ test('MR-10. a 60-character tag with no spaces wraps on a phone, clipped nowhere
   await expectFits('edit form tag chip', 1)
   await page.getByRole('link', { name: t('nav.library') }).click()
   await expect(page.getByTestId('song-row').filter({ hasText: longTag })).toBeVisible()
+  await page.getByTestId('filters-trigger').click()
+  await expect(page.getByTestId('filters-popover')).toBeVisible()
   await expect(page.getByRole('button', { name: longTag })).toBeVisible()
-  // The library shows the tag twice (on the row and as a filter) and the alternate title once.
+  // The library shows the tag twice (on the row and inside the open Filters popover) and the alternate title once.
   await expectFits('library row badge and tag filter', 2)
   await expectFits('library row alternate title', 1, longAlternateTitle)
 })

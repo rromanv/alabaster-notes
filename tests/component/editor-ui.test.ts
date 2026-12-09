@@ -2445,8 +2445,11 @@ describe('Song screen', () => {
       ),
     ]
     app = await libraryApp(detailed, `/songs/${songId(1)}`, { shell: true })
-    // Concise summary shows inline while full details panel stays collapsed until toggled.
-    expect(app.wrapper.text()).toContain('Chris Tomlin · D# · 145 · 4/4')
+    // Concise artist & metadata pills show inline while full details panel stays collapsed until toggled.
+    expect(app.wrapper.get('[data-testid="song-artist"]').text()).toBe('Chris Tomlin')
+    expect(app.wrapper.get('[data-testid="song-key-pill"]').text()).toBe('D#')
+    expect(app.wrapper.get('[data-testid="song-tempo-pill"]').text()).toBe('145')
+    expect(app.wrapper.get('[data-testid="song-time-pill"]').text()).toBe('4/4')
     expect(document.querySelector('[data-testid="song-details-panel"]')).toBeNull()
     expect(document.querySelector('[data-testid="tab-bar"]')).not.toBeNull()
     document.querySelector<HTMLButtonElement>('[data-testid="toggle-details"]')?.click()

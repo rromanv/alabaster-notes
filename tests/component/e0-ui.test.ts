@@ -1,0 +1,396 @@
+import { mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
+import { createWebHistory } from 'vue-router'
+
+import SwipeRow from '@/components/ui/SwipeRow.vue'
+import { t } from '@/copy/en'
+import { libraryTables } from '@/db/records'
+import { createStandaloneWebHistory, getSongListOrigin } from '@/router'
+
+import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
+
+let app: LibraryApp | undefined
+
+afterEach(() => {
+  if (app !== undefined) {
+    app.close()
+    app = undefined
+  }
+  document.body.innerHTML = ''
+  window.history.replaceState(null, '', '/')
+})
+
+function pointerEvent(
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  init: { clientX: number; clientY: number; pointerType?: string; pointerId?: number },
+): PointerEvent {
+  const EventCtor = typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent
+  const event = new EventCtor(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: init.clientX,
+    clientY: init.clientY,
+  }) as PointerEvent
+  Object.defineProperty(event, 'pointerType', { value: init.pointerType ?? 'touch' })
+  Object.defineProperty(event, 'pointerId', { value: init.pointerId ?? 1 })
+  Object.defineProperty(event, 'isPrimary', { value: true })
+  return event
+}
+
+function swipe(
+  el: HTMLElement,
+  fromX: number,
+  toX: number,
+  options: { y?: number; endY?: number; pointerType?: string } = {},
+): void {
+  const y = options.y ?? 20
+  const endY = options.endY ?? y
+  el.dispatchEvent(
+    pointerEvent('pointerdown', { clientX: fromX, clientY: y, pointerType: options.pointerType }),
+  )
+  el.dispatchEvent(
+    pointerEvent('pointermove', {
+      clientX: (fromX + toX) / 2,
+      clientY: (y + endY) / 2,
+      pointerType: options.pointerType,
+    }),
+  )
+  el.dispatchEvent(
+    pointerEvent('pointermove', { clientX: toX, clientY: endY, pointerType: options.pointerType }),
+  )
+  el.dispatchEvent(
+    pointerEvent('pointerup', { clientX: toX, clientY: endY, pointerType: options.pointerType }),
+  )
+}
+
+describe('SwipeRow (E0-04)', () => {
+  it('reveals start actions on touch right-swipe, end actions on left-swipe, and ignores mouse & viewport edge deadzones', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+    let openId: string | null = null
+    const wrapper = mount(SwipeRow, {
+      attachTo: document.body,
+      props: {
+        id: 'row-1',
+        openId,
+        hasStartActions: true,
+        hasEndActions: true,
+        'onUpdate:openId': (id: string | null) => {
+          openId = id
+          void wrapper.setProps({ openId: id })
+        },
+      },
+      slots: {
+        default: '<a href="#song">Amazing Grace</a>',
+        'start-actions': '<button type="button" data-testid="act-start">Favorite</button>',
+        'end-actions': '<button type="button" data-testid="act-end">Delete</button>',
+      },
+    })
+
+    const fg = wrapper.get('[data-testid="swipe-foreground"]').element as HTMLElement
+
+    // Mouse drag is ignored.
+    swipe(fg, 120, 240, { pointerType: 'mouse' })
+    await nextTick()
+    expect(wrapper.find('[data-testid="act-start"]').exists()).toBe(false)
+
+    // Left viewport edge deadzone (< 28px) is ignored.
+    swipe(fg, 12, 160)
+    await nextTick()
+    expect(wrapper.find('[data-testid="act-start"]').exists()).toBe(false)
+
+    // Right viewport edge deadzone (> innerWidth - 28) is ignored.
+    swipe(fg, 375, 220)
+    await nextTick()
+    expect(wrapper.find('[data-testid="act-end"]').exists()).toBe(false)
+
+    // Vertical scroll gesture is ignored.
+    swipe(fg, 180, 190, { y: 20, endY: 100 })
+    await nextTick()
+    expect(wrapper.find('[data-testid="act-start"]').exists()).toBe(false)
+
+    // Touch right-swipe inside safe zone opens start drawer.
+    swipe(fg, 100, 220)
+    await nextTick()
+    expect(openId).toBe('row-1')
+    expect(wrapper.find('[data-testid="act-start"]').exists()).toBe(true)
+
+    // Pressing Escape closes the drawer and moves focus back to the row's primary link.
+    const startBtn = wrapper.get('[data-testid="act-start"]').element as HTMLElement
+    startBtn.focus()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(openId).toBeNull()
+    expect(wrapper.find('[data-testid="act-start"]').exists()).toBe(false)
+    expect(document.activeElement?.tagName).toBe('A')
+
+    // Touch left-swipe opens end drawer; disabling closes it.
+    swipe(fg, 260, 120)
+    await nextTick()
+    expect(openId).toBe('row-1')
+    expect(wrapper.find('[data-testid="act-end"]').exists()).toBe(true)
+
+    await wrapper.setProps({ disabled: true })
+    await nextTick()
+    expect(openId).toBeNull()
+    expect(wrapper.find('[data-testid="act-end"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+})
+
+describe('Library bulk management & swipe integration (E0-02, E0-04, E0-05)', () => {
+  const ITEMS = [
+    song(1, { title: 'Amazing Grace' }),
+    chart(
+      1,
+      1,
+      '{title: Amazing Grace}\n{key: G}\n{start_of_verse: Verse 1}\n[G]Amazing grace\n{end_of_verse}',
+    ),
+    song(2, { title: 'Holy Forever' }),
+    chart(2, 2, '{title: Holy Forever}\n{key: D}\n[D]A thousand generations'),
+    song(3, { title: 'Cornerstone' }),
+    chart(3, 3, '{title: Cornerstone}\n{key: C}\n[C]My hope is built'),
+  ]
+
+  it('supports bulk tagging, bulk add to new setlist, bulk favorite, and confirmed bulk delete with focus management', async () => {
+    app = await libraryApp(ITEMS, '/library')
+
+    // Enter Select mode: Select all + Done remain visible even at 0 selected, bulk bar buttons disabled.
+    const selectBtn = app.wrapper
+      .findAll('button')
+      .find((b) => b.text().trim() === t('library.select'))
+    await selectBtn?.trigger('click')
+    await app.settle()
+    expect(app.wrapper.get('[data-testid="bulk-delete"]').attributes('disabled')).toBeDefined()
+
+    // Select first two songs.
+    const checkboxes = app.wrapper.findAll('[data-testid="song-row"] [role="checkbox"]')
+    await checkboxes[0]?.trigger('click')
+    await checkboxes[1]?.trigger('click')
+    await app.settle()
+    expect(app.wrapper.find('[data-testid="batch-export"]').exists()).toBe(true)
+    expect(app.wrapper.get('[data-testid="bulk-delete"]').attributes('disabled')).toBeUndefined()
+
+    // Bulk Add Tag.
+    await app.wrapper.get('[data-testid="bulk-add-tag"]').trigger('click')
+    await app.settle()
+    const tagInput = document.querySelector<HTMLInputElement>('[data-testid="bulk-tag-input"]')
+    if (tagInput === null) throw new Error('missing bulk-tag-input')
+    tagInput.value = 'Sunday'
+    tagInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    document
+      .querySelector<HTMLFormElement>('[data-testid="bulk-tag-dialog"] form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await app.settle()
+    expect(app.wrapper.text()).toContain('Sunday')
+
+    // Re-enter Select mode, select all, and add to a new setlist inline.
+    const selectAgain = app.wrapper
+      .findAll('button')
+      .find((b) => b.text().trim() === t('library.select'))
+    await selectAgain?.trigger('click')
+    await app.settle()
+    const selectAllBtn = app.wrapper
+      .findAll('button')
+      .find((b) => b.text().startsWith('Select all'))
+    await selectAllBtn?.trigger('click')
+    await app.settle()
+
+    await app.wrapper.get('[data-testid="bulk-add-to-setlist"]').trigger('click')
+    await app.settle()
+    const nameInput = document.querySelector<HTMLInputElement>('[data-testid="bulk-setlist-name"]')
+    if (nameInput === null) throw new Error('missing bulk-setlist-name')
+    nameInput.value = 'Worship Night'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    document
+      .querySelector<HTMLFormElement>('[data-testid="add-to-setlist-dialog"] form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await app.settle()
+
+    const { handle } = await app.enrolled.connection()
+    if (handle.db === null) throw new Error('db closed')
+    const tables = libraryTables(handle.db)
+    expect((await tables.setlists.toArray()).filter((s) => s.deletedAt === null)).toHaveLength(1)
+    expect(
+      (await tables.setlistEntries.toArray()).filter((e) => e.deletedAt === null),
+    ).toHaveLength(3)
+
+    // Bulk Delete 2 songs: preserves setlist entries with snapshotted names and focuses song-count.
+    const selectForDelete = app.wrapper
+      .findAll('button')
+      .find((b) => b.text().trim() === t('library.select'))
+    await selectForDelete?.trigger('click')
+    await app.settle()
+    const deleteBoxes = app.wrapper.findAll('[data-testid="song-row"] [role="checkbox"]')
+    await deleteBoxes[0]?.trigger('click')
+    await deleteBoxes[1]?.trigger('click')
+    await app.settle()
+
+    await app.wrapper.get('[data-testid="bulk-delete"]').trigger('click')
+    await app.settle()
+    const confirmBtn = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-testid="confirm-dialog"] button'),
+    ].find((b) => b.textContent.trim() === t('action.delete'))
+    confirmBtn?.click()
+    await app.settle()
+
+    expect(app.wrapper.findAll('[data-testid="song-row"]')).toHaveLength(1)
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('song-count')
+    // Setlist entries are never deleted (SET-04).
+    expect(
+      (await tables.setlistEntries.toArray()).filter((e) => e.deletedAt === null),
+    ).toHaveLength(3)
+  })
+})
+
+describe('SetlistsView swipe actions (E0-03, E0-04)', () => {
+  it('disables right-swipe Perform when a setlist has 0 entries and enables Archive/Delete swipe', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+    const emptySetlist = {
+      type: 'setlist' as const,
+      id: '70000000-0000-4000-8000-000000000001',
+      revision: 1,
+      updatedAt: 5000,
+      data: JSON.stringify({ name: 'Empty List', date: null, notes: null, isArchived: false }),
+    }
+    app = await libraryApp([emptySetlist], '/setlists')
+    const fg = app.wrapper.get('[data-testid="setlist-row"] [data-testid="swipe-foreground"]')
+      .element as HTMLElement
+
+    // Swipe right does nothing when entryCount === 0.
+    swipe(fg, 100, 220)
+    await nextTick()
+    expect(app.wrapper.find('[data-testid="setlist-swipe-perform"]').exists()).toBe(false)
+
+    // Swipe left reveals Archive + Delete; confirming Delete removes the setlist.
+    swipe(fg, 260, 100)
+    await nextTick()
+    expect(app.wrapper.find('[data-testid="setlist-swipe-archive"]').exists()).toBe(true)
+    await app.wrapper.get('[data-testid="setlist-swipe-delete"]').trigger('click')
+    await app.settle()
+    const confirmDelete = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-testid="confirm-dialog"] button'),
+    ].find((b) => b.textContent.trim() === t('setlist.delete'))
+    confirmDelete?.click()
+    await app.settle()
+    expect(app.wrapper.findAll('[data-testid="setlist-row"]')).toHaveLength(0)
+  })
+})
+
+describe('SongView Back navigation, Song Map ribbon & section cards (E0-06, E0-07, E0-08)', () => {
+  const MULTI_SECTION_CHART = [
+    '{title: Great Is Thy Faithfulness}',
+    '{artist: Thomas Chisholm}',
+    '{key: D}',
+    '{capo: 2}',
+    '{tempo: 74}',
+    '{time: 3/4}',
+    '{start_of_verse: Verse 1}',
+    '[D]Great is Thy faithfulness',
+    '{end_of_verse}',
+    '{start_of_chorus: Chorus}',
+    '[A]Great is Thy faithfulness',
+    '{end_of_chorus}',
+    '{start_of_bridge: Bridge}',
+    '[G]Morning by morning',
+    '{end_of_bridge}',
+  ].join('\n')
+
+  it('renders Capo pill, left-accented section cards, and clickable Song Map chips that focus the section h3 with preventScroll', async () => {
+    app = await libraryApp(
+      [song(1, { title: 'Great Is Thy Faithfulness' }), chart(1, 1, MULTI_SECTION_CHART)],
+      `/songs/${songId(1)}`,
+    )
+
+    expect(app.wrapper.get('[data-testid="song-key-pill"]').text()).toBe('D')
+    expect(app.wrapper.get('[data-testid="song-capo-pill"]').text()).toBe('Capo 2')
+    expect(app.wrapper.findAll('[data-testid="chart-section-card"]')).toHaveLength(3)
+
+    const chips = app.wrapper.findAll('[data-testid="song-map-chip"]')
+    expect(chips.map((c) => c.text().trim())).toEqual(['V1', 'C', 'B'])
+    expect(chips[0]?.attributes('aria-label')).toBe('V1, Verse 1')
+    expect(chips[2]?.attributes('aria-label')).toBe('B, Bridge')
+
+    const bridgeWrapper = app.wrapper.findAll('[data-testid="chart-section-card"]')[2]
+    const bridgeChip = chips[2]
+    if (bridgeWrapper === undefined || bridgeChip === undefined) {
+      throw new Error('missing bridge card or chip')
+    }
+    const bridgeCard = bridgeWrapper.element as HTMLElement
+    const bridgeH3 = bridgeCard.querySelector('h3')
+    if (bridgeH3 === null) throw new Error('missing bridge h3')
+    const scrollSpy = vi.fn()
+    bridgeCard.scrollIntoView = scrollSpy
+    const focusSpy = vi.spyOn(bridgeH3, 'focus')
+
+    await bridgeChip.trigger('click')
+    await nextTick()
+    expect(scrollSpy).toHaveBeenCalledTimes(1)
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true })
+    expect(bridgeChip.attributes('aria-current')).toBe('location')
+  })
+
+  it('returns to filtered Library in 1 click even after Edit Chart -> Done replace under normal web history', async () => {
+    app = await libraryApp(
+      [
+        song(1, { title: 'Great Is Thy Faithfulness', isFavorite: true }),
+        chart(1, 1, MULTI_SECTION_CHART),
+      ],
+      '/library',
+      { history: createWebHistory() },
+    )
+
+    // Filter Library via Favorites toggle (same-path query replace).
+    await app.wrapper.get('[data-testid="filter-favorites"]').trigger('click')
+    await app.settle()
+    expect(getSongListOrigin()?.fullPath).toBe('/library?fav=1')
+
+    // Open song, navigate to Edit Chart (replace), then back to Song via replace (simulating Done).
+    await app.router.push(`/songs/${songId(1)}`)
+    await app.settle()
+    await app.router.replace(`/songs/${songId(1)}/chart`)
+    await app.settle()
+    await app.router.replace(`/songs/${songId(1)}`)
+    await app.settle()
+
+    await app.wrapper.get('[data-testid="song-back"]').trigger('click')
+    await app.settle()
+    expect(app.router.currentRoute.value.name).toBe('library')
+    expect(app.router.currentRoute.value.query.fav).toBe('1')
+  })
+
+  it('returns cleanly from Drafts -> Song and filtered Library -> Song under createStandaloneWebHistory (installed PWA)', async () => {
+    app = await libraryApp(
+      [
+        song(1, { title: 'Draft Hymn', isDraft: true }),
+        chart(1, 1, '{title: Draft Hymn}\n[G]Line'),
+      ],
+      '/drafts',
+      { history: createStandaloneWebHistory() },
+    )
+    expect(getSongListOrigin()?.name).toBe('drafts')
+
+    await app.router.push(`/songs/${songId(1)}`)
+    await app.settle()
+    // Under standalone history, history.state.back is null; Back still returns to Drafts in 1 click.
+    expect(window.history.state?.back ?? null).toBeNull()
+    await app.wrapper.get('[data-testid="song-back"]').trigger('click')
+    await app.settle()
+    expect(app.router.currentRoute.value.name).toBe('drafts')
+  })
+
+  it('falls back to Library when deep-linking directly to a song', async () => {
+    app = await libraryApp(
+      [song(1, { title: 'Deep Link Song' }), chart(1, 1, '{title: Deep Link Song}\n[G]Hi')],
+      `/songs/${songId(1)}`,
+      { history: createStandaloneWebHistory() },
+    )
+    expect(getSongListOrigin()).toBeNull()
+    await app.wrapper.get('[data-testid="song-back"]').trigger('click')
+    await app.settle()
+    expect(app.router.currentRoute.value.name).toBe('library')
+  })
+})

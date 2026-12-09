@@ -186,6 +186,16 @@ Slice C3 adds incremental multi-device cloud sync and non-destructive two-versio
 - **Smoother PWA navigation & ZIP chart import (`v0.3.1`–`v0.5.0`):** Keeps installed iOS/iPadOS PWAs from accidentally swiping back mid-edit, lets you import multi-file `.zip` chart archives and round-trip `charts.json` multi-arrangement exports offline, and keeps Import responsive when syncing or reviewing large songbooks.
 - **Milestone D — MVP stabilization & `v1.0.0` release (`v0.5.1` → `v1.0.0`):** Adds full keyboard scrolling to Performance Mode (`WCAG 2.2 AA`), imports bracketed OnSong `Key: [G]` headers cleanly, fixes recurring sync/update timing races, verifies real-world English and Spanish public-domain hymns through the full parse/transpose/editor/backup/sync pipeline (including 5,000-song benchmarks and WebKit CI coverage), and provides `pnpm test-packs` plus the consolidated physical-device `[Human Gate]` checklist in section I of [`docs/device-verification.md`](docs/device-verification.md).
 
+## What Slice E0 adds (`v1.1.0`)
+
+Slice E0 starts Post-MVP (P1) with a warm visual identity refresh, faster mobile browsing, touch swipe gestures, atomic bulk management, and an upgraded Song & Chart layout:
+
+- **Hybrid Integrated Accent Bridge theme:** Dark mode uses Obsidian-Alabaster surfaces (`#141210` / `#1C1916` / `#26221E`) with Warm Gold primary/chords (`#D9A441` / `#EAB354`) and Terracotta bridge accents (`#E08A5E`); Light mode uses Parchment surfaces (`#FCF8F3` / `#FFFFFF` / `#F4ECE4`) with Terracotta primary/chords (`#B04A22` / `#9A4A18`) and Warm Gold bridge accents (`#D9A441` / `#85560B` AA text & star outline), carried consistently across all 7 Performance Mode theme and high-contrast contexts.
+- **Compact Library, Drafts & Setlists:** Slim 2-row header with inline search, quick Favorites star toggle, portaled **Filters** popover, removable active filter chips, and compact ~60–66 px rows with monospace Key pills and zero text clipping.
+- **Edge-safe touch swipe actions:** Swipe right on songs to Favorite or Add to Setlist and swipe left to Archive/Restore or Delete (confirmed); swipe right on non-empty setlists to start Performance Mode and swipe left to Archive/Restore or Delete—always paired with full non-swipe button/menu parity.
+- **Atomic bulk management:** Multi-select in Library and Drafts now supports bulk **Add to Setlist** (existing or inline new setlist, capped cleanly for portable bundles), **Add Tag**, **Favorite/Unfavorite**, **Archive/Restore**, **Delete** (confirmed, preserving `SET-04` setlist entry names), and batch **Export**.
+- **Musical Song View & clickable Song Map:** Responsive 2-row mobile header with reliable 1-click **Back** navigation (across browser tabs and installed iOS/iPadOS Home Screen PWAs), inline Key/Capo/BPM/Time pills, a horizontal clickable EN/ES **Song Map** ribbon (`I`, `V1`, `PC`, `C`, `B`, `Inst`, `O`), and left-accented color-coded section cards without any bottom playback bar. Physical iPhone/iPad verification is tracked in section J of [`docs/device-verification.md`](docs/device-verification.md).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -259,7 +269,7 @@ pnpm exec playwright install webkit
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for Milestone D (MVP stabilization)
+- `PLAN.md` — approved technical implementation plan for the active slice (Slice E0)
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, and Milestone D MVP release gate in §I)
+- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, and Slice E0 in §J)

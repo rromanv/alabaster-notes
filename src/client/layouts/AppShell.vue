@@ -251,7 +251,7 @@ function dismissUpdate(): void {
         :key="item.to"
         :to="item.to"
         :aria-current="currentOf(item, route.path)"
-        class="flex min-h-11 min-w-11 items-center justify-center gap-3 rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground aria-[current=page]:bg-secondary aria-[current=page]:text-foreground aria-[current=true]:bg-secondary aria-[current=true]:text-foreground lg:justify-start"
+        class="flex min-h-11 min-w-11 items-center justify-center gap-3 rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground aria-[current=page]:bg-raised aria-[current=page]:text-primary aria-[current=true]:bg-raised aria-[current=true]:text-primary lg:justify-start"
       >
         <component :is="item.icon" class="size-5 shrink-0" aria-hidden="true" />
         <span class="sr-only lg:not-sr-only">{{ t(item.label) }}</span>
@@ -412,7 +412,7 @@ function dismissUpdate(): void {
         :key="item.to"
         :to="item.to"
         :aria-current="currentOf(item, route.path)"
-        class="flex min-h-14 min-w-11 flex-1 flex-col items-center justify-center gap-1 text-xs font-medium text-muted-foreground aria-[current=page]:text-foreground aria-[current=true]:text-foreground"
+        class="flex min-h-14 min-w-11 flex-1 flex-col items-center justify-center gap-1 text-xs font-medium text-muted-foreground aria-[current=page]:text-primary aria-[current=true]:text-primary"
       >
         <component :is="item.icon" class="size-5" aria-hidden="true" />
         <span>{{ t(item.label) }}</span>

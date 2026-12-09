@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { Download, Play, Plus } from '@lucide/vue'
+import { Archive, ArchiveRestore, Download, Play, Plus, Trash2 } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
 import LibraryGate from '@/components/LibraryGate.vue'
+import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
+import LiveRegion from '@/components/LiveRegion.vue'
 import SetlistFormDialog from '@/components/setlists/SetlistFormDialog.vue'
 import SetlistImportDialog from '@/components/setlists/SetlistImportDialog.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
+import SwipeRow from '@/components/ui/SwipeRow.vue'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t } from '@/copy/en'
-import { createSetlist } from '@/db/library/setlist-operations'
+import { createSetlist, deleteSetlist, setSetlistArchived } from '@/db/library/setlist-operations'
 import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
 import { cn } from '@/lib/utils'
@@ -26,6 +29,15 @@ const createOpen = ref(false)
 const importOpen = ref(false)
 const saving = ref(false)
 const createError = ref<string | null>(null)
+const actionError = ref<string | null>(null)
+const statusMessage = ref<string | null>(null)
+const openSwipeId = ref<string | null>(null)
+
+const pendingArchive = ref<{ readonly id: string; readonly name: string } | null>(null)
+const archiveConfirmOpen = ref(false)
+const pendingDelete = ref<{ readonly id: string; readonly name: string } | null>(null)
+const deleteConfirmOpen = ref(false)
+const mutating = ref(false)
 
 const visible = computed(() => {
   const list = items.value ?? []
@@ -49,6 +61,10 @@ const totalArchived = computed(
 
 watch(totalArchived, (count) => {
   if (count === 0 && filter.value === 'archived') filter.value = 'active'
+})
+
+watch(filter, () => {
+  openSwipeId.value = null
 })
 
 watch(createOpen, (isOpen) => {
@@ -102,19 +118,102 @@ async function onImported(setlistId: string): Promise<void> {
 function onFilterChange(value: unknown): void {
   if (value === 'active' || value === 'archived') filter.value = value
 }
+
+function onSwipePerform(setlistId: string, close: () => void): void {
+  close()
+  void router.push({ name: 'perform-setlist', params: { setlistId } })
+}
+
+function openSwipeArchive(id: string, name: string, close: () => void): void {
+  close()
+  pendingArchive.value = { id, name }
+  archiveConfirmOpen.value = true
+}
+
+function openSwipeDelete(id: string, name: string, close: () => void): void {
+  close()
+  pendingDelete.value = { id, name }
+  deleteConfirmOpen.value = true
+}
+
+async function onConfirmArchive(): Promise<void> {
+  const target = pendingArchive.value
+  if (target === null || mutating.value) return
+  const deps = owner.deps()
+  if (deps === null) {
+    actionError.value = t(failureKey('stale'))
+    return
+  }
+  mutating.value = true
+  actionError.value = null
+  try {
+    const result = await setSetlistArchived(deps, target.id, true)
+    if (result.kind !== 'ok') {
+      actionError.value = t(failureKey(result.kind))
+      return
+    }
+    statusMessage.value = format('setlists.status.archived', { name: target.name })
+  } finally {
+    mutating.value = false
+  }
+}
+
+async function onSwipeRestore(id: string, name: string, close: () => void): Promise<void> {
+  close()
+  if (mutating.value) return
+  const deps = owner.deps()
+  if (deps === null) {
+    actionError.value = t(failureKey('stale'))
+    return
+  }
+  mutating.value = true
+  actionError.value = null
+  try {
+    const result = await setSetlistArchived(deps, id, false)
+    if (result.kind !== 'ok') {
+      actionError.value = t(failureKey(result.kind))
+      return
+    }
+    statusMessage.value = format('setlists.status.restored', { name })
+  } finally {
+    mutating.value = false
+  }
+}
+
+async function onConfirmDelete(): Promise<void> {
+  const target = pendingDelete.value
+  if (target === null || mutating.value) return
+  const deps = owner.deps()
+  if (deps === null) {
+    actionError.value = t(failureKey('stale'))
+    return
+  }
+  mutating.value = true
+  actionError.value = null
+  try {
+    const result = await deleteSetlist(deps, target.id)
+    if (result.kind !== 'ok') {
+      actionError.value = t(failureKey(result.kind))
+      return
+    }
+    statusMessage.value = format('setlists.status.deleted', { name: target.name })
+  } finally {
+    mutating.value = false
+  }
+}
 </script>
 
 <template>
-  <section aria-labelledby="setlists-heading" class="mx-auto flex max-w-3xl flex-col gap-6">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <h1 id="setlists-heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">
+  <section aria-labelledby="setlists-heading" class="mx-auto flex max-w-3xl flex-col gap-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h1 id="setlists-heading" tabindex="-1" class="text-xl font-semibold tracking-tight">
         {{ t('nav.setlists') }}
       </h1>
       <div v-if="items !== null" class="flex flex-wrap items-center gap-2">
         <Button
           type="button"
           variant="outline"
-          class="min-h-11"
+          class="min-h-11 px-3"
           data-testid="import-setlist"
           @click="importOpen = true"
         >
@@ -123,7 +222,7 @@ function onFilterChange(value: unknown): void {
         </Button>
         <Button
           type="button"
-          class="min-h-11"
+          class="min-h-11 px-3"
           data-testid="create-setlist"
           @click="createOpen = true"
         >
@@ -134,7 +233,7 @@ function onFilterChange(value: unknown): void {
     </div>
 
     <LibraryGate>
-      <div class="flex flex-col gap-4">
+      <div class="flex flex-col gap-3">
         <div
           v-if="totalActive > 0 || totalArchived > 0"
           class="flex flex-wrap items-center justify-between gap-3"
@@ -158,6 +257,9 @@ function onFilterChange(value: unknown): void {
           </ToggleGroup>
         </div>
 
+        <LiveRegion role="alert" :text="actionError" class="text-sm text-destructive" />
+        <LiveRegion :text="statusMessage" class="sr-only" data-testid="setlists-status" />
+
         <EmptyState
           v-if="items !== null && visible.length === 0 && filter === 'active'"
           headline="empty.setlists.headline"
@@ -170,42 +272,111 @@ function onFilterChange(value: unknown): void {
 
         <p
           v-else-if="items !== null && visible.length === 0 && filter === 'archived'"
-          class="rounded-lg border bg-card p-6 text-center text-muted-foreground"
+          class="rounded-xl border bg-card p-6 text-center text-muted-foreground"
         >
           {{ t('setlists.emptyArchived') }}
         </p>
 
-        <ul v-else-if="visible.length > 0" class="flex flex-col gap-2" data-testid="setlist-list">
+        <ul
+          v-else-if="visible.length > 0"
+          class="rounded-xl border bg-card"
+          data-testid="setlist-list"
+        >
           <li
             v-for="item in visible"
             :key="item.setlist.id"
-            class="flex items-center justify-between gap-3 rounded-lg border bg-card p-3 sm:p-4"
+            class="border-b last:border-b-0"
             data-testid="setlist-row"
           >
-            <RouterLink
-              :to="{ name: 'setlist', params: { setlistId: item.setlist.id } }"
-              class="flex min-h-11 min-w-0 flex-1 flex-col justify-center gap-1 rounded-md"
+            <SwipeRow
+              :id="item.setlist.id"
+              v-model:open-id="openSwipeId"
+              :has-start-actions="item.entryCount > 0"
+              has-end-actions
+              :start-width="84"
+              :end-width="144"
             >
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="font-medium wrap-anywhere">{{ item.setlist.name }}</span>
-                <Badge v-if="item.setlist.isArchived" variant="outline">
-                  {{ t('setlist.archivedBadge') }}
-                </Badge>
-              </div>
-              <span class="text-sm text-muted-foreground">
-                {{ setlistSubtitle(item.setlist.date, item.entryCount) }}
-              </span>
-            </RouterLink>
+              <template #start-actions="{ close }">
+                <button
+                  type="button"
+                  class="flex min-h-11 min-w-11 w-[84px] flex-col items-center justify-center gap-0.5 bg-primary px-1 text-xs font-medium text-primary-foreground"
+                  :aria-label="format('setlists.swipe.perform', { name: item.setlist.name })"
+                  data-testid="setlist-swipe-perform"
+                  @click="onSwipePerform(item.setlist.id, close)"
+                >
+                  <Play class="size-4" aria-hidden="true" />
+                  <span>{{ t('action.perform') }}</span>
+                </button>
+              </template>
 
-            <RouterLink
-              v-if="item.entryCount > 0"
-              :to="{ name: 'perform-setlist', params: { setlistId: item.setlist.id } }"
-              :class="cn(buttonVariants({ variant: 'outline', size: 'icon' }), 'size-11 shrink-0')"
-              :aria-label="`${t('setlist.startPerformance')}: ${item.setlist.name}`"
-              data-testid="setlist-quick-perform"
-            >
-              <Play aria-hidden="true" />
-            </RouterLink>
+              <template #end-actions="{ close }">
+                <button
+                  v-if="item.setlist.isArchived"
+                  type="button"
+                  class="flex min-h-11 min-w-11 w-[72px] flex-col items-center justify-center gap-0.5 bg-secondary px-1 text-xs font-medium text-secondary-foreground"
+                  :aria-label="format('setlists.swipe.restore', { name: item.setlist.name })"
+                  data-testid="setlist-swipe-restore"
+                  @click="onSwipeRestore(item.setlist.id, item.setlist.name, close)"
+                >
+                  <ArchiveRestore class="size-4" aria-hidden="true" />
+                  <span>{{ t('action.restore') }}</span>
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="flex min-h-11 min-w-11 w-[72px] flex-col items-center justify-center gap-0.5 bg-secondary px-1 text-xs font-medium text-secondary-foreground"
+                  :aria-label="format('setlists.swipe.archive', { name: item.setlist.name })"
+                  data-testid="setlist-swipe-archive"
+                  @click="openSwipeArchive(item.setlist.id, item.setlist.name, close)"
+                >
+                  <Archive class="size-4" aria-hidden="true" />
+                  <span>{{ t('action.archive') }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="flex min-h-11 min-w-11 w-[72px] flex-col items-center justify-center gap-0.5 bg-destructive px-1 text-xs font-medium text-destructive-foreground"
+                  :aria-label="format('setlists.swipe.delete', { name: item.setlist.name })"
+                  data-testid="setlist-swipe-delete"
+                  @click="openSwipeDelete(item.setlist.id, item.setlist.name, close)"
+                >
+                  <Trash2 class="size-4" aria-hidden="true" />
+                  <span>{{ t('action.delete') }}</span>
+                </button>
+              </template>
+
+              <div class="flex items-center justify-between gap-3 px-3 py-1.5">
+                <RouterLink
+                  :to="{ name: 'setlist', params: { setlistId: item.setlist.id } }"
+                  class="flex min-h-11 min-w-0 flex-1 flex-col justify-center gap-0.5 rounded-md py-0.5"
+                >
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-medium wrap-anywhere">{{ item.setlist.name }}</span>
+                    <Badge
+                      v-if="item.setlist.isArchived"
+                      variant="outline"
+                      class="px-1.5 py-0 text-[11px]"
+                    >
+                      {{ t('setlist.archivedBadge') }}
+                    </Badge>
+                  </div>
+                  <span class="text-xs text-muted-foreground">
+                    {{ setlistSubtitle(item.setlist.date, item.entryCount) }}
+                  </span>
+                </RouterLink>
+
+                <RouterLink
+                  v-if="item.entryCount > 0"
+                  :to="{ name: 'perform-setlist', params: { setlistId: item.setlist.id } }"
+                  :class="
+                    cn(buttonVariants({ variant: 'outline', size: 'icon' }), 'size-11 shrink-0')
+                  "
+                  :aria-label="`${t('setlist.startPerformance')}: ${item.setlist.name}`"
+                  data-testid="setlist-quick-perform"
+                >
+                  <Play aria-hidden="true" />
+                </RouterLink>
+              </div>
+            </SwipeRow>
           </li>
         </ul>
       </div>
@@ -218,6 +389,29 @@ function onFilterChange(value: unknown): void {
         @submit="onCreate"
       />
       <SetlistImportDialog v-model:open="importOpen" @imported="onImported" />
+
+      <ConfirmDialog
+        v-model:open="archiveConfirmOpen"
+        :title="
+          pendingArchive
+            ? format('setlists.confirmArchive.title', { name: pendingArchive.name })
+            : ''
+        "
+        :body="t('setlists.confirmArchive.body')"
+        :confirm="t('action.archive')"
+        @confirm="onConfirmArchive"
+      />
+
+      <ConfirmDialog
+        v-model:open="deleteConfirmOpen"
+        :title="
+          pendingDelete ? format('setlist.confirmDelete.title', { name: pendingDelete.name }) : ''
+        "
+        :body="t('setlist.confirmDelete.body')"
+        :confirm="t('setlist.delete')"
+        destructive
+        @confirm="onConfirmDelete"
+      />
     </LibraryGate>
   </section>
 </template>
