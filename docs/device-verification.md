@@ -252,4 +252,4 @@ This creates three gitignored archives under `.test-packs/`:
 ### I.4 Owner Private MVP Release Sign-Off (`PRD §10` #23)
 
 - [ ] All prior `[Human Gate]` sections (`A2`, `A3`, `MR`, `E`, `F`, `G`, `H`) and Section `I.1`–`I.3` recorded as passed on physical hardware.
-- [ ] Owner approves private MVP release (`v1.0.0`), merging Milestone D to `main` and deploying `v1.0.0` to production (`--env=""`).
+- [x] Owner approves private MVP release (`v1.0.0`), merging Milestone D to `main` and deploying `v1.0.0` to production (`--env=""`) (approved December 9, 2026).
