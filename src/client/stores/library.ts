@@ -8,12 +8,14 @@ import {
   observe,
   readArrangements,
   readLists,
+  readLiveSongs,
   readSyncSummary,
   type LibraryLists,
   type Observer,
   type SyncSummary,
 } from '@/db/library/live'
 import type { WriteDeps } from '@/db/library/operations'
+import { isValidLibraryId, libraryDbName } from '@/db/names'
 import type { ManagedDatabase } from '@/db/open'
 import { touchedAtOf, touchRevOf } from '@/db/library/records'
 import type { ArrangementRecord, SongRecord } from '@/db/records'
@@ -43,10 +45,11 @@ export class LibraryReadError extends Error {
   override readonly name = 'LibraryReadError'
 }
 
-/** The handle and Dexie instance one read used, so a failure is pinned to them (MR W1). */
+/** The handle, Dexie instance and library ID one read used, so a failure is pinned to them (MR W1). */
 interface Read {
   readonly handle: ManagedDatabase
   readonly db: NonNullable<ManagedDatabase['db']>
+  readonly libraryId: string
 }
 
 export const useLibraryStore = defineStore('library', () => {
@@ -97,7 +100,7 @@ export const useLibraryStore = defineStore('library', () => {
     observers = [
       observe(
         () => current.library(),
-        readLists,
+        (db) => readLists(db, next.libraryId),
         (value) => {
           if (mine !== generation) return
           lists.value = value
@@ -161,9 +164,14 @@ export const useLibraryStore = defineStore('library', () => {
   // Failures ----------------------------------------------------------------------------------
 
   function currentRead(): Read | null {
+    const current = session.value
     const handle = access?.library() ?? null
     const db = handle?.db ?? null
-    return handle === null || db === null || handle.state !== 'open' ? null : { handle, db }
+    if (current === null || handle === null || db === null || handle.state !== 'open') return null
+    if (!isValidLibraryId(current.libraryId) || db.name !== libraryDbName(current.libraryId)) {
+      return null
+    }
+    return { handle, db, libraryId: current.libraryId }
   }
 
   /**
@@ -364,12 +372,15 @@ export const useLibraryStore = defineStore('library', () => {
     const read = currentRead()
     if (read === null) throw new LibraryReadError('The songbook isn’t open.')
     const mine = generation
+    let arrangements: ArrangementRecord[]
     try {
-      return await readArrangements(read.db, songIds)
+      arrangements = await readArrangements(read.db, songIds)
     } catch {
       reportReadFailure(read, mine)
       throw new LibraryReadError('A songbook read failed.')
     }
+    if (mine !== generation) throw new LibraryReadError('The songbook isn’t open.')
+    return arrangements
   }
 
   /**
@@ -380,12 +391,15 @@ export const useLibraryStore = defineStore('library', () => {
     const read = currentRead()
     if (read === null) throw new LibraryReadError('The songbook isn’t open.')
     const mine = generation
+    let songs: SongRecord[]
     try {
-      return [...(await readLists(read.db)).songs]
+      songs = await readLiveSongs(read.db, read.libraryId)
     } catch {
       reportReadFailure(read, mine)
       throw new LibraryReadError('A songbook read failed.')
     }
+    if (mine !== generation) throw new LibraryReadError('The songbook isn’t open.')
+    return songs
   }
 
   /**
