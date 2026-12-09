@@ -126,6 +126,7 @@ watch(
     invalidations++
     readAt = -1
     index.value = null
+    reading = null
     backgroundRefresh = null
     readingStatus.value = null
   },
@@ -147,7 +148,10 @@ const readFailed = ref(false)
 /**
  * Duplicate checks (IMP-03). The index is read straight from storage, one read at a time. Any
  * songbook change the lists see (from this window or another), every write here and every press of
- * Import mark it stale, and a read made stale while it ran publishes nothing and reads again.
+ * Import mark it stale. A read made stale mid-flight publishes nothing while retries remain; after
+ * `MAX_INDEX_READS` reads under continuous churn, the latest completed read is published (keeping
+ * `readAt < invalidations`) so Import stays bounded while `importBatch` verifies submitted items
+ * atomically and unchecked auto-skip/group defaults stop without writing.
  */
 const MAX_INDEX_READS = 3
 
@@ -157,10 +161,15 @@ interface IndexReadResult {
   readonly gen: number
 }
 
+interface EnsureIndexResult {
+  readonly index: DuplicateIndex
+  readonly settled: boolean
+}
+
 let invalidations = 0
 /** The invalidation count the published index was read at; behind `invalidations` means stale. */
 let readAt = -1
-let reading: Promise<IndexReadResult> | null = null
+let reading: { readonly gen: number; readonly promise: Promise<IndexReadResult> } | null = null
 let indexRev = 0
 let backgroundRefresh: { readonly gen: number; pending: boolean } | null = null
 /** The index and the chart text each card was last checked against. */
@@ -204,8 +213,7 @@ function publishIndex(next: DuplicateIndex, at: number, gen: number): DuplicateI
   return next
 }
 
-async function readIndex(): Promise<IndexReadResult> {
-  const gen = sessionGeneration
+async function readIndex(gen: number): Promise<IndexReadResult> {
   const at = invalidations
   const songs = await library.songsNow()
   const arrangements = await library.arrangementsOf(songs.map((song) => song.id))
@@ -227,8 +235,25 @@ async function readIndex(): Promise<IndexReadResult> {
   return { index: next, at, gen }
 }
 
+function startRead(gen: number): {
+  readonly gen: number
+  readonly promise: Promise<IndexReadResult>
+} {
+  const current = {
+    gen,
+    promise: readIndex(gen).finally(() => {
+      if (reading === current) reading = null
+    }),
+  }
+  reading = current
+  return current
+}
+
 /** The duplicate index for the songbook as stored now; `fresh` reads again whatever is cached. */
-async function ensureIndex(fresh = false): Promise<DuplicateIndex> {
+async function ensureIndex(
+  fresh = false,
+  shouldContinue?: () => boolean,
+): Promise<EnsureIndexResult | null> {
   const gen = sessionGeneration
   if (fresh) invalidations++
   const since = invalidations
@@ -236,16 +261,16 @@ async function ensureIndex(fresh = false): Promise<DuplicateIndex> {
   let latest: IndexReadResult | null = null
   for (;;) {
     if (!isSessionCurrent(gen)) throw new LibraryReadError('The songbook changed.')
-    if (readAt === invalidations && reading === null && index.value !== null) return index.value
-    if (reads >= MAX_INDEX_READS && latest !== null) {
-      return publishIndex(latest.index, latest.at, gen)
+    if (shouldContinue !== undefined && !shouldContinue()) return null
+    if (readAt === invalidations && reading === null && index.value !== null) {
+      return { index: index.value, settled: true }
     }
-    const startedHere = reading === null
-    reading ??= readIndex().finally(() => {
-      reading = null
-    })
-    const result = await reading
-    if (result.gen === gen && (startedHere || result.at >= since)) {
+    if (reads >= MAX_INDEX_READS && latest !== null) {
+      return { index: publishIndex(latest.index, latest.at, gen), settled: false }
+    }
+    const current = reading !== null && reading.gen === gen ? reading : startRead(gen)
+    const result = await current.promise
+    if (result.gen === gen && result.at >= since) {
       reads++
       latest = result
     }
@@ -394,15 +419,17 @@ function differsFrom(shown: ReadonlyMap<string, Shown>): boolean {
   })
 }
 
-async function refreshNow(): Promise<void> {
-  if (candidates.length === 0) return
+async function refreshNow(): Promise<boolean> {
+  if (candidates.length === 0) return true
   const gen = sessionGeneration
   try {
     await ensureIndex(true)
-    if (!isSessionCurrent(gen)) return
+    if (!isSessionCurrent(gen)) return false
     applyDefaults()
+    return true
   } catch {
     // Kept until Import tries again; the current cards stay editable.
+    return false
   }
 }
 
@@ -421,8 +448,8 @@ async function refreshInBackground(): Promise<void> {
   backgroundRefresh = run
   let failed = false
   try {
-    await ensureIndex(false)
-    if (!canBackgroundRefresh(gen)) return
+    const result = await ensureIndex(false, () => canBackgroundRefresh(gen))
+    if (result === null || !canBackgroundRefresh(gen)) return
     applyDefaults()
   } catch {
     failed = true
@@ -506,12 +533,14 @@ watch(
 )
 
 /** Reads the songbook before adding cards; reports failure if it can't be read. */
-async function indexed(): Promise<boolean> {
+async function indexed(gen: number): Promise<boolean> {
   try {
     await ensureIndex()
+    if (!isSessionCurrent(gen)) return false
     readFailed.value = false
     return true
   } catch (error) {
+    if (!isSessionCurrent(gen)) return false
     readFailed.value = !(error instanceof LibraryReadError)
     return false
   }
@@ -536,7 +565,7 @@ async function addTexts(
   readonly overflow: RejectedResult[]
 }> {
   if (entries.length === 0) return { added: 0, overflow: [] }
-  if (!(await indexed())) return { added: -1, overflow: [] }
+  if (!(await indexed(gen))) return { added: -1, overflow: [] }
   if (!isSessionCurrent(gen)) return { added: 0, overflow: [] }
 
   // If the remaining cap splits any incoming manifest group, strip its `groupKey` so partial groups
@@ -1018,8 +1047,24 @@ async function commit(): Promise<void> {
   if (refreshAfter) void refreshInBackground()
 }
 
+/** True when any reviewed card relies on an automatic default `importBatch` cannot recheck. */
+function hasUncheckedStaleAssumptions(shown: ReadonlyMap<string, Shown>): boolean {
+  for (const candidate of candidates) {
+    if (!shown.has(candidate.key) || chosen.has(candidate.key)) continue
+    if (candidate.choice === 'skip') return true
+    if (candidate.groupKey !== undefined && autoLinkMeta.get(candidate.key)?.kind !== 'songbook') {
+      return true
+    }
+  }
+  return false
+}
+
 async function runImport(): Promise<boolean> {
   const gen = sessionGeneration
+  const needsBackgroundRefresh = () =>
+    isSessionCurrent(gen) && candidates.length > 0 && readAt < invalidations
+  // Prevent an already in-flight background read from publishing during flush/nextTick before `shownNow()`.
+  if (reading !== null) invalidations++
   for (const card of cards.values()) card.flush()
   await nextTick()
   if (!isSessionCurrent(gen)) return false
@@ -1027,26 +1072,33 @@ async function runImport(): Promise<boolean> {
   // meanwhile waits for review.
   const shown = shownNow()
   const reviewed = new Set(shown.keys())
-  if (blocked.value || items.value.length === 0 || !reviewedSetValid(shown)) return false
+  if (blocked.value || items.value.length === 0 || !reviewedSetValid(shown)) {
+    return needsBackgroundRefresh()
+  }
   // A line from an earlier review or import no longer describes anything once Import is pressed.
   readFailed.value = false
   // Every card is checked against the songbook as stored now, read fresh, before anything is
   // written (IMP-03). If that read fails, nothing is written; if a card no longer shows what the
   // musician saw, nothing is written and the line says to check the choices.
+  let checked: EnsureIndexResult | null
   try {
-    await ensureIndex(true)
+    checked = await ensureIndex(true)
   } catch {
     if (isSessionCurrent(gen)) outcome.value = { kind: 'failed', reason: 'other' }
     return false
   }
-  if (!isSessionCurrent(gen)) return false
+  if (!isSessionCurrent(gen) || checked === null) return false
   applyDefaults()
-  if (differsFrom(shown) || !reviewedSetValid(shown)) {
+  if (
+    differsFrom(shown) ||
+    !reviewedSetValid(shown) ||
+    (!checked.settled && hasUncheckedStaleAssumptions(shown))
+  ) {
     outcome.value = { kind: 'failed', reason: 'rechecked' }
-    return false
+    return needsBackgroundRefresh()
   }
   const toImport = itemsOf(shown)
-  if (toImport.length === 0) return false
+  if (toImport.length === 0) return needsBackgroundRefresh()
   const deps = owner.deps()
   if (deps === null) {
     outcome.value = { kind: 'failed', reason: 'other' }
@@ -1054,11 +1106,8 @@ async function runImport(): Promise<boolean> {
   }
   outcome.value = { kind: 'idle' }
   const result = await importBatch(deps, toImport, drafts.value)
-  if (!isSessionCurrent(gen)) return false
   if (result.kind === 'ok') {
-    invalidations++
-    const hadFocus = document.activeElement === importButton.value?.$el
-    outcome.value = { kind: 'done', ids: result.value }
+    const hadFocus = isSessionCurrent(gen) && document.activeElement === importButton.value?.$el
     // Any card still waiting for review stays; only the ones just reviewed are cleared.
     for (let i = candidates.length - 1; i >= 0; i--) {
       const candidate = candidates[i]
@@ -1071,13 +1120,17 @@ async function runImport(): Promise<boolean> {
       }
     }
     pruneRemovedGroupEvidence()
+    if (!isSessionCurrent(gen)) return false
+    invalidations++
+    outcome.value = { kind: 'done', ids: result.value }
     if (hadFocus) {
       await nextTick()
       if (!isSessionCurrent(gen)) return false
       doneSummary.value?.focus()
     }
-    return candidates.length > 0
+    return needsBackgroundRefresh()
   } else {
+    if (!isSessionCurrent(gen)) return false
     outcome.value = {
       kind: 'failed',
       reason: result.kind === 'changed' || result.kind === 'storage-full' ? result.kind : 'other',
@@ -1086,12 +1139,13 @@ async function runImport(): Promise<boolean> {
     // If that read fails, the cards and the changed line stay; Import reads again. A stored copy
     // of a chart that showed no match is the songbook changing under the cards, not a target.
     if (result.kind === 'changed') {
-      await refreshNow()
+      const refreshed = await refreshNow()
       if (isSessionCurrent(gen) && differsFrom(shown)) {
         outcome.value = { kind: 'failed', reason: 'rechecked' }
       }
+      return refreshed && needsBackgroundRefresh()
     }
-    return false
+    return needsBackgroundRefresh()
   }
 }
 
