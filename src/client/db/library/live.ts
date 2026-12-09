@@ -89,18 +89,24 @@ export interface LibraryLists {
   readonly songTags: readonly SongTagRecord[]
 }
 
+/** Live songs only, without reading tags or tag links (e.g. for Import's duplicate index). */
+export async function readLiveSongs(db: Dexie, libraryId: string): Promise<SongRecord[]> {
+  const songs = await libraryTables(db).songs.toArray()
+  return songs.filter((song) => song.deletedAt === null && song.libraryId === libraryId)
+}
+
 /** Live songs, tags and tag links: small tables, read whole (5,000 songs is about 1–2 MB). */
-export async function readLists(db: Dexie): Promise<LibraryLists> {
+export async function readLists(db: Dexie, libraryId: string): Promise<LibraryLists> {
   const tables = libraryTables(db)
   const [songs, tags, songTags] = await Promise.all([
-    tables.songs.toArray(),
+    readLiveSongs(db, libraryId),
     tables.tags.toArray(),
     tables.songTags.toArray(),
   ])
   return {
-    songs: songs.filter((song) => song.deletedAt === null),
-    tags: tags.filter((tag) => tag.deletedAt === null),
-    songTags: songTags.filter((link) => link.deletedAt === null),
+    songs,
+    tags: tags.filter((tag) => tag.deletedAt === null && tag.libraryId === libraryId),
+    songTags: songTags.filter((link) => link.deletedAt === null && link.libraryId === libraryId),
   }
 }
 
