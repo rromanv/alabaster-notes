@@ -21,9 +21,22 @@ export interface SongMapEntry {
   readonly tone: SectionTone
 }
 
-export interface BlockHeader {
+export interface DisplayLineLike {
+  readonly kind: string
+  readonly style?: string
+  readonly text?: string
+}
+
+export interface BlockHeader<TLine extends DisplayLineLike = DisplayLineLike> {
   readonly kind: string | null
   readonly label: string | null
+  readonly lines?: readonly TLine[]
+}
+
+export interface DisplaySection<TLine extends DisplayLineLike = DisplayLineLike> {
+  readonly kind: string | null
+  readonly label: string | null
+  readonly lines: readonly TLine[]
 }
 
 export function sectionHeading(block: BlockHeader): string | null {
@@ -34,13 +47,99 @@ export function sectionHeading(block: BlockHeader): string | null {
 }
 
 const PRE_CHORUS_RE = /^(?:pre[\s-]?(?:chorus|coro))\b/i
-const CHORUS_RE = /^(?:chorus|coro|refrain|estribillo)\b/i
+const CHORUS_RE = /^(?:chorus|coro|refrain|estribillo|refr[aá]n)\b/i
 const BRIDGE_RE = /^(?:bridge|puente)\b/i
 const VERSE_RE = /^(?:verse|estrofa|verso)\b/i
 const INTRO_RE = /^(?:intro|introducci[oó]n)\b/i
 const OUTRO_RE = /^(?:outro|ending|final|coda)\b/i
 const INSTRUMENTAL_RE = /^(?:instrumental|interlude|interludio|solo|turnaround)\b/i
 const TRAILING_NUM_RE = /\b(\d+)\s*$/
+const SECTION_COMMENT_RE =
+  /^(?:intro(?:ducci[oó]n)?|verse|estrofa|verso|pre[\s-]?(?:chorus|coro)|post[\s-]?(?:chorus|coro)|chorus|coro|refrain|estribillo|refr[aá]n|bridge|puente|instrumental|interlude|interludio|solo|turnaround|tag|vamp|coda|outro|ending|final)(?:\s+(?:\d+[a-z]?|[a-z]|\(\d+x\)|\d+x))?\s*:?$/i
+
+export function parseCommentSectionHeading(line: DisplayLineLike): string | null {
+  if (line.kind !== 'comment') return null
+  if (line.style !== 'plain' && line.style !== 'box') return null
+  if (typeof line.text !== 'string') return null
+  const trimmed = line.text.trim()
+  if (trimmed.length === 0 || !SECTION_COMMENT_RE.test(trimmed)) return null
+  return trimmed.replace(/:\s*$/, '')
+}
+
+function trimSpacers<TLine extends DisplayLineLike>(lines: readonly TLine[]): TLine[] {
+  let start = 0
+  let end = lines.length
+  while (start < end && lines[start]?.kind === 'spacer') start += 1
+  while (end > start && lines[end - 1]?.kind === 'spacer') end -= 1
+  return lines.slice(start, end)
+}
+
+/**
+ * Presentation-only projection that promotes common EN/ES `{comment: Verse 1}` / `{comment: Intro}`
+ * headings inside headerless blocks into unified display section cards without mutating canonical
+ * ChordPro source. Standalone comment cues with no following lines remain borderless.
+ */
+export function expandDisplaySections<TLine extends DisplayLineLike>(
+  blocks: readonly DisplaySection<TLine>[],
+): DisplaySection<TLine>[] {
+  const expanded: DisplaySection<TLine>[] = []
+
+  for (const block of blocks) {
+    if (block.kind !== null || block.label !== null) {
+      expanded.push(block)
+      continue
+    }
+
+    const headings: Array<{ readonly index: number; readonly label: string }> = []
+    for (let i = 0; i < block.lines.length; i += 1) {
+      const line = block.lines[i]
+      if (line === undefined) continue
+      const label = parseCommentSectionHeading(line)
+      if (label !== null) headings.push({ index: i, label })
+    }
+
+    if (headings.length === 0) {
+      expanded.push(block)
+      continue
+    }
+
+    let cursor = 0
+    const pendingLoose: TLine[] = []
+    const flushLoose = (): void => {
+      const trimmed = trimSpacers(pendingLoose)
+      pendingLoose.length = 0
+      if (trimmed.length > 0) {
+        expanded.push({ kind: null, label: null, lines: trimmed })
+      }
+    }
+
+    for (let h = 0; h < headings.length; h += 1) {
+      const current = headings[h]
+      if (current === undefined) continue
+      const nextIndex = headings[h + 1]?.index ?? block.lines.length
+
+      if (current.index > cursor) {
+        pendingLoose.push(...block.lines.slice(cursor, current.index))
+      }
+
+      const body = trimSpacers(block.lines.slice(current.index + 1, nextIndex))
+      if (body.some((line) => line.kind !== 'spacer')) {
+        flushLoose()
+        expanded.push({ kind: null, label: current.label, lines: body })
+      } else {
+        pendingLoose.push(...block.lines.slice(current.index, nextIndex))
+      }
+      cursor = nextIndex
+    }
+
+    if (cursor < block.lines.length) {
+      pendingLoose.push(...block.lines.slice(cursor))
+    }
+    flushLoose()
+  }
+
+  return expanded
+}
 
 export function sectionTone(block: BlockHeader): SectionTone {
   if (block.label !== null && PRE_CHORUS_RE.test(block.label.trim())) return 'chorus'
@@ -93,10 +192,16 @@ function classifyBaseCode(block: BlockHeader, label: string): string {
  * Blocks where `sectionHeading(block) === null` are omitted so chip indexes stay 1:1 with cards.
  */
 export function buildSongMap(blocks: readonly BlockHeader[]): SongMapEntry[] {
+  const source: readonly BlockHeader[] = blocks.every(
+    (block): block is DisplaySection => block.lines !== undefined,
+  )
+    ? expandDisplaySections(blocks)
+    : blocks
+
   const raw: RawMapEntry[] = []
 
-  for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
-    const block = blocks[blockIndex]
+  for (let blockIndex = 0; blockIndex < source.length; blockIndex += 1) {
+    const block = source[blockIndex]
     if (block === undefined) continue
     const label = sectionHeading(block)
     if (label === null) continue

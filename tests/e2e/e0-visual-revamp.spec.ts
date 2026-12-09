@@ -231,6 +231,17 @@ test('E0-1 & E0-2: compact mobile Library header/rows, Filters Popover, touch sw
   await page.getByTestId('bulk-setlist-submit').click()
   await expect(page.getByTestId('add-to-setlist-dialog')).toHaveCount(0)
 
+  // Bulk Add to Setlist opens the newly created setlist immediately.
+  await expect(page).toHaveURL(/\/setlists\//)
+  await expect(page.getByRole('heading', { name: 'E0 Bulk Setlist' })).toBeVisible()
+
+  // Return to Library for Bulk Delete, then verify the setlist in Setlists supports right-swipe Perform.
+  await page
+    .getByRole('link', { name: t('nav.library') })
+    .first()
+    .click()
+  await page.getByTestId('library-search').fill('Song 10')
+  await expect.poll(() => page.getByTestId('song-row').count()).toBeLessThan(20)
   const filteredCountBefore = await page.getByTestId('song-row').count()
   await page.getByRole('button', { name: t('library.select') }).click()
   await page.getByTestId('song-row').last().locator('label').first().click()
@@ -242,7 +253,6 @@ test('E0-1 & E0-2: compact mobile Library header/rows, Filters Popover, touch sw
     .click()
   await expect(page.getByTestId('song-row')).toHaveCount(filteredCountBefore - 1)
 
-  // Verify the newly created setlist appears in Setlists and supports right-swipe Perform.
   await page
     .getByRole('link', { name: t('nav.setlists') })
     .first()
@@ -348,7 +358,26 @@ test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, a
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     expect(await seriousAxeViolations(page, `E0 Setlists (${colorScheme})`)).toEqual([])
     expect(await interactiveTargetsUnder44(page)).toEqual([])
+
+    await page
+      .getByRole('link', { name: t('nav.settings') })
+      .first()
+      .click()
+    await expect(page.getByTestId('settings-appearance')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    expect(await seriousAxeViolations(page, `E0 Settings (${colorScheme})`)).toEqual([])
+    expect(await interactiveTargetsUnder44(page)).toEqual([])
   }
+
+  // App-wide Appearance switch updates document.documentElement.dataset.theme cleanly.
+  await page.getByTestId('settings-appearance-dark').click()
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark')
+  await page.getByTestId('settings-appearance-light').click()
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('light')
+  await page.getByTestId('settings-appearance-system').click()
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.dataset.theme ?? null))
+    .toBeNull()
 
   for (const width of [820, 1280]) {
     await page.setViewportSize({ width, height: 900 })

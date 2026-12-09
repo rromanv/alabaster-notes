@@ -17,10 +17,12 @@ export type PerfFontSize = (typeof PERF_FONT_SIZES)[number]
 export type PerfLineSpacing = 'compact' | 'normal' | 'relaxed'
 export type PerfChordColor = 'default' | 'accent' | 'high-contrast'
 export type PerfContrast = 'standard' | 'high'
+export type AppTheme = 'system' | 'light' | 'dark'
 export type PerfTheme = 'system' | 'light' | 'dark'
 export type PerfDisplay = 'chordsAndLyrics' | 'lyricsOnly'
 
 export interface PreferenceValues {
+  'app.theme': AppTheme
   instrument: 'guitar' | 'piano'
   'editor.mode': 'visual' | 'source'
   'perf.fontSize': PerfFontSize
@@ -40,6 +42,7 @@ export type PreferenceValue<K extends PreferenceKey> = PreferenceValues[K]
 
 /** Portable device preferences included in full backups (never includes `backup.lastExportedAt`). */
 export const BACKUP_PREFERENCE_KEYS = [
+  'app.theme',
   'instrument',
   'editor.mode',
   'perf.fontSize',
@@ -63,6 +66,7 @@ const FontSizeSchema = z
 export const PREFERENCE_SCHEMAS: {
   readonly [K in PreferenceKey]: z.ZodType<PreferenceValues[K]>
 } = {
+  'app.theme': z.enum(['system', 'light', 'dark']),
   instrument: z.enum(['guitar', 'piano']),
   'editor.mode': z.enum(['visual', 'source']),
   'perf.fontSize': FontSizeSchema,
@@ -77,6 +81,7 @@ export const PREFERENCE_SCHEMAS: {
 }
 
 export const PREFERENCE_DEFAULTS: Readonly<PreferenceValues> = {
+  'app.theme': 'system',
   instrument: 'guitar',
   'editor.mode': 'visual',
   'perf.fontSize': 18,

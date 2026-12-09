@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { t, type CopyKey } from '@/copy/en'
 import { resolveConflict } from '@/db/library/sync-operations'
 import { isChunkLoadError } from '@/lib/chunk-error'
+import { useAppThemeSync } from '@/lib/theme'
 import { currentOf, navItems } from '@/nav/items'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
@@ -29,6 +30,7 @@ const readiness = useReadinessStore()
 const route = useRoute()
 const account = useAccountStore()
 const library = useLibraryStore()
+useAppThemeSync()
 
 const ConflictReviewDialog = defineAsyncComponent(() =>
   import('@/components/sync/ConflictReviewDialog.vue').catch((error: unknown) => {

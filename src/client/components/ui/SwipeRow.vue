@@ -14,6 +14,8 @@ const props = withDefaults(
     disabled?: boolean
     hasStartActions?: boolean
     hasEndActions?: boolean
+    fullSwipeStart?: boolean
+    fullSwipeEnd?: boolean
     startWidth?: number
     endWidth?: number
   }>(),
@@ -21,6 +23,8 @@ const props = withDefaults(
     disabled: false,
     hasStartActions: false,
     hasEndActions: false,
+    fullSwipeStart: false,
+    fullSwipeEnd: false,
     startWidth: 136,
     endWidth: 136,
   },
@@ -28,12 +32,16 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   'update:openId': [id: string | null]
+  'full-swipe-start': []
+  'full-swipe-end': []
 }>()
 
 const EDGE_DEADZONE_PX = 28
 const LOCK_THRESHOLD_PX = 12
 const LOCK_RATIO = 1.5
 const SNAP_THRESHOLD_PX = 48
+const FULL_SWIPE_EXTRA_PX = 44
+const FULL_SWIPE_RATIO = 0.55
 
 const rootEl = ref<HTMLElement | null>(null)
 const foregroundEl = ref<HTMLElement | null>(null)
@@ -55,8 +63,33 @@ const isOpen = computed(() => props.openId === props.id && offset.value !== 0)
 const showStart = computed(() => props.hasStartActions && offset.value > 0)
 const showEnd = computed(() => props.hasEndActions && offset.value < 0)
 
+function startCommitThreshold(): number {
+  const width = rootEl.value?.offsetWidth ?? 0
+  return Math.max(props.startWidth + FULL_SWIPE_EXTRA_PX, Math.round(width * FULL_SWIPE_RATIO))
+}
+
+function endCommitThreshold(): number {
+  const width = rootEl.value?.offsetWidth ?? 0
+  return Math.max(props.endWidth + FULL_SWIPE_EXTRA_PX, Math.round(width * FULL_SWIPE_RATIO))
+}
+
+const startCommit = computed(
+  () => props.fullSwipeStart && dragging.value && offset.value >= startCommitThreshold(),
+)
+const endCommit = computed(
+  () => props.fullSwipeEnd && dragging.value && offset.value <= -endCommitThreshold(),
+)
+
 const foregroundStyle = computed<CSSProperties>(() => ({
   transform: offset.value === 0 ? undefined : `translate3d(${offset.value}px, 0, 0)`,
+}))
+
+const startDrawerStyle = computed<CSSProperties>(() => ({
+  width: `${Math.max(props.startWidth, Math.round(offset.value))}px`,
+}))
+
+const endDrawerStyle = computed<CSSProperties>(() => ({
+  width: `${Math.max(props.endWidth, Math.round(-offset.value))}px`,
 }))
 
 function clearSuppressTimer(): void {
@@ -160,9 +193,26 @@ function onPointerMove(event: PointerEvent): void {
   }
 
   const raw = startOffset + dx
-  const min = props.hasEndActions ? -props.endWidth : 0
-  const max = props.hasStartActions ? props.startWidth : 0
+  const width = rootEl.value?.offsetWidth ?? 0
+  const min = props.hasEndActions
+    ? -(props.fullSwipeEnd
+        ? Math.max(props.endWidth + 72, Math.round(width * 0.75))
+        : props.endWidth)
+    : 0
+  const max = props.hasStartActions
+    ? props.fullSwipeStart
+      ? Math.max(props.startWidth + 72, Math.round(width * 0.75))
+      : props.startWidth
+    : 0
   offset.value = Math.max(min, Math.min(max, raw))
+}
+
+function scheduleSuppressReset(): void {
+  clearSuppressTimer()
+  suppressTimer = setTimeout(() => {
+    suppressNextClick = false
+    suppressTimer = null
+  }, 350)
 }
 
 function onPointerUp(event: PointerEvent): void {
@@ -172,7 +222,13 @@ function onPointerUp(event: PointerEvent): void {
   if (lock === 'horizontal') {
     const startSnap = Math.min(SNAP_THRESHOLD_PX, props.startWidth * 0.4)
     const endSnap = Math.min(SNAP_THRESHOLD_PX, props.endWidth * 0.4)
-    if (props.hasStartActions && offset.value >= startSnap) {
+    if (props.hasStartActions && props.fullSwipeStart && offset.value >= startCommitThreshold()) {
+      close(false)
+      emit('full-swipe-start')
+    } else if (props.hasEndActions && props.fullSwipeEnd && offset.value <= -endCommitThreshold()) {
+      close(false)
+      emit('full-swipe-end')
+    } else if (props.hasStartActions && offset.value >= startSnap) {
       offset.value = props.startWidth
       emit('update:openId', props.id)
     } else if (props.hasEndActions && offset.value <= -endSnap) {
@@ -182,11 +238,7 @@ function onPointerUp(event: PointerEvent): void {
       close(true)
     }
     suppressNextClick = true
-    clearSuppressTimer()
-    suppressTimer = setTimeout(() => {
-      suppressNextClick = false
-      suppressTimer = null
-    }, 350)
+    scheduleSuppressReset()
   }
 
   resetGesture()
@@ -196,6 +248,7 @@ function onPointerCancel(event: PointerEvent): void {
   if (activePointerId === null || event.pointerId !== activePointerId) return
   releaseCapture(event.pointerId)
   resetGesture()
+  if (suppressNextClick) scheduleSuppressReset()
   close(true)
 }
 
@@ -222,6 +275,10 @@ function onWindowBlur(): void {
   if (activePointerId !== null) {
     releaseCapture(activePointerId)
     resetGesture()
+  }
+  if (suppressNextClick) {
+    suppressNextClick = false
+    clearSuppressTimer()
   }
   close(false)
 }
@@ -322,19 +379,23 @@ onBeforeUnmount(() => {
     <div
       v-if="showStart"
       ref="startDrawerEl"
+      :style="startDrawerStyle"
       class="absolute inset-y-0 left-0 flex items-stretch group-first/row:[&>:first-child]:rounded-tl-[11px] group-last/row:[&>:first-child]:rounded-bl-[11px]"
+      :data-commit="startCommit ? 'true' : undefined"
       data-testid="swipe-start-actions"
     >
-      <slot name="start-actions" :close="() => close(true)" />
+      <slot name="start-actions" :close="() => close(true)" :commit="startCommit" />
     </div>
 
     <div
       v-if="showEnd"
       ref="endDrawerEl"
+      :style="endDrawerStyle"
       class="absolute inset-y-0 right-0 flex items-stretch group-first/row:[&>:last-child]:rounded-tr-[11px] group-last/row:[&>:last-child]:rounded-br-[11px]"
+      :data-commit="endCommit ? 'true' : undefined"
       data-testid="swipe-end-actions"
     >
-      <slot name="end-actions" :close="() => close(true)" />
+      <slot name="end-actions" :close="() => close(true)" :commit="endCommit" />
     </div>
 
     <div

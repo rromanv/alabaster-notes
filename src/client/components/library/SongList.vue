@@ -258,10 +258,9 @@ let restoreToHeadingOnEmpty = false
 watch(
   () => (props.locked === 'drafts' ? inScope.value.length : library.listSongs.length),
   (count) => {
-    if (count === 0 && restoreToHeadingOnEmpty) {
-      restoreToHeadingOnEmpty = false
-      headingTarget()?.focus()
-    }
+    if (!restoreToHeadingOnEmpty) return
+    restoreToHeadingOnEmpty = false
+    if (count === 0) headingTarget()?.focus()
   },
   { flush: 'post' },
 )
@@ -322,6 +321,7 @@ const archiveReturnSongId = ref<string | null>(null)
 const setlistDialogOpen = ref(false)
 const setlistTargetItems = ref<readonly AddSongsToSetlistItem[]>([])
 const setlistReturnSongId = ref<string | null>(null)
+const setlistNavigating = ref(false)
 
 const tagDialogOpen = ref(false)
 const tagTargetIds = ref<readonly string[]>([])
@@ -386,6 +386,7 @@ function openSwipeArchive(songId: string, title: string): void {
 
 function openBulkSetlist(): void {
   if (selected.value.size === 0) return
+  setlistNavigating.value = false
   setlistReturnSongId.value = null
   setlistTargetItems.value = results.value
     .filter((song) => selected.value.has(song.id))
@@ -394,6 +395,7 @@ function openBulkSetlist(): void {
 }
 
 function openSwipeSetlist(songId: string): void {
+  setlistNavigating.value = false
   setlistReturnSongId.value = songId
   setlistTargetItems.value = [{ songId }]
   setlistDialogOpen.value = true
@@ -408,6 +410,11 @@ function openBulkTag(): void {
 function dialogReturnFocus(rowSongId: string | null): HTMLElement | null {
   if (rowSongId !== null) return rowLinkTarget(rowSongId) ?? fallbackFocusTarget()
   return selecting.value ? null : fallbackFocusTarget()
+}
+
+function setlistDialogReturnFocus(): HTMLElement | null {
+  if (setlistNavigating.value) return null
+  return dialogReturnFocus(setlistReturnSongId.value)
 }
 
 async function onConfirmDelete(): Promise<void> {
@@ -538,11 +545,18 @@ async function onBulkToggleFavorite(): Promise<void> {
 }
 
 function onSetlistAdded(payload: {
+  readonly setlistId: string
   readonly setlistName: string
   readonly addedCount: number
 }): void {
+  const fromBulk = setlistReturnSongId.value === null
   failure.value = null
   if (selecting.value) doneSelecting()
+  if (fromBulk) {
+    setlistNavigating.value = true
+    void router.push({ name: 'setlist', params: { setlistId: payload.setlistId } })
+    return
+  }
   statusMessage.value =
     payload.addedCount === 1
       ? format('library.bulk.addedToSetlist.one', { name: payload.setlistName })
@@ -604,6 +618,9 @@ function clearSearch(): void {
 
 <template>
   <div :class="cn('flex flex-col gap-3', selecting && 'pb-44 md:pb-4')" data-testid="song-list">
+    <LiveRegion role="alert" :text="failure" class="text-sm text-destructive" />
+    <LiveRegion :text="statusMessage" class="sr-only" data-testid="song-list-status" />
+
     <EmptyState
       v-if="inScope.length === 0 && props.locked === 'drafts'"
       headline="empty.drafts.headline"
@@ -956,13 +973,10 @@ function clearSearch(): void {
       />
     </template>
 
-    <LiveRegion role="alert" :text="failure" class="text-sm text-destructive" />
-    <LiveRegion :text="statusMessage" class="sr-only" data-testid="song-list-status" />
-
     <AddToSetlistDialog
       v-model:open="setlistDialogOpen"
       :items="setlistTargetItems"
-      :return-focus="() => dialogReturnFocus(setlistReturnSongId)"
+      :return-focus="setlistDialogReturnFocus"
       @added="onSetlistAdded"
     />
 

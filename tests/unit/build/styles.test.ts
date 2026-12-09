@@ -95,7 +95,8 @@ function sliceBetween(startMarker: string, endMarker?: string): string {
 }
 
 const light = sliceBetween(':root {', '@media (prefers-color-scheme: dark)')
-const dark = sliceBetween('@media (prefers-color-scheme: dark)', '@theme inline')
+const dark = sliceBetween('@media (prefers-color-scheme: dark)', "html[data-theme='light']")
+const appDark = sliceBetween("html[data-theme='dark'] {", '@theme inline')
 const perfLight = sliceBetween("html[data-perf-theme='light'] {", "html[data-perf-theme='dark']")
 const perfDark = sliceBetween(
   "html[data-perf-theme='dark'] {",
@@ -106,17 +107,18 @@ const perfHighLight = sliceBetween(
   "@media (prefers-color-scheme: dark) {\n  html[data-perf-contrast='high'][data-perf-theme='system']",
 )
 const perfHighSystemDark = sliceBetween(
-  "@media (prefers-color-scheme: dark) {\n  html[data-perf-contrast='high'][data-perf-theme='system'] {",
+  "@media (prefers-color-scheme: dark) {\n  html[data-perf-contrast='high'][data-perf-theme='system']:where(:not([data-theme='light'])) {",
   "html[data-perf-contrast='high'][data-perf-theme='dark']",
 )
 const perfHighDark = sliceBetween(
-  "html[data-perf-contrast='high'][data-perf-theme='dark'] {",
+  "html[data-perf-contrast='high'][data-perf-theme='dark'],",
   "[data-perf-font='14']",
 )
 
-const ALL_SEVEN_CONTEXTS: ReadonlyArray<readonly [string, string]> = [
+const ALL_EIGHT_CONTEXTS: ReadonlyArray<readonly [string, string]> = [
   ['light (:root)', light],
   ['dark (@media)', dark],
+  ['app dark ([data-theme="dark"])', appDark],
   ['perf light', perfLight],
   ['perf dark', perfDark],
   ['perf high-contrast light/system', perfHighLight],
@@ -149,13 +151,14 @@ const SHARED_BASE_TOKENS = [
   'star-stroke',
   'section-chorus-bg',
   'section-chorus-fg',
-  'section-chorus-rail',
+  'section-chorus-surface',
+  'section-chorus-border',
   'section-bridge-bg',
   'section-bridge-fg',
-  'section-bridge-rail',
+  'section-bridge-surface',
+  'section-bridge-border',
   'section-verse-bg',
   'section-verse-fg',
-  'section-verse-rail',
   'destructive',
   'destructive-foreground',
   'border',
@@ -166,12 +169,19 @@ const SHARED_BASE_TOKENS = [
   'perf-chord-contrast',
 ] as const
 
-describe('theme tokens (Hybrid Integrated Accent Bridge + all 7 Performance contexts)', () => {
+describe('theme tokens (Hybrid Integrated Accent Bridge + app dark + all 7 Performance contexts)', () => {
   it('never uses polar color-mix(in oklch, ...) that shifts white tints toward pink', () => {
     expect(CSS).not.toContain('color-mix(in oklch')
   })
 
-  it.each(ALL_SEVEN_CONTEXTS)('meets WCAG 2.2 AA contrast across %s', (_label, block) => {
+  it('scopes prefers-color-scheme dark queries with :where() so Performance Mode overrides always win', () => {
+    expect(CSS).toContain(":root:where(:not([data-theme='light']))")
+    expect(CSS).toContain(
+      "html[data-perf-contrast='high'][data-perf-theme='system']:where(:not([data-theme='light']))",
+    )
+  })
+
+  it.each(ALL_EIGHT_CONTEXTS)('meets WCAG 2.2 AA contrast across %s', (_label, block) => {
     const bg = resolveOklab(block, 'background')
     const card = resolveOklab(block, 'card')
     const raised = resolveOklab(block, 'raised')
@@ -189,17 +199,23 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + all 7 Performance cont
     const starStroke = resolveOklab(block, 'star-stroke')
     const chorusBg = resolveOklab(block, 'section-chorus-bg')
     const chorusFg = resolveOklab(block, 'section-chorus-fg')
+    const chorusSurface = resolveOklab(block, 'section-chorus-surface')
     const bridgeBg = resolveOklab(block, 'section-bridge-bg')
     const bridgeFg = resolveOklab(block, 'section-bridge-fg')
+    const bridgeSurface = resolveOklab(block, 'section-bridge-surface')
     const verseBg = resolveOklab(block, 'section-verse-bg')
     const verseFg = resolveOklab(block, 'section-verse-fg')
 
     expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(fg, card)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(fg, raised)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(fg, chorusSurface)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(fg, bridgeSurface)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(mutedFg, bg)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(mutedFg, card)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(mutedFg, raised)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(mutedFg, chorusSurface)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(mutedFg, bridgeSurface)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(primaryFg, primary)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(primary, bg)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(primary, raised)).toBeGreaterThanOrEqual(4.5)
@@ -209,6 +225,8 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + all 7 Performance cont
     expect(contrast(ring, bg)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(chord, card)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(chord, bg)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(chord, chorusSurface)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(chord, bridgeSurface)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(keyPillFg, keyPill)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(bridgeText, card)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(bridgeText, bg)).toBeGreaterThanOrEqual(4.5)
@@ -220,11 +238,13 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + all 7 Performance cont
     expect(contrast(verseFg, verseBg)).toBeGreaterThanOrEqual(4.5)
   })
 
-  it.each(ALL_SEVEN_CONTEXTS)(
+  it.each(ALL_EIGHT_CONTEXTS)(
     'keeps Neutral, Warm, and High-contrast Performance chord colors distinct and >= 4.5:1 in %s',
     (_label, block) => {
       const bg = resolveOklab(block, 'background')
       const card = resolveOklab(block, 'card')
+      const chorusSurface = resolveOklab(block, 'section-chorus-surface')
+      const bridgeSurface = resolveOklab(block, 'section-bridge-surface')
       const def = oklchToken(block, 'perf-chord-default')
       const warm = oklchToken(block, 'perf-chord-accent')
       const hi = oklchToken(block, 'perf-chord-contrast')
@@ -240,6 +260,8 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + all 7 Performance cont
         const lab = oklchToOklab(token)
         expect(contrast(lab, card)).toBeGreaterThanOrEqual(4.5)
         expect(contrast(lab, bg)).toBeGreaterThanOrEqual(4.5)
+        expect(contrast(lab, chorusSurface)).toBeGreaterThanOrEqual(4.5)
+        expect(contrast(lab, bridgeSurface)).toBeGreaterThanOrEqual(4.5)
       }
     },
   )
@@ -255,10 +277,11 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + all 7 Performance cont
     )
   })
 
-  it('keeps Performance Light, Dark, and High-Contrast System Dark tokens aligned with their paired blocks', () => {
+  it('keeps App Dark, Performance Light/Dark, and High-Contrast System Dark tokens aligned with their paired blocks', () => {
     expect(oklchToken(perfHighLight, 'background').l).toBeGreaterThan(0.95)
     expect(oklchToken(perfHighSystemDark, 'background').l).toBeLessThan(0.15)
     for (const name of SHARED_BASE_TOKENS) {
+      expect(rawDecl(appDark, name)).toBe(rawDecl(dark, name))
       expect(rawDecl(perfLight, name)).toBe(rawDecl(light, name))
       expect(rawDecl(perfDark, name)).toBe(rawDecl(dark, name))
       expect(rawDecl(perfHighSystemDark, name)).toBe(rawDecl(perfHighDark, name))
@@ -278,13 +301,14 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + all 7 Performance cont
       '--color-star-stroke: var(--star-stroke);',
       '--color-section-chorus-bg: var(--section-chorus-bg);',
       '--color-section-chorus-fg: var(--section-chorus-fg);',
-      '--color-section-chorus-rail: var(--section-chorus-rail);',
+      '--color-section-chorus-surface: var(--section-chorus-surface);',
+      '--color-section-chorus-border: var(--section-chorus-border);',
       '--color-section-bridge-bg: var(--section-bridge-bg);',
       '--color-section-bridge-fg: var(--section-bridge-fg);',
-      '--color-section-bridge-rail: var(--section-bridge-rail);',
+      '--color-section-bridge-surface: var(--section-bridge-surface);',
+      '--color-section-bridge-border: var(--section-bridge-border);',
       '--color-section-verse-bg: var(--section-verse-bg);',
       '--color-section-verse-fg: var(--section-verse-fg);',
-      '--color-section-verse-rail: var(--section-verse-rail);',
       '--color-destructive-foreground: var(--destructive-foreground);',
     ]) {
       expect(themeBlock).toContain(mapped)

@@ -147,6 +147,19 @@ describe('SwipeRow (E0-04)', () => {
     expect(fg.style.transform).toBe('')
     expect(wrapper.find('[data-testid="act-start"]').exists()).toBe(false)
 
+    // Long swipe past commit threshold commits the trailing action and closes the row.
+    await wrapper.setProps({ fullSwipeStart: true, fullSwipeEnd: true })
+    await nextTick()
+    swipe(fg, 40, 260)
+    await nextTick()
+    expect(wrapper.emitted('full-swipe-start')).toHaveLength(1)
+    expect(openId).toBeNull()
+
+    swipe(fg, 340, 80)
+    await nextTick()
+    expect(wrapper.emitted('full-swipe-end')).toHaveLength(1)
+    expect(openId).toBeNull()
+
     wrapper.unmount()
   })
 })
@@ -250,7 +263,13 @@ describe('Library bulk management & swipe integration (E0-02, E0-04, E0-05)', ()
       .querySelector<HTMLFormElement>('[data-testid="add-to-setlist-dialog"] form')
       ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await app.settle()
-    expect(document.activeElement?.getAttribute('data-testid')).toBe('song-count')
+
+    // Bulk Add to Setlist opens the created setlist directly.
+    await vi.waitFor(() => {
+      expect(app?.router.currentRoute.value.name).toBe('setlist')
+    })
+    await app.settle()
+    expect(app.wrapper.text()).toContain('Worship Night')
 
     const { handle } = await app.enrolled.connection()
     if (handle.db === null) throw new Error('db closed')
@@ -260,7 +279,9 @@ describe('Library bulk management & swipe integration (E0-02, E0-04, E0-05)', ()
       (await tables.setlistEntries.toArray()).filter((e) => e.deletedAt === null),
     ).toHaveLength(3)
 
-    // Bulk Delete 2 songs: preserves setlist entries with snapshotted names and focuses song-count.
+    // Return to Library for Bulk Delete 2 songs: preserves setlist entries with snapshotted names and focuses song-count.
+    await app.router.push('/library')
+    await app.settle()
     const selectForDelete = app.wrapper
       .findAll('button')
       .find((b) => b.text().trim() === t('library.select'))
@@ -381,7 +402,7 @@ describe('SongView Back navigation, Song Map ribbon & section cards (E0-06, E0-0
     '{end_of_bridge}',
   ].join('\n')
 
-  it('renders Capo pill, left-accented section cards, and clickable Song Map chips that focus the section h3 with preventScroll', async () => {
+  it('renders Capo pill, full-border section cards, and clickable Song Map chips that focus the section h3 with preventScroll', async () => {
     app = await libraryApp(
       [song(1, { title: 'Great Is Thy Faithfulness' }), chart(1, 1, MULTI_SECTION_CHART)],
       `/songs/${songId(1)}`,
@@ -492,5 +513,50 @@ describe('SongView Back navigation, Song Map ribbon & section cards (E0-06, E0-0
     await app.wrapper.get('[data-testid="song-back"]').trigger('click')
     await app.settle()
     expect(app.router.currentRoute.value.name).toBe('library')
+  })
+
+  it('promotes {comment: Intro} and {comment: Verse 1} sections into unified cards and Song Map chips alongside {start_of_chorus}', async () => {
+    const mixedChart = [
+      '{title: Vamos A Cantar}',
+      '{key: D#}',
+      '{c: Intro}',
+      '[D#]',
+      '{start_of_chorus}',
+      'Vamos a [D#]cantar',
+      '{end_of_chorus}',
+      '{c: Verse 1}',
+      '[D#]Amamos todo de ti',
+    ].join('\n')
+    app = await libraryApp(
+      [song(1, { title: 'Vamos A Cantar' }), chart(1, 1, mixedChart)],
+      `/songs/${songId(1)}`,
+    )
+    expect(app.wrapper.findAll('[data-testid="chart-section-card"]')).toHaveLength(3)
+    expect(
+      app.wrapper.findAll('[data-testid="song-map-chip"]').map((c) => c.text().trim()),
+    ).toEqual(['I', 'C', 'V1'])
+  })
+})
+
+describe('Settings Appearance switch (E0-01)', () => {
+  it('switches document data-theme between dark, light, and system and persists preference', async () => {
+    localStorage.clear()
+    delete document.documentElement.dataset.theme
+    app = await libraryApp([song(1, { title: 'Grace' })], '/settings')
+
+    await app.wrapper.get('[data-testid="settings-appearance-dark"]').trigger('click')
+    await app.settle()
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(localStorage.getItem('alabaster:theme')).toBe('dark')
+
+    await app.wrapper.get('[data-testid="settings-appearance-light"]').trigger('click')
+    await app.settle()
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(localStorage.getItem('alabaster:theme')).toBe('light')
+
+    await app.wrapper.get('[data-testid="settings-appearance-system"]').trigger('click')
+    await app.settle()
+    expect(document.documentElement.dataset.theme).toBeUndefined()
+    expect(localStorage.getItem('alabaster:theme')).toBeNull()
   })
 })

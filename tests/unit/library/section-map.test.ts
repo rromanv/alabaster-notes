@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildSongMap, sectionHeading, sectionTone } from '@/library/section-map'
+import {
+  buildSongMap,
+  expandDisplaySections,
+  sectionHeading,
+  sectionTone,
+} from '@/library/section-map'
 
 describe('sectionHeading & sectionTone', () => {
   it('returns explicit label verbatim and falls back to known section kind headings', () => {
@@ -102,5 +107,47 @@ describe('buildSongMap', () => {
         { kind: 'verse', label: null },
       ]).map((e) => e.shortCode),
     ).toEqual(['V1', 'C', 'V2'])
+  })
+
+  it('promotes EN/ES {comment} section headers inside headerless blocks into unified display cards and Song Map chips', () => {
+    const blocks = [
+      {
+        kind: null,
+        label: null,
+        lines: [{ kind: 'comment', style: 'plain', text: 'Intro' }, { kind: 'lyrics' }],
+      },
+      {
+        kind: 'chorus',
+        label: null,
+        lines: [{ kind: 'lyrics' }],
+      },
+      {
+        kind: null,
+        label: null,
+        lines: [
+          { kind: 'lyrics' },
+          { kind: 'spacer' },
+          { kind: 'comment', style: 'plain', text: 'Verse 1:' },
+          { kind: 'comment', style: 'plain', text: 'Play softly on piano' },
+          { kind: 'lyrics' },
+          { kind: 'spacer' },
+          { kind: 'comment', style: 'plain', text: 'Chorus' },
+        ],
+      },
+    ]
+
+    const expanded = expandDisplaySections(blocks)
+    expect(expanded.map((b) => [b.kind, b.label, b.lines.length])).toEqual([
+      [null, 'Intro', 1],
+      ['chorus', null, 1],
+      [null, null, 1],
+      [null, 'Verse 1', 2],
+      [null, null, 1],
+    ])
+    expect(buildSongMap(blocks).map((e) => [e.blockIndex, e.shortCode, e.label, e.tone])).toEqual([
+      [0, 'I', 'Intro', 'muted'],
+      [1, 'C', 'Chorus', 'chorus'],
+      [3, 'V1', 'Verse 1', 'verse'],
+    ])
   })
 })

@@ -1151,6 +1151,8 @@ export const proposed = {
   'setlists.status.restored': 'Restored “{name}”.',
   'setlists.status.deleted': 'Deleted “{name}”.',
   'song.sectionMap': 'Song sections',
+  'settings.appearance': 'Appearance',
+  'settings.appearanceHelp': 'Choose light, dark, or match your device appearance.',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const

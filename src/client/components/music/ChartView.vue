@@ -2,14 +2,20 @@
 import { computed } from 'vue'
 
 import { format, t } from '@/copy/en'
-import { sectionHeading, sectionTone, type SectionTone } from '@/library/section-map'
+import {
+  expandDisplaySections,
+  sectionHeading,
+  sectionTone,
+  type SectionTone,
+} from '@/library/section-map'
 import { cn } from '@/lib/utils'
 import type { ChartLayout, ChartNotice, LayoutLine } from '@/music'
 
 /**
  * Renders a `ChartLayout` (B1 PLAN.md §5, E0-08) and nothing else: no controls, no storage.
- * Named/typed sections render as left-accented color-coded cards; unknown/headerless blocks stay
- * borderless. Every chord stays bound to its word with `min-h-lh` baseline parity (B2-6).
+ * Named/typed sections (including standard `{comment: Verse 1}` / `{comment: Intro}` headings)
+ * render as full-border cards with subtle tonal distinction; headerless blocks stay borderless.
+ * Every chord stays bound to its word with `min-h-lh` baseline parity (B2-6).
  */
 const props = defineProps<{
   layout: ChartLayout
@@ -17,11 +23,11 @@ const props = defineProps<{
   sectionIdPrefix?: string
 }>()
 
-const RAIL_CLASSES: Readonly<Record<SectionTone, string>> = {
-  chorus: 'border-l-section-chorus-rail',
-  bridge: 'border-l-section-bridge-rail',
-  verse: 'border-l-section-verse-rail',
-  muted: 'border-l-border',
+const CARD_CLASSES: Readonly<Record<SectionTone, string>> = {
+  chorus: 'border-section-chorus-border bg-section-chorus-surface',
+  bridge: 'border-section-bridge-border bg-section-bridge-surface',
+  verse: 'border-border bg-card',
+  muted: 'border-border bg-card',
 }
 
 const BADGE_CLASSES: Readonly<Record<SectionTone, string>> = {
@@ -32,7 +38,7 @@ const BADGE_CLASSES: Readonly<Record<SectionTone, string>> = {
 }
 
 const renderedBlocks = computed(() =>
-  props.layout.blocks.map((block, blockIndex) => {
+  expandDisplaySections(props.layout.blocks).map((block, blockIndex) => {
     const label = sectionHeading(block)
     return {
       block,
@@ -103,9 +109,9 @@ const COMMENT_CLASSES = {
       :class="
         label !== null && tone !== null
           ? cn(
-              'scroll-mt-[calc(1rem+env(safe-area-inset-top))] space-y-1 rounded-xl border border-l-[3.5px] bg-card',
-              props.performance ? 'px-2.5 py-2.5 sm:px-4' : 'px-3.5 py-3',
-              RAIL_CLASSES[tone],
+              'scroll-mt-[calc(1rem+env(safe-area-inset-top))] space-y-1 rounded-xl border',
+              props.performance ? 'px-3 py-3 sm:px-4' : 'px-3.5 py-3',
+              CARD_CLASSES[tone],
             )
           : 'space-y-1'
       "
@@ -116,7 +122,7 @@ const COMMENT_CLASSES = {
         data-programmatic-focus
         :class="
           cn(
-            'mb-1.5 inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold tracking-wider uppercase',
+            'mb-2 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-wider uppercase',
             BADGE_CLASSES[tone],
           )
         "

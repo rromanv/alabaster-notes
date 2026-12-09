@@ -6,12 +6,15 @@ import { createPinia } from 'pinia'
 import { createApp } from 'vue'
 
 import App from './App.vue'
+import { initAppTheme } from './lib/theme'
 import { startReadiness } from './readiness/runtime'
 import { bindChunkRecovery } from './readiness/chunk-recovery'
 import { createAppRouter } from './router'
 import { useAccountStore } from './stores/account'
 import { useLibraryStore } from './stores/library'
 import { useReadinessStore } from './stores/readiness'
+
+initAppTheme()
 
 const pinia = createPinia()
 const router = createAppRouter()

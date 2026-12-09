@@ -60,14 +60,25 @@ const showEdited = computed(
       :disabled="selecting"
       has-start-actions
       has-end-actions
+      full-swipe-start
+      full-swipe-end
       :start-width="144"
       :end-width="144"
       @update:open-id="(id) => emit('update:openSwipeId', id)"
+      @full-swipe-start="emit('add-to-setlist')"
+      @full-swipe-end="emit('delete')"
     >
-      <template #start-actions="{ close }">
+      <template #start-actions="{ close, commit }">
         <button
           type="button"
-          class="flex min-h-11 min-w-11 w-[72px] flex-col items-center justify-center gap-0.5 bg-raised px-1 text-xs font-medium text-bridge-text"
+          :class="
+            cn(
+              'flex min-h-11 flex-col items-center justify-center gap-0.5 bg-raised text-xs font-medium text-bridge-text transition-all duration-150',
+              commit
+                ? 'w-0 overflow-hidden px-0 opacity-0 pointer-events-none'
+                : 'min-w-11 w-[72px] px-1',
+            )
+          "
           :aria-label="
             song.isFavorite
               ? format('library.swipe.unfavorite', { title: song.title })
@@ -90,7 +101,12 @@ const showEdited = computed(
         </button>
         <button
           type="button"
-          class="flex min-h-11 min-w-11 w-[72px] flex-col items-center justify-center gap-0.5 bg-primary px-1 text-xs font-medium text-primary-foreground"
+          :class="
+            cn(
+              'flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 bg-primary text-xs font-medium text-primary-foreground transition-all duration-150',
+              commit ? 'flex-1 px-3' : 'w-[72px] px-1',
+            )
+          "
           :aria-label="format('library.swipe.addToSetlist', { title: song.title })"
           data-testid="swipe-add-to-setlist"
           @click="
@@ -105,11 +121,18 @@ const showEdited = computed(
         </button>
       </template>
 
-      <template #end-actions="{ close }">
+      <template #end-actions="{ close, commit }">
         <button
           v-if="song.isArchived"
           type="button"
-          class="flex min-h-11 min-w-11 w-[72px] flex-col items-center justify-center gap-0.5 bg-secondary px-1 text-xs font-medium text-secondary-foreground"
+          :class="
+            cn(
+              'flex min-h-11 flex-col items-center justify-center gap-0.5 bg-secondary text-xs font-medium text-secondary-foreground transition-all duration-150',
+              commit
+                ? 'w-0 overflow-hidden px-0 opacity-0 pointer-events-none'
+                : 'min-w-11 w-[72px] px-1',
+            )
+          "
           :aria-label="format('library.swipe.restore', { title: song.title })"
           data-testid="swipe-restore"
           @click="
@@ -125,7 +148,14 @@ const showEdited = computed(
         <button
           v-else
           type="button"
-          class="flex min-h-11 min-w-11 w-[72px] flex-col items-center justify-center gap-0.5 bg-secondary px-1 text-xs font-medium text-secondary-foreground"
+          :class="
+            cn(
+              'flex min-h-11 flex-col items-center justify-center gap-0.5 bg-secondary text-xs font-medium text-secondary-foreground transition-all duration-150',
+              commit
+                ? 'w-0 overflow-hidden px-0 opacity-0 pointer-events-none'
+                : 'min-w-11 w-[72px] px-1',
+            )
+          "
           :aria-label="format('library.swipe.archive', { title: song.title })"
           data-testid="swipe-archive"
           @click="
@@ -140,7 +170,12 @@ const showEdited = computed(
         </button>
         <button
           type="button"
-          class="flex min-h-11 min-w-11 w-[72px] flex-col items-center justify-center gap-0.5 bg-destructive px-1 text-xs font-medium text-destructive-foreground"
+          :class="
+            cn(
+              'flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 bg-destructive text-xs font-medium text-destructive-foreground transition-all duration-150',
+              commit ? 'flex-1 px-3' : 'w-[72px] px-1',
+            )
+          "
           :aria-label="format('library.swipe.delete', { title: song.title })"
           data-testid="swipe-delete"
           @click="

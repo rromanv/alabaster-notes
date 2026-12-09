@@ -158,10 +158,9 @@ let restoreToHeadingOnEmpty = false
 watch(
   () => totalActive.value + totalArchived.value,
   (total) => {
-    if (total === 0 && restoreToHeadingOnEmpty) {
-      restoreToHeadingOnEmpty = false
-      document.getElementById('setlists-heading')?.focus()
-    }
+    if (!restoreToHeadingOnEmpty) return
+    restoreToHeadingOnEmpty = false
+    if (total === 0) document.getElementById('setlists-heading')?.focus()
   },
   { flush: 'post' },
 )
@@ -342,13 +341,22 @@ async function onConfirmDelete(): Promise<void> {
               v-model:open-id="openSwipeId"
               :has-start-actions="item.entryCount > 0"
               has-end-actions
+              :full-swipe-start="item.entryCount > 0"
+              full-swipe-end
               :start-width="84"
               :end-width="144"
+              @full-swipe-start="onSwipePerform(item.setlist.id, () => undefined)"
+              @full-swipe-end="openSwipeDelete(item.setlist.id, item.setlist.name, () => undefined)"
             >
-              <template #start-actions="{ close }">
+              <template #start-actions="{ close, commit }">
                 <button
                   type="button"
-                  class="flex min-h-11 min-w-11 w-[84px] flex-col items-center justify-center gap-0.5 bg-primary px-1 text-xs font-medium text-primary-foreground"
+                  :class="
+                    cn(
+                      'flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 bg-primary text-xs font-medium text-primary-foreground transition-all duration-150',
+                      commit ? 'flex-1 px-3' : 'w-[84px] px-1',
+                    )
+                  "
                   :aria-label="format('setlists.swipe.perform', { name: item.setlist.name })"
                   data-testid="setlist-swipe-perform"
                   @click="onSwipePerform(item.setlist.id, close)"
@@ -358,11 +366,18 @@ async function onConfirmDelete(): Promise<void> {
                 </button>
               </template>
 
-              <template #end-actions="{ close }">
+              <template #end-actions="{ close, commit }">
                 <button
                   v-if="item.setlist.isArchived"
                   type="button"
-                  class="flex min-h-11 min-w-11 w-[72px] flex-col items-center justify-center gap-0.5 bg-secondary px-1 text-xs font-medium text-secondary-foreground"
+                  :class="
+                    cn(
+                      'flex min-h-11 flex-col items-center justify-center gap-0.5 bg-secondary text-xs font-medium text-secondary-foreground transition-all duration-150',
+                      commit
+                        ? 'w-0 overflow-hidden px-0 opacity-0 pointer-events-none'
+                        : 'min-w-11 w-[72px] px-1',
+                    )
+                  "
                   :aria-label="format('setlists.swipe.restore', { name: item.setlist.name })"
                   data-testid="setlist-swipe-restore"
                   @click="onSwipeRestore(item.setlist.id, item.setlist.name, close)"
@@ -373,7 +388,14 @@ async function onConfirmDelete(): Promise<void> {
                 <button
                   v-else
                   type="button"
-                  class="flex min-h-11 min-w-11 w-[72px] flex-col items-center justify-center gap-0.5 bg-secondary px-1 text-xs font-medium text-secondary-foreground"
+                  :class="
+                    cn(
+                      'flex min-h-11 flex-col items-center justify-center gap-0.5 bg-secondary text-xs font-medium text-secondary-foreground transition-all duration-150',
+                      commit
+                        ? 'w-0 overflow-hidden px-0 opacity-0 pointer-events-none'
+                        : 'min-w-11 w-[72px] px-1',
+                    )
+                  "
                   :aria-label="format('setlists.swipe.archive', { name: item.setlist.name })"
                   data-testid="setlist-swipe-archive"
                   @click="openSwipeArchive(item.setlist.id, item.setlist.name, close)"
@@ -383,7 +405,12 @@ async function onConfirmDelete(): Promise<void> {
                 </button>
                 <button
                   type="button"
-                  class="flex min-h-11 min-w-11 w-[72px] flex-col items-center justify-center gap-0.5 bg-destructive px-1 text-xs font-medium text-destructive-foreground"
+                  :class="
+                    cn(
+                      'flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 bg-destructive text-xs font-medium text-destructive-foreground transition-all duration-150',
+                      commit ? 'flex-1 px-3' : 'w-[72px] px-1',
+                    )
+                  "
                   :aria-label="format('setlists.swipe.delete', { name: item.setlist.name })"
                   data-testid="setlist-swipe-delete"
                   @click="openSwipeDelete(item.setlist.id, item.setlist.name, close)"
