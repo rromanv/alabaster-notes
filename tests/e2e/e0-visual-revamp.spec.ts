@@ -165,8 +165,32 @@ test('E0-1 & E0-2: compact mobile Library header/rows, Filters Popover, touch sw
     format('library.count.other', { count: initialCount - 1 }),
   )
 
-  // Bulk Select mode: bottom row clears fixed BulkActionBar + tab bar when scrolled & focused.
+  // Bulk Select mode on >100 songs: Show more songs clears fixed BulkActionBar + tab bar on 390px.
+  await page.getByRole('button', { name: t('library.select') }).click()
+  await expect(page.getByTestId('bulk-action-bar')).toBeVisible()
+  expect(await interactiveTargetsUnder44(page)).toEqual([])
+  const showMoreBtn = page.getByTestId('show-more-songs')
+  await expect(showMoreBtn).toBeVisible()
+  await showMoreBtn.scrollIntoViewIfNeeded()
+  await showMoreBtn.focus()
+  const showMoreClearance = await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('[data-testid="bulk-action-bar"]')
+    const active = document.activeElement as HTMLElement | null
+    if (bar === null || active === null) return null
+    return {
+      activeBottom: active.getBoundingClientRect().bottom,
+      barTop: bar.getBoundingClientRect().top,
+    }
+  })
+  expect(showMoreClearance).not.toBeNull()
+  if (showMoreClearance !== null) {
+    expect(showMoreClearance.activeBottom).toBeLessThanOrEqual(showMoreClearance.barTop + 1)
+  }
+  await page.getByRole('button', { name: t('library.selectDone') }).click()
+
+  // Filtered Bulk Select mode: bottom row clears fixed BulkActionBar + tab bar when scrolled & focused.
   await page.getByTestId('library-search').fill('Song 10')
+  await expect.poll(() => page.getByTestId('song-row').count()).toBeLessThan(20)
   await expect(page.getByTestId('song-row').first()).toBeVisible()
   await page.getByRole('button', { name: t('library.select') }).click()
   await expect(page.getByTestId('bulk-action-bar')).toBeVisible()
@@ -205,6 +229,17 @@ test('E0-1 & E0-2: compact mobile Library header/rows, Filters Popover, touch sw
   await page.getByTestId('bulk-setlist-submit').click()
   await expect(page.getByTestId('add-to-setlist-dialog')).toHaveCount(0)
 
+  const filteredCountBefore = await page.getByTestId('song-row').count()
+  await page.getByRole('button', { name: t('library.select') }).click()
+  await page.getByTestId('song-row').last().locator('label').first().click()
+  await page.getByTestId('bulk-delete').click()
+  await expect(page.getByTestId('confirm-dialog')).toBeVisible()
+  await page
+    .getByTestId('confirm-dialog')
+    .getByRole('button', { name: t('action.delete'), exact: true })
+    .click()
+  await expect(page.getByTestId('song-row')).toHaveCount(filteredCountBefore - 1)
+
   // Verify the newly created setlist appears in Setlists and supports right-swipe Perform.
   await page
     .getByRole('link', { name: t('nav.setlists') })
@@ -216,7 +251,7 @@ test('E0-1 & E0-2: compact mobile Library header/rows, Filters Popover, touch sw
   await expect(newSetlistRow.getByTestId('setlist-swipe-perform')).toBeVisible()
 })
 
-test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, and Light/Dark axe + 44x44 sweeps', async () => {
+test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, and Light/Dark axe + 44x44 + overflow sweeps @webkit', async () => {
   test.setTimeout(120_000)
   const { page } = await enrolled({ viewport: { width: 390, height: 844 }, touch: true })
 
@@ -280,11 +315,13 @@ test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, a
     await page.emulateMedia({ colorScheme })
     await page.goto(`${proxy.origin}/library`)
     await expect(page.getByTestId('song-row').first()).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     expect(await seriousAxeViolations(page, `E0 Library (${colorScheme})`)).toEqual([])
     expect(await interactiveTargetsUnder44(page)).toEqual([])
 
     await page.getByTestId('filters-trigger').click()
     await expect(page.getByTestId('filters-popover')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     expect(await seriousAxeViolations(page, `E0 Filters Popover (${colorScheme})`)).toEqual([])
     await page.keyboard.press('Escape')
 
@@ -297,6 +334,7 @@ test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, a
     await expect(page.getByTestId('song-row')).toHaveCount(1)
     await page.getByTestId('song-row').first().getByRole('link').first().click()
     await expect(page.getByTestId('song-map-ribbon')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     expect(await seriousAxeViolations(page, `E0 SongView (${colorScheme})`)).toEqual([])
     expect(await interactiveTargetsUnder44(page)).toEqual([])
 
@@ -305,8 +343,18 @@ test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, a
       .first()
       .click()
     await expect(page.getByTestId('setlist-row').first()).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     expect(await seriousAxeViolations(page, `E0 Setlists (${colorScheme})`)).toEqual([])
     expect(await interactiveTargetsUnder44(page)).toEqual([])
+  }
+
+  for (const width of [820, 1280]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto(`${proxy.origin}/library`)
+    await expect(page.getByTestId('song-row').first()).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    )
   }
 
   expect(await session?.violations()).toEqual([])

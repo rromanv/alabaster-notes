@@ -1,9 +1,8 @@
-import { MAX_ZIP_ENTRIES } from '@/archive/zip'
 import { isKeyValue } from '@/music/light'
 
 import { isRealCalendarDate } from '../../../shared/date'
 import type { EntityBody } from '../../../shared/entities'
-import { LIMITS } from '../../../shared/limits'
+import { LIMITS, MAX_SETLIST_ENTRIES } from '../../../shared/limits'
 import type { ArrangementRecord, SetlistEntryRecord, SetlistRecord, SongRecord } from '../records'
 
 import { byCreation, byEntryOrder } from './live'
@@ -260,7 +259,7 @@ export function addSetlistEntry(
 }
 
 /** Keeps setlist bundle entry count (1 manifest + N charts) within `MAX_ZIP_ENTRIES` (250). */
-export const MAX_SETLIST_ENTRIES = MAX_ZIP_ENTRIES - 1
+export { MAX_SETLIST_ENTRIES }
 
 export type AddSongsToSetlistTarget =
   | { readonly kind: 'existing'; readonly setlistId: string }

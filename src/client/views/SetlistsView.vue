@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Archive, ArchiveRestore, Download, Play, Plus, Trash2 } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
@@ -19,11 +19,14 @@ import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
 import { cn } from '@/lib/utils'
 import { useSetlists } from '@/setlists/use-setlists'
+import { useReadinessStore } from '@/stores/readiness'
 
 const router = useRouter()
 const owner = useOwnerSession()
+const readiness = useReadinessStore()
 const items = useSetlists()
 
+const setlistCountEl = ref<HTMLElement | null>(null)
 const filter = ref<'active' | 'archived'>('active')
 const createOpen = ref(false)
 const importOpen = ref(false)
@@ -136,9 +139,42 @@ function openSwipeDelete(id: string, name: string, close: () => void): void {
   deleteConfirmOpen.value = true
 }
 
+function fallbackFocusTarget(preferHeading = false): HTMLElement | null {
+  if (!preferHeading && setlistCountEl.value !== null && setlistCountEl.value.isConnected) {
+    return setlistCountEl.value
+  }
+  return document.getElementById('setlists-heading')
+}
+
+function rowReturnFocus(id: string | undefined): HTMLElement | null {
+  if (id !== undefined) {
+    const link = document.querySelector<HTMLElement>(`[data-setlist="${id}"] a`)
+    if (link !== null) return link
+  }
+  return fallbackFocusTarget()
+}
+
+let restoreToHeadingOnEmpty = false
+watch(
+  () => totalActive.value + totalArchived.value,
+  (total) => {
+    if (total === 0 && restoreToHeadingOnEmpty) {
+      restoreToHeadingOnEmpty = false
+      document.getElementById('setlists-heading')?.focus()
+    }
+  },
+  { flush: 'post' },
+)
+
+async function moveFocusAfterRemoval(willBeEmpty = false): Promise<void> {
+  restoreToHeadingOnEmpty = true
+  await nextTick()
+  fallbackFocusTarget(willBeEmpty)?.focus()
+}
+
 async function onConfirmArchive(): Promise<void> {
   const target = pendingArchive.value
-  if (target === null || mutating.value) return
+  if (readiness.resuming || target === null || mutating.value) return
   const deps = owner.deps()
   if (deps === null) {
     actionError.value = t(failureKey('stale'))
@@ -153,6 +189,7 @@ async function onConfirmArchive(): Promise<void> {
       return
     }
     statusMessage.value = format('setlists.status.archived', { name: target.name })
+    await moveFocusAfterRemoval(false)
   } finally {
     mutating.value = false
   }
@@ -160,7 +197,7 @@ async function onConfirmArchive(): Promise<void> {
 
 async function onSwipeRestore(id: string, name: string, close: () => void): Promise<void> {
   close()
-  if (mutating.value) return
+  if (readiness.resuming || mutating.value) return
   const deps = owner.deps()
   if (deps === null) {
     actionError.value = t(failureKey('stale'))
@@ -175,6 +212,7 @@ async function onSwipeRestore(id: string, name: string, close: () => void): Prom
       return
     }
     statusMessage.value = format('setlists.status.restored', { name })
+    await moveFocusAfterRemoval(false)
   } finally {
     mutating.value = false
   }
@@ -182,12 +220,13 @@ async function onSwipeRestore(id: string, name: string, close: () => void): Prom
 
 async function onConfirmDelete(): Promise<void> {
   const target = pendingDelete.value
-  if (target === null || mutating.value) return
+  if (readiness.resuming || target === null || mutating.value) return
   const deps = owner.deps()
   if (deps === null) {
     actionError.value = t(failureKey('stale'))
     return
   }
+  const willBeEmpty = totalActive.value + totalArchived.value <= 1
   mutating.value = true
   actionError.value = null
   try {
@@ -197,6 +236,7 @@ async function onConfirmDelete(): Promise<void> {
       return
     }
     statusMessage.value = format('setlists.status.deleted', { name: target.name })
+    await moveFocusAfterRemoval(willBeEmpty)
   } finally {
     mutating.value = false
   }
@@ -238,7 +278,15 @@ async function onConfirmDelete(): Promise<void> {
           v-if="totalActive > 0 || totalArchived > 0"
           class="flex flex-wrap items-center justify-between gap-3"
         >
-          <p class="text-sm text-muted-foreground" data-testid="setlist-count">{{ countText }}</p>
+          <p
+            ref="setlistCountEl"
+            tabindex="-1"
+            data-programmatic-focus
+            class="text-sm text-muted-foreground"
+            data-testid="setlist-count"
+          >
+            {{ countText }}
+          </p>
           <ToggleGroup
             v-if="totalArchived > 0"
             type="single"
@@ -285,7 +333,8 @@ async function onConfirmDelete(): Promise<void> {
           <li
             v-for="item in visible"
             :key="item.setlist.id"
-            class="border-b last:border-b-0"
+            :data-setlist="item.setlist.id"
+            class="group/row border-b last:border-b-0"
             data-testid="setlist-row"
           >
             <SwipeRow
@@ -399,6 +448,7 @@ async function onConfirmDelete(): Promise<void> {
         "
         :body="t('setlists.confirmArchive.body')"
         :confirm="t('action.archive')"
+        :return-focus="() => rowReturnFocus(pendingArchive?.id)"
         @confirm="onConfirmArchive"
       />
 
@@ -409,6 +459,7 @@ async function onConfirmDelete(): Promise<void> {
         "
         :body="t('setlist.confirmDelete.body')"
         :confirm="t('setlist.delete')"
+        :return-focus="() => rowReturnFocus(pendingDelete?.id)"
         destructive
         @confirm="onConfirmDelete"
       />

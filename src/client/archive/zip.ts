@@ -7,8 +7,10 @@
  * Extraction streams through JSZip's `internalStream('uint8array')` with incremental byte caps
  * and IEEE CRC-32 verification so forged headers or ZIP bombs abort before allocating buffers.
  */
+import { MAX_ZIP_ENTRIES } from '../../shared/limits'
+
+export { MAX_ZIP_ENTRIES }
 export const MAX_ZIP_BYTES = 10 * 1024 * 1024
-export const MAX_ZIP_ENTRIES = 250
 export const MAX_EXPANDED_BYTES = 20 * 1024 * 1024
 
 export type ZipErrorCode =

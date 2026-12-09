@@ -237,14 +237,39 @@ async function onFavorite(songId: string, value: boolean): Promise<void> {
   failure.value = result.kind === 'ok' ? null : t(failureKey(result.kind))
 }
 
-async function moveFocusAfterRemoval(): Promise<void> {
-  await nextTick()
-  if (songCountEl.value !== null) {
-    songCountEl.value.focus()
-    return
-  }
+function headingTarget(): HTMLElement | null {
   const headingId = props.locked === 'drafts' ? 'drafts-heading' : 'library-heading'
-  document.getElementById(headingId)?.focus()
+  return document.getElementById(headingId)
+}
+
+function fallbackFocusTarget(preferHeading = false): HTMLElement | null {
+  if (!preferHeading && songCountEl.value !== null && songCountEl.value.isConnected) {
+    return songCountEl.value
+  }
+  return headingTarget()
+}
+
+function rowLinkTarget(songId: string | null): HTMLElement | null {
+  if (songId === null) return null
+  return document.querySelector<HTMLElement>(`[data-song="${songId}"] a`)
+}
+
+let restoreToHeadingOnEmpty = false
+watch(
+  () => (props.locked === 'drafts' ? inScope.value.length : library.listSongs.length),
+  (count) => {
+    if (count === 0 && restoreToHeadingOnEmpty) {
+      restoreToHeadingOnEmpty = false
+      headingTarget()?.focus()
+    }
+  },
+  { flush: 'post' },
+)
+
+async function moveFocusAfterRemoval(willBeEmpty = false): Promise<void> {
+  restoreToHeadingOnEmpty = true
+  await nextTick()
+  fallbackFocusTarget(willBeEmpty)?.focus()
 }
 
 // Select, bulk actions, and swipe-triggered dialogs --------------------------------------------
@@ -287,13 +312,16 @@ const allSelectedArchived = computed(
 const deleteConfirmOpen = ref(false)
 const deleteTargetIds = ref<readonly string[]>([])
 const deleteSingleTitle = ref<string | null>(null)
+const deleteReturnSongId = ref<string | null>(null)
 
 const archiveConfirmOpen = ref(false)
 const archiveTargetIds = ref<readonly string[]>([])
 const archiveSingleTitle = ref<string | null>(null)
+const archiveReturnSongId = ref<string | null>(null)
 
 const setlistDialogOpen = ref(false)
 const setlistTargetItems = ref<readonly AddSongsToSetlistItem[]>([])
+const setlistReturnSongId = ref<string | null>(null)
 
 const tagDialogOpen = ref(false)
 const tagTargetIds = ref<readonly string[]>([])
@@ -313,7 +341,7 @@ const deleteDialogBody = computed(() => {
   if (count >= LARGE_DELETE_THRESHOLD) {
     return format('library.bulk.deleteBodyLarge', { count })
   }
-  return t('library.bulk.deleteBody')
+  return count === 1 ? t('library.bulk.deleteBody.one') : t('library.bulk.deleteBody')
 })
 
 const archiveDialogTitle = computed(() => {
@@ -329,12 +357,14 @@ const archiveDialogTitle = computed(() => {
 function openBulkDelete(): void {
   if (selected.value.size === 0) return
   deleteSingleTitle.value = null
+  deleteReturnSongId.value = null
   deleteTargetIds.value = [...selected.value]
   deleteConfirmOpen.value = true
 }
 
 function openSwipeDelete(songId: string, title: string): void {
   deleteSingleTitle.value = title
+  deleteReturnSongId.value = songId
   deleteTargetIds.value = [songId]
   deleteConfirmOpen.value = true
 }
@@ -342,18 +372,21 @@ function openSwipeDelete(songId: string, title: string): void {
 function openBulkArchive(): void {
   if (selected.value.size === 0) return
   archiveSingleTitle.value = null
+  archiveReturnSongId.value = null
   archiveTargetIds.value = [...selected.value]
   archiveConfirmOpen.value = true
 }
 
 function openSwipeArchive(songId: string, title: string): void {
   archiveSingleTitle.value = title
+  archiveReturnSongId.value = songId
   archiveTargetIds.value = [songId]
   archiveConfirmOpen.value = true
 }
 
 function openBulkSetlist(): void {
   if (selected.value.size === 0) return
+  setlistReturnSongId.value = null
   setlistTargetItems.value = results.value
     .filter((song) => selected.value.has(song.id))
     .map((song) => ({ songId: song.id }))
@@ -361,6 +394,7 @@ function openBulkSetlist(): void {
 }
 
 function openSwipeSetlist(songId: string): void {
+  setlistReturnSongId.value = songId
   setlistTargetItems.value = [{ songId }]
   setlistDialogOpen.value = true
 }
@@ -371,8 +405,13 @@ function openBulkTag(): void {
   tagDialogOpen.value = true
 }
 
+function dialogReturnFocus(rowSongId: string | null): HTMLElement | null {
+  if (rowSongId !== null) return rowLinkTarget(rowSongId) ?? fallbackFocusTarget()
+  return selecting.value ? null : fallbackFocusTarget()
+}
+
 async function onConfirmDelete(): Promise<void> {
-  if (bulkBusy.value || deleteTargetIds.value.length === 0) return
+  if (readiness.resuming || bulkBusy.value || deleteTargetIds.value.length === 0) return
   const deps = owner.deps()
   if (deps === null) {
     failure.value = t(failureKey('stale'))
@@ -403,7 +442,7 @@ async function onConfirmDelete(): Promise<void> {
 }
 
 async function onConfirmArchive(): Promise<void> {
-  if (bulkBusy.value || archiveTargetIds.value.length === 0) return
+  if (readiness.resuming || bulkBusy.value || archiveTargetIds.value.length === 0) return
   const deps = owner.deps()
   if (deps === null) {
     failure.value = t(failureKey('stale'))
@@ -434,7 +473,7 @@ async function onConfirmArchive(): Promise<void> {
 }
 
 async function runRestore(ids: readonly string[], exitSelection: boolean): Promise<void> {
-  if (bulkBusy.value || ids.length === 0) return
+  if (readiness.resuming || bulkBusy.value || ids.length === 0) return
   const deps = owner.deps()
   if (deps === null) {
     failure.value = t(failureKey('stale'))
@@ -463,7 +502,7 @@ async function runRestore(ids: readonly string[], exitSelection: boolean): Promi
 }
 
 async function onBulkToggleFavorite(): Promise<void> {
-  if (bulkBusy.value || selected.value.size === 0) return
+  if (readiness.resuming || bulkBusy.value || selected.value.size === 0) return
   const deps = owner.deps()
   if (deps === null) {
     failure.value = t(failureKey('stale'))
@@ -513,15 +552,22 @@ function onSetlistAdded(payload: {
         })
 }
 
-function onBulkTagged(payload: { readonly tag: string; readonly taggedCount: number }): void {
+function onBulkTagged(payload: {
+  readonly tag: string
+  readonly taggedCount: number
+  readonly alreadyTaggedCount: number
+  readonly missingCount: number
+}): void {
   failure.value = null
   if (selecting.value) doneSelecting()
   statusMessage.value =
-    payload.taggedCount === 0
-      ? format('library.bulk.alreadyTagged', { tag: payload.tag })
-      : payload.taggedCount === 1
+    payload.taggedCount > 0
+      ? payload.taggedCount === 1
         ? format('library.bulk.tagged.one', { tag: payload.tag })
         : format('library.bulk.tagged.other', { count: payload.taggedCount, tag: payload.tag })
+      : payload.alreadyTaggedCount > 0
+        ? format('library.bulk.alreadyTagged', { tag: payload.tag })
+        : t('library.bulk.noneAvailable')
 }
 
 // Batch export (B2-2, B2-3, MR-6) --------------------------------------------------------------
@@ -557,7 +603,7 @@ function clearSearch(): void {
 </script>
 
 <template>
-  <div class="flex flex-col gap-3" data-testid="song-list">
+  <div :class="cn('flex flex-col gap-3', selecting && 'pb-44 md:pb-4')" data-testid="song-list">
     <EmptyState
       v-if="inScope.length === 0 && props.locked === 'drafts'"
       headline="empty.drafts.headline"
@@ -844,9 +890,6 @@ function clearSearch(): void {
         </p>
       </section>
 
-      <LiveRegion role="alert" :text="failure" class="text-sm text-destructive" />
-      <LiveRegion :text="statusMessage" class="sr-only" data-testid="song-list-status" />
-
       <EmptyState
         v-if="results.length === 0 && query.q.trim() !== ''"
         headline="empty.search.headline"
@@ -866,10 +909,7 @@ function clearSearch(): void {
         {{ t('library.empty.filtered') }}
       </p>
 
-      <ul
-        v-if="shown.length > 0"
-        :class="cn('rounded-xl border bg-card', selecting && 'mb-44 md:mb-4')"
-      >
+      <ul v-if="shown.length > 0" class="rounded-xl border bg-card">
         <SongRow
           v-for="song in shown"
           :key="song.id"
@@ -895,6 +935,7 @@ function clearSearch(): void {
         type="button"
         variant="outline"
         class="self-center"
+        data-testid="show-more-songs"
         @click="limit += PAGE"
       >
         {{ t('library.showMore') }}
@@ -913,36 +954,43 @@ function clearSearch(): void {
         @restore="runRestore([...selected], true)"
         @delete="openBulkDelete"
       />
-
-      <AddToSetlistDialog
-        v-model:open="setlistDialogOpen"
-        :items="setlistTargetItems"
-        @added="onSetlistAdded"
-      />
-
-      <BulkTagDialog
-        v-model:open="tagDialogOpen"
-        :song-ids="tagTargetIds"
-        :existing-tags="tags.map((item) => item.label)"
-        @tagged="onBulkTagged"
-      />
-
-      <ConfirmDialog
-        v-model:open="archiveConfirmOpen"
-        :title="archiveDialogTitle"
-        :body="t('library.bulk.archiveBody')"
-        :confirm="t('action.archive')"
-        @confirm="onConfirmArchive"
-      />
-
-      <ConfirmDialog
-        v-model:open="deleteConfirmOpen"
-        :title="deleteDialogTitle"
-        :body="deleteDialogBody"
-        :confirm="t('action.delete')"
-        destructive
-        @confirm="onConfirmDelete"
-      />
     </template>
+
+    <LiveRegion role="alert" :text="failure" class="text-sm text-destructive" />
+    <LiveRegion :text="statusMessage" class="sr-only" data-testid="song-list-status" />
+
+    <AddToSetlistDialog
+      v-model:open="setlistDialogOpen"
+      :items="setlistTargetItems"
+      :return-focus="() => dialogReturnFocus(setlistReturnSongId)"
+      @added="onSetlistAdded"
+    />
+
+    <BulkTagDialog
+      v-model:open="tagDialogOpen"
+      :song-ids="tagTargetIds"
+      :existing-tags="tags.map((item) => item.label)"
+      :return-focus="() => dialogReturnFocus(null)"
+      @tagged="onBulkTagged"
+    />
+
+    <ConfirmDialog
+      v-model:open="archiveConfirmOpen"
+      :title="archiveDialogTitle"
+      :body="t('confirm.archive.body')"
+      :confirm="t('action.archive')"
+      :return-focus="() => dialogReturnFocus(archiveReturnSongId)"
+      @confirm="onConfirmArchive"
+    />
+
+    <ConfirmDialog
+      v-model:open="deleteConfirmOpen"
+      :title="deleteDialogTitle"
+      :body="deleteDialogBody"
+      :confirm="t('action.delete')"
+      :return-focus="() => dialogReturnFocus(deleteReturnSongId)"
+      destructive
+      @confirm="onConfirmDelete"
+    />
   </div>
 </template>

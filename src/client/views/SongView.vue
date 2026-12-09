@@ -356,6 +356,8 @@ function addOne(): void {
   )
 }
 
+// The rename is checked against the arrangement as it was when the dialog opened, so a change
+// made elsewhere while the dialog is open comes back as `changed` (B2 PLAN.md §5.2).
 const renaming = ref(false)
 const renameFrom = ref<{ id: string; localRev: number } | null>(null)
 function startRename(): void {
@@ -373,6 +375,9 @@ function rename(name: string): void {
   })
 }
 
+// What the open dialog confirms. It outlives the dialog's own close, which runs before the click.
+// An arrangement is captured when the dialog opens, so confirming never acts on whatever happens to
+// be selected by then (LIB-01, §6.2).
 const confirming = ref<'song' | 'arrangement' | 'archive' | null>(null)
 const confirmTarget = ref<{ id: string; name: string } | null>(null)
 const confirmOpen = ref(false)
@@ -384,6 +389,7 @@ function ask(what: 'song' | 'arrangement' | 'archive'): void {
   confirming.value = what
   confirmOpen.value = true
 }
+// The captured arrangement went away while the dialog was open: there is nothing left to confirm.
 watch(
   () => arrangements.value.map((entry) => entry.id),
   (ids) => {
@@ -460,6 +466,8 @@ function onConfirm(): void {
 const headingElement = useTemplateRef<HTMLElement>('headingElement')
 useRouteHeading(headingElement)
 
+// The song's own title once it's read; the screen's title until then, so it's never empty. It
+// reads nothing from the route, so leaving the screen can't overwrite the next one's (MR F27).
 useTitle(
   computed(() => {
     if (detail.value?.song) return documentTitleFor(detail.value.song.title)
@@ -856,6 +864,7 @@ function prepareActive() {
           <AddToSetlistDialog
             v-model:open="setlistDialogOpen"
             :items="addToSetlistItems"
+            :return-focus="moreTrigger"
             @added="onAddedToSetlist"
           />
 

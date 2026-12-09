@@ -11,6 +11,7 @@ import type {
 } from '@/bootstrap/runner'
 import type { LibraryCounts } from '@/db/library-counts'
 import type { OutboxToken } from '@/db/library/live'
+import { resetSongListOrigin } from '@/router'
 import type { SyncErrorReason, SyncPhase } from '@/sync/state'
 
 /** Actions the runtime provides; components only call the store. */
@@ -136,6 +137,7 @@ export const useAccountStore = defineStore('account', () => {
   }
 
   function signOut(): void {
+    resetSongListOrigin()
     services?.signOut()
   }
 
@@ -180,7 +182,7 @@ export const useAccountStore = defineStore('account', () => {
     shownLibrary: string | null,
     stillAsShown: () => Promise<boolean>,
   ): Promise<SwitchOutcome> {
-    return (
+    const outcome =
       (await services?.switchAccount(
         targetUserId,
         shownOutbox,
@@ -188,7 +190,8 @@ export const useAccountStore = defineStore('account', () => {
         shownLibrary,
         stillAsShown,
       )) ?? 'not-switched'
-    )
+    if (outcome === 'switched') resetSongListOrigin()
+    return outcome
   }
 
   async function removeLocalData(
@@ -198,7 +201,7 @@ export const useAccountStore = defineStore('account', () => {
     shownOutboxCount: number,
     stillAsShown: () => Promise<boolean>,
   ): Promise<RemoveLocalOutcome> {
-    return (
+    const outcome =
       (await services?.removeLocalData(
         shownFrom,
         shownLibrary,
@@ -206,7 +209,8 @@ export const useAccountStore = defineStore('account', () => {
         shownOutboxCount,
         stillAsShown,
       )) ?? 'not-removed'
-    )
+    if (outcome === 'removed') resetSongListOrigin()
+    return outcome
   }
 
   async function readOutboxToken(): Promise<OutboxToken | null> {

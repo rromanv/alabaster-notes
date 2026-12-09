@@ -24,6 +24,7 @@ const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{
   songIds: readonly string[]
   existingTags: readonly string[]
+  returnFocus?: () => HTMLElement | null
 }>()
 
 const emit = defineEmits<{
@@ -31,10 +32,19 @@ const emit = defineEmits<{
     payload: {
       readonly tag: string
       readonly taggedCount: number
+      readonly alreadyTaggedCount: number
+      readonly missingCount: number
       readonly skippedCount: number
     },
   ]
 }>()
+
+function onCloseAutoFocus(event: Event): void {
+  const target = props.returnFocus?.() ?? null
+  if (target === null) return
+  event.preventDefault()
+  target.focus()
+}
 
 const owner = useOwnerSession()
 const readiness = useReadinessStore()
@@ -105,6 +115,8 @@ async function onSubmit(): Promise<void> {
     emit('tagged', {
       tag: trimmed,
       taggedCount: result.value.taggedCount,
+      alreadyTaggedCount: result.value.alreadyTaggedCount,
+      missingCount: result.value.missingCount,
       skippedCount: result.value.skippedCount,
     })
   } finally {
@@ -115,26 +127,28 @@ async function onSubmit(): Promise<void> {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent data-testid="bulk-tag-dialog">
+    <DialogContent data-testid="bulk-tag-dialog" @close-auto-focus="onCloseAutoFocus">
       <DialogHeader>
         <DialogTitle>{{ titleText }}</DialogTitle>
         <DialogDescription>{{ t('library.bulk.tagDialogDescription') }}</DialogDescription>
       </DialogHeader>
 
       <form class="flex flex-col gap-4" novalidate @submit.prevent="onSubmit">
-        <Field>
+        <Field :inert="readiness.resuming" :data-invalid="fieldError !== null ? 'true' : undefined">
           <FieldLabel for="bulk-tag-input">{{ t('library.bulk.tagLabel') }}</FieldLabel>
           <Input
             id="bulk-tag-input"
             v-model="label"
             data-testid="bulk-tag-input"
+            :disabled="readiness.resuming"
             :placeholder="t('library.bulk.tagPlaceholder')"
-            :aria-invalid="fieldError !== null"
+            :aria-invalid="fieldError !== null ? 'true' : undefined"
+            :aria-describedby="fieldError !== null ? 'bulk-tag-field-error' : undefined"
           />
-          <FieldError v-if="fieldError">{{ fieldError }}</FieldError>
+          <FieldError v-if="fieldError" id="bulk-tag-field-error">{{ fieldError }}</FieldError>
         </Field>
 
-        <div v-if="existingTags.length > 0" class="flex flex-col gap-2">
+        <div v-if="existingTags.length > 0" :inert="readiness.resuming" class="flex flex-col gap-2">
           <span class="text-sm font-medium text-muted-foreground">
             {{ t('library.bulk.tagExisting') }}
           </span>

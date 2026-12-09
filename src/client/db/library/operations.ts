@@ -417,6 +417,8 @@ export function setSongsFlag(
 
 export interface AddTagToSongsResult {
   readonly taggedCount: number
+  readonly alreadyTaggedCount: number
+  readonly missingCount: number
   readonly skippedCount: number
 }
 
@@ -436,28 +438,31 @@ export function addTagToSongs(
 
     const unique = [...new Set(songIds)]
     const liveSongs: SongRecord[] = []
-    let skippedCount = 0
+    let missingCount = 0
 
     for (const songId of unique) {
       const song = await context.get('song', songId)
       if (song === undefined || song.deletedAt !== null || song.libraryId !== context.libraryId) {
-        skippedCount += 1
+        missingCount += 1
         continue
       }
       liveSongs.push(song)
     }
 
-    if (liveSongs.length === 0) return { taggedCount: 0, skippedCount }
+    if (liveSongs.length === 0) {
+      return { taggedCount: 0, alreadyTaggedCount: 0, missingCount, skippedCount: missingCount }
+    }
 
     const folded = foldKey(label)
     const created = new Map<string, TagRecord>()
     let tag = (await context.liveBy('tag', 'normalizedLabel', folded))[0]
     let taggedCount = 0
+    let alreadyTaggedCount = 0
 
     for (const song of liveSongs) {
       const links = await context.liveBy('songTag', 'songId', song.id)
       if (tag !== undefined && links.some((link) => link.tagId === tag?.id)) {
-        skippedCount += 1
+        alreadyTaggedCount += 1
         continue
       }
       if (tag === undefined) {
@@ -476,7 +481,12 @@ export function addTagToSongs(
       taggedCount += 1
     }
 
-    return { taggedCount, skippedCount }
+    return {
+      taggedCount,
+      alreadyTaggedCount,
+      missingCount,
+      skippedCount: missingCount + alreadyTaggedCount,
+    }
   })
 }
 

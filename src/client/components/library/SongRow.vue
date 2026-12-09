@@ -53,7 +53,7 @@ const showEdited = computed(
 </script>
 
 <template>
-  <li data-testid="song-row" :data-song="song.id" class="border-b last:border-b-0">
+  <li data-testid="song-row" :data-song="song.id" class="group/row border-b last:border-b-0">
     <SwipeRow
       :id="song.id"
       :open-id="openSwipeId"
@@ -101,7 +101,7 @@ const showEdited = computed(
           "
         >
           <ListPlus class="size-4" aria-hidden="true" />
-          <span>{{ t('sync.entity.setlist') }}</span>
+          <span>{{ t('library.swipe.setlist') }}</span>
         </button>
       </template>
 
@@ -177,7 +177,7 @@ const showEdited = computed(
             />
             <RouterLink
               :to="{ name: 'song', params: { songId: song.id } }"
-              class="inline-flex min-h-11 min-w-11 flex-1 items-center py-1 font-medium leading-snug wrap-anywhere break-words after:absolute after:inset-0 hover:underline"
+              class="inline-flex min-h-11 min-w-11 flex-1 items-center pt-1.5 pb-2.5 font-medium leading-snug wrap-anywhere break-words after:absolute after:inset-0 hover:underline"
               >{{ song.title }}</RouterLink
             >
           </div>

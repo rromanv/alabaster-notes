@@ -27,6 +27,8 @@ describe('sectionHeading & sectionTone', () => {
     expect(sectionTone({ kind: 'intro', label: null })).toBe('muted')
     expect(sectionTone({ kind: 'outro', label: null })).toBe('muted')
     expect(sectionTone({ kind: null, label: 'Tag' })).toBe('muted')
+    expect(sectionTone({ kind: 'part', label: 'Puente' })).toBe('bridge')
+    expect(sectionTone({ kind: 'part', label: 'Chorus' })).toBe('chorus')
   })
 })
 

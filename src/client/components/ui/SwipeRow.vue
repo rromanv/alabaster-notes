@@ -236,28 +236,47 @@ function onDocumentPointerDown(event: PointerEvent): void {
   close(false)
 }
 
-let listenersAttached = false
-function detachGlobalListeners(): void {
-  if (!listenersAttached || typeof window === 'undefined') return
+let openListenersAttached = false
+let blurListenerAttached = false
+
+function detachOpenListeners(): void {
+  if (!openListenersAttached || typeof window === 'undefined') return
   window.removeEventListener('scroll', onWindowScroll, true)
-  window.removeEventListener('blur', onWindowBlur)
   document.removeEventListener('keydown', onDocumentKeydown)
   document.removeEventListener('pointerdown', onDocumentPointerDown)
-  listenersAttached = false
+  openListenersAttached = false
 }
 
-function attachGlobalListeners(): void {
-  if (listenersAttached || typeof window === 'undefined') return
+function attachOpenListeners(): void {
+  if (openListenersAttached || typeof window === 'undefined') return
   window.addEventListener('scroll', onWindowScroll, { capture: true, passive: true })
-  window.addEventListener('blur', onWindowBlur)
   document.addEventListener('keydown', onDocumentKeydown)
   document.addEventListener('pointerdown', onDocumentPointerDown)
-  listenersAttached = true
+  openListenersAttached = true
 }
 
+function detachBlurListener(): void {
+  if (!blurListenerAttached || typeof window === 'undefined') return
+  window.removeEventListener('blur', onWindowBlur)
+  blurListenerAttached = false
+}
+
+function attachBlurListener(): void {
+  if (blurListenerAttached || typeof window === 'undefined') return
+  window.addEventListener('blur', onWindowBlur)
+  blurListenerAttached = true
+}
+
+const needsBlurReset = computed(() => dragging.value || isOpen.value)
+
 watch(isOpen, (open) => {
-  if (open) attachGlobalListeners()
-  else detachGlobalListeners()
+  if (open) attachOpenListeners()
+  else detachOpenListeners()
+})
+
+watch(needsBlurReset, (active) => {
+  if (active) attachBlurListener()
+  else detachBlurListener()
 })
 
 watch(
@@ -293,7 +312,8 @@ watch(
 
 onBeforeUnmount(() => {
   clearSuppressTimer()
-  detachGlobalListeners()
+  detachOpenListeners()
+  detachBlurListener()
 })
 </script>
 
@@ -302,7 +322,7 @@ onBeforeUnmount(() => {
     <div
       v-if="showStart"
       ref="startDrawerEl"
-      class="absolute inset-y-0 left-0 flex items-stretch"
+      class="absolute inset-y-0 left-0 flex items-stretch group-first/row:[&>:first-child]:rounded-tl-[11px] group-last/row:[&>:first-child]:rounded-bl-[11px]"
       data-testid="swipe-start-actions"
     >
       <slot name="start-actions" :close="() => close(true)" />
@@ -311,7 +331,7 @@ onBeforeUnmount(() => {
     <div
       v-if="showEnd"
       ref="endDrawerEl"
-      class="absolute inset-y-0 right-0 flex items-stretch"
+      class="absolute inset-y-0 right-0 flex items-stretch group-first/row:[&>:last-child]:rounded-tr-[11px] group-last/row:[&>:last-child]:rounded-br-[11px]"
       data-testid="swipe-end-actions"
     >
       <slot name="end-actions" :close="() => close(true)" />
@@ -319,7 +339,7 @@ onBeforeUnmount(() => {
 
     <div
       ref="foregroundEl"
-      class="relative z-[1] touch-pan-y bg-card"
+      class="relative z-[1] touch-pan-y bg-card group-first/row:rounded-t-[11px] group-last/row:rounded-b-[11px]"
       :class="dragging ? '' : 'transition-transform duration-150 ease-out'"
       :style="foregroundStyle"
       data-testid="swipe-foreground"

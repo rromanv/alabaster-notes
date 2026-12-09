@@ -47,7 +47,15 @@ export function sectionTone(block: BlockHeader): SectionTone {
   if (block.kind === 'chorus') return 'chorus'
   if (block.kind === 'bridge') return 'bridge'
   if (block.kind === 'verse') return 'verse'
-  if (block.kind !== null) return 'muted'
+  if (
+    block.kind === 'intro' ||
+    block.kind === 'outro' ||
+    block.kind === 'instrumental' ||
+    block.kind === 'tab' ||
+    block.kind === 'grid'
+  ) {
+    return 'muted'
+  }
   if (block.label === null) return 'muted'
   const trimmed = block.label.trim()
   if (CHORUS_RE.test(trimmed)) return 'chorus'

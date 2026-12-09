@@ -31,6 +31,7 @@ import { LIMITS } from '../../../shared/limits'
 const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{
   items: readonly AddSongsToSetlistItem[]
+  returnFocus?: () => HTMLElement | null
 }>()
 
 const emit = defineEmits<{
@@ -43,6 +44,13 @@ const emit = defineEmits<{
     },
   ]
 }>()
+
+function onCloseAutoFocus(event: Event): void {
+  const target = props.returnFocus?.() ?? null
+  if (target === null) return
+  event.preventDefault()
+  target.focus()
+}
 
 const owner = useOwnerSession()
 const readiness = useReadinessStore()
@@ -190,7 +198,7 @@ async function onSubmit(): Promise<void> {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent data-testid="add-to-setlist-dialog">
+    <DialogContent data-testid="add-to-setlist-dialog" @close-auto-focus="onCloseAutoFocus">
       <DialogHeader>
         <DialogTitle>{{ titleText }}</DialogTitle>
         <DialogDescription>{{ t('library.bulk.setlistDialogDescription') }}</DialogDescription>
@@ -202,6 +210,8 @@ async function onSubmit(): Promise<void> {
           type="single"
           variant="filter"
           :model-value="mode"
+          :aria-label="t('library.bulk.setlistModeLabel')"
+          :inert="readiness.resuming"
           class="flex-wrap"
           @update:model-value="onModeChange"
         >
@@ -216,44 +226,60 @@ async function onSubmit(): Promise<void> {
           {{ t('library.bulk.setlistNone') }}
         </p>
 
-        <Field v-if="mode === 'existing' && activeSetlists.length > 0">
+        <Field
+          v-if="mode === 'existing' && activeSetlists.length > 0"
+          :inert="readiness.resuming"
+          :data-invalid="fieldError !== null ? 'true' : undefined"
+        >
           <FieldLabel for="bulk-setlist-select">{{ t('library.bulk.setlistChoose') }}</FieldLabel>
           <NativeSelect
             id="bulk-setlist-select"
             data-testid="bulk-setlist-select"
+            :disabled="readiness.resuming"
             :model-value="selectedSetlistId"
-            :aria-invalid="fieldError !== null"
+            :aria-invalid="fieldError !== null ? 'true' : undefined"
+            :aria-describedby="fieldError !== null ? 'bulk-setlist-select-error' : undefined"
             @update:model-value="(value) => (selectedSetlistId = value ?? '')"
           >
             <option v-for="item in activeSetlists" :key="item.setlist.id" :value="item.setlist.id">
               {{ item.setlist.name }}
             </option>
           </NativeSelect>
-          <FieldError v-if="fieldError">{{ fieldError }}</FieldError>
+          <FieldError v-if="fieldError" id="bulk-setlist-select-error">{{ fieldError }}</FieldError>
         </Field>
 
         <template v-else>
-          <Field>
+          <Field
+            :inert="readiness.resuming"
+            :data-invalid="fieldError !== null ? 'true' : undefined"
+          >
             <FieldLabel for="bulk-setlist-name">{{ t('setlist.form.name') }}</FieldLabel>
             <Input
               id="bulk-setlist-name"
               v-model="newName"
               data-testid="bulk-setlist-name"
-              :aria-invalid="fieldError !== null"
+              :disabled="readiness.resuming"
+              :aria-invalid="fieldError !== null ? 'true' : undefined"
+              :aria-describedby="fieldError !== null ? 'bulk-setlist-name-error' : undefined"
             />
-            <FieldError v-if="fieldError">{{ fieldError }}</FieldError>
+            <FieldError v-if="fieldError" id="bulk-setlist-name-error">{{ fieldError }}</FieldError>
           </Field>
 
-          <Field>
+          <Field
+            :inert="readiness.resuming"
+            :data-invalid="dateError !== null ? 'true' : undefined"
+          >
             <FieldLabel for="bulk-setlist-date">{{ t('setlist.form.date') }}</FieldLabel>
             <Input
               id="bulk-setlist-date"
               v-model="newDate"
               type="date"
               data-testid="bulk-setlist-date"
-              :aria-invalid="dateError !== null"
+              :disabled="readiness.resuming"
+              :aria-invalid="dateError !== null ? 'true' : undefined"
+              :aria-describedby="dateError !== null ? 'bulk-setlist-date-error' : undefined"
             />
-            <FieldError v-if="dateError">{{ dateError }}</FieldError>
+            <FieldError v-if="dateError" id="bulk-setlist-date-error">{{ dateError }}</FieldError>
           </Field>
         </template>
 

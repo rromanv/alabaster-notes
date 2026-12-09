@@ -199,13 +199,20 @@ describe('setSongsFlag (E0-05)', () => {
     const s1 = await makeSong(deps, 'Already Fav')
     const s2 = await makeSong(deps, 'Needs Fav')
     const s3 = await makeSong(deps, 'Deleted Song')
+    const foreignId = nextId()
+    await tables.songs.put({
+      ...must(await tables.songs.get(s2)),
+      id: foreignId,
+      libraryId: 'foreign-library',
+    })
 
     await setFlag(deps, s1, 'isFavorite', true)
     await deleteSong(deps, s3)
     await tables.outbox.clear()
 
-    const res = await setSongsFlag(deps, [s1, s2, s2, s3, 'missing'], 'isFavorite', true)
-    expect(res).toEqual({ kind: 'ok', value: { updatedCount: 1, skippedCount: 3 } })
+    const res = await setSongsFlag(deps, [s1, s2, s2, s3, foreignId, 'missing'], 'isFavorite', true)
+    expect(res).toEqual({ kind: 'ok', value: { updatedCount: 1, skippedCount: 4 } })
+    expect(must(await tables.songs.get(foreignId)).isFavorite).toBe(0)
 
     const outbox = await tables.outbox.toArray()
     expect(outbox).toHaveLength(1)
@@ -243,7 +250,10 @@ describe('addTagToSongs (E0-05)', () => {
     await tables.outbox.clear()
 
     const res = await addTagToSongs(deps, [s1, 'missing-id'], 'Easter')
-    expect(res).toEqual({ kind: 'ok', value: { taggedCount: 0, skippedCount: 2 } })
+    expect(res).toEqual({
+      kind: 'ok',
+      value: { taggedCount: 0, alreadyTaggedCount: 0, missingCount: 2, skippedCount: 2 },
+    })
     expect(await tables.tags.count()).toBe(0)
     expect(await tables.outbox.count()).toBe(0)
     library.close()
@@ -260,14 +270,20 @@ describe('addTagToSongs (E0-05)', () => {
     await tables.outbox.clear()
 
     const res = await addTagToSongs(deps, [s1, s2, s3, s2], '  adoracion  ')
-    expect(res).toEqual({ kind: 'ok', value: { taggedCount: 2, skippedCount: 1 } })
+    expect(res).toEqual({
+      kind: 'ok',
+      value: { taggedCount: 2, alreadyTaggedCount: 1, missingCount: 0, skippedCount: 1 },
+    })
     expect(await tables.tags.count()).toBe(1)
     expect(touchRevOf(must(await tables.songs.get(s1)))).toBe(s1TouchBefore)
     expect(touchRevOf(must(await tables.songs.get(s2)))).toBe(s2TouchBefore + 1)
 
     await tables.outbox.clear()
     const newTagRes = await addTagToSongs(deps, [s1, s2], 'Acoustic')
-    expect(newTagRes).toEqual({ kind: 'ok', value: { taggedCount: 2, skippedCount: 0 } })
+    expect(newTagRes).toEqual({
+      kind: 'ok',
+      value: { taggedCount: 2, alreadyTaggedCount: 0, missingCount: 0, skippedCount: 0 },
+    })
     const outbox = await tables.outbox.orderBy('seq').toArray()
     expect(outbox.map((o) => o.entityType)).toEqual(['tag', 'songTag', 'songTag'])
 

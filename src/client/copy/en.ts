@@ -1090,14 +1090,14 @@ export const proposed = {
   'library.bulk.landmark': 'Bulk actions',
   'library.bulk.deleteTitle.one': 'Delete 1 song?',
   'library.bulk.deleteTitle.other': 'Delete {count} songs?',
+  'library.bulk.deleteBody.one':
+    'This removes this song and all of its arrangements from your songbook. Setlists that include it will show missing entries. It can’t be undone.',
   'library.bulk.deleteBody':
     'This removes the selected songs and all of their arrangements from your songbook. Setlists that include them will show missing entries. It can’t be undone.',
   'library.bulk.deleteBodyLarge':
     'This removes {count} songs and all of their arrangements from your songbook. Consider exporting a full backup in Settings first. Setlists that include them will show missing entries. It can’t be undone.',
   'library.bulk.archiveTitle.one': 'Archive 1 song?',
   'library.bulk.archiveTitle.other': 'Archive {count} songs?',
-  'library.bulk.archiveBody':
-    'Archived songs leave your main list but stay in your songbook. You can restore them anytime.',
   'library.bulk.deleted.one': 'Deleted 1 song.',
   'library.bulk.deleted.other': 'Deleted {count} songs.',
   'library.bulk.archived.one': 'Archived 1 song.',
@@ -1126,6 +1126,7 @@ export const proposed = {
   'library.bulk.setlistDialogTitle.one': 'Add 1 song to a setlist',
   'library.bulk.setlistDialogTitle.other': 'Add {count} songs to a setlist',
   'library.bulk.setlistDialogDescription': 'Choose an active setlist or create a new one.',
+  'library.bulk.setlistModeLabel': 'Setlist destination',
   'library.bulk.setlistModeExisting': 'Existing setlist',
   'library.bulk.setlistModeNew': 'New setlist',
   'library.bulk.setlistChoose': 'Setlist',
@@ -1133,6 +1134,7 @@ export const proposed = {
   'library.bulk.setlistLimit':
     'A setlist can hold up to {max} entries. Choose another setlist or fewer songs.',
   'library.bulk.setlistMissing': 'Select a setlist first.',
+  'library.swipe.setlist': 'Setlist',
   'library.swipe.unfavorite': 'Unfavorite “{title}”',
   'library.swipe.addToSetlist': 'Add “{title}” to a setlist',
   'library.swipe.archive': 'Archive “{title}”',

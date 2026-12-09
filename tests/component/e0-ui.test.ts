@@ -135,6 +135,18 @@ describe('SwipeRow (E0-04)', () => {
     expect(openId).toBeNull()
     expect(wrapper.find('[data-testid="act-end"]').exists()).toBe(false)
 
+    // Mid-drag window blur cancels an active horizontal drag cleanly.
+    await wrapper.setProps({ disabled: false })
+    await nextTick()
+    fg.dispatchEvent(pointerEvent('pointerdown', { clientX: 100, clientY: 20 }))
+    fg.dispatchEvent(pointerEvent('pointermove', { clientX: 180, clientY: 20 }))
+    await nextTick()
+    expect(fg.style.transform).not.toBe('')
+    window.dispatchEvent(new Event('blur'))
+    await nextTick()
+    expect(fg.style.transform).toBe('')
+    expect(wrapper.find('[data-testid="act-start"]').exists()).toBe(false)
+
     wrapper.unmount()
   })
 })
@@ -172,11 +184,30 @@ describe('Library bulk management & swipe integration (E0-02, E0-04, E0-05)', ()
     expect(app.wrapper.find('[data-testid="batch-export"]').exists()).toBe(true)
     expect(app.wrapper.get('[data-testid="bulk-delete"]').attributes('disabled')).toBeUndefined()
 
-    // Bulk Add Tag.
+    // Bulk Favorite toggles both selected songs on, then off.
+    await app.wrapper.get('[data-testid="bulk-favorite"]').trigger('click')
+    await app.settle()
+    expect(app.wrapper.get('[data-testid="bulk-favorite"]').text()).toContain(
+      t('action.unfavorite'),
+    )
+    await app.wrapper.get('[data-testid="bulk-favorite"]').trigger('click')
+    await app.settle()
+    expect(app.wrapper.get('[data-testid="bulk-favorite"]').text()).toContain(t('action.favorite'))
+
+    // Bulk Add Tag: empty submit associates inline error via aria-describedby, valid submit tags and restores focus.
     await app.wrapper.get('[data-testid="bulk-add-tag"]').trigger('click')
+    await app.settle()
+    document
+      .querySelector<HTMLFormElement>('[data-testid="bulk-tag-dialog"] form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await app.settle()
     const tagInput = document.querySelector<HTMLInputElement>('[data-testid="bulk-tag-input"]')
     if (tagInput === null) throw new Error('missing bulk-tag-input')
+    expect(tagInput.getAttribute('aria-invalid')).toBe('true')
+    expect(tagInput.getAttribute('aria-describedby')).toBe('bulk-tag-field-error')
+    expect(document.getElementById('bulk-tag-field-error')?.textContent.trim()).toBe(
+      t('library.bulk.tagEmpty'),
+    )
     tagInput.value = 'Sunday'
     tagInput.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
@@ -185,8 +216,9 @@ describe('Library bulk management & swipe integration (E0-02, E0-04, E0-05)', ()
       ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await app.settle()
     expect(app.wrapper.text()).toContain('Sunday')
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('song-count')
 
-    // Re-enter Select mode, select all, and add to a new setlist inline.
+    // Re-enter Select mode, select all, and add to a new setlist inline (with aria-describedby validation check).
     const selectAgain = app.wrapper
       .findAll('button')
       .find((b) => b.text().trim() === t('library.select'))
@@ -200,8 +232,17 @@ describe('Library bulk management & swipe integration (E0-02, E0-04, E0-05)', ()
 
     await app.wrapper.get('[data-testid="bulk-add-to-setlist"]').trigger('click')
     await app.settle()
+    document
+      .querySelector<HTMLFormElement>('[data-testid="add-to-setlist-dialog"] form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await app.settle()
     const nameInput = document.querySelector<HTMLInputElement>('[data-testid="bulk-setlist-name"]')
     if (nameInput === null) throw new Error('missing bulk-setlist-name')
+    expect(nameInput.getAttribute('aria-invalid')).toBe('true')
+    expect(nameInput.getAttribute('aria-describedby')).toBe('bulk-setlist-name-error')
+    expect(document.getElementById('bulk-setlist-name-error')?.textContent.trim()).toBe(
+      t('setlist.form.nameRequired'),
+    )
     nameInput.value = 'Worship Night'
     nameInput.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
@@ -209,6 +250,7 @@ describe('Library bulk management & swipe integration (E0-02, E0-04, E0-05)', ()
       .querySelector<HTMLFormElement>('[data-testid="add-to-setlist-dialog"] form')
       ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await app.settle()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('song-count')
 
     const { handle } = await app.enrolled.connection()
     if (handle.db === null) throw new Error('db closed')
@@ -243,6 +285,45 @@ describe('Library bulk management & swipe integration (E0-02, E0-04, E0-05)', ()
     expect(
       (await tables.setlistEntries.toArray()).filter((e) => e.deletedAt === null),
     ).toHaveLength(3)
+
+    // Single-song delete dialog uses singular copy body, and tagging deleted songs announces noneAvailable.
+    const selectLast = app.wrapper
+      .findAll('button')
+      .find((b) => b.text().trim() === t('library.select'))
+    await selectLast?.trigger('click')
+    await app.settle()
+    await app.wrapper.get('[data-testid="song-row"] [role="checkbox"]').trigger('click')
+    await app.settle()
+    await app.wrapper.get('[data-testid="bulk-delete"]').trigger('click')
+    await app.settle()
+    expect(document.querySelector('[data-testid="confirm-dialog"]')?.textContent).toContain(
+      t('library.bulk.deleteBody.one'),
+    )
+    const cancelDelete = [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-testid="confirm-dialog"] button'),
+    ].find((b) => b.textContent.trim() === t('action.cancel'))
+    cancelDelete?.click()
+    await app.settle()
+
+    await app.wrapper.get('[data-testid="bulk-add-tag"]').trigger('click')
+    await app.settle()
+    // Simulate concurrent deletion of the remaining song before BulkTagDialog submits.
+    const remaining = (await tables.songs.toArray()).filter((s) => s.deletedAt === null)
+    for (const row of remaining) {
+      await tables.songs.put({ ...row, deletedAt: Date.now() })
+    }
+    const staleTagInput = document.querySelector<HTMLInputElement>('[data-testid="bulk-tag-input"]')
+    if (staleTagInput === null) throw new Error('missing bulk-tag-input')
+    staleTagInput.value = 'Stale'
+    staleTagInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    document
+      .querySelector<HTMLFormElement>('[data-testid="bulk-tag-dialog"] form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await app.settle()
+    expect(app.wrapper.get('[data-testid="song-list-status"]').text()).toBe(
+      t('library.bulk.noneAvailable'),
+    )
   })
 })
 
@@ -277,6 +358,7 @@ describe('SetlistsView swipe actions (E0-03, E0-04)', () => {
     confirmDelete?.click()
     await app.settle()
     expect(app.wrapper.findAll('[data-testid="setlist-row"]')).toHaveLength(0)
+    expect(document.activeElement?.id).toBe('setlists-heading')
   })
 })
 
@@ -331,6 +413,24 @@ describe('SongView Back navigation, Song Map ribbon & section cards (E0-06, E0-0
     expect(scrollSpy).toHaveBeenCalledTimes(1)
     expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true })
     expect(bridgeChip.attributes('aria-current')).toBe('location')
+
+    // Opening Add to Setlist from SongView's overflow menu and cancelling returns focus to song-more.
+    await app.wrapper.get('[data-testid="song-more"]').trigger('click')
+    await app.settle()
+    const addToSetlistMenuItem = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((el) => el.textContent.trim() === t('action.addToSetlist'))
+    addToSetlistMenuItem?.click()
+    await app.settle()
+    expect(document.querySelector('[data-testid="add-to-setlist-dialog"]')).not.toBeNull()
+    const cancelBtn = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="add-to-setlist-dialog"] button',
+      ),
+    ].find((b) => b.textContent.trim() === t('action.cancel'))
+    cancelBtn?.click()
+    await app.settle()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('song-more')
   })
 
   it('returns to filtered Library in 1 click even after Edit Chart -> Done replace under normal web history', async () => {

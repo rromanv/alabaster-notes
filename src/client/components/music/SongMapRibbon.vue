@@ -20,8 +20,19 @@ const TONE_CLASSES: Readonly<Record<SectionTone, string>> = {
 }
 
 let observer: IntersectionObserver | null = null
+let jumpLockTimer: ReturnType<typeof setTimeout> | null = null
+let jumpLocked = false
+
+function clearJumpLock(): void {
+  jumpLocked = false
+  if (jumpLockTimer !== null) {
+    clearTimeout(jumpLockTimer)
+    jumpLockTimer = null
+  }
+}
 
 function stopObserving(): void {
+  clearJumpLock()
   if (observer !== null) {
     observer.disconnect()
     observer = null
@@ -41,7 +52,7 @@ function observeSections(): void {
         if (record.isIntersecting) visible.add(blockIndex)
         else visible.delete(blockIndex)
       }
-      if (visible.size > 0) {
+      if (!jumpLocked && visible.size > 0) {
         const ordered = props.entries.find((entry) => visible.has(entry.blockIndex))
         if (ordered !== undefined) activeBlockIndex.value = ordered.blockIndex
       }
@@ -73,6 +84,15 @@ function onJump(blockIndex: number): void {
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  clearJumpLock()
+  jumpLocked = true
+  jumpLockTimer = setTimeout(
+    () => {
+      jumpLocked = false
+      jumpLockTimer = null
+    },
+    reduced ? 50 : 500,
+  )
   sectionEl.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
   const heading = sectionEl.querySelector<HTMLElement>('h3')
   heading?.focus({ preventScroll: true })

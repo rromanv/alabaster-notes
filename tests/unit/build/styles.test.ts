@@ -103,10 +103,10 @@ const perfDark = sliceBetween(
 )
 const perfHighLight = sliceBetween(
   "html[data-perf-contrast='high'][data-perf-theme='light'],",
-  '@media (prefers-color-scheme: dark) {\n  html[data-perf-contrast=\'high\'][data-perf-theme=\'system\']',
+  "@media (prefers-color-scheme: dark) {\n  html[data-perf-contrast='high'][data-perf-theme='system']",
 )
 const perfHighSystemDark = sliceBetween(
-  "html[data-perf-contrast='high'][data-perf-theme='system'] {",
+  "@media (prefers-color-scheme: dark) {\n  html[data-perf-contrast='high'][data-perf-theme='system'] {",
   "html[data-perf-contrast='high'][data-perf-theme='dark']",
 )
 const perfHighDark = sliceBetween(
@@ -181,6 +181,7 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + all 7 Performance cont
     const primaryFg = resolveOklab(block, 'primary-foreground')
     const destructive = resolveOklab(block, 'destructive')
     const destructiveFg = resolveOklab(block, 'destructive-foreground')
+    const ring = resolveOklab(block, 'ring')
     const chord = resolveOklab(block, 'chord')
     const keyPill = resolveOklab(block, 'key-pill')
     const keyPillFg = resolveOklab(block, 'key-pill-fg')
@@ -198,10 +199,14 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + all 7 Performance cont
     expect(contrast(fg, raised)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(mutedFg, bg)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(mutedFg, card)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(mutedFg, raised)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(primaryFg, primary)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(primary, bg)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(primary, raised)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(destructiveFg, destructive)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(destructive, bg)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(destructive, card)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(ring, bg)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(chord, card)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(chord, bg)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(keyPillFg, keyPill)).toBeGreaterThanOrEqual(4.5)
@@ -250,10 +255,13 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + all 7 Performance cont
     )
   })
 
-  it('keeps Performance Light and Dark tokens identical to app Light and Dark bases', () => {
+  it('keeps Performance Light, Dark, and High-Contrast System Dark tokens aligned with their paired blocks', () => {
+    expect(oklchToken(perfHighLight, 'background').l).toBeGreaterThan(0.95)
+    expect(oklchToken(perfHighSystemDark, 'background').l).toBeLessThan(0.15)
     for (const name of SHARED_BASE_TOKENS) {
       expect(rawDecl(perfLight, name)).toBe(rawDecl(light, name))
       expect(rawDecl(perfDark, name)).toBe(rawDecl(dark, name))
+      expect(rawDecl(perfHighSystemDark, name)).toBe(rawDecl(perfHighDark, name))
     }
   })
 
