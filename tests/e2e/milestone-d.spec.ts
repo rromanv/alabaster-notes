@@ -810,6 +810,7 @@ test.describe('Milestone D — MD-3: multi-viewport responsive, touch-target, a1
       await page.getByTestId('perf-open-key').click()
       await page.getByTestId('perf-transpose-up').click()
       await page.getByRole('button', { name: t('action.done') }).click()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
       await expect(firstRealChord).not.toHaveText(firstChordBefore)
       await assertResponsiveAndClean(page, `${vp.name} /perform (light/dark)`, vp.width)
 
@@ -818,6 +819,7 @@ test.describe('Milestone D — MD-3: multi-viewport responsive, touch-target, a1
       await page.getByTestId('perf-theme-light').click()
       await page.getByTestId('perf-contrast-high').click()
       await page.getByRole('button', { name: t('action.done') }).click()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
       expect(await seriousAxeViolations(page, `${vp.name} /perform (light high-contrast)`)).toEqual(
         [],
       )
@@ -826,6 +828,7 @@ test.describe('Milestone D — MD-3: multi-viewport responsive, touch-target, a1
       await page.getByTestId('perf-theme-dark').click()
       await page.getByTestId('perf-contrast-high').click()
       await page.getByRole('button', { name: t('action.done') }).click()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
       expect(await seriousAxeViolations(page, `${vp.name} /perform (dark high-contrast)`)).toEqual(
         [],
       )

@@ -84,12 +84,14 @@ test.describe('Milestone D — MD-4: WebKit mobile offline performance & backup 
     await page.getByTestId('perf-open-key').click()
     await page.getByTestId('perf-transpose-up').click()
     await page.getByRole('button', { name: t('action.done') }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(firstRealChord).not.toHaveText(firstChordBefore)
 
     await page.getByTestId('perf-open-display').click()
     await page.getByTestId('perf-theme-dark').click()
     await page.getByTestId('perf-contrast-high').click()
     await page.getByRole('button', { name: t('action.done') }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     expect(
       await seriousAxeViolations(page, 'MD-4 WebKit Performance (dark high-contrast)'),
