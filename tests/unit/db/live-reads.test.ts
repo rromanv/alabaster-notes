@@ -131,20 +131,63 @@ describe('readLiveSongs', () => {
     expect((await readLiveSongs(bobDb, BOB.library)).map((s) => s.libraryId)).toEqual([BOB.library])
     expect(await readLiveSongs(bobDb, ALICE.library)).toEqual([])
 
-    // Inject a foreign-library row into Alice's table to verify row-level isolation.
-    const aliceSong = must(
-      await libraryTables(aliceDb).songs.get('50000000-0000-4000-8000-000000000001'),
-    )
-    await libraryTables(aliceDb).songs.put({
+    // Inject foreign-library rows into Alice's tables to verify row-level isolation.
+    const aliceTables = libraryTables(aliceDb)
+    const aliceSong = must(await aliceTables.songs.get('50000000-0000-4000-8000-000000000001'))
+    await aliceTables.songs.put({
       ...aliceSong,
       id: '50000000-0000-4000-8000-000000000099',
       libraryId: BOB.library,
       title: 'Foreign Song',
     })
+    await aliceTables.tags.bulkPut([
+      {
+        id: '70000000-0000-4000-8000-000000000001',
+        libraryId: ALICE.library,
+        label: 'Alice Tag',
+        normalizedLabel: 'alice tag',
+        revision: 1,
+        updatedAt: 1000,
+        deletedAt: null,
+      },
+      {
+        id: '70000000-0000-4000-8000-000000000099',
+        libraryId: BOB.library,
+        label: 'Foreign Tag',
+        normalizedLabel: 'foreign tag',
+        revision: 1,
+        updatedAt: 1000,
+        deletedAt: null,
+      },
+    ])
+    await aliceTables.songTags.bulkPut([
+      {
+        id: '80000000-0000-4000-8000-000000000001',
+        libraryId: ALICE.library,
+        songId: aliceSong.id,
+        tagId: '70000000-0000-4000-8000-000000000001',
+        revision: 1,
+        updatedAt: 1000,
+        deletedAt: null,
+      },
+      {
+        id: '80000000-0000-4000-8000-000000000099',
+        libraryId: BOB.library,
+        songId: aliceSong.id,
+        tagId: '70000000-0000-4000-8000-000000000099',
+        revision: 1,
+        updatedAt: 1000,
+        deletedAt: null,
+      },
+    ])
 
     const aliceLive = await readLiveSongs(aliceDb, ALICE.library)
     const aliceLists = await readLists(aliceDb, ALICE.library)
     expect(aliceLive).toEqual(aliceLists.songs)
     expect(aliceLive.some((song) => song.id === '50000000-0000-4000-8000-000000000099')).toBe(false)
+    expect(aliceLists.tags.map((tag) => tag.id)).toEqual(['70000000-0000-4000-8000-000000000001'])
+    expect(aliceLists.songTags.map((link) => link.id)).toEqual([
+      '80000000-0000-4000-8000-000000000001',
+    ])
   })
 })
