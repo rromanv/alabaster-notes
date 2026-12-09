@@ -46,7 +46,7 @@ export interface ApplyUpdateDeps {
 }
 
 const DEFAULT_MESSAGE_TIMEOUT_MS = 3_000
-const DEFAULT_CONTROLLER_TIMEOUT_MS = 2_000
+const DEFAULT_CONTROLLER_TIMEOUT_MS = 5_000
 
 let inFlight: Promise<ApplyUpdateOutcome> | null = null
 

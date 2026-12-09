@@ -105,12 +105,18 @@ test('9. responsive navigation, 44×44 targets, skip link, and no focus move on 
 })
 
 test('10. no serious accessibility issues in light or dark, and zero CSP violations', async () => {
+  const waitForMe = (page: Page) =>
+    page.waitForEvent('requestfinished', (req) => new URL(req.url()).pathname === '/api/me')
+
   for (const colorScheme of ['light', 'dark'] as const) {
     const session = await launch(profile, { colorScheme })
     const { page } = session
+    const warmupMe = waitForMe(page)
     await page.goto(`${server.origin}/library`)
     await waitForShell(page, 'verified')
+    await warmupMe
     for (const [path, heading] of SCREENS) {
+      const meDone = waitForMe(page)
       await page.goto(`${server.origin}${path}`)
       await expect(page.getByRole('heading', { level: 1 })).toHaveText(heading)
       await expect(page.getByTestId('app-shell')).toHaveAttribute(
@@ -121,6 +127,7 @@ test('10. no serious accessibility issues in light or dark, and zero CSP violati
         // A3: the static server answers /api signed out, so this is the sign-in state.
         await expect(page.getByTestId('library-gate')).toContainText(t('enroll.signInToFinish'))
       }
+      await meDone
       const results = await new AxeBuilder({ page }).analyze()
       const serious = results.violations.filter(
         (violation) => violation.impact === 'serious' || violation.impact === 'critical',

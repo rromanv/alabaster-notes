@@ -33,6 +33,7 @@ export interface ProxyEntry {
   readonly mode: Mode['kind']
   /** `Sec-Fetch-Dest`, so service-worker fetches can be told apart from page loads. */
   readonly dest: string
+  readonly at: number
 }
 
 export interface Override {
@@ -177,7 +178,7 @@ export class AccessProxy {
     const mode = this.#modeFor(path)
     const dest = request.headers['sec-fetch-dest'] ?? ''
     const record = (status: number) => {
-      this.log.push({ method, path, status, mode: mode.kind, dest })
+      this.log.push({ method, path, status, mode: mode.kind, dest, at: Date.now() })
     }
 
     const held = this.#held

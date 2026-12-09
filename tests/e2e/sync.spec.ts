@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { expect, test } from '@playwright/test'
 
 import { t } from '../../src/client/copy/en.ts'
@@ -81,8 +83,10 @@ test.describe('Slice C3: multi-device incremental sync & conflict recovery', () 
     await expect(pageB.getByRole('heading', { name: 'Joyful Joyful We Adore Thee' })).toBeVisible()
 
     // Verify offline status line in Settings -> Sync on Device A.
+    const appVersion = (JSON.parse(readFileSync('package.json', 'utf8')) as { version: string })
+      .version
     await openSettings(pageA)
-    await expect(pageA.getByTestId('app-version')).toContainText('v0.5.0')
+    await expect(pageA.getByTestId('app-version')).toContainText(`v${appVersion}`)
     await expect(pageA.getByTestId('sync-section')).toHaveAttribute('data-sync-status', 'offline')
     await expect(pageA.getByTestId('sync-status-line')).toHaveText(t('sync.offline'))
 

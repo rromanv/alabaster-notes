@@ -1017,7 +1017,9 @@ export class AccountRuntime {
 
   async #run(signal: AbortSignal, trigger: Trigger): Promise<void> {
     try {
+      if (isAborted(signal)) return
       await this.#drainPendingDeletionsLocked()
+      if (isAborted(signal)) return
       // Under the lock, re-read everything first (§15 C1): another tab may have finished already.
       await this.refresh()
       if (isAborted(signal) || this.#storageError()) return

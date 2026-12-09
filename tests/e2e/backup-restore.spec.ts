@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 
 import { expect, test } from '@playwright/test'
@@ -64,9 +65,11 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
     await page.getByRole('button', { name: t('action.save') }).click()
     await expect(page.getByRole('heading', { name: 'Offline Backup Anthem' })).toBeVisible()
 
-    // Open Settings -> verify version v0.5.0 and Backup & Restore section (zero axe violations!).
+    // Open Settings -> verify package SemVer and Backup & Restore section (zero axe violations!).
+    const appVersion = (JSON.parse(readFileSync('package.json', 'utf8')) as { version: string })
+      .version
     await openSettings(page)
-    await expect(page.getByTestId('app-version')).toContainText('v0.5.0')
+    await expect(page.getByTestId('app-version')).toContainText(`v${appVersion}`)
     await expect(page.getByTestId('backup-section')).toBeVisible()
     await expect(page.getByTestId('backup-last-exported')).toHaveText(t('backup.neverExported'))
     expect(await seriousAxeViolations(page, 'Settings with Backup & Account')).toEqual([])

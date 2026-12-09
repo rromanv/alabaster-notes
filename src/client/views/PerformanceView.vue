@@ -752,7 +752,10 @@ const missingEntryName = computed(() =>
     <!-- Scrollable Chart Reading Surface -->
     <div
       ref="scrollAreaRef"
-      class="min-h-0 flex-1 overflow-y-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] py-6"
+      role="region"
+      :aria-label="chartTitle"
+      tabindex="0"
+      class="min-h-0 flex-1 overflow-y-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] py-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       data-testid="perf-scroll-area"
       @touchstart.passive="swipe.onTouchStart"
       @touchmove.passive="swipe.onTouchMove"

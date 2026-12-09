@@ -1,9 +1,9 @@
-# Slice C3 — Incremental Sync & Conflict Recovery (`PLAN.md`)
+# Milestone D — MVP Stabilization & Private Release Gate (`v0.5.1`)
 
-**Revision:** Rev 5 (incorporates Plan Gate Round 1 `AM1`–`AM7`, Round 2 `AM8`–`AM12`, Round 3 `AM13`, and Round 4 `AM14`)  
-**Branch:** `feat/c3-incremental-sync` (from `main` @ `6703f79`, `v0.2.0`)  
-**Target Version:** `0.3.0` (`package.json`, Settings → About `v0.3.0 (<sha>)` / `v0.3.0-preview.<sha>`, annotated Git tag `v0.3.0` on production deploy)  
-**PRD Coverage:** `SYN-01`, `SYN-02`, `SYN-03`, `SYN-04`, `SYN-05`, `SYN-06`, `SYN-07`, `OFF-05`, plus `EDT-08` (sync-conflict recovery & keep both as arrangements), `AUTH-05` & `AUTH-10` (sync auth/account isolation), `PERF-08` (no sync/prompts during performance)  
+**Revision:** Rev 3 (incorporates Plan Gate Round 1 `AM1`–`AM10` and Round 2 `AM11`–`AM16` from Opus 5.5, Neon, and Grok 4.7)  
+**Branch:** `feat/milestone-d-stabilization` (from `main` @ `effb527`)  
+**Target Version:** `0.5.1` (`package.json`, Settings → About `v0.5.1-preview.<sha>` on preview; `v1.0.0` reserved until owner approves all Milestone D `[Human Gate]`s)  
+**PRD Coverage:** Milestone D (`PRD.md §9`), MVP Release Acceptance Checklist (`PRD.md §10`, automated items + explicit `[Human Gate]` handoff for items #3–#6, #8–#9, #22–#23), Non-Functional Requirements (`PRD.md §7`), and complete P0 traceability matrix (§4)  
 **Authoritative References:** `PRD.md`, `AGENTS.md`, `COPY.md`
 
 ---
@@ -11,377 +11,191 @@
 ## 1. Scope & Explicit Non-Goals
 
 ### In Scope
-1. **Server Incremental Sync APIs & D1 Migration (`SYN-03`, `SYN-04`, `SYN-05`, `SYN-06`, `PRD §6.3–§6.4`, `AM1`, `AM7`, `AM8`, `AM10`):**
-   - Forward-only Drizzle SQL migration (`drizzle/0002_c3_sync.sql`) + seeded upgrade fixture (`tests/fixtures/d1/upgrade-seed/0002_c3_sync.sql`, `AM7`) adding:
-     - `applied_operations` table (`PRIMARY KEY (library_id, op_id)`) recording committed operation receipts (`entity_type`, `entity_id`, `revision`, `seq`, `deleted_at`, `created_at`) for strict server-side idempotency.
-     - `library_sync_state` table (`PRIMARY KEY (library_id)`) holding BOTH monotonic `head_seq` AND bounded `min_cursor` (`0 <= min_cursor <= head_seq`) so change-log compaction can never drop the high-water mark to `0` (`AM1`).
-     - Nullable `op_id TEXT` column on `sync_changes` plus unique index `sync_changes_library_op_unique(library_id, op_id)` (SQLite permits multiple `NULL` rows for legacy/seeded records).
-     - Composite index `entities_library_changed_seq_idx(library_id, changed_seq)` for bounded, indexed incremental change pulls.
-   - **Shared monotonic head across snapshot & sync (`AM1`):** Both `src/server/db/snapshot.ts` and `src/server/db/sync.ts` compute library head as `max(coalesce((SELECT max(seq) FROM sync_changes WHERE library_id = ?1), 0), coalesce((SELECT head_seq FROM library_sync_state WHERE library_id = ?1), 0))`.
-   - **Tombstone & receipt retention policy (`AM1`):**
-     - `entities` tombstones are **permanent in MVP** (never purged), so stale devices can never resurrect retired IDs (`SYN-06`).
-     - Automatic background compaction/pruning does **not** run in production during C3. Two explicit server helpers (`compactSyncHistory` and `pruneAppliedOperations`) enforce atomic invariants for future operations and integration tests: `compactSyncHistory` clamps `newMin <= head` and preserves `head_seq` in `library_sync_state`; `pruneAppliedOperations` clears `sync_changes.op_id = NULL` in the **same D1 batch** as deleting pruned `applied_operations` rows, strictly preserving the invariant **`sync_changes.op_id IS NOT NULL` ⟺ `(library_id, op_id)` exists in `applied_operations`**.
-   - **`POST /api/sync/push`**: authenticates via Cloudflare Access JWT (or dual-gated local mock auth) + `requireOwnedLibrary`, validates outer batch envelope (`1..25` ops, unique `opId`s within request, max `512_000` bytes), processes each operation atomically in a single D1 `batch()` SQLite transaction with optimistic revision preconditions, full parent-child orphan guards across `song`, `setlist`, `tag`, `arrangement`, `setlistEntry`, and `songTag` (`AM10`), explicit `NOT EXISTS (applied_operations)` + `EXISTS (sync_changes)` guards on every mutating statement (`AM8`), and deterministic per-operation SQLite constraint handling (`AM2`), returns mixed per-operation receipts (`accepted`, `already-applied`, `conflict` with authoritative server state + `conflictReason`, or `rejected` with stable error code), and monotonically updates `devices.last_sync_at` (`max(coalesce(last_sync_at, 0), ?now)`).
-   - **`GET /api/sync/changes?libraryId=...&cursor=...`** (strictly read-only — zero D1 writes on `GET`, `AM1`): validates query parameters, enforces `requireOwnedLibrary`, reads `head`, `minCursor`, `candidateCount`, and `items` (with `LEFT JOIN sync_changes` for `lastOpId` and stored `data` preserved on `'delete'` items too, `AM2`/`AM3`) inside **ONE single D1 `batch()` read transaction** (`AM1`), rejects forged `cursor > head` (`400 VALIDATION_FAILED`), returns `410 CURSOR_EXPIRED` when `cursor < minCursor`, and returns bounded paginated changes (`CHANGES_PAGE_ITEMS = 100`, `CHANGES_PAGE_BYTES = 262_144`, at least 1 row per page) ordered by `changed_seq ASC`.
-   - Stable HTTP error codes in `src/shared/errors.ts`: adds `CONFLICT` (`409`), `CURSOR_EXPIRED` (`410`), `UNPROCESSABLE_ENTITY` (`422`), `RATE_LIMITED` (`429`) alongside all existing codes, with `Retry-After: 30` on `RATE_LIMITED`, `AUTH_UNAVAILABLE`, and `SERVICE_UNAVAILABLE`.
 
-2. **Client Foreground Sync Engine Extending A3 `AccountRuntime` (`SYN-01`–`SYN-07`, `OFF-05`, `AM2`–`AM5`, `AM8`–`AM12`):**
-   - **Zero Dexie schema bump:** uses existing `LIBRARY_SCHEMA` v1 stores, persisting sync cursor/schedule/continuation metadata under `meta['sync']` (seeding initial cursor from `meta['bootstrap'].value.cursor`).
-   - **Strict ownership, lock & cross-tab Performance Mode gates (`AM4`, `AM11`):**
-     - Incremental sync requires exclusive cross-tab coordination (`navigator.locks` / `LOCK_NAME`); if Web Locks are absent, sync fails closed with a calm truthful notice rather than risking duplicate cross-tab `'in-flight'` claims.
-     - Preserves lock ordering `LOCK_NAME` (exclusive across tabs for sync) → short-lived `PERFORMING_LOCK` + shared `ACCOUNT_LOCK` ONLY inside individual Dexie commit transactions (never held across `fetch()`, so local editing continues unimpeded).
-     - **Race-safe cross-tab Performance gate (`AM11`, `AM13`, `AM14`):** Track a monotonic `#perfEndSeq` counter incremented on every `{ type: 'performance-ended' }` broadcast. Probe `PERFORMING_LOCK` via `tryAcquireExclusiveNamed(PERFORMING_LOCK, async () => true)` (treating `'unavailable'` as allowed so no-Web-Locks A3 session checks keep working; releasing immediately before `fetch()`) prior to **EVERY** individual automatic HTTP request launch — including `/api/me` initial & retry attempts inside `#meWithRetry`, each `POST /api/sync/push` batch, each `GET /api/sync/changes` page, and each `GET /api/sync/snapshot` page inside `downloadSnapshot` — and wrap **EVERY** short response-commit transaction (`applyPushReceipts`, `applyPullPage`, `reconcileFullSnapshot`) inside `tryAcquireExclusiveNamed(PERFORMING_LOCK, ...)` rechecking abort, `!resuming`, and `checkIdentity` inside the lock! Every probe and commit wrapper captures `seenPerfEnd = this.#perfEndSeq` **before** awaiting the lock; whenever a probe or commit returns `'busy'`, it aborts cleanly without mutating Dexie, marks `#deferredTrigger = 'outbox-changed'` (and `pullIncomplete = true` if pull had remaining pages), and if `this.#perfEndSeq !== seenPerfEnd` (meaning `performance-ended` arrived while the async lock check was in flight!) immediately replays the deferred trigger instead of missing the exit event.
-     - Automatic sync triggers pause while `SwitchAccountDialog`, `RemoveLocalDataDialog`, or `BackupRestoreDialog` is open.
-     - All automatic sync triggers (`launch`, `online`, `visible`, `pageshow`, `outbox-changed`, `retry-timer`, `sync-continuation`) are in `PERFORMANCE_SUPPRESSED`; entering `/perform/*` cancels pending debounce/retry timers immediately and defers sync until Performance Mode exits.
-   - **Strict head-op outbox, ambiguous-send protection, & post-pruning replay (`AM2`, `AM8`, `AM9`):**
-     - Only the lowest-`seq` (head) row for an entity is eligible for push; any `'failed'` head row or open conflict blocks the entire entity; unsent (`attempts === 0`) parent `'delete'` ops wait until all child ops (`arrangement`, `setlistEntry`, `songTag`) settle and block if any child conflicts (already-attempted `attempts >= 1` parent rows are never blocked by the parent hold so the unknown-outcome pull barrier can never deadlock, `AM10`).
-     - Batch rows are marked `'in-flight'` (`attempts += 1`, preserving `opId`) BEFORE `fetch()`. Entire receipt responses are validated against the claimed batch before mutating Dexie; late receipts for no-longer-claimed rows are no-ops.
-     - On `'accepted'` / `'already-applied'`: updates `record.revision` WITHOUT incrementing `localRev` (so `ChartEditorView` never falsely pauses autosave while typing during an upload) and rebases ONLY unsent (`status === 'pending' && attempts === 0`) follow-up rows whose `baseRevision === op.baseRevision`.
-     - **Post-pruning replay fallback (`AM8`):** compares the server body against the **immutable body sent with `op` (`op.mutation.body`)** (never the current local record!), settling ONLY `op` through the normal acknowledgement path and rebasing any unsent follow-up edit `B` cleanly.
-     - **Unknown-outcome pull barrier (`AM2`):** Never run pull or full-snapshot reconciliation while any pushable outbox row has `attempts >= 1` and no receipt; additionally match `ChangeItem.lastOpId` against local outbox `opId`s so dropped responses or mid-push aborts never create false self-conflicts.
-     - **Deterministic `Discard` reload (`AM9`, `AM13`):** For local-only (`baseRevision === null`) rejected items, **Delete Local Copy** tombstones the unaccepted item (cascading children via `song` → `arrangement`+`songTag`, `setlist` → `setlistEntry`, `tag` → `songTag`) and deletes **ALL** outbox rows for that entity (and cascade-tombstoned children) so no already-queued follow-up edit can recreate it on the server. For previously synced (`baseRevision !== null`) rejected items, **Discard & Reload Latest** deletes **ALL** currently queued outbox rows for `(entityType, entityId)` (clearly stated in `ConfirmDialog`) and records the key in `meta['sync'].discardedKeys` + `resyncRequired = true`; push holds any subsequent edit to `discardedKeys` until `reconcileFullSnapshot` either force-replaces at equal revision (checking parent-child guards before tombstoning an absent key!) or, if a brand-new edit was queued *after* Discard, advances BOTH `localRec.revision` and that edit's `baseRevision` to the snapshot revision.
-   - **Full parent/child conflict preservation, atomic child cleanup & live preconditions (`AM3`, `AM10`):**
-     - Keeps conflicting outbox rows (`status: 'failed', lastErrorCode: 'CONFLICT'`) until explicit resolution (`AGENTS.md`), ensuring `SwitchAccountDialog` and `RemoveLocalDataDialog` always warn about unsynced/conflicted edits.
-     - Never auto-drops a pending delete or auto-resolves a conflict on pull/snapshot without an explicit receipt (`lastOpId` match or push receipt).
-     - Both `writes.ts` and `backup-operations.ts` refresh `conflict.local` (and `exportFullBackup` prefers live local bodies for open conflicts); `ConflictReviewDialog` compares/resolves against the LIVE local record with strict optimistic preconditions (`expectedLocalRev`, `expectedLocalDeleted`, `expectedRemoteRevision` → `{ kind: 'changed' }`).
-     - Covers all 6 entity types (`song`, `arrangement`, `setlist`, `setlistEntry`, `tag`, `songTag`) across live-vs-live, local-edit-vs-remote-delete, local-delete-vs-remote-edit, `parent-deleted`, and `live-children` without ever creating invisible orphans or resurrecting tombstones.
-     - **Atomic child cleanup (`AM10`):** **Save as New** and **Keep Deleted** on a parent conflict atomically clean up the original dependent children, their outbox entries, and their open conflicts in the same Dexie transaction; **`live-children`** conflicts offer **Keep Song/Setlist/Tag** (restoring the parent live so the musician sees the newly synced children before deciding to delete!) rather than a looping single-entity delete.
-     - Always stores valid portable body objects in both `conflict.local` and `conflict.remote` plus optional `localDeleted`/`remoteDeleted` metadata in C2 `backup.json#openConflicts` (noting clearly that ZIP backups archive open conflicts for inspection while C2 restore applies live songbook items).
-   - **Exhaustive HTTP error, `Retry-After`, validation stop, and budget continuation (`AM5`, `AM12`):**
-     - Persisted `meta['sync'].nextRetryAt` is written on ANY `429`/`503` (including `#sessionCheck` `/api/me` retries/exhaustion!, `AM13`), checked **before** any automatic session (`#sessionCheck`) or sync request, and disables manual **Sync Now** until the `Retry-After` window elapses (`AM12`, with a one-shot UI timer in `SyncSection.vue` re-enabling **Sync Now** once `Date.now() >= nextRetryAt`), pausing immediately when `Retry-After > 60s` (`src/client/api/retry.ts:18`).
-     - Whole-request `400`/`422` persists failed/validation stop (zero automatic retries); unexpected whole-request `409` releases the claimed batch as retryable WITHOUT acknowledging ops and respects the unknown-outcome pull barrier (never pulling while attempted ops remain unsettled!), surfacing `'error'` with **Try Again** (`AM12`); `401`/Access redirect enters auth-required; `403 ACCESS_DENIED` stops retries; non-envelope `403` enters blocked; `404 LIBRARY_NOT_FOUND` triggers `#sessionCheck` for mismatch/no-library; `410 CURSOR_EXPIRED` (distinct from `410 SNAPSHOT_EXPIRED`) triggers full-snapshot reconciliation.
-     - Hitting push/pull cycle caps sets `pullIncomplete = true` (when `hasMore === true`), omits updating `lastSyncedAt`, prevents `'up-to-date'` status (`AM12`), and schedules a gated `'sync-continuation'`.
+1. **Eliminate Recurring `main` CI Flakes (`AM1`, `AM11`, `AM12`):**
+   - **E2E Flake #1 — `tests/e2e/layout-a11y.spec.ts:107` (`/api/me net::ERR_ABORTED`):** Because `data-state="setup-incomplete"` derives only from shell/database/library readiness and does not wait on `GET /api/me`, navigating away aborts in-flight `/api/me` requests. Fix by arming `const meFinished = page.waitForEvent('requestfinished', (req) => new URL(req.url()).pathname === '/api/me')` **before** every full-page `page.goto` (both the initial warmup `page.goto('/library')` at line 111 and every `page.goto` inside the `SCREENS` loop at line 114) and awaiting `meFinished` before leaving each screen or closing the session. Keep `expect(session.failedRequests).toEqual([])` strictly unchanged; never suppress `ERR_ABORTED` or add Playwright retries (`retries: 0` stays).
+   - **E2E Flake #2 — `tests/e2e/setlists-performance.spec.ts:293` (`app-build` stays `BUILD_A.id` after `perf-exit` → `update-refresh`):** Clicking `perf-exit` unmounts `performance-view` before Tab 2's async `performingLock.release()` finishes releasing `alabaster-performing` in Chromium's LockManager IPC (and symmetrically, mounting `performance-view` precedes async `performingLock.acquire()`). Fix by polling `navigator.locks.query()` to assert `alabaster-performing` is **held** before Tab 1's first `update-refresh` click and **released** (plus `tab2` off `/perform/`) before Tab 1's second `update-refresh` click; update the stale `'v0.1.0'` test title; and bump `DEFAULT_CONTROLLER_TIMEOUT_MS` (`src/client/pwa/apply-update.ts:49`, `2_000` → `5_000`) to prevent slow-CI activation timeouts.
+   - **Vitest Flake #3 — `tests/component/runtime.test.ts:313` (superseded `pageshow` leaves `resuming === true`):** Real production race in `src/client/bootstrap/runner.ts:1018-1023`: an aborted `#run(signal, trigger)` does not check `isAborted(signal)` before calling `#drainPendingDeletionsLocked()` or `await this.refresh()`, allowing an aborted run from an earlier `pageshow` to bump `this.#generation` and supersede a newer `pageshow`'s `verifyCurrentOwnership()` refresh. Fix by guarding `if (isAborted(signal)) return` both before `#drainPendingDeletionsLocked()` and before `await this.refresh()` in `runner.ts`.
+   - **Vitest Flake #4 — `tests/unit/sync/sync.test.ts:778` (`AM15a`, `expected null to be 140000`):** Hardcoded `await new Promise((r) => setTimeout(r, 40))` races under CI CPU load before `fake-indexeddb` finishes the `performance-ended` pull. Fix by replacing the `40 ms` sleep with deterministic `vi.waitFor(...)` polling `state.lastSyncedAt === nowMs && state.syncPhase === 'idle'`.
+   - **Verification:** Run `--repeat-each=20` on `tests/e2e/layout-a11y.spec.ts` and `tests/e2e/setlists-performance.spec.ts`, plus 20 consecutive runs of `tests/component/runtime.test.ts` and `tests/unit/sync/sync.test.ts`, recording results; require final SHA CI to run and pass the WebKit step (never skipped).
 
-3. **Explicit `OFF-05` Sync Status & Conflict Recovery UI (`OFF-05`, `SYN-02`, `SYN-05`, `EDT-08`, `COPY.md`, `AM6`, `AM12`):**
-   - Exhaustive 14-state `SyncStatus` precedence table in `src/client/sync/state.ts` guaranteeing strict Truthful Reassurance (`COPY.md:14–21`).
-   - **Settings → Sync (`SyncSection.vue`, shown when `library.session !== null`):** truthful `OFF-05` status, `Last synced`, registered device label (exposed via `ProfileSummary`), **Sync Now** button, **Review Conflicts** CTA, and rejected-operation recovery list (Edit item link, `#backup-heading` focusable jump link with `tabindex="-1"`, Retry, and Discard behind an accessible `ConfirmDialog`). Gated with `:inert="readiness.resuming"`.
-   - **Non-disruptive Conflict Banner & lazy `ConflictReviewDialog.vue`:** strictly suppressed in Performance Mode (`!isPerformance`, auto-closed on route transition, zero sync `LiveRegion` announcements during performance), gated on `readiness.resuming` (keeping Cancel/Done/Escape interactive), suppresses `AppShell`'s conflict banner on `SongView` whenever every open conflict belongs to that song, resets `account.conflictDialogOpen = false` on chunk-load error, and restores focus after resolving the last conflict.
+2. **OnSong Bracketed `Key: [X]` Normalization & Real-World Public-Domain Corpus (`AM2`, `AM3`):**
+   - **Single shared OnSong key helper (`IMP-01`, `IMP-02`):** Add one exported helper `normalizeOnSongKeyValue(raw: string): string | null` in `src/client/import/detect.ts` used by `hasHeaderShape`, `isOnSongHeader`, and `headerDirective` in `src/client/import/convert.ts`:
+     - Trims `raw`; if wrapped in a single outer bracket pair `/^\[([^\[\]]*)\]$/`, trims the inner text; otherwise uses trimmed `raw`.
+     - Returns the normalized key **only** when `KEY_VALUE.test(candidate)` passes (preserving unicode accidentals `♯`/`♭` and internal spacing like `Bb m` / `E♭ minor`, while rejecting `Key: [of my heart]`, `Key: [G] major lift`, `Key: of [G]`, `Key: [G][C]`, `Key: [[G]]`, `Key: [G`).
+     - Emits `{key: <normalized>}` only when valid; anything else stays verbatim with `headerValue`. Never strips brackets from body lines or other header names.
+     - Unit tests in `tests/unit/import/import.test.ts` cover all valid forms (`[G]`, `[ G ]`, `[Dm]`, `[F♯m]`, `[Bb m]`, `[E♭ minor]`), every false positive above, and pin the expected `.txt` detection side effect when a `.txt` file carries `Key: [G]` plus inline chords (now detected as `onsong`).
+   - **Public-domain English & Spanish test corpus (`tests/fixtures/chordpro/public-domain/` + `SOURCES.md`):**
+     - 12 verified pre-1929 public-domain hymns & spirituals (8 English, 4 Spanish — **both** original works and Spanish translations published before 1929, e.g., 19th-century *Himnario* translations by Juan B. Cabrera / Thomas M. Westrup / Federico Fliedner) with chords authored fresh for this repo:
+       - Covers standard ChordPro, short directives (`{t:}`, `{st:}`, `{soc}`/`{eoc}`, `{c:}`), `{chorus}` recall, `{comment}`/`{ci}`/`{cb}`/`{highlight}`, missing header directives (no `{title}`, `{artist}`, `{key}`), lyrics outside sections, `#` comments, OnSong headers with `Key: [G]`/`Key: [D]`, chords-over-lyrics `.txt`, lyrics-only `.txt`, mid-song `{key:}` modulation, `{capo:}` hint, slash & extended chords, Spanish `¡`/`¿` & uppercase/lowercase accented characters (`Á É Í Ó Ú Ñ Ü`) with mid-word chords on accented syllables, `{start_of_tab}`/`{start_of_grid}`, `x_*`/`{meta:}` unknown directives, `{image src="https://example.invalid/pic.jpg"}`, HTML-like lyrics, CRLF, and UTF-8 BOM.
+     - `tests/fixtures/chordpro/public-domain/SOURCES.md` documents every fixture's filename, title, author/composer with dates, translator with dates (for Spanish), first publication year, source edition/hymnal, public-domain basis, and states that chord arrangements were written for this repository.
+   - **Full-pipeline corpus regression (`tests/unit/music/corpus-regression.test.ts`):**
+     - Verifies `SOURCES.md` and the fixture directory match 1:1.
+     - Runs every fixture through `detectFormat` → `convert` → `parseChart` → `layoutChart` (all 12 transpositions, capo 0–7, lyrics-only) → Visual/Source projection round-trip via `project()` and `blocksText()` from `src/client/editor/visual/project.ts` (verifying safe unsupported-directive fallback where applicable without loading Tiptap) → guitar & piano adapter validation → plain-text export, asserting zero crashes, preserved text/unknown directives, and zero network fetches.
 
-4. **SemVer `0.3.0`, Bundle Hygiene & Docs:**
-   - Bump `package.json` to `0.3.0` (Settings → About `v0.3.0 (<sha>)`).
-   - Extract `fitArrangementNameForBody` into `src/client/db/library/fit-name.ts` so `sync-operations.ts` stays free of C2 backup schemas; add `src/client/sync/**/*.ts` to ESLint `app/client-light-engine`; wrap lazy `ConflictReviewDialog.vue` with `isChunkLoadError` → `readiness.reportChunkFailure()`.
-   - Update `README.md` (document `0002_c3_sync.sql`, first-sync upgrade backup recommendation, and sync behavior) and add Section H to `docs/device-verification.md` (Milestone D physical multi-device checks + first-sync backup note).
+3. **Automated P0 Stabilization E2E Suite (`tests/e2e/milestone-d.spec.ts` + `tests/e2e/milestone-d-webkit.spec.ts`, `AM4`–`AM6`, `AM13`–`AM15`):**
+   - Each `describe` block in `tests/e2e/milestone-d.spec.ts` uses its own isolated `startWranglerDev` instance so server writes in one suite never affect `enrollAlice` (`150` songs) in another.
+   - **MD-1 — Offline Backup Export → Fresh-Install Restore, Merge Union & Unsafe Archive Rejection (`BAK-03`, `BAK-04`, `PRD §10 #19`, `AM13`):**
+     - Enroll Alice on Profile A, switch offline (`setOffline(true)`), create new MD-1 songs (including a song with 2 arrangements and tags), create a multi-entry setlist with explicit key/capo overrides & entry notes, and export a full backup `.zip` offline. Never reconnect Profile A and assert zero `/api/sync/push` requests in `proxy.requests(...)`.
+     - **Fresh install (empty target):** Launch a dedicated unseeded `startWranglerDev` instance (only `seed-local.sql`, no `seed-content.sql`) so Alice's fresh Profile B starts with **0 songs** (assert empty library before going offline). Switch Profile B offline, restore the exported `.zip` (on an empty songbook, Merge/Replace choice is hidden and restore runs directly), and assert exact song count, exact arrangement source text, metadata, tags, setlist order, and entry key/capo/notes overrides.
+     - **Non-empty Merge:** Enroll Bob (`seed-content.sql` gives Bob 12 distinct songs) on Profile C, switch offline, restore Alice's backup `.zip` using **Merge With Songbook**, and assert the union contains both Bob's untouched existing songs and Alice's restored songs/setlists.
+     - **Unsafe archives:** Attempt offline restore of:
+       1. A non-`.zip` file (`notes.txt`) → throws `ZipError('notZip')` inside `readHardenedZip` → renders `t('backup.restore.error.notZip')`.
+       2. A corrupted `.zip` file (`corrupt.zip`) → throws `ZipError('corrupted')` → `BackupError('corrupted')` → renders `t('backup.restoreRejected')`.
+       3. A valid exported backup `.zip` modified to add a `../evil.chordpro` zip-slip entry → throws `ZipError('unsafePath')` inside `readHardenedZip` → `parseBackupBytes` maps to `BackupError('unsafePath')` → renders `t('backup.restoreRejected')`.
+       Assert an unchanged IndexedDB snapshot (exact entity counts & outbox count) after every rejection.
+     - Tighten `tests/unit/backup/backup.test.ts:736` (`zipSlip.file('../evil.txt', 'nope')`) from `.toBeInstanceOf(BackupError)` to `.toMatchObject({ name: 'BackupError', code: 'unsafePath' })`.
+   - **MD-2 — Quota Exhaustion (`429`), Service Outage (`503`), and Stale-Device Deletion Non-Resurrection (`SYN-06`, `SYN-07`, `PRD §10 #16–#17`, `AM15`):**
+     - Dedicated `beforeEach` resetting `proxy.mode`, `proxy.overrides`, and `proxy.faults = []`; explicit per-test timeout (`120_000 ms`).
+     - **Quota (`429`) & Outage (`503`) recovery:** Enroll Alice on Profile A, create a brand-new offline song, arm `proxy.fault(...)` on `/api/sync/push` returning JSON error envelopes (`RATE_LIMITED` 429 with `Retry-After: 5` for 3 attempts — exhausting `MAX_ATTEMPTS = 3` and persisting `nextRetryAt` — then repeat for `SERVICE_UNAVAILABLE` 503 with `Retry-After: 4` for 3 attempts). Reconnect and assert: Settings → Sync enters `data-sync-status="paused"` with `t('sync.paused')` (zero raw `429`/`503`), `sync-now-button` is disabled during cooldown and proxy request timestamps confirm zero premature pushes before cooldown elapses, IndexedDB outbox retains the edit, Performance Mode opens cleanly and fires zero `/api/*` requests; once faults are cleared and the real cooldown window elapses (`sync-now-button` re-enables), triggering sync converges to `t('sync.upToDate')`.
+     - **Stale-device deletion non-resurrection:** Create two brand-new songs (`Delete Conflict Song` and `Clean Delete Song`, never mutating `seed-content.sql` rows) on Device A and sync so Device A and Device B both hold rev 1. Take Device B offline and edit `Delete Conflict Song`'s song details (title/notes, producing server `'deleted'` conflict; keep `Clean Delete Song` unedited). Delete both songs on Device A and sync Device A (assert both absent on A). Reconnect Device B:
+       - Assert `Clean Delete Song` disappears cleanly from Device B via tombstone pull.
+       - Assert `Delete Conflict Song` surfaces the recoverable remote-deleted conflict (`sync.conflict.remoteDeletedHeadline`), Device A still lacks the song even after Sync Now (never silently resurrected), and clicking **Keep Deleted** (`conflict-keep-deleted`) on Device B tombstones B's copy and clears its outbox row.
+   - **MD-3 — Responsive Layout, Touch Targets, Missing-Header & Untrusted-Chart Safety, Zero CSP/Network Leaks & WCAG 2.2 AA Sweep (`PRD §7`, `PRD §10 #21`, `AM15`):**
+     - Split into three independent tests — iPhone (`390×844`, `touch: true`), iPad (`820×1180`, `touch: true`), and Mac (`1280×800`) — each with explicit timeout `180_000 ms`.
+     - Exact test sequence per viewport: enroll Alice online, switch offline (`setOffline(true)`), import two fixtures offline — (a) a headerless chart `headerless-hymn.chordpro` (no `{title}`, `{artist}`, `{key}`, `{tempo}`, `{time}`, `{copyright}`, and all song-level detail fields left empty so `hasExtraDetails === false`; expected `<h1>` title from filename stem `"headerless-hymn"`) and (b) an untrusted-directive chart (`{image src="https://example.invalid/pic.jpg"}` + HTML-like lyrics `<script>alert(1)</script>`) — then sweep every enrolled screen completely offline: `/library`, `/drafts`, `/songs/:id` (both imported charts), `/import`, `/setlists`, `/setlists/:id`, `/perform/...` (`light`, `dark`, and `dark + high-contrast`), and `/settings` (Account, Sync, Backup).
+     - Assert across every visited screen and both `light` and `dark` color schemes:
+       - Zero serious/critical `axe-core` violations (bundled locally, works offline).
+       - Zero horizontal overflow (`document.documentElement.scrollWidth <= viewport.width`).
+       - All visible interactive targets (`a[href], button, summary`, plus checkbox/radio wrapping labels) `>= 44×44 CSS px` — if any enrolled component fails, fix the UI component itself rather than narrowing the assertion.
+       - Zero CSP violations (`session.violations()`) and zero external network requests (`context.on('request')` allowlisting same-origin only after enrollment).
+       - Headerless chart DOM checks: `SongView` shows `<h1>` `"headerless-hymn"`, renders `Last edited …` instead of empty `summaryLine`, omits `toggle-details` (`hasExtraDetails === false`), renders chart body cleanly; `PerformanceView` renders `perf-title`, omits `perf-key-summary`, and allows semitone transposition.
+       - Untrusted chart DOM checks: zero `<img>` or `<script>` nodes inside `[data-testid="chart"]` (escaped plain text only) and zero requests to `example.invalid`.
+   - **MD-4 (`tests/e2e/milestone-d-webkit.spec.ts`, tagged `@webkit`):**
+     - Separate file so `--grep @webkit` never starts MD-1/MD-2/MD-3 Wrangler instances. Single persistent WebKit context on `390×844` (`touch: true`), zero Chromium-only CDP calls.
+     - Exercises offline Setlist → Performance Mode (transposition, light + dark/high-contrast `axe-core`, zero overflow, zero CSP violations) and `BackupRestoreDialog` (valid backup preview, `.txt` → `t('backup.restore.error.notZip')`, corrupted `.zip` → `t('backup.restoreRejected')`).
+     - Wired into `.github/workflows/ci.yml`: `pnpm exec playwright test tests/e2e/editor.spec.ts tests/e2e/milestone-d-webkit.spec.ts --grep @webkit` (runs in CI; local host runs Chromium).
 
-### Explicit Non-Goals (Out of Scope for C3)
-- User-visible revision history timeline (`EDT-10`, P1), OCR/scanning, Bluetooth page turners, Spanish UI, shared libraries (`P1`/`P2`).
-- Background Sync API (`SyncManager`) or WebSockets/SSE push (`SYN-02` / `$0` no-DO constraint).
-- Syncing device-local `preferences` (remain local per `PRD §6.3`; C2 backups carry portable preferences).
-- Automatic background D1 compaction/pruning in production or automatic remote schema push.
-- Physical iPhone/iPad/Mac multi-device verification → **Milestone D `[Human Gate]`** (documented in `docs/device-verification.md` §H).
+4. **Representative 5,000-Song Benchmark & MVP Boundary Verification (`AM8`, `AM9`):**
+   - **Representative 5,000-song benchmark (`tests/component/library-benchmark.test.ts`):**
+     - Build 5,000 songs using realistic multi-section ~2.5–3.5 KB charts cycled/varied from the public-domain corpus, matching `PRD.md §7` text-first sizing.
+     - Measure & assert (noting jsdom/Node benchmark environment; physical-device measurement stays in `[Human Gate]` §I): (a) full DOM typed search (`< 1,000 ms`), (b) warmed-up median-of-5 **index query** (`< 300 ms`), and (c) warmed-up median-of-5 **typical chart render** through `ChartView` on `amazing-grace.chordpro` (~3 KB, after warming lazy `@/music`, `< 250 ms`), logging all measured medians.
+   - **MVP boundary test (`tests/unit/build/mvp-boundaries.test.ts`):**
+     - Reuses `checkDeployConfig` from `scripts/check-deploy-config.ts`, and verifies `PRD §10 #20`: no forbidden P1/P2 packages (`tesseract.js`, `pdfjs-dist`, `chordsheetjs`) in `package.json` or `pnpm-lock.yaml`, no R2/KV/Durable Objects bindings in `wrangler.json`, no `navigator.bluetooth` / `requestMIDIAccess` in `src/client/`, and no permanent scan/blob object stores in `tests/fixtures/db/library-v1.stores.json`.
+   - **Dynamic SemVer E2E assertions:** Update `tests/e2e/backup-restore.spec.ts:69` and `tests/e2e/sync.spec.ts:85` to read `package.json` dynamically, and bump `package.json` to `0.5.1`.
 
----
+5. **NodeNext-Clean Physical-Device Test-Pack Generator (`scripts/generate-test-pack.ts`, `AM7`, `AM14`):**
+   - Imports **only** `node:*`, `jszip`, and `.ts`-suffixed script modules (100% compatible with `tsconfig.node.json` NodeNext and Node TS stripping; zero `@/` or extensionless `src/` imports). Every `zip.file(...)` call passes `{ createFolders: false }` (mirroring `buildHardenedZipBlob` so JSZip never emits deflated empty directory entries rejected by `readHardenedZip`).
+   - Exports pure in-memory builders (`buildPublicDomainChartsZip()`, `buildManifestArrangementsZip()`, `buildRepresentativeBackupZip(songCount = 5000)`). Direct CLI execution (`pnpm test-packs` in `package.json`) writes three gitignored files into `.test-packs/` (added to `.gitignore`; never written during `pnpm test`):
+     1. `.test-packs/public-domain-charts.zip` — all 12 real-world mixed-format public-domain charts (`.chordpro`, `.cho`, `.onsong`, `.txt`), no partial manifest, testing mixed-format ZIP import cleanly.
+     2. `.test-packs/public-domain-arrangements.zip` — pure root-level `.chordpro` multi-arrangement pack (including two arrangements of *Amazing Grace* and two arrangements of *¡Santo! ¡Santo! ¡Santo!*) paired 1:1 with a valid `charts.json` (`kind: 'chordpro'`), zero unlisted or mixed-extension files.
+     3. `.test-packs/representative-5000-backup.zip` — valid C2 `alabaster-backup` v1 ZIP with deterministic UUIDs, exactly 5,000 songs × 1 arrangement each (`5,001` entries, strictly under `maxEntries: 10_000`), ~2.5–3.5 KB chart bodies (well under `64 MiB` expanded, `32 MiB` archive, `16 MiB` manifest; zero chart text inside `backup.json`), tags, and 10 setlists.
+   - **`tests/unit/build/test-pack.test.ts`:**
+     - Validates both `buildPublicDomainChartsZip()` and `buildManifestArrangementsZip()` through `readFiles` asserting zero `kind: 'rejected'` entries and multi-arrangement manifest group linking.
+     - Validates `buildRepresentativeBackupZip(5000)` through `parseBackupBytes` + `buildBackupRestorePlan` asserting `songs === 5000`, `entries <= BACKUP_ZIP_LIMITS.maxEntries`, `archiveBytes <= maxArchiveBytes`, `expandedBytes <= maxExpandedBytes`, `manifestBytes <= MAX_BACKUP_MANIFEST_BYTES`.
+     - Validates `buildRepresentativeBackupZip(50)` through the full pipeline `parseBackupBytes` → `buildBackupRestorePlan` → `restoreBackup` into `fake-indexeddb`, asserting exact restored entity counts.
 
-## 2. Database & API Contracts
+6. **Milestone D Physical-Device Playbook & Documentation (`docs/device-verification.md`, `README.md`, `AM10`, `AM16`):**
+   - Retitle `docs/device-verification.md` to `# Device verification — [Human Gate] checklists` (keeping existing sections A–H intact).
+   - Add **Section I — Milestone D Physical MVP Release Gate (`[Human Gate]` — Pending)**:
+     - Explicit rollup of every outstanding prior gate (`A2` in `docs/cloudflare-access-setup.md`, `A3` repeat, `MR`, and `E`/`F`/`G`/`H` in `docs/device-verification.md`), all explicitly **Pending**.
+     - 1:1 checklist covering all 8 `PRD §10` Human Gates (`#3, #4, #5, #6, #8, #9, #22, #23`), including live Access denial/revocation, Gmail (Google/Passkey/OTP) & non-Google (OTP/Passkey) account mapping, installed PWA offline cold launch, physical usability & accessibility (VoiceOver, Dynamic Type, safe areas, Wake Lock, auto-scroll), and measured cold launch (`< 3 s`), search (`< 300 ms`), and chart open (`< 250 ms`).
+     - Safe preview-only protocol for `representative-5000-backup.zip`: **ONLY** on preview (`v0.5.1-preview.<sha>`, DB `alabaster-notes-preview` / `b8396471-…`), on a **dedicated allowlisted test account** (never **Replace Songbook** on the owner's real library), export a backup first, stay in airplane mode during local 5,000-song benchmarks (or restore on ONE device only if testing sync — never restore identical IDs across multiple synced devices), record Cloudflare Workers/D1/Access free-tier usage before & after, and follow the explicit cleanup procedure afterward.
+     - Exact agent-side preview verification wording: *"Automated pre-handoff check verifies only via unauthenticated `curl -i` that preview routes (`/`, `/sw.js`, `/manifest.webmanifest`, `/apple-touch-icon-180x180.png`, `/api/me`, `/api/devices`, `/api/sync/snapshot`) return Cloudflare Access redirects/blocks and never serve app HTML, assets, or JSON; all authenticated Access, passkey, OTP, and physical-device checks remain Pending."*
+     - Explicit owner sign-off block gating `v1.0.0` production release.
+   - `README.md` and the PR summary are authored by **Gemini 4 Neon** (this session, per `AGENTS.md`), updating the slices summary (`v0.3.1`–`v0.5.1`), `pnpm test-packs`, Playwright WebKit instructions, and docs index, and explicitly recording in the PR summary that preview deployment of this unmerged Milestone D branch was authorized by the owner to execute the pending `[Human Gate]` checks.
 
-### 2.1 Server D1 Schema Additions (`src/server/db/schema.ts`, `drizzle/0002_c3_sync.sql`, `tests/fixtures/d1/upgrade-seed/0002_c3_sync.sql`)
-All changes are strictly additive (`CREATE TABLE`, `ALTER TABLE ... ADD COLUMN`, `CREATE INDEX` / `CREATE UNIQUE INDEX`) and comply with `scripts/check-migrations.ts`, `scripts/check-deploy-config.ts`, and `tests/worker/upgrade.test.ts`:
-
-1. **`sync_changes`** (existing table):
-   - `ALTER TABLE sync_changes ADD COLUMN op_id text;`
-   - `CREATE UNIQUE INDEX sync_changes_library_op_unique ON sync_changes (library_id, op_id);` (permits multiple legacy `NULL` rows per library while enforcing uniqueness for non-null `(library_id, op_id)`).
-2. **`entities`** (existing table):
-   - `CREATE INDEX entities_library_changed_seq_idx ON entities (library_id, changed_seq);`
-3. **`applied_operations`** (new table):
-   - `library_id TEXT NOT NULL REFERENCES libraries(id) ON DELETE RESTRICT`
-   - `op_id TEXT NOT NULL`
-   - `entity_type TEXT NOT NULL` (`CHECK IN ('song','arrangement','setlist','setlistEntry','tag','songTag')`)
-   - `entity_id TEXT NOT NULL`
-   - `revision INTEGER NOT NULL` (`>= 0`; `0` represents an idempotent no-op delete of a never-synced `baseRevision: null` entity)
-   - `seq INTEGER NOT NULL` (`>= 0`)
-   - `deleted_at INTEGER` (nullable)
-   - `created_at INTEGER NOT NULL`
-   - `PRIMARY KEY (library_id, op_id)`
-   - `INDEX applied_operations_library_created_idx (library_id, created_at)`
-4. **`library_sync_state`** (new table):
-   - `library_id TEXT PRIMARY KEY REFERENCES libraries(id) ON DELETE RESTRICT`
-   - `head_seq INTEGER NOT NULL DEFAULT 0` (`CHECK (head_seq >= 0)`)
-   - `min_cursor INTEGER NOT NULL DEFAULT 0` (`CHECK (min_cursor >= 0 AND min_cursor <= head_seq)`)
-   - `updated_at INTEGER NOT NULL`
-5. **Seeded upgrade fixture (`tests/fixtures/d1/upgrade-seed/0002_c3_sync.sql`, `AM7`):**
-   - Inserts valid non-`NULL` rows into `applied_operations`, `library_sync_state`, and `sync_changes` (with non-`NULL` `op_id`) alongside `0001_a3_enrollment.sql`'s existing multiple `NULL` `op_id` rows to prove forward-only migration safety.
-
-### 2.2 Shared Zod Contracts (`src/shared/api/sync.ts` & `src/shared/errors.ts`)
-- **Error codes added to `src/shared/errors.ts`:** `CONFLICT` (`409`), `CURSOR_EXPIRED` (`410`), `UNPROCESSABLE_ENTITY` (`422`), `RATE_LIMITED` (`429`). `src/server/http/errors.ts` sets `Retry-After: 30` on `RATE_LIMITED`, `AUTH_UNAVAILABLE`, and `SERVICE_UNAVAILABLE`.
-- **Bounds (`src/shared/api/sync.ts`):**
-  - `PUSH_MAX_OPERATIONS = 25` (each per-op `batch()` counts as 1 invocation query against D1's 50-query invocation cap).
-  - `PUSH_MAX_REQUEST_BYTES = 512_000` (client targets `<= 262_144` bytes per batch, min 1 op; shrinks to `<= 5` ops on consecutive `503`s to stay within Worker CPU limits).
-  - `CHANGES_PAGE_ITEMS = 100`, `CHANGES_PAGE_BYTES = 262_144`.
-- **`POST /api/sync/push`:**
-  - Request (`PushRequestSchema`): `{ libraryId: IdSchema, deviceId: IdSchema, operations: z.array(PushOperationSchema).min(1).max(25) }` with unique `opId`s within the request (duplicate `opId`s inside one request → `400 VALIDATION_FAILED`). Per-operation `mutation.body` schema + exact serialized UTF-8 byte length (`2..65_536`) validation runs per op so one bad op returns a per-operation `'rejected'` receipt without aborting valid sibling ops in a mixed batch.
-  - Response (`PushResponseSchema`, HTTP `200`):
-    ```ts
-    {
-      libraryId: IdSchema,
-      serverTime: z.number().int().nonnegative(),
-      head: CursorSchema,
-      receipts: z.array(PushReceiptSchema) // exact 1:1 order with request operations
-    }
-    ```
-    where `PushReceiptSchema` is a discriminated union on `status`:
-    - `accepted`: `{ opId, status: 'accepted', entityType, entityId, revision: number | null, seq: CursorSchema | null, updatedAt: number, deletedAt: number | null }`
-    - `already-applied`: `{ opId, status: 'already-applied', entityType, entityId, revision: number | null, seq: CursorSchema | null, deletedAt: number | null }`
-    - `conflict`: `{ opId, status: 'conflict', entityType, entityId, conflictReason: z.enum(['revision-mismatch', 'deleted', 'live-children', 'parent-deleted']), serverRevision: number | null, serverUpdatedAt: number, serverDeletedAt: number | null, serverData: string }` (`serverRevision` is `null` when a brand-new child fails `parent-deleted` and has no existing child row on the server, `AM10`!)
-    - `rejected`: `{ opId, status: 'rejected', entityType, entityId, code: z.enum(['VALIDATION_FAILED', 'NOT_FOUND', 'UNPROCESSABLE_ENTITY']) }`
-- **`GET /api/sync/changes` (strictly read-only):**
-  - Query (`ChangesQuerySchema`): `{ libraryId: IdSchema, cursor: CursorSchema }` (repeated query params rejected via `singleValues`).
-  - Errors: `400 VALIDATION_FAILED` (bad query or `cursor > head`), `404 LIBRARY_NOT_FOUND`, `410 CURSOR_EXPIRED` (`cursor < minCursor`).
-  - Response (`ChangesResponseSchema`, HTTP `200`):
-    ```ts
-    {
-      libraryId: IdSchema,
-      cursor: CursorSchema,      // lastItem.seq when hasMore === true, else head (all read in one D1 batch)
-      head: CursorSchema,
-      hasMore: z.boolean(),
-      items: z.array(ChangeItemSchema)
-    }
-    ```
-    where `ChangeItemSchema` is `{ type: EntityType, id: IdSchema, revision: number, seq: CursorSchema, updatedAt: number, deletedAt: number | null, changeType: 'upsert' | 'delete', data: string, lastOpId: IdSchema | null }` (`data` always carries the stored valid JSON body object, including for tombstones).
-
-### 2.3 Atomic D1 Push, Pull & Retention Execution (`src/server/db/sync.ts`)
-1. **Atomic Single-Batch Push Per Operation (`AM1`, `AM2`, `AM8`, `AM10`):**
-   - **Pre-batch per-op validation:** For `'put'`, validate `mutation.body` via `ENTITY_BODY_SCHEMAS[entityType]`, serialize once (`const serialized = JSON.stringify(parsed.data)`), verify `utf8Bytes(serialized)` is `2..65_536`. On failure, immediately emit `{ status: 'rejected', code: 'VALIDATION_FAILED' }`.
-   - **Explicit multi-statement transaction guard (`AM8`):** Because `pruneAppliedOperations` clears `sync_changes.op_id = NULL` atomically with deleting `applied_operations`, a `sync_changes` row with `op_id = ?opId` exists **if and only if** either (a) `(library_id, op_id)` already exists in `applied_operations`, OR (b) Stmt 1 just inserted it in this exact batch transaction! Therefore, **EVERY** mutating case (Create, Update, Delete) places **BOTH** `AND NOT EXISTS (SELECT 1 FROM applied_operations WHERE library_id = ?1 AND op_id = ?opId)` AND `AND EXISTS (SELECT 1 FROM sync_changes WHERE library_id = ?1 AND op_id = ?opId)` on **BOTH Stmt 2 (`entities` insert/update) AND Stmt 3 (`library_sync_state` upsert)**, and runs Stmt 4 (`INSERT INTO applied_operations ... FROM sync_changes WHERE library_id = ?1 AND op_id = ?opId AND NOT EXISTS (applied_operations)`) LAST among mutations!
-   - **Full parent-child guards (`AM10`):**
-     - **Child `'put'` (`arrangement` → `songId` [`song`], `setlistEntry` → `setlistId` [`setlist`], `songTag` → `songId` [`song`] & `tagId` [`tag`]):** Stmt 1 requires the referenced parent(s) to exist live with matching entity type (`EXISTS (SELECT 1 FROM entities p WHERE p.library_id = ?1 AND p.entity_id = ?parentId AND p.entity_type = ?parentType AND p.deleted_at IS NULL)`). Precedence on failure (`AM13`, `AM14`): `already-applied` → `parent-deleted` (parent row exists with matching type and `deleted_at IS NOT NULL`, returning `serverRevision = existingChild?.revision ?? null`, `serverDeletedAt = existingChild?.deletedAt ?? parent.deletedAt`, `serverUpdatedAt = existingChild?.updatedAt ?? parent.updatedAt`, `serverData = existingChild?.data ?? serialized`) → `rejected` (`NOT_FOUND` when referenced parent does not exist on server) → `deleted` (child itself tombstoned) → `revision-mismatch`.
-     - **Parent `'delete'`:**
-       - `song` delete requires `AND NOT EXISTS (SELECT 1 FROM entities c WHERE c.library_id = ?1 AND c.entity_type IN ('arrangement', 'songTag') AND c.deleted_at IS NULL AND json_extract(c.data, '$.songId') = ?entityId)`.
-       - `setlist` delete requires `AND NOT EXISTS (SELECT 1 FROM entities c WHERE c.library_id = ?1 AND c.entity_type = 'setlistEntry' AND c.deleted_at IS NULL AND json_extract(c.data, '$.setlistId') = ?entityId)`.
-       - `tag` delete requires `AND NOT EXISTS (SELECT 1 FROM entities c WHERE c.library_id = ?1 AND c.entity_type = 'songTag' AND c.deleted_at IS NULL AND json_extract(c.data, '$.tagId') = ?entityId)`.
-       - If any live child exists, Stmt 1 inserts 0 rows and returns `'conflict'` with `conflictReason: 'live-children'` and the parent's authoritative live row!
-   - **4 Operation Cases (each 1 `d1Db.batch()`):**
-     - **Create (`put`, `baseRevision: null`):**
-       - Stmt 1: `INSERT INTO sync_changes (..., revision=1, change_type='upsert', op_id=?opId) SELECT ... WHERE NOT EXISTS (applied_operations) AND NOT EXISTS (entities) AND <parent-live> RETURNING seq`
-       - Stmt 2: `INSERT INTO entities (...) SELECT ..., sc.seq, ... FROM sync_changes sc WHERE sc.library_id=?1 AND sc.op_id=?opId AND NOT EXISTS (applied_operations) AND NOT EXISTS (entities)`
-       - Stmt 3: `INSERT INTO library_sync_state (library_id, head_seq, min_cursor, updated_at) SELECT ?1, sc.seq, 0, ?now FROM sync_changes sc WHERE sc.library_id=?1 AND sc.op_id=?opId AND NOT EXISTS (applied_operations) ON CONFLICT(library_id) DO UPDATE SET head_seq = max(head_seq, excluded.head_seq), updated_at = max(updated_at, excluded.updated_at)`
-       - Stmt 4: `INSERT INTO applied_operations (...) SELECT ..., 1, sc.seq, NULL, ?now FROM sync_changes sc WHERE sc.library_id=?1 AND sc.op_id=?opId AND NOT EXISTS (applied_operations)`
-       - Stmt 5–6: read `applied_operations`, `entities` (and parent row if child).
-     - **Update (`put`, `baseRevision: R >= 1`):**
-       - Stmt 1: conditional `INSERT INTO sync_changes (..., rev=R+1, 'upsert', op_id)` guarded by `NOT EXISTS (applied_operations)` AND `EXISTS (entities WHERE entity_type=? AND revision=R AND deleted_at IS NULL)` AND `<parent-live>` `RETURNING seq`.
-       - Stmt 2: `UPDATE entities SET revision=R+1, data=?serialized, changed_seq=(SELECT seq FROM sync_changes WHERE library_id=?1 AND op_id=?opId), updated_at=?now WHERE library_id=?1 AND entity_id=?entityId AND entity_type=?entityType AND revision=R AND deleted_at IS NULL AND NOT EXISTS (applied_operations) AND EXISTS (sync_changes WHERE op_id=?opId)`.
-       - Stmt 3: `library_sync_state` upsert guarded by `EXISTS (sync_changes WHERE op_id)` AND `NOT EXISTS (applied_operations)`.
-       - Stmt 4: `INSERT INTO applied_operations` guarded by `EXISTS (sync_changes WHERE op_id)` AND `NOT EXISTS (applied_operations)`.
-       - Stmt 5–6: read `applied_operations`, `entities` (and tombstoned parent if child).
-     - **Delete (`delete`, `baseRevision: null`):**
-       - Conditional `INSERT INTO applied_operations (revision=0, seq=0, deleted_at=?now)` guarded by `NOT EXISTS (applied_operations)` AND `NOT EXISTS (entities)`; read `applied_operations` & `entities`. If existing entity is tombstoned with matching `entityType` → record idempotent receipt (`'accepted'`); if live → `'conflict'` (`'revision-mismatch'`).
-     - **Delete (`delete`, `baseRevision: R >= 1`):**
-       - Stmt 1: conditional `INSERT INTO sync_changes (..., rev=R+1, 'delete', op_id)` guarded by `NOT EXISTS (applied_operations)` AND `EXISTS (entities WHERE entity_type=? AND revision=R AND deleted_at IS NULL)` AND `<no-live-children>` `RETURNING seq`.
-       - Stmt 2: `UPDATE entities SET revision=R+1, changed_seq=(SELECT seq FROM sync_changes WHERE library_id=?1 AND op_id=?opId), updated_at=?now, deleted_at=?now WHERE library_id=?1 AND entity_id=?entityId AND entity_type=?entityType AND revision=R AND deleted_at IS NULL AND NOT EXISTS (applied_operations) AND EXISTS (sync_changes WHERE op_id=?opId)`.
-       - Stmt 3: `library_sync_state` upsert guarded by `EXISTS (sync_changes WHERE op_id)` AND `NOT EXISTS (applied_operations)`.
-       - Stmt 4a: `INSERT INTO applied_operations` from `sync_changes` (for newly deleted live row) guarded by `NOT EXISTS (applied_operations)`.
-       - Stmt 4b: `INSERT INTO applied_operations` copying `(e.revision, e.changed_seq, e.deleted_at)` from `entities e` WHERE `e.library_id=?1 AND e.entity_id=?entityId AND e.entity_type=?entityType AND e.deleted_at IS NOT NULL AND NOT EXISTS (applied_operations)` (idempotent delete-on-tombstone convergence without mutating `entities` or `sync_changes`!).
-       - Stmt 5–6: read `applied_operations`, `entities`, and live-child existence flag.
-   - **Replay binding (`AM1`):** Pre-existing `applied_operations` row returns `'already-applied'` ONLY when `row.entityType === op.entityType && row.entityId === op.entityId`; else `'rejected'` (`VALIDATION_FAILED`).
-   - **Constraint error isolation (`AM2`):** Catch deterministic SQLite constraint errors (`SQLITE_CONSTRAINT*`) per op → `{ status: 'rejected', code: 'UNPROCESSABLE_ENTITY' }`.
-   - **Post-batch device & head batch:** Monotonic `UPDATE devices SET last_sync_at = max(coalesce(last_sync_at, 0), ?now), updated_at = max(updated_at, ?now) WHERE user_id = ?userId AND id = ?deviceId` (only when >= 1 op was `accepted` or `already-applied`) + `HEAD_SQL`.
-2. **Atomic Single-Batch Pull (`GET /api/sync/changes`, `AM1`):**
-   - Runs 4 read-only statements in ONE `d1Db.batch(...)`: `HEAD_SQL`, `MIN_CURSOR_SQL`, `COUNT_SQL` (`LIMIT 101`), and `PAGE_SQL` (windowed byte/item cap + `LEFT JOIN sync_changes sc ON sc.seq = e.changed_seq` selecting `sc.op_id AS lastOpId` and `e.data AS data`).
-   - `cursor > head` → `400 VALIDATION_FAILED`; `cursor < minCursor` → `410 CURSOR_EXPIRED`.
-   - `hasMore = candidateCount > items.length`; `nextCursor = hasMore ? String(items.at(-1)!.seq) : String(head)`.
-3. **Retention & Compaction Helpers (`src/server/db/sync.ts`, `AM1`):**
-   - `compactSyncHistory(db, libraryId, requestedMinCursor, now)`: single D1 batch clamping `effectiveMin = min(requestedMinCursor, currentHead)`, upserting `library_sync_state` (`head_seq = max(head_seq, currentHead)`, `min_cursor = max(min_cursor, effectiveMin)`), deleting `sync_changes WHERE library_id = ?1 AND seq < ?effectiveMin` and matching `applied_operations WHERE library_id = ?1 AND seq > 0 AND seq < ?effectiveMin`.
-   - `pruneAppliedOperations(db, libraryId, olderThanMs)`: single D1 batch running `UPDATE sync_changes SET op_id = NULL WHERE library_id = ?1 AND op_id IN (SELECT op_id FROM applied_operations WHERE library_id = ?1 AND created_at < ?2)` AND `DELETE FROM applied_operations WHERE library_id = ?1 AND created_at < ?2`.
+### Explicit Non-Goals
+- No P1/P2 features (no OCR/scanning, Bluetooth pedals, Nashville numbers, print/PDF views, Spanish UI, local app lock, shared libraries, or `open-setlist` features).
+- No new runtime dependencies, no D1 schema migrations, no Dexie schema bump.
+- **No autonomous merge to `main` and no production deployment:** Milestone D contains release-blocking `[Human Gate]` items. Per `PRD.md §9–§10`, `AGENTS.md`, and owner instruction, we open the PR, verify CI green (including WebKit), deploy the Milestone D branch to **preview** (`DEPLOY_CHANNEL=preview`) with unauthenticated `curl -i` Access-interception verification only, and hand off all authenticated Access and physical-device `[Human Gate]` checks as **Pending**.
 
 ---
 
-## 3. Client Architecture, Sync Engine & Conflict Recovery
+## 2. File Inventory & Boundaries
 
-### 3.1 HTTP Error Classification (`src/client/api/http.ts`, `src/client/api/endpoints.ts`, `AM5`)
-- Extend `ApiOutcome<T>` with `{ readonly kind: 'conflict' }` (HTTP `409`), `{ readonly kind: 'validation' }` (HTTP `400`/`422`), and `{ readonly kind: 'cursor-expired' }` (HTTP `410` with `code === 'CURSOR_EXPIRED'`, keeping `'expired'` exclusively for `410 SNAPSHOT_EXPIRED`).
-- Preserve all existing classifications (`opaqueredirect`/3xx/2xx non-JSON/`401` → `'auth-required'`, `403 ACCESS_DENIED` → `'denied'`, `403` non-envelope → `'blocked'`, `404 LIBRARY_NOT_FOUND` → `'no-library'`, `429`/`503` → `'retry'` with `Retry-After`, `>= 500` → `'server-error'`, network → `'offline'`/`'retry'`, abort → `'aborted'`).
-- Add `pushSyncBatch(http, body, signal)` and `getSyncChanges(http, query, signal)` to `src/client/api/endpoints.ts`.
-
-### 3.2 Client Local Sync Storage (`src/client/db/library/sync-operations.ts`, `fit-name.ts`, `writes.ts`, `backup-operations.ts`, `AM2`, `AM3`, `AM8`–`AM10`)
-- Extract `fitArrangementNameForBody` & `draftFitsArrangementBody` into `src/client/db/library/fit-name.ts` (re-exported by `src/client/backup/schema.ts`).
-- **Additive optional fields on `ConflictRecord` (`src/client/db/records.ts`):** `localDeleted?: boolean`, `remoteDeleted?: boolean`, `remoteRevision?: number | null`, `remoteUpdatedAt?: number`, `remoteDeletedAt?: number | null`, `localUpdatedAt?: number`, `conflictReason?: 'revision-mismatch' | 'deleted' | 'live-children' | 'parent-deleted'`.
-- **Backup fidelity (`AM3`, `AM10`):** Add optional `localDeleted?: boolean` and `remoteDeleted?: boolean` to `BackupOpenConflictSchema` (`src/client/backup/schema.ts`), and have `exportFullBackup` (`src/client/backup/archive.ts`) prefer the current live local record body (falling back to `conflict.local`) when projecting open conflicts. Both `writes.ts` and `backup-operations.ts` also refresh `conflict.local`, `localDeleted`, and `localUpdatedAt` whenever they mutate an entity that has an `'open'` conflict.
-- **`meta['sync']` (`SyncMetaRecordSchema`):**
-  ```ts
-  {
-    key: 'sync',
-    libraryId: IdSchema,
-    value: {
-      userId: IdSchema,
-      cursor: CursorSchema,
-      lastSyncedAt: number | null,
-      lastAttemptAt: number | null,
-      consecutiveFailures: number,
-      nextRetryAt: number | null,     // persisted Retry-After / backoff floor enforced across ALL triggers
-      resyncRequired: boolean,        // set on Discard of a previously synced rejected op
-      discardedKeys: string[],        // `${entityType}:${entityId}` keys awaiting equal-revision snapshot reload (AM9)
-      pullIncomplete: boolean,        // true when pull hit page cap with hasMore === true or failed mid-pull (AM12)
-    }
-  }
-  ```
-- **Atomic operations in `src/client/db/library/sync-operations.ts` (all under shared `ACCOUNT_LOCK` + `checkIdentity`, and response commits wrapped in `PERFORMING_LOCK` per `AM11`):**
-  1. `hasUnsettledAttemptedOutbox(access, session)` (`AM2`): true iff any non-failed outbox row for `session` has `attempts >= 1`.
-  2. `claimPushBatch(access, session, maxOps, maxBytes, now)`:
-     - Reads all outbox rows for `session`, all open conflicts, `meta['sync'].discardedKeys`, and entity records needed to map every child outbox op (`arrangement`, `setlistEntry`, `songTag`, including already-tombstoned children!) to its parent ID (`songId`, `setlistId`, `tagId`).
-     - Resets stale `'in-flight'` rows (safe because `LOCK_NAME` guarantees single-tab exclusion and sync fails closed without Web Locks).
-     - Enforces **strict head-op-only** per `(entityType, entityId)`: only the lowest-`seq` row is eligible; if that head row is `'failed'`, the entity has an open conflict, or the entity is in `discardedKeys` awaiting snapshot reload (`AM9`), skip the entire entity.
-     - Enforces **staged parent-child barriers (`AM10`, `AM13`)**: (a) never claim an **unsent (`attempts === 0`)** `'delete'` for a `song`, `setlist`, or `tag` while any child (`arrangement`, `setlistEntry`, `songTag`) referencing that parent has ANY outbox row or open conflict (already-attempted `attempts >= 1` parent rows remain claimable so the pull barrier never deadlocks); and (b) never claim an **unsent (`attempts === 0`)** child `'put'` while its parent's create (`baseRevision === null`) is still unsettled or failed in `outbox`.
-     - Verifies `row.userId === session.userId && row.libraryId === session.libraryId` on every claimed row (`AUTH-10`).
-     - Marks up to `maxOps` (`<= maxBytes`, min 1 op) as `status: 'in-flight'`, `attempts += 1`, `lastAttemptAt = now`.
-  3. `releasePushBatch(access, session, claimedSeqs, mode, errorCode, nextAttemptAt)`:
-     - `mode === 'retryable'`: reverts still-`'in-flight'` rows back to `status = 'pending'` (keeping `attempts >= 1` and exact `opId`), recording `lastErrorCode` and `nextAttemptAt`.
-     - `mode === 'failed'` (whole-request `400`/`422`): marks still-`'in-flight'` rows `status = 'failed'`, `lastErrorCode = errorCode` so no later automatic trigger resends them (`AM5`).
-  4. `applyPushReceipts(access, session, claimed, receipts, now)`:
-     - Pre-validates entire `receipts` array against `claimed` BEFORE opening Dexie tx; returns `{ kind: 'invalid' }` on mismatch without mutating Dexie.
-     - Inside one atomic Dexie tx across all 6 entity tables + `outbox` + `conflicts`:
-       - Verifies each claimed row still exists with `(seq, opId, status === 'in-flight')` (late receipt is a no-op).
-       - `'accepted'` / `'already-applied'`: deletes the claimed row; updates `record.revision = receipt.revision` WITHOUT incrementing `localRev`; rebases ONLY unsent (`status === 'pending' && attempts === 0`) follow-up rows for `(entityType, entityId)` whose `baseRevision === op.baseRevision` to `receipt.revision`.
-       - `'conflict'`:
-         - **Post-pruning identical-content fallback (`AM8`, `AM13`):** normalize `op.mutation.body` through `ENTITY_BODY_SCHEMAS[type]` before comparing; if `op.attempts >= 1 && op.mutation.op === 'put' && receipt.conflictReason === 'revision-mismatch' && receipt.serverDeletedAt === null && canonicalJsonEqual(normalizedOpBody, parsedServerBody)` → settle ONLY `op` through the normal `'already-applied'` acknowledgement path (delete `op`, update `record.revision = receipt.serverRevision` without touching newer local edits or `localRev`, rebase any unsent follow-up row `B` cleanly)!
-         - Otherwise: mark all outbox rows for `(entityType, entityId)` `status = 'failed', lastErrorCode = 'CONFLICT'`; upsert `'open'` `ConflictRecord` with live local portable body (`localDeleted`), authoritative `remote` portable body (`remoteDeleted`, `remoteRevision`, `remoteUpdatedAt`, `remoteDeletedAt`, `conflictReason`).
-       - `'rejected'`: mark claimed row `status = 'failed', lastErrorCode = receipt.code`, preserving local entity and outbox row.
-  5. `applyPullPage(access, session, page, now)`:
-     - Pre-validates every `ChangeItem.data` against `ENTITY_BODY_SCHEMAS[item.type]` + `MAX_BODY_BYTES` BEFORE opening Dexie tx (on failure, stops cleanly without advancing cursor!).
-     - Inside one atomic Dexie tx across all 6 entity tables + `outbox` + `conflicts` + `meta`:
-       - **Own-op echo match (`AM2`):** if `item.lastOpId !== null` matches a local outbox entry's `opId` → settle that op like `'already-applied'`.
-       - **Parent tombstone guard (`AM10`):** if `item.changeType === 'delete'` for a `song`, `setlist`, OR `tag` AND any live local child (`arrangement`, `setlistEntry`, `songTag`) referencing that parent has unsynced local outbox rows or an open conflict → do NOT silently tombstone the parent; upsert `'open'` `ConflictRecord` on the parent (`remoteDeleted: true, remoteRevision: item.revision, remoteDeletedAt: item.deletedAt, local: bodyOf(parent), remote: parsedData`), mark those child outbox rows `status = 'failed', lastErrorCode = 'CONFLICT'`, and ensure a single `'failed'`/`'CONFLICT'` outbox row exists for the parent!
-       - **No local outbox and no open conflict:** apply remote upsert or tombstone when `item.revision > (localRec?.revision ?? 0)`, bumping `localRev` and touching affected live parent songs (`touchRev`/`touchedAt` — including every live song linked to a renamed `tag` or changed `songTag`).
-       - **Local outbox or open conflict exists:** NEVER auto-drop pending deletes or auto-resolve conflicts (`AM3` Rule C3!). If `item.revision <= earliestBaseRev`, skip; else mark entity's outbox row(s) `status = 'failed', lastErrorCode = 'CONFLICT'` and upsert `'open'` `ConflictRecord` with live local body + authoritative `parsedData`.
-       - Advance `meta['sync'].value.cursor = page.cursor` and update `pullIncomplete = page.hasMore`.
-  6. `reconcileFullSnapshot(access, session, snapshot, now)`:
-     - Runs on `410 CURSOR_EXPIRED` or when `meta['sync'].value.resyncRequired === true`.
-     - One atomic Dexie tx applying every live snapshot item:
-       - **Discarded equal-revision reload (`AM9`, `AM13`):** if `key` is in `meta['sync'].value.discardedKeys`:
-         - If present in snapshot and NO edit was queued after Discard → **force-replace** local record with the snapshot item even at equal `revision` (bumping `localRev` + parent song `touchRev`).
-         - If present in snapshot and a NEW edit WAS queued *after* Discard → preserve that newer local edit, and advance BOTH `localRec.revision = snapshotItem.revision` AND the queued outbox row's `baseRevision = snapshotItem.revision` (so any subsequent edit also inherits the reconciled base!).
-         - If absent from snapshot → run the **exact same parent-child guard** (`song` → live `arrangement`s/`songTag`s with unsynced work/open conflicts; `setlist` → live `setlistEntry`s; `tag` → live `songTag`s) BEFORE tombstoning! If a live dependent child has unsynced work/conflicts, open a parent `remoteDeleted: true` conflict instead of tombstoning; else if a newer post-Discard edit exists on the key, open a `remoteDeleted: true` conflict; else tombstone locally cleanly (`deletedAt = now`, bump `localRev` + parent `touchRev`)!
-       - For all other snapshot items: apply via the same conflict-safe rules as `applyPullPage`.
-       - For every live local entity absent from the snapshot (and not already handled via `discardedKeys`):
-         - `revision === null` (including attempted creates) → keep live and keep outbox row so the follow-up push settles it explicitly!
-         - `revision !== null`, NO outbox/conflict, and no live local children with unsynced edits → tombstone locally (`deletedAt = now`, bump `localRev` + parent song `touchRev`).
-         - `revision !== null` with unsynced `'put'` or live child edits → preserve as `'open'` conflict (`remoteDeleted: true, remoteRevision: null, remote: bodyOf(localRec)`), marking outbox `'failed'`/`'CONFLICT'`.
-         - `revision !== null` with pending `'delete'` → keep pending delete so push receives an explicit server receipt.
-     - Updates `meta['sync'].value`: `cursor = snapshot.cursor`, `resyncRequired = false`, `discardedKeys = []`, `pullIncomplete = false`.
-  7. `resolveConflict(access, session, input, now, newId)` (`AM3`, `AM10`):
-     - Verifies live preconditions (`conflict.status === 'open'`, `localRevOf(localRec) === input.expectedLocalRev`, `(localRec?.deletedAt !== null) === input.expectedLocalDeleted`, `conflict.remoteRevision === input.expectedRemoteRevision`), returning `{ kind: 'changed' }` on mismatch so the dialog reloads and asks the user to review again.
-     - Consumes **ALL** outbox rows for `(entityType, entityId)` in the same atomic tx.
-     - **Atomic child cleanup on parent resolutions (`AM10`):**
-       - **`'keep-both'` / Save as New** on `song` (clones live `arrangement`s + `songTag`s), `setlist` (clones live `setlistEntry`s in order with overrides), or `tag` (clones live `songTag`s): applies `remote` (or tombstone) to original parent ID, creates brand-new UUID copies for parent + children with fresh `'pending'` create outbox ops (`baseRevision: null`), AND atomically tombstones original dependent child rows (when `remoteDeleted`), resolves any open conflicts on those original children, and deletes all outbox rows for both the original parent AND those original children!
-       - **`'keep-remote'` / Keep Deleted** on a `remoteDeleted` parent (`song`, `setlist`, `tag`): atomically tombstones the original parent AND all its local dependent children, resolves open conflicts on both parent and children, and deletes all outbox rows for both parent and children!
-       - **`'live-children'` conflict (`conflictReason === 'live-children'`):** offers **Keep Song/Setlist/Tag** (`'keep-remote'`, restoring the parent live and triggering pull to surface the remote children!) rather than a looping single-entity `'delete-anyway'`.
-       - **`'keep-local'`**: only when `!conflict.remoteDeleted && conflict.conflictReason !== 'parent-deleted' && conflict.conflictReason !== 'live-children'`; enqueues one clean `'pending'` op with `baseRevision = conflict.remoteRevision`.
-       - **`arrangement` / `setlistEntry` / `songTag` `'keep-both'`**: live parent → new child UUID (`fitArrangementNameForBody` for arrangements); deleted parent song on `arrangement` → new `song` UUID + new `arrangement` UUID!
-  8. `retryFailedOutbox(access, session, seq)` & `discardFailedOutbox(access, session, seq, now)` (`AM9`, `AM13`):
-     - `retryFailedOutbox`: resets a non-conflict failed row back to `status = 'pending', attempts = 0, opId = newId()`.
-     - `discardFailedOutbox`: deletes **ALL** currently queued outbox rows for `(op.entityType, op.entityId)` (both the failed row and any already-queued follow-up edits built on its rejected content); if `op.baseRevision === null` (local-only rejected creation), tombstones the local record AND cascades to dependent live children (`song` → `arrangement`+`songTag`, `setlist` → `setlistEntry`, `tag` → `songTag`, deleting their outbox rows too so no child or follow-up edit can recreate it); if `op.baseRevision !== null` (previously synced), adds `${op.entityType}:${op.entityId}` to `meta['sync'].discardedKeys` and sets `resyncRequired = true` so immediate/next sync force-reloads authoritative server state cleanly!
-
-### 3.3 Extending `AccountRuntime` & Foreground Sync Scheduling (`src/client/bootstrap/runner.ts`, `src/client/sync/state.ts`, `AM4`, `AM5`, `AM11`, `AM12`)
-- **Triggers:** `'launch' | 'online' | 'visible' | 'pageshow' | 'try-again' | 'storage-retry' | 'switch' | 'manual-sync' | 'outbox-changed' | 'retry-timer' | 'sync-continuation'`.
-- **Priority pending-resume queue (`#resume`):** `'manual-sync'` > `'pageshow'`/`'online'` > `'sync-continuation'`/`'outbox-changed'`/`'retry-timer'`.
-- **Separate sync visibility throttle:** `SYNC_VISIBLE_THROTTLE_MS = 30_000` (bypassed when `pendingCount > 0 || resyncRequired || pullIncomplete`), independent of `/api/me`'s 5-minute `SESSION_THROTTLE_MS`.
-- **Cross-tab Performance exit wake-up (`AM11`, `AM14`):** `ACCOUNT_CHANNEL` adds `{ type: 'performance-ended' }`, broadcast when `PerformanceView` exits. Receiving `'performance-ended'` increments `this.#perfEndSeq += 1` and immediately wakes any pending `#deferredTrigger`. Every async `PERFORMING_LOCK` probe or commit wrap captures `seenPerfEnd = this.#perfEndSeq` before awaiting the lock; if the lock returns `'busy'`, after recording `#deferredTrigger = 'outbox-changed'` (and `pullIncomplete = true` when applicable), it checks `if (this.#perfEndSeq !== seenPerfEnd)` and replays the deferred trigger immediately so an exit event arriving mid-probe or mid-commit can never be lost!
-- **Sync Cycle inside `#run(signal, trigger)` when `library === 'complete'`:**
-  1. Abort immediately if `this.#pageResuming`, `this.#performanceActive`, or `this.#autoSyncPaused && trigger !== 'manual-sync'`.
-  2. **Check `meta['sync'].nextRetryAt` FIRST (before `#sessionCheck` and before any sync request!, `AM12`, `AM13`):** if `nextRetryAt !== null && now < nextRetryAt`, reschedule retry timer if remaining `<= 60s` or keep `syncError = 'paused'` and return without making ANY network request! Both **Sync Now** and **Try Again** respect `nextRetryAt` (disabled during cooldown with the reactive one-shot UI timer; update `src/client/api/retry.ts:4` comment accordingly).
-  3. **Per-request `PERFORMING_LOCK` gate for automatic requests (`AM11`, `AM13`, `AM14`):** define `probePerforming(): Promise<'ok' | 'busy'>` wrapping `tryAcquireExclusiveNamed(PERFORMING_LOCK, async () => true)` (mapping `'acquired'` and `'unavailable'` → `'ok'`, only `'busy'` → `'busy'`, releasing immediately without holding across `fetch()`) and capturing `seenPerfEnd = this.#perfEndSeq` before awaiting. Invoke it immediately BEFORE **every** automatic HTTP request launch (each `/api/me` attempt & retry inside `#meWithRetry`, each `POST /api/sync/push` batch, each `GET /api/sync/changes` page, and each `GET /api/sync/snapshot` page inside `downloadSnapshot`). If any probe returns `'busy'`, stop immediately, record `#deferredTrigger = 'outbox-changed'` (plus `pullIncomplete = true` if pull had not finished), and replay immediately if `this.#perfEndSeq !== seenPerfEnd`!
-  4. On session triggers (`launch`, `online`, `visible` past 5m, `pageshow`, `try-again`, `storage-retry`, `manual-sync`) or when `session !== 'signed-in'`, run `#sessionCheck(signal)`; if `#meWithRetry` hits `429`/`503` (with `Retry-After` or exhaustion), persist `meta['sync'].nextRetryAt` (`now + retryAfterMs` or backoff deadline) BEFORE returning (`AM13`), so no sibling tab or trigger retries early! Stop if `session !== 'signed-in' || mismatch !== null`.
-  5. **Web Locks fail-closed check for incremental sync (`AM4`, `AM13`):** checked AFTER `#sessionCheck` so existing A3 session/enrollment checks without Web Locks stay 100% intact; if `this.#deps.locks === undefined`, set `syncError = 'locks-unavailable'` and return without touching `'in-flight'` rows!
-  6. Ensure device registered (`profile.deviceRegisteredAt !== null`, calling `registerDevice` if null).
-  7. Set `state.syncing = true`.
-     - **Push loop** (up to `MAX_PUSH_ROUNDS_PER_CYCLE = 20`, shrinking batch size to `5` after a `503`): `claimPushBatch` → per-request `PERFORMING_LOCK` probe → `pushSyncBatch` → wrap `applyPushReceipts` inside `PERFORMING_LOCK` (rechecking abort, `!resuming`, `checkIdentity` inside lock; if `'busy'`, release `'in-flight'` rows retryably and set `#deferredTrigger = 'outbox-changed'`!). Stop immediately on any push error (persisting `nextRetryAt` on `429`/`503`; unexpected whole-request `409` releases `'in-flight'` rows retryably and surfaces `syncError = 'server'` without pulling while attempted ops remain unsettled, `AM12`).
-     - **Pull / Full-resync loop** (only when zero unsettled attempted ops remain and push did not hit budget cap; up to `MAX_PULL_PAGES_PER_CYCLE = 50`): if `resyncRequired`, run `downloadSnapshot` (with per-page `PERFORMING_LOCK` probe) + identity recheck + `reconcileFullSnapshot` wrapped in `PERFORMING_LOCK`; else loop per-page `PERFORMING_LOCK` probe → `getSyncChanges` → `applyPullPage` wrapped in `PERFORMING_LOCK` (on `410 CURSOR_EXPIRED`, run `downloadSnapshot` + identity recheck + `reconcileFullSnapshot` wrapped in `PERFORMING_LOCK`). If any pull or snapshot commit returns `'busy'`, mark `pullIncomplete = true` (if not finished) and set `#deferredTrigger = 'outbox-changed'` so `performance-ended` wakes and finishes it!
-     - **Post-reconcile push pass** if reconcile left pushable pending ops.
-     - **Completion check (`AM12`):** ONLY when zero errors occurred AND zero pushable pending ops remain AND `!hasMore` AND `!resyncRequired` AND `!pullIncomplete`: write `lastSyncedAt = now, consecutiveFailures = 0, nextRetryAt = null, pullIncomplete = false` into `meta['sync']` and broadcast `{ type: 'sync-completed', libraryId }` on `ACCOUNT_CHANNEL`. If push/pull cap was hit with remaining work, keep `pullIncomplete = true` (when `hasMore`), do NOT update `lastSyncedAt`, and schedule `'sync-continuation'` (`250ms` yield)!
-- **MiniSearch smooth re-indexing (`src/client/stores/library.ts`):** Yield to the browser (`SLICE_MS = 8`) inside `reindex()` during large sync/resync batches.
-
-### 3.4 Exhaustive `OFF-05` State Machine & Copy Catalog (`src/client/sync/state.ts`, `src/client/copy/en.ts`, `AM6`, `AM12`)
-- **`SyncStatus` precedence (top wins — never promises eventual sync when blocked/denied/storage-full/mismatch, and never shows up-to-date while `pullIncomplete` is true!):**
-  1. `'storage-error'` (`readiness.libraryStorage !== null || readiness.database !== 'open'`)
-  2. `'storage-full'` (`syncError === 'storage-full'`)
-  3. `'denied'` (`account.session === 'denied'`)
-  4. `'blocked'` (`account.session === 'blocked'`)
-  5. `'mismatch'` (`account.mismatch !== null`)
-  6. `'auth-required'` (`account.session === 'signed-out'`)
-  7. `'conflict'` (`openConflicts.length > 0` — always reviewable offline too!)
-  8. `'syncing'` (`account.syncing === true`)
-  9. `'paused'` (`syncError === 'paused' || account.session === 'unreachable' || (nextRetryAt !== null && now < nextRetryAt)`)
-  10. `'error'` (`syncError === 'validation' || syncError === 'server' || syncError === 'locks-unavailable' || failedNonConflictCount > 0`)
-  11. `'offline'` (`!readiness.online`)
-  12. `'pending'` (`pendingCount > 0 || resyncRequired || pullIncomplete`)
-  13. `'up-to-date'` (`lastSyncedAt !== null && account.session === 'signed-in'`)
-  14. `'idle'` (before first C3 sync completes)
-- **Approved `COPY.md` strings (added to `approved` in `src/client/copy/en.ts`, reusing existing `access.denied`; adding `title: '[Song Title]'` to `COPY_PLACEHOLDERS` in `tests/unit/copy/catalog.test.ts`):**
-  - `storage.full`: *This device is running low on storage. Export a backup before making more changes.*
-  - `sync.upToDate`: *All changes are up to date.*
-  - `sync.offline`: *Working offline. Saved edits stay on this device and will sync when you’re back online.*
-  - `sync.authRequired`: *Sign in again to sync your latest changes. You can keep reading and editing offline in the meantime.*
-  - `sync.paused`: *Sync is paused for now. You can keep working on this device or export a backup anytime.*
-  - `sync.conflict.headline`: *Two versions of “{title}” exist.*
-  - `sync.conflict.body`: *This song was also edited on another device while you were offline. Both versions have been kept—choose which one to keep, or save both as separate arrangements.* (used strictly for a single live arrangement conflict whose parent song is live!)
-  - `action.compareVersions`: *Compare Versions*
-  - `action.keepBothArrangements`: *Keep Both as Arrangements*
-- **Proposed `COPY.md`-voiced strings (in `proposed` in `src/client/copy/en.ts`):**
-  - Entity/delete conflict variants (`sync.conflict.songBody`, `sync.conflict.entityBody`, `sync.conflict.remoteDeletedHeadline` / `Body`, `sync.conflict.localDeletedHeadline` / `Body`, `sync.conflict.liveChildrenHeadline` / `Body`, `sync.conflict.multipleHeadline` / `Body`, `sync.conflict.parentDeletedNote`).
-  - Sync section & status strings (`sync.heading`, `sync.syncing`, `sync.pending.one` / `other`, `sync.pullingMore`, `sync.lastSynced`, `sync.neverSynced`, `sync.device`, `sync.error.server`, `sync.error.validation`, `sync.error.locksUnavailable`, `sync.rejected.heading`, `sync.rejected.discardTitle`, `sync.rejected.discardBodySynced`, `sync.rejected.discardBodyLocal`).
-  - Resolution actions & timestamps (`action.syncNow`, `action.reviewConflicts`, `action.keepThisDevice`, `action.keepOtherDevice`, `action.keepSong`, `action.keepSetlist`, `action.keepTag`, `action.keepBothSongs`, `action.keepBothSetlists`, `action.saveAsNewSong`, `action.saveAsNewSetlist`, `action.reAddToSetlist`, `action.saveAsNewTag`, `action.keepTagOnSong`, `action.removeTagFromSong`, `action.keepDeleted`, `action.deleteAnyway`, `action.deleteLocalCopy`, `action.discardAndReload`, `sync.conflict.thisDevice`, `sync.conflict.otherDevice`, `sync.conflict.editedAt`, `sync.conflict.deletedOnOther`, `sync.conflict.deletedOnThis`, `sync.conflict.stepCount`, `sync.conflict.changedRetry`, `sync.conflict.resolved`, `sync.conflict.copySuffix`).
-- **UI Components & Accessibility (`AM4`, `AM6`, `AM12`, `AM13`):**
-  - **`SyncSection.vue` (in `SettingsView.vue`, `v-if="library.session !== null"`):** `:inert="readiness.resuming"`, disables **Sync Now** when offline, syncing, resuming, or within `nextRetryAt` cooldown (scheduling a cleaned-up one-shot timer at `nextRetryAt` so **Sync Now** re-enables reactively even when `Retry-After > 60s`), always shows **Review Conflicts** whenever `openConflicts.length > 0` even under a higher-precedence status (`'storage-error'` through `'auth-required'`, disabling only when `readiness.resuming` or `readiness.database !== 'open'`), coordinates with `AccountSection.vue` to avoid duplicate denied/mismatch copy, links to `#backup-heading` (`tabindex="-1"` on `<h2 id="backup-heading">` in `BackupSection.vue`), and uses `ConfirmDialog` for discarding rejected ops.
-  - **`AppShell.vue`:** strictly when `!isPerformance`, shows calm `role="status"` conflict banner (suppressed on `SongView` whenever *every* open conflict belongs to the viewed song!) and quiet auth-required/paused banner (suppressed on `/settings`), all buttons `:disabled="readiness.resuming"` (and `Sign In` gated on `readiness.online`), plus busy lock + error feedback on quick **Keep Both as Arrangements**. Lazy-loads `ConflictReviewDialog.vue` via `defineAsyncComponent` wrapped with `isChunkLoadError` → `account.conflictDialogOpen = false; readiness.reportChunkFailure()`, gated by `v-if="account.conflictDialogOpen && !isPerformance"`, auto-closing on Performance Mode entry or `account.profile` change.
-  - **`SongView.vue`:** inline conflict notice above song header when this song or any of its arrangements has an open conflict, gated on `readiness.resuming`.
-  - **`ConflictReviewDialog.vue`:** orders parent conflicts (`song`, `setlist`, `tag`) before child conflicts (`arrangement`, `setlistEntry`, `songTag`) so resolving a deleted parent cleans up its children first, renders `grid-cols-1 md:grid-cols-2`, `max-h-[90dvh] overflow-y-auto`, `wrap-anywhere whitespace-pre-wrap`, `min-h-11` targets, highlighted differing fields/lines, localized timestamps, `focusedConflictId` stepping, dismiss blocked only while `resolving` (Cancel/Done/Escape stay interactive during `readiness.resuming`!), and focus restoration to `h1`/`#main` after resolving the last conflict.
-
----
-
-## 4. Verification & Lean Testing Plan
-
-1. **Server, Migration & D1 Concurrency Tests (`tests/worker/sync.test.ts`, `tests/worker/upgrade.test.ts`):**
-   - `0000 → 0001 → 0002` upgrade test with legacy `NULL` `op_id`s + `tests/fixtures/d1/upgrade-seed/0002_c3_sync.sql`, plus `pnpm check:migrations` and `pnpm check:deploy-config`.
-   - Fail-closed auth/authz (`401`, `403`, `404 LIBRARY_NOT_FOUND` cross-user isolation).
-   - Full CRUD + tombstone lifecycle across all 6 entity types; monotonic `devices.last_sync_at` on push and strictly read-only `GET /api/sync/changes`.
-   - Simultaneous same-base & same-`opId` concurrent pushes, late-statement batch rollback atomicity, mixed batch receipts (`accepted` + `already-applied` + `conflict` + `rejected`), per-op constraint error isolation (`UNPROCESSABLE_ENTITY`).
-   - Full parent/child guards: `song` delete (`arrangement` + `songTag`), `setlist` delete (`setlistEntry`), `tag` delete (`songTag`) → `conflict ('live-children')`; child put under tombstoned parent → `conflict ('parent-deleted', serverRevision: null for brand-new child)`; child put with missing parent → `rejected ('NOT_FOUND')`.
-   - `compactSyncHistory` (clamped `min_cursor <= head`, non-regressing `head_seq`, `410 CURSOR_EXPIRED`, inter-page write consistency) and `pruneAppliedOperations` (clears `sync_changes.op_id = NULL` atomically, replay after pruning does not hit UNIQUE index).
-
-2. **Client Sync Engine & Contract Matrix Tests (`tests/unit/sync/sync.test.ts`):**
-   - Two-device offline create/edit/delete propagation without duplication.
-   - Typing while push is in flight (unsent follow-up rebases cleanly; `localRev` untouched on ack; attempted op never leapfrogged or rebased; post-pruning replay compares `op.mutation.body` and rebases newer unsent edit `B`).
-   - Dropped response / mid-push abort followed by pull (no false self-conflict via unsettled-op barrier + `lastOpId` match).
-   - Parent/child hazards (a)–(c) including `songTag`s, `live-children` resolution (no looping delete), atomic child cleanup on **Save as New** and **Keep Deleted**, and zero invisible orphans.
-   - Conflict resolution across all 6 entity types & live/remoteDeleted/localDeleted cases, post-conflict edit & C2 restore preconditions (`changed` → re-review), C2 `exportFullBackup` exporting both live AND tombstone conflicts cleanly, and `SwitchAccountDialog` / `RemoveLocalDataDialog` warning when only failed/conflicted rows remain.
-   - `Discard` equal-revision reload (`discardedKeys` force-replacing at equal revision without overwriting a newer queued edit or pushing it on an unreconciled base).
-   - `410 CURSOR_EXPIRED` full-snapshot reconciliation preserving pending/attempted creates, tombstoning removed synced records, and surfacing edited-vs-deleted conflicts without resetting IndexedDB.
-   - Complete HTTP error & lifecycle matrix (`401`/Access redirect, `403` denied vs blocked, `400`/`422` persisted validation stop, `409` barrier-respecting release, `429`/`503` persisted `Retry-After` checked before `#sessionCheck` & blocking `Sync Now`, `QuotaExceededError` → `'storage-full'`, Web Locks fail-closed, budget-cap `pullIncomplete` + `'sync-continuation'`, cross-tab `PERFORMING_LOCK` per-request probe & commit wrap + `'performance-ended'` wake-up including exit arriving mid-probe/mid-commit via `#perfEndSeq`).
-
-3. **Component UI, Copy & Bundle Tests (`tests/component/sync-ui.test.ts`, `tests/unit/copy/catalog.test.ts`, `tests/unit/build/bundle-checks.test.ts`):**
-   - Exhaustive `OFF-05` state rendering in `SyncSection.vue` (including `pullIncomplete`, `nextRetryAt` cooldown, offline + denied/storage-full/mismatch never promising eventual sync, `readiness.resuming` gating, and `ConfirmDialog` for Discard).
-   - `ConflictReviewDialog.vue`, `AppShell.vue`, and `SongView.vue`: Performance Mode hides banners & auto-closes dialog; BFCache `readiness.resuming` gates actions while keeping Cancel/Done/Escape interactive; live-vs-live + delete conflict copy & resolution actions work cleanly.
-   - `catalog.test.ts` validates all new `approved` keys verbatim against `COPY.md`; `bundle-checks.test.ts` confirms entry/light screens stay free of JSZip, MiniSearch, editors, and full music engine.
-
-4. **Playwright Multi-Client E2E Tests (`tests/e2e/sync.spec.ts`):**
-   - Two isolated browser contexts (Device A & Device B, same user) against real local Wrangler D1 + mock auth proxy:
-     - Offline CRUD + delete propagation between Device A and Device B without duplication (including MiniSearch search & setlists).
-     - Concurrent offline arrangement edits → Device B sees `COPY.md` conflict banner → **Compare Versions** → **Keep Both as Arrangements** → both arrangements survive and sync back to Device A.
-     - Simulated `401` expiry & `429`/`503` quota outage with offline edits → local work preserved, zero sync requests in Performance Mode, clean recovery once restored.
-     - Light + dark `axe` accessibility checks on Settings → Sync and open `ConflictReviewDialog`.
-
----
-
-## 5. Planned File Inventory
-
-- **Migrations, Fixtures & Server:** `drizzle/0002_c3_sync.sql` (+ `drizzle/meta/`), `tests/fixtures/d1/upgrade-seed/0002_c3_sync.sql`, `src/server/db/schema.ts`, `src/server/db/snapshot.ts`, `src/server/db/sync.ts`, `src/server/routes/sync.ts`, `src/server/http/errors.ts`.
-- **Shared Contracts:** `src/shared/errors.ts`, `src/shared/api/sync.ts`.
-- **Client Sync & Storage:** `src/client/api/http.ts`, `src/client/api/endpoints.ts`, `src/client/db/records.ts`, `src/client/db/library/fit-name.ts`, `src/client/db/library/writes.ts`, `src/client/db/library/backup-operations.ts`, `src/client/db/library/sync-operations.ts`, `src/client/db/library/live.ts`, `src/client/backup/schema.ts`, `src/client/backup/archive.ts`, `src/client/sync/state.ts`, `src/client/bootstrap/channel.ts`, `src/client/bootstrap/runner.ts`, `src/client/readiness/runtime.ts`, `src/client/stores/account.ts`, `src/client/stores/library.ts`.
-- **UI, Copy & Config:** `package.json` (`0.3.0`), `eslint.config.ts`, `src/client/performance/performing-lock.ts`, `src/client/copy/en.ts`, `src/client/components/NoticeContent.vue`, `src/client/components/backup/BackupSection.vue`, `src/client/components/sync/SyncSection.vue`, `src/client/components/sync/ConflictReviewDialog.vue`, `src/client/layouts/AppShell.vue`, `src/client/views/PerformanceView.vue`, `src/client/views/SettingsView.vue`, `src/client/views/SongView.vue`, `README.md`, `docs/device-verification.md`.
-- **Tests:** `tests/worker/sync.test.ts`, `tests/unit/sync/sync.test.ts`, `tests/component/sync-ui.test.ts`, `tests/unit/copy/catalog.test.ts`, `tests/e2e/sync.spec.ts` (+ `tests/e2e/support/access-proxy.ts`).
-
----
-
-## 6. Deployment & `[Human Gate]` Notes
-- **D1 migration before production Worker deploy:** `drizzle/0002_c3_sync.sql` MUST be applied to the remote D1 database (`pnpm exec wrangler d1 migrations apply alabaster-notes --remote`) before deploying the `v0.3.0` Worker.
-- **First-sync upgrade guidance:** Devices carrying offline edits accumulated since A3/B2/B3/C1/C2 should export a full backup from **Settings → Backup & Restore** before their first online sync after upgrading to `v0.3.0` (documented in `README.md` and `docs/device-verification.md` §H).
-- **`[Human Gate]` (Milestone D):** Multi-device physical iPhone/iPad/Mac sync, expired Cloudflare Access session during pending edits, and conflict resolution in installed PWAs are documented in `docs/device-verification.md` §H and deferred to Milestone D per `PRD.md` §9–§10.
-
----
-
-## 7. Plan Gate Round 5 Consolidated Amendment (`AM15` — Approved by Owner)
-
-At Plan Gate Round 5, Gemini 4 Neon (`PASS 9.9/10`, 0 blocking) and Claude Opus 5.5 (`PASS 9.5/10`, 0 blocking) approved `PLAN.md` Rev 5, and OpenAI GPT 6.2 Sol raised 1 final timing clarification (`AM15a`). Owner approved `AM15a`–`AM15c` as binding and authorized Phase 2 implementation:
-
-| ID | Source | Binding Implementation Requirement |
+| File | Action | Purpose |
 | --- | --- | --- |
-| `AM15a` | Sol R5 blocker & Opus R5 NB #1 | `PerformingLock.release()` returns a `Promise<void>` settling only after the underlying `navigator.locks.request(PERFORMING_LOCK, { mode: 'shared' }, ...)` promise settles and the shared lock is genuinely released. Broadcast `{ type: 'performance-ended' }` on `ACCOUNT_CHANNEL` strictly after that promise resolves. Add a delayed-release race test in `tests/unit/sync/sync.test.ts` verifying deferred sync resumes without another trigger. |
-| `AM15b` | Opus R5 NB #2 | Host the reactive `retryCoolingDown` state and cleaned-up one-shot `nextRetryAt` timer in `useAccountStore`, scoping the `Try Again` cooldown disable strictly to when `readiness.library === 'complete' && account.retryCoolingDown` (leaving A3 enrollment/denied `Try Again` flows unaffected). |
-| `AM15c` | Neon R5 NB | Disable **Review Conflicts** in `SyncSection.vue` when `readiness.resuming || readiness.database !== 'open' || readiness.libraryStorage !== null`. |
+| `package.json` | Edit | Bump version to `0.5.1`; add `"test-packs": "node scripts/generate-test-pack.ts"` |
+| `.gitignore` | Edit | Ignore `.test-packs/` |
+| `src/client/import/detect.ts` | Edit | Export `normalizeOnSongKeyValue` and wire into `hasHeaderShape` / `isOnSongHeader` |
+| `src/client/import/convert.ts` | Edit | Use `normalizeOnSongKeyValue` in `headerDirective` |
+| `src/client/bootstrap/runner.ts` | Edit | Guard `isAborted(signal)` before `#drainPendingDeletionsLocked()` and `refresh()` inside `#run()` (`AM12`) |
+| `src/client/pwa/apply-update.ts` | Edit | Increase `DEFAULT_CONTROLLER_TIMEOUT_MS` (`2_000` → `5_000`) for slow CI worker activation |
+| `src/client/views/PerformanceView.vue` | Edit | Fix WCAG 2.2 AA `scrollable-region-focusable` on `perf-scroll-area` (`role="region"`, `:aria-label`, `tabindex="0"`, focus ring) uncovered by MD-3 |
+| `tests/e2e/support/access-proxy.ts` | Edit | Add `at: number` timestamp to `ProxyEntry` for deterministic MD-2 `Retry-After` gap verification |
+| `tests/e2e/layout-a11y.spec.ts` | Edit | Await `/api/me` `requestfinished` on warmup + every loop `page.goto` (`AM11`) |
+| `tests/e2e/setlists-performance.spec.ts` | Edit | Assert `alabaster-performing` Web Lock held before 1st Refresh & released before 2nd Refresh (`AM11`); tidy `'v0.1.0'` test title |
+| `tests/unit/sync/sync.test.ts` | Edit | Replace brittle `setTimeout(40)` with `vi.waitFor` in AM15a test (`AM12`) |
+| `tests/e2e/backup-restore.spec.ts` | Edit | Read version dynamically from `package.json` |
+| `tests/e2e/sync.spec.ts` | Edit | Read version dynamically from `package.json` |
+| `tests/unit/backup/backup.test.ts` | Edit | Tighten zip-slip assertion (`../evil.txt`) to `code: 'unsafePath'` (`AM13`) |
+| `tests/unit/import/import.test.ts` | Edit | Exhaustive OnSong `Key: [X]` positive, negative, unicode & `.txt` side-effect tests (`AM2`) |
+| `tests/fixtures/chordpro/public-domain/*` | Add (12 charts + `SOURCES.md`) | Verified pre-1929 public-domain English & Spanish corpus + provenance ledger with source editions (`AM3`) |
+| `tests/unit/music/corpus-regression.test.ts` | Add | Full-pipeline corpus regression (`project()`/`blocksText()`) + 1:1 `SOURCES.md` check (`AM3`) |
+| `tests/unit/build/mvp-boundaries.test.ts` | Add | Automated `PRD §10 #20` boundary checks reusing `checkDeployConfig` (`AM9`) |
+| `tests/unit/build/test-pack.test.ts` | Add | Validates all 3 generated packs via `readFiles`, `parseBackupBytes` → `buildBackupRestorePlan` → `restoreBackup` (`AM7`, `AM14`) |
+| `tests/component/library-benchmark.test.ts` | Edit | Realistic ~3 KB corpus charts + median-of-5 index query (`< 300 ms`) & `ChartView` render (`< 250 ms`) (`AM8`) |
+| `tests/e2e/milestone-d.spec.ts` | Add | Isolated-Wrangler MD-1 (fresh install, merge union, bad ZIPs), MD-2 (`429`/`503` + stale deletion), MD-3 (3-viewport responsive/44px/a11y/CSP/headerless/untrusted sweep) |
+| `tests/e2e/milestone-d-webkit.spec.ts` | Add | Standalone `@webkit` offline Setlist/Performance/Backup smoke (`AM6`) |
+| `.github/workflows/ci.yml` | Edit | Add `tests/e2e/milestone-d-webkit.spec.ts` to WebKit CI command (`AM6`) |
+| `scripts/generate-test-pack.ts` | Add | NodeNext-clean CLI (`{ createFolders: false }`) & pure builders for `.test-packs/` (`AM7`, `AM14`) |
+| `docs/device-verification.md` | Edit | Retitle & add Section I — Milestone D Physical MVP Release Gate (`AM10`, `AM16`) |
+| `README.md` | Edit | Gemini 4 Neon update for `v0.3.1`–`v0.5.1`, `pnpm test-packs`, WebKit Playwright & docs index (`AM10`, `AM16`) |
+
+---
+
+## 3. Verification & Delivery Gates
+
+1. Local verification on exact final commit:
+   - `pnpm typecheck`
+   - `pnpm lint`
+   - `pnpm format:check`
+   - `pnpm test`
+   - `pnpm build`
+   - `pnpm check:deploy-config`
+   - `pnpm check:migrations`
+   - `pnpm test:e2e`
+   - Stability loops:
+     - `pnpm exec playwright test tests/e2e/layout-a11y.spec.ts tests/e2e/setlists-performance.spec.ts --repeat-each=20`
+     - 20 consecutive Vitest runs of `tests/component/runtime.test.ts` and `tests/unit/sync/sync.test.ts`
+   - `pnpm test-packs` (verify `.test-packs/` generates cleanly for owner preview testing)
+2. PR Council review (non-Sol/non-Astra panel per owner direction: `claude-opus-5-5`, `gemini-4-neon`, `grok-4.7` at `xhigh`) passing (`>= 9/10`, zero blocking findings) on the exact final SHA.
+3. Push `feat/milestone-d-stabilization`, open PR with populated §4 evidence matrix and Pending `[Human Gate]` checklist, wait for GitHub Actions CI green (confirming Chromium E2E and WebKit E2E both run and pass).
+4. Deploy **preview** (`unset CLOUDFLARE_ENV && DEPLOY_CHANNEL=preview pnpm build && pnpm check:deploy-config && pnpm exec wrangler deploy -c wrangler.json --env=preview`), run unauthenticated `curl -i` checks confirming Cloudflare Access redirects/blocks on all preview routes (`docs/device-verification.md` A.3), and hand off all `[Human Gate]` checks as **Pending** (no merge to `main`, no production deployment).
+
+---
+
+## 4. P0 Requirement & `PRD §10` Evidence Matrix
+
+### 4.1 `PRD §10` MVP Release Acceptance Checklist (23 Items)
+
+| # | `PRD §10` Criterion | Verification Source | Status |
+| --- | --- | --- | --- |
+| 1 | Local mock auth gated by `ENVIRONMENT=local` + `ALLOW_MOCK_AUTH=true`; prod/preview reject mock headers, missing/invalid JWTs, cross-library access | `tests/worker/local-mock.test.ts`, `tests/worker/api.test.ts`, `tests/unit/server/access-jwt.test.ts`, `tests/unit/server/deploy-config.test.ts`, `scripts/check-deploy-config.ts` | Automated |
+| 2 | CI frozen-lockfile installs, committed Drizzle/D1 migrations, shared Zod contracts, HTTP error mapping, bounded retries, per-op receipts, outbox retention | `.github/workflows/ci.yml`, `pnpm check:migrations`, `tests/worker/migrations.test.ts`, `tests/worker/upgrade.test.ts`, `tests/unit/shared/schemas.test.ts`, `tests/unit/api/http.test.ts`, `tests/worker/sync.test.ts`, `tests/unit/sync/sync.test.ts` | Automated |
+| 3 | Live Cloudflare Access dashboard, IdPs, exact-email allowlist, protected routes, free-tier settings | `docs/cloudflare-access-setup.md` (`[Human Gate] A2`), `docs/device-verification.md` §I | **Pending `[Human Gate]`** |
+| 4 | Unauthorized email (incl. another Gmail) blocked from assets & API; no unprotected preview URL bypass | `docs/cloudflare-access-setup.md`, `docs/device-verification.md` §I (automated unauth `curl -i` check verifies redirects only) | **Pending `[Human Gate]`** |
+| 5 | Approved Gmail (Google/Passkey/OTP) & non-Google (OTP/Passkey) resolve to same library without duplication | `docs/device-verification.md` §B.7 & §I (automated identity mapping in `tests/worker/a3-api.test.ts`) | **Pending `[Human Gate]`** |
+| 6 | Passkey sign-in & recovery on installed iPhone/iPad/Mac web apps; session revocation & user removal | `docs/device-verification.md` §B.6–B.7, §C & §I | **Pending `[Human Gate]`** |
+| 7 | Switching accounts cannot reveal or sync another user's local library or pending edits | `tests/e2e/enrollment.spec.ts` (E7–E10), `tests/e2e/library.spec.ts` (B2-5), `tests/unit/bootstrap/account.test.ts`, `tests/unit/db/live-reads.test.ts` | Automated |
+| 8 | Approved user installs, enrolls, and synchronizes on physical iPhone, iPad, and Mac | `docs/device-verification.md` §B, §C, §H & §I | **Pending `[Human Gate]`** |
+| 9 | Enrolled physical devices cold-launch after app closure in airplane mode with no valid online session | `docs/device-verification.md` §B.5–B.6, §C & §I (automated browser smoke in `tests/e2e/offline.spec.ts`, `tests/e2e/enrollment.spec.ts`) | **Pending `[Human Gate]`** |
+| 10 | All downloaded charts searchable & renderable offline, including never-previously-opened charts | `tests/e2e/library.spec.ts` (B2-1, B2-3), `tests/e2e/enrollment.spec.ts`, `tests/component/library-benchmark.test.ts` | Automated |
+| 11 | Compose, edit, import text, transpose, change capo, create setlists, export backups offline | `tests/e2e/library.spec.ts`, `tests/e2e/editor.spec.ts`, `tests/e2e/setlists-performance.spec.ts`, `tests/e2e/backup-restore.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-1) | Automated |
+| 12 | Visual/Source/Preview round-trips supported ChordPro without losing chords, lyrics, section order, or metadata | `tests/unit/editor/visual-editor.test.ts`, `tests/unit/editor/visual-property.test.ts`, `tests/unit/editor/project.test.ts`, `tests/e2e/editor.spec.ts`, **new** `tests/unit/music/corpus-regression.test.ts` | Automated |
+| 13 | Music tests validate all 12 transpositions, slash bass, capo mapping, representative guitar/piano chord tones | `tests/unit/music/transpose.test.ts`, `tests/unit/music/transpose-source.test.ts`, `tests/unit/music/guitar.test.ts`, `tests/unit/music/piano.test.ts`, `tests/unit/music/layout.test.ts`, **new** `tests/unit/music/corpus-regression.test.ts` | Automated |
+| 14 | Setlist key and capo overrides do not modify source arrangement | `tests/unit/setlists/setlists.test.ts`, `tests/e2e/setlists-performance.spec.ts` (#1, #2) | Automated |
+| 15 | Foreground reconnect sync propagates offline changes between devices without duplication | `tests/e2e/sync.spec.ts`, `tests/unit/sync/sync.test.ts`, `tests/worker/sync.test.ts` | Automated |
+| 16 | Concurrent edits preserve both versions; deletions do not silently resurrect from stale devices | `tests/e2e/sync.spec.ts`, `tests/worker/sync.test.ts`, `tests/unit/sync/sync.test.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-2) | Automated |
+| 17 | Failed login, offline network, quota exhaustion, or service outage never block local performance or erase pending edits | `tests/e2e/sync.spec.ts` (401 + perf), `tests/e2e/setlists-performance.spec.ts`, `tests/unit/server/d1-outage.test.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-2 `429`/`503`) | Automated |
+| 18 | Updates never force reload during performance; data survives successful upgrade | `tests/e2e/updates.spec.ts`, `tests/e2e/setlists-performance.spec.ts` (#3, stabilized via `AM11`) | Automated |
+| 19 | Full backup restores into fresh local database; malformed or oversized imports fail safely | `tests/unit/backup/backup.test.ts` (`AM13`), `tests/e2e/backup-restore.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-1), **new** `tests/unit/build/test-pack.test.ts` | Automated |
+| 20 | No permanent scan storage, required paid API, object storage, or Bluetooth pedal dependency in MVP | `scripts/verify-build.ts`, `scripts/check-deploy-config.ts`, **new** `tests/unit/build/mvp-boundaries.test.ts` | Automated |
+| 21 | Automated accessibility, responsive layout, and representative-library performance tests pass | `tests/e2e/layout-a11y.spec.ts` (`AM11`), `tests/e2e/mr-a11y.spec.ts`, `tests/e2e/editor.spec.ts` (`@webkit`), **new** `tests/e2e/milestone-d.spec.ts` (MD-3), **new** `tests/e2e/milestone-d-webkit.spec.ts` (MD-4 `@webkit`), **updated** `tests/component/library-benchmark.test.ts` | Automated |
+| 22 | Owner reviews physical-device usability, accessibility, wake-lock/auto-scroll, measured cold launch, and deployed free-tier consumption with representative library | `docs/device-verification.md` §E–§I + `.test-packs/representative-5000-backup.zip` (`pnpm test-packs`) | **Pending `[Human Gate]`** |
+| 23 | Owner confirms all release-blocking human checks and approves private MVP release | `docs/device-verification.md` §I sign-off table | **Pending `[Human Gate]`** |
+
+### 4.2 Functional P0 Requirement Traceability (`PRD §4`)
+
+| Area | P0 IDs | Primary Automated Evidence | Human Gate Companion |
+| --- | --- | --- | --- |
+| Access & Enrollment | `AUTH-01`–`06`, `AUTH-08`–`11` | `tests/worker/{api,a3-api,local-mock,bootstrap}.test.ts`, `tests/unit/server/{access-jwt,jwks,config,deploy-config,same-origin}.test.ts`, `tests/unit/bootstrap/{account,remove-local,runner}.test.ts`, `tests/e2e/{api-local,enrollment,backup-restore}.spec.ts` | `docs/cloudflare-access-setup.md`, `docs/device-verification.md` §A–§D, §G, §I |
+| Song Library | `LIB-01`–`06` | `tests/unit/db/{library-writes,live-reads,data-rules}.test.ts`, `tests/unit/library/{search,song-form}.test.ts`, `tests/component/{library-ui,songs-now,library-benchmark}.test.ts`, `tests/e2e/{library,mr-a11y}.spec.ts` | `docs/device-verification.md` §I (B2 gate passed Dec 5, 2026) |
+| Import | `IMP-01`–`04` | `tests/unit/import/import.test.ts`, `tests/component/{import-hardening,mr-fixes,library-ui}.test.ts`, `tests/e2e/library.spec.ts`, **new** `tests/unit/music/corpus-regression.test.ts`, **new** `tests/unit/build/test-pack.test.ts` | `docs/device-verification.md` §I (`.test-packs/public-domain-*.zip`) |
+| Songwriting Editor | `EDT-01`–`09` | `tests/unit/editor/{autosave,chords,history,project,sections,source-editor,unsaved,visual-editor,visual-property}.test.ts`, `tests/component/editor-ui.test.ts`, `tests/e2e/editor.spec.ts` (Chromium + WebKit) | `docs/device-verification.md` §E, §I |
+| Music Engine | `MUS-01`–`07` | `tests/unit/music/{parse,parse-oracle,chord-symbol,transpose,transpose-source,layout,guitar,piano,suggestions,light,lines,tag,differences}.test.ts`, `tests/component/music/{chart-view,diagrams}.test.ts`, **new** `tests/unit/music/corpus-regression.test.ts` | `docs/device-verification.md` §E, §F, §I |
+| Setlists | `SET-01`–`05` | `tests/unit/setlists/setlists.test.ts`, `tests/component/setlists-performance-ui.test.ts`, `tests/e2e/setlists-performance.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-1, MD-3) | `docs/device-verification.md` §F, §I |
+| Performance Mode | `PERF-01`–`08` | `tests/unit/performance/controllers.test.ts`, `tests/component/setlists-performance-ui.test.ts`, `tests/e2e/setlists-performance.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-2, MD-3), **new** `tests/e2e/milestone-d-webkit.spec.ts` | `docs/device-verification.md` §F, §I |
+| Offline & Sync | `OFF-01`–`05`, `SYN-01`–`07` | `tests/unit/sw/{install,routing,guard}.test.ts`, `tests/unit/readiness/*.test.ts`, `tests/unit/sync/sync.test.ts` (`AM12`), `tests/worker/sync.test.ts`, `tests/component/{readiness-ui,sync-ui,runtime,page-lifecycle}.test.ts` (`AM12`), `tests/e2e/{offline,eviction,updates,sync}.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-2) | `docs/device-verification.md` §B–§D, §H, §I |
+| Backup & Export | `BAK-01`–`05` | `tests/unit/export/export.test.ts`, `tests/unit/backup/backup.test.ts`, `tests/component/backup-auth-ui.test.ts`, `tests/e2e/backup-restore.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-1), **new** `tests/unit/build/test-pack.test.ts` | `docs/device-verification.md` §G, §I |

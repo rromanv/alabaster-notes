@@ -89,7 +89,7 @@ Slice B2 turns your downloaded songbook into a working library you can browse, s
 - **Library and Drafts:** Browse your songs and drafts, search by title, alternate title, author, lyrics, tag, key, or language (with or without accents, including `F♯`/`F#` and `español`), sort by title or recent edits, and filter by favorites, language, tags, or status (active songs, drafts, or archived). While the search index warms up, typing searches titles right away; long libraries load 100 songs at a time.
 - **Song pages:** Read a song’s details and chart as written, switch between arrangements, add, rename, or delete arrangements (keeping at least one), mark a song as a draft or finished, favorite, duplicate, archive, restore, or delete it. Archiving and deleting always ask for confirmation first.
 - **New songs and Edit Details:** Create songs or drafts with only a title required. Song details (title, alternate title, language, tags, notes, source reference) live on the song; chart details (artist, composer, key, tempo, time, copyright) update only the lines you edit in the chosen arrangement’s ChordPro. If the song changes in another window while you edit, your input stays on screen and **Load Latest** brings in the other window’s updates while keeping your edits. If a save fails, **Try Again** and **Export a Copy** keep your work from being lost.
-- **Import Charts:** Pick `.chordpro`, `.cho`, `.chopro`, `.crd`, `.txt`, or text `.onsong` files (up to 100 at once), or paste a chart. You review every chart before anything is saved: detected format (with manual override), title and key, optional title or artist suggestions, lines worth checking, a chart preview, a plain text box for fixes, and duplicate detection. Choose to import each chart as a new song, add it as an arrangement of an existing song, or skip it. Untouched ChordPro files are stored byte for byte; chords-over-lyrics and OnSong text convert without dropping a character. Every chosen chart is saved together in one step, or nothing changes.
+- **Import Charts:** Pick `.chordpro`, `.cho`, `.chopro`, `.crd`, `.txt`, text `.onsong`, or `.zip` chart archives (including `charts.json` multi-arrangement exports, up to 100 loose files at once), or paste a chart. You review every chart before anything is saved: detected format (with manual override), title and key, optional title or artist suggestions, lines worth checking, a chart preview, a plain text box for fixes, and duplicate detection. Choose to import each chart as a new song, add it as an arrangement of an existing song, or skip it. Untouched ChordPro files are stored byte for byte; chords-over-lyrics and OnSong text convert without dropping a character. Every chosen chart is saved together in one step, or nothing changes.
 - **Export:** Export any arrangement as ChordPro or plain text (chords above lyrics), or select songs (including **Select all** across your current filter) to export a ZIP of chart files. Files are handed to your browser to save or share; Alabaster Notes never claims a file was saved. Batch export produces chart files, not a full backup (full backup and restore arrive in Slice C2).
 
 What B2 does not do yet: full visual and source chart editing arrives in Slice B3; transposition, capo controls, setlists, and performance mode arrive in Slice C1; full backup/restore and device removal arrive in Slice C2; cloud sync arrives in Slice C3. The 5,000-song search speed target is benchmarked in automated tests and will be measured on real devices in Milestone D once C2 restore can load a 5,000-song library. Testing B2 on real iPhones, iPads, and Macs (`[Human Gate] B2`, on a build that includes Slice B1.1) passed on December 5, 2026.
@@ -181,6 +181,11 @@ Slice C3 adds incremental multi-device cloud sync and non-destructive two-versio
 - **Atomic D1 sync API & migration (`0002_c3_sync.sql`):** Adds `POST /api/sync/push` and `GET /api/sync/changes` backed by `applied_operations`, `library_sync_state`, and `sync_changes.op_id`. Every push operation runs in a single D1 transaction with optimistic revision preconditions, parent/child integrity guards across all six entity types, and durable idempotent receipts so retried requests never duplicate work. `GET /api/sync/changes` is strictly read-only, returns `lastOpId` for echo matching, and responds with `410 CURSOR_EXPIRED` when compacted history requires a non-destructive full-snapshot reconciliation.
 - **Upgrade tip:** Apply `drizzle/0002_c3_sync.sql` to D1 before deploying the `v0.3.0` Worker. Devices holding offline edits accumulated on `v0.2.0` or earlier should export a full backup from **Settings → Backup & Restore** before their first online sync. Physical iOS/iPadOS 27 hardware verification for Slice C3 is tracked in section H of [`docs/device-verification.md`](docs/device-verification.md) (gated under Milestone D).
 
+## What `v0.3.1`–`v0.5.1` (ZIP Import & Milestone D Stabilization) add
+
+- **Standalone PWA & ZIP chart import (`v0.3.1`–`v0.5.0`):** Disables accidental edge-swipe history jumps in installed iOS/iPadOS PWAs, adds hardened multi-file `.zip` chart import with two-phase Central Directory preflight, supports `charts.json` multi-arrangement export/import round-trips, reads only live songs when refreshing Import's duplicate index, bounds fresh songbook checks during active sync, and unfreezes remaining Import cards immediately after writes.
+- **Milestone D — MVP stabilization (`v0.5.1`):** Fixes recurring CI timing races (including abort-guarded `AccountRuntime` refreshes and cross-tab Performance lock settlement), makes the scrollable Performance Mode chart keyboard-focusable (`WCAG 2.2 AA`), normalizes bracketed OnSong `Key: [G]` headers, adds a 12-chart pre-1929 public-domain English & Spanish corpus with full-pipeline regression tests, expands E2E evidence across fresh-install backup restore, `429`/`503` cooldown resilience, stale-device deletion non-resurrection, 3-viewport responsive/44×44/a11y/CSP checks, and CI WebKit smoke coverage, adds automated 5,000-song realistic benchmark & MVP boundary checks, and provides `pnpm test-packs` plus the consolidated physical-device `[Human Gate]` checklist in section I of [`docs/device-verification.md`](docs/device-verification.md).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -233,6 +238,7 @@ The test sign-in works only when `ENVIRONMENT=local` and `ALLOW_MOCK_AUTH=true` 
 | `pnpm build` | Production build, `scripts/verify-build.ts` (including where the music engine, search and ZIP code land, and whether the license notices match the build), and a Wrangler dry-run bundle of the API |
 | `pnpm notices` | Rebuilds and regenerates `src/client/legal/notices.generated.ts` from what the build bundles |
 | `pnpm test:e2e` | Builds three distinct production releases (A, B, and C) and runs the Playwright offline suite, the `wrangler dev` API suite, and the enrollment suite (sign-in, download, account switching, and signed-out behavior behind a local Access stand-in) in Chromium |
+| `pnpm test-packs` | Generates gitignored physical-device testing ZIPs in `.test-packs/` (`public-domain-charts.zip`, `public-domain-arrangements.zip`, and `representative-5000-backup.zip`) for preview `[Human Gate]` checks |
 | `pnpm check:deploy-config` | Fails on any unsafe or unreviewed setting in `wrangler.json` or `bootstrap/wrangler.json`, and on any migration that could remove or change existing data without a reviewed marker (also part of `pnpm test`) |
 | `pnpm check:migrations` | Fails if the database schema and the committed migrations disagree (also part of `pnpm test`) |
 | `pnpm verify` | Runs typecheck, lint, format check, tests (unit, component, and Worker), build, and E2E tests in order |
@@ -241,10 +247,11 @@ Migrations may only add to the schema or rebuild a table by copying every column
 
 Passing that check does not prove a migration is safe to deploy, so `pnpm test` also applies each migration with Wrangler to a seeded database and fails if any existing table, row or value changed, apart from those the markers name, or if the migration does not apply to the seeded data. Every migration in `drizzle/` needs a seed for the schema it builds, at `tests/fixtures/d1/upgrade-seed/<migration file name>`, so the next migration can be checked against it. The seed must put at least one row in every table and a non-NULL value in every column, since an empty table or an all-NULL column cannot show a loss.
 
-Before the first E2E run, install Chromium for Playwright:
+Before the first E2E run, install Chromium (and optionally WebKit for the `@webkit` mobile smoke tests run in CI with `E2E_BROWSER=webkit`):
 
 ```sh
 pnpm exec playwright install chromium
+pnpm exec playwright install webkit
 ```
 
 ## Project docs
@@ -252,7 +259,7 @@ pnpm exec playwright install chromium
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for Slice C3
+- `PLAN.md` — approved technical implementation plan for Milestone D (MVP stabilization)
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate] A3`, B3 in section E, and C1/C2/C3 pending Milestone D checks in sections F–H)
+- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, and Milestone D MVP release gate in §I)

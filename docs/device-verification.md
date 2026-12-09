@@ -1,6 +1,6 @@
-# Device verification — `[Human Gate] A3`
+# Device verification — `[Human Gate]` checklists
 
-This is the owner's checklist for the parts of Slice A3 that only real devices can prove: installing Alabaster Notes on an iPhone, an iPad and a Mac, downloading the protected app files through Cloudflare Access, and opening the installed app from cold in airplane mode. It is a **Human Gate**: only you can do these steps, because they need your Cloudflare account, real sign-ins and real devices. Nothing here has been done or checked by an automated tool.
+This file holds the owner's checklists for the parts of Alabaster Notes that only real devices, real Cloudflare Access sign-ins, and live Cloudflare account settings can prove: installing the PWA on an iPhone, an iPad, and a Mac, downloading the protected app files through Cloudflare Access, opening the installed app from cold in airplane mode, and validating Milestone D MVP readiness. These are **Human Gates**: only you can do these steps, because they need your Cloudflare account, real sign-ins, and real devices. Nothing here has been done or checked by an automated tool.
 
 The A3 code pull request does not wait for this gate. It stays **Pending** until every step below has a recorded result. Milestone D repeats it.
 
@@ -181,3 +181,75 @@ Run on a deployed build that includes Slice C3 (`v0.3.0`), on a physical iPhone 
 | H1 | <model>, iOS <version> | Installed app | <what happened> |
 
 When every step has a recorded result, record the pass in the Milestone D release checklist.
+
+## I. Milestone D: Physical MVP Release Gate (`[Human Gate]` — Pending)
+
+Milestone D gates private MVP release (`v1.0.0`). Automated pre-handoff check verifies only via unauthenticated `curl -i` that preview routes (`/`, `/sw.js`, `/manifest.webmanifest`, `/apple-touch-icon-180x180.png`, one built `/assets/<hash>.js` file, `/api/me`, `/api/devices`, `/api/sync/snapshot`) return Cloudflare Access redirects/blocks and never serve app HTML, assets, or JSON; all authenticated Access, passkey, OTP, and physical-device checks remain **Pending**.
+
+### I.1 Rollup of outstanding prior Human Gates
+
+Every prior gate below must have a recorded pass on the release candidate (`v0.5.1-preview.<sha>`) before approving `v1.0.0`:
+
+| Gate | Checklist location | Status |
+| --- | --- | --- |
+| `[Human Gate] A2` (Cloudflare Access dashboard, IdPs, allowlist, revocation) | [`docs/cloudflare-access-setup.md`](cloudflare-access-setup.md) | Pending |
+| `[Human Gate] A3` repeat (installed iPhone/iPad/Mac PWA enrollment & offline cold launch) | Sections B & C above | Pending |
+| `[Human Gate] MR` (mid-review cleanup physical iPhone/iPad check) | `README.md` mid-review section + Sections E–H above | Pending |
+| `[Human Gate] B3` (chart editor: Apple keyboards, dictation, Spanish accents, gestures) | Section E above | Pending |
+| `[Human Gate] C1` (setlists, performance safe areas, Wake Lock, auto-scroll, updates) | Section F above | Pending |
+| `[Human Gate] C2` (offline ZIP backup to Files/iCloud Drive, restore, Sign Out, Remove Local Data) | Section G above | Pending |
+| `[Human Gate] C3` (multi-device offline sync, conflicts, expired Access session, Perf isolation) | Section H above | Pending |
+
+*(Note: `[Human Gate] B2` on a build including B1.1 passed on December 5, 2026.)*
+
+### I.2 Live Cloudflare Access & identity checks (`PRD §10` #3–#6, #8–#9)
+
+Run on **preview** (`v0.5.1-preview.<sha>` in Settings → About) across physical iPhone, iPad (iOS/iPadOS 27 installed PWA), and Mac Safari web app:
+
+1. **Allowlist & route protection (`§10` #3, #4):** Confirm an unauthorized email (including another personal Gmail account) is blocked from app assets and `/api/*` across every enabled login method, and no unprotected preview URL bypass exists.
+2. **Identity mapping (`§10` #5):** Confirm your approved Gmail account signs in with Google, enrolls/uses a passkey, and recovers via One-time PIN, and an approved non-Google address uses OTP and passkey — all resolving to the exact same existing library without duplicating data.
+3. **Installed-PWA passkeys, revocation & offline cold launch (`§10` #6, #8, #9):** Confirm biometric/device passkey sign-in and recovery work inside the installed iPhone/iPad PWA and Mac web app. Revoke an online session and confirm subsequent online operations require re-sign-in while already-downloaded offline copies stay readable in airplane mode after force-quitting the app. Confirm removing an allowlisted email blocks future online access without claiming remote deletion of offline copies.
+
+### I.3 Representative library & physical performance check (`PRD §7`, `§10` #22)
+
+Generate the local test packs from the repository root:
+
+```sh
+pnpm test-packs
+```
+
+This creates three gitignored archives under `.test-packs/`:
+- `.test-packs/public-domain-charts.zip` — 12 verified pre-1929 public-domain English & Spanish charts across `.chordpro`, `.cho`, `.onsong` (with bracketed `Key: [G]`/`[D]`), chords-over-lyrics `.txt`, and lyrics-only `.txt`.
+- `.test-packs/public-domain-arrangements.zip` — root-level `.chordpro` multi-arrangement pack with `charts.json`.
+- `.test-packs/representative-5000-backup.zip` — valid C2 full backup containing 5,000 realistic ~3 KB charts, 8 tags, and 10 setlists (deterministic UUIDs).
+
+> **CRITICAL SAFETY PROTOCOL for `representative-5000-backup.zip`:**
+> - Run this **ONLY on preview** — confirm Settings → About shows `v0.5.1-preview.<sha>` and preview D1 is `alabaster-notes-preview` (`b8396471-…`), **never production**.
+> - Use a **dedicated allowlisted test account** (never run **Replace Songbook** on your real personal songbook; export a backup first of any preview library you want to keep).
+> - Turn on **airplane mode** before restoring `representative-5000-backup.zip` to measure local cold launch, search, and chart render without uploading ~10,000 outbox mutations to preview D1.
+> - If you also test syncing the 5,000-song library across devices, restore it on **one device only** and let other devices pull it via sync (never restore identical deterministic IDs on multiple synced devices, which creates conflicts), and watch preview D1 daily write usage.
+> - **Cleanup afterward:** When done measuring on the test account, use **Settings → Account → Remove Local Data** on each test device (and reset or remove the test account's rows in `alabaster-notes-preview` if synced).
+
+1. **Real-world chart import smoke:** Import `.test-packs/public-domain-charts.zip` and `.test-packs/public-domain-arrangements.zip` offline on preview. Verify OnSong `Key: [G]`/`[D]` headers convert cleanly, Spanish accents/BOM/CRLF render cleanly, `headerless-hymn.chordpro` renders cleanly in Song View and Performance Mode, and multi-arrangement linking works.
+2. **Measured 5,000-song hardware targets (`PRD §7`):** After restoring `.test-packs/representative-5000-backup.zip` offline on the preview test account, force-quit and cold-launch in airplane mode on physical iPhone, iPad, and Mac, recording actual timings:
+   - Cold launch to usable library: **target `< 3 s`**
+   - Search first results (e.g., query `mercy` or `gracia` after index warmup): **target `< 300 ms`**
+   - Open typical chart (`Worship Hymn 1`): **target `< 250 ms`**
+3. **Physical usability & accessibility review (`§10` #22):** Check VoiceOver navigation, Dynamic Type scaling, safe-area insets in portrait & landscape, keyboard scrolling in Performance Mode, Screen Wake Lock behavior (including Low Power Mode notice), and auto-scroll smoothness on real hardware.
+4. **Cloudflare free-tier consumption (`§10` #22):** Record Cloudflare Workers requests/CPU, D1 storage/reads/writes, and Cloudflare Access seat count in the Cloudflare dashboard **before** and **after** testing to verify comfort within `$0` free-tier limits.
+
+| Check | Device / OS / Browser | Measured Value / Observation | Pass? |
+| --- | --- | --- | --- |
+| I.1 Prior gates (A2, A3, MR, E–H) | | | Pending |
+| I.2 Live Access, IdPs, passkeys, revocation, cold launch | | | Pending |
+| I.3 Public-domain ZIP & multi-arrangement import | | | Pending |
+| I.3 5,000-song cold launch (`< 3 s`) | | | Pending |
+| I.3 5,000-song search (`< 300 ms`) | | | Pending |
+| I.3 Typical chart open (`< 250 ms`) | | | Pending |
+| I.3 Physical usability, VoiceOver, Wake Lock, auto-scroll | | | Pending |
+| I.3 Cloudflare free-tier usage (before / after) | | | Pending |
+
+### I.4 Owner Private MVP Release Sign-Off (`PRD §10` #23)
+
+- [ ] All prior `[Human Gate]` sections (`A2`, `A3`, `MR`, `E`, `F`, `G`, `H`) and Section `I.1`–`I.3` recorded as passed on physical hardware.
+- [ ] Owner approves private MVP release (`v1.0.0`), merging Milestone D to `main` and deploying `v1.0.0` to production (`--env=""`).

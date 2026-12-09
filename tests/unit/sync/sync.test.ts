@@ -1,5 +1,5 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { exportFullBackup, parseBackupBytes } from '@/backup/archive'
 import { AccountRuntime, type AccountState } from '@/bootstrap/runner'
@@ -775,10 +775,14 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
     releasePeerPerf()
     await peerLockPromise
     runtime.broadcastPerformanceEnded()
-    await new Promise((r) => setTimeout(r, 40))
-    expect(requests.some((r) => r.startsWith('/api/sync/changes'))).toBe(true)
-    expect(state.lastSyncedAt).toBe(nowMs)
-    expect(state.syncPhase).toBe('idle')
+    await vi.waitFor(
+      () => {
+        expect(requests.some((r) => r.startsWith('/api/sync/changes'))).toBe(true)
+        expect(state.lastSyncedAt).toBe(nowMs)
+        expect(state.syncPhase).toBe('idle')
+      },
+      { timeout: 5_000 },
+    )
 
     runtime.stop()
     env.registry.dispose()

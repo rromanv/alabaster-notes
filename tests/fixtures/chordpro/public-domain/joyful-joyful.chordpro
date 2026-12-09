@@ -1,0 +1,35 @@
+{title: Joyful, Joyful, We Adore Thee}
+{artist: Henry van Dyke}
+{composer: Ludwig van Beethoven}
+{key: G}
+{tempo: 112}
+{time: 4/4}
+{meta: language en}
+{meta: edition 1907}
+{diagrams: top}
+{columns: 2}
+{image anchor="page" src="https://example.invalid/joy.jpg"}
+{comment: Untrusted text safety check: <script>alert(1)</script> and <img src="https://example.invalid/x.png">}
+
+{start_of_verse: Verse 1}
+[G]Joyful, joyful, [D]we adore Thee, [G]God of glory, [D]Lord of love;
+[G]Hearts unfold like [D]flowers before Thee, [Em]opening to the [D]sun a[G]bove.
+[D]Melt the clouds of [G]sin and sadness; [D]drive the dark of [Em]doubt a[D]way;
+[G]Giver of im[D]mortal gladness, [Em]fill us with the [D]light of [G]day!
+{end_of_verse}
+
+{colb}
+
+{start_of_verse: Verse 2}
+[G]All Thy works with [D]joy surround Thee, [G]earth and heaven re[D]flect Thy rays,
+[G]Stars and angels [D]sing around Thee, [Em]center of un[D]broken [G]praise.
+[D]Field and forest, [G]vale and mountain, [D]flowery meadow, [Em]flashing [D]sea,
+[G]Chanting bird and [D]flowing fountain [Em]call us to re[D]joice in [G]Thee.
+{end_of_verse}
+
+{start_of_verse: Verse 3}
+[G]Thou art giving [D]and forgiving, [G]ever blessing, [D]ever blest,
+[G]Wellspring of the [D]joy of living, [Em]ocean depth of [D]happy [G]rest!
+[D]Thou our Father, [G]Christ our Brother, [D]all who live in [Em]love are [D]Thine;
+[G]Teach us how to [D]love each other, [Em]lift us to the [D]joy di[G]vine.
+{end_of_verse}

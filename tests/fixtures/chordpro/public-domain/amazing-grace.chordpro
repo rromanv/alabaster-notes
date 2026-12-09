@@ -1,0 +1,65 @@
+{title: Amazing Grace}
+{artist: John Newton}
+{composer: Traditional (New Britain)}
+{key: G}
+{tempo: 72}
+{time: 3/4}
+{capo: 2}
+{meta: language en}
+{copyright: Public Domain}
+
+{comment: Gentle acoustic intro on G — let open strings ring}
+{ci: Optional vocal lead-in on beat 3}
+
+{start_of_verse: Verse 1}
+A[G]mazing [G/B]grace, how [Cadd9]sweet the [G]sound
+That [G]saved a [Em7]wretch like [D]me
+I [G]once was [G7]lost, but [C]now am [G]found
+Was [Em7]blind, but [D/F#]now I [G]see
+{end_of_verse}
+
+{start_of_verse: Verse 2}
+'Twas [G]grace that [G/B]taught my [Cadd9]heart to [G]fear
+And [G]grace my [Em7]fears re[D]lieved
+How [G]precious [G7]did that [C]grace ap[G]pear
+The [Em7]hour I [D7]first be[G]lieved
+{end_of_verse}
+
+{start_of_chorus: Doxology}
+[G]Praise God from [D/F#]whom all [Em7]blessings [C]flow
+[G]Praise Him, all [D]creatures [Em7]here be[D]low
+[G]Praise Him a[G7]bove, ye [C]heavenly [G]host
+[Em7]Praise Father, [D7]Son, and [G]Holy Ghost
+{end_of_chorus}
+
+{start_of_verse: Verse 3}
+Through [G]many [G/B]dangers, [Cadd9]toils, and [G]snares
+I [G]have al[Em7]ready [D]come
+'Tis [G]grace hath [G7]brought me [C]safe thus [G]far
+And [Em7]grace will [D/F#]lead me [G]home
+{end_of_verse}
+
+{chorus: Doxology}
+
+{start_of_verse: Verse 4}
+The [G]Lord has [G/B]promised [Cadd9]good to [G]me
+His [G]word my [Em7]hope se[D]cures
+He [G]will my [G7]shield and [C]portion [G]be
+As [Em7]long as [D7]life en[G]dures
+{end_of_verse}
+
+{start_of_verse: Verse 5}
+Yea, [G]when this [G/B]flesh and [Cadd9]heart shall [G]fail
+And [G]mortal [Em7]life shall [D]cease
+I [G]shall pos[G7]sess with[C]in the [G]veil
+A [Em7]life of [D/F#]joy and [G]peace
+{end_of_verse}
+
+{start_of_verse: Verse 6}
+When [G]we've been [G/B]there ten [Cadd9]thousand [G]years
+Bright [G]shining [Em7]as the [D]sun
+We've [G]no less [G7]days to [C]sing God's [G]praise
+Than [Em7]when we'd [D7]first be[G]gun
+{end_of_verse}
+
+{comment: Slow down on final line; hold G chord}

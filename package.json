@@ -1,6 +1,6 @@
 {
   "name": "alabaster-notes",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "Every note, a fragrant offering.",
   "type": "module",
@@ -26,6 +26,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:e2e": "node scripts/build-e2e.ts && playwright test",
+    "test-packs": "node scripts/generate-test-pack.ts",
     "verify": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm build && pnpm test:e2e"
   },
   "dependencies": {
