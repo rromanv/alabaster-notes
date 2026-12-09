@@ -5,12 +5,14 @@
  * Usage: pnpm test-packs
  */
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import JSZip from 'jszip'
 
-const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
+const ROOT = import.meta.url.startsWith('file:')
+  ? resolve(dirname(fileURLToPath(import.meta.url)), '..')
+  : process.cwd()
 const CORPUS_DIR = join(ROOT, 'tests', 'fixtures', 'chordpro', 'public-domain')
 const OUT_DIR = join(ROOT, '.test-packs')
 
@@ -69,13 +71,18 @@ interface CleanTemplate {
 const HEADER_DIRECTIVE_RE =
   /^\s*\{\s*(?:title|t|subtitle|st|artist|composer|lyricist|key|tempo|time|capo|meta|copyright|x_[\w-]+|diagrams|columns|colb|image)\b[^}]*\}\s*$/i
 
-function stripHeaderDirectives(raw: string): string {
-  return raw
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
-    .filter((line) => !HEADER_DIRECTIVE_RE.test(line))
-    .join('\n')
-    .trim()
+function stripLeadingHeaderDirectives(raw: string): string {
+  const lines = raw.replace(/^\uFEFF/, '').split(/\r?\n/)
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i] ?? ''
+    if (line.trim() === '' || HEADER_DIRECTIVE_RE.test(line)) {
+      i += 1
+      continue
+    }
+    break
+  }
+  return lines.slice(i).join('\n').trim()
 }
 
 function extractSections(body: string): string[] {
@@ -88,9 +95,9 @@ function extractSections(body: string): string[] {
   return sections
 }
 
-/** Builds a clean, balanced ~2.6–3.3 KB body by repeating whole balanced ChordPro sections. */
-function buildBalancedBody(raw: string, targetBytes = 2800): string {
-  const cleaned = stripHeaderDirectives(raw)
+/** Builds a clean, balanced ~2.8–3.5 KB body by repeating whole balanced ChordPro sections. */
+export function buildBalancedBody(raw: string, targetBytes = 2800): string {
+  const cleaned = stripLeadingHeaderDirectives(raw)
   const sections = extractSections(cleaned)
   if (sections.length === 0) return cleaned
   const encoder = new TextEncoder()
@@ -408,6 +415,10 @@ async function main(): Promise<void> {
   )
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  import.meta.url.startsWith('file:') &&
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   await main()
 }

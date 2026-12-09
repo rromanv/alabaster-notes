@@ -184,7 +184,7 @@ Slice C3 adds incremental multi-device cloud sync and non-destructive two-versio
 ## What `v0.3.1`–`v0.5.1` (ZIP Import & Milestone D Stabilization) add
 
 - **Smoother PWA navigation & ZIP chart import (`v0.3.1`–`v0.5.0`):** Keeps installed iOS/iPadOS PWAs from accidentally swiping back mid-edit, lets you import multi-file `.zip` chart archives and round-trip `charts.json` multi-arrangement exports offline, and keeps Import responsive when syncing or reviewing large songbooks.
-- **Milestone D — MVP stabilization (`v0.5.1`):** Adds full keyboard scrolling to Performance Mode (`WCAG 2.2 AA`), imports bracketed OnSong `Key: [G]` headers cleanly, eliminates recurring sync/update timing races, verifies real-world English and Spanish public-domain hymns through the full parse/transpose/editor/backup/sync pipeline (including 5,000-song benchmarks and WebKit CI coverage), and provides `pnpm test-packs` plus the consolidated physical-device `[Human Gate]` checklist in section I of [`docs/device-verification.md`](docs/device-verification.md).
+- **Milestone D — MVP stabilization (`v0.5.1`):** Adds full keyboard scrolling to Performance Mode (`WCAG 2.2 AA`), imports bracketed OnSong `Key: [G]` headers cleanly, fixes recurring sync/update timing races, verifies real-world English and Spanish public-domain hymns through the full parse/transpose/editor/backup/sync pipeline (including 5,000-song benchmarks and WebKit CI coverage), and provides `pnpm test-packs` plus the consolidated physical-device `[Human Gate]` checklist in section I of [`docs/device-verification.md`](docs/device-verification.md).
 
 ## Requirements
 

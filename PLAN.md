@@ -129,7 +129,8 @@
 | `tests/component/library-benchmark.test.ts` | Edit | Realistic ~3 KB corpus charts + median-of-5 index query (`< 300 ms`) & `ChartView` render (`< 250 ms`) (`AM8`) |
 | `tests/e2e/milestone-d.spec.ts` | Add | Isolated-Wrangler MD-1 (fresh install, merge union, bad ZIPs), MD-2 (`429`/`503` + stale deletion), MD-3 (3-viewport responsive/44px/a11y/CSP/headerless/untrusted sweep) |
 | `tests/e2e/milestone-d-webkit.spec.ts` | Add | Standalone `@webkit` offline Setlist/Performance/Backup smoke (`AM6`) |
-| `.github/workflows/ci.yml` | Edit | Add `tests/e2e/milestone-d-webkit.spec.ts` to WebKit CI command (`AM6`) |
+| `.github/workflows/ci.yml` | Edit | Add `tests/e2e/milestone-d-webkit.spec.ts` to WebKit CI command (`AM6`) and set `NODE_OPTIONS: --max-old-space-size=4096` on the `pnpm lint` step |
+| `eslint.config.ts` | Edit | Ignore `.test-packs/**` in `globalIgnores` |
 | `scripts/generate-test-pack.ts` | Add | NodeNext-clean CLI (`{ createFolders: false }`) & pure builders for `.test-packs/` (`AM7`, `AM14`) |
 | `docs/device-verification.md` | Edit | Retitle & add Section I — Milestone D Physical MVP Release Gate (`AM10`, `AM16`) |
 | `README.md` | Edit | Gemini 4 Neon update for `v0.3.1`–`v0.5.1`, `pnpm test-packs`, WebKit Playwright & docs index (`AM10`, `AM16`) |

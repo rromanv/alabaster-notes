@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import ChartView from '@/components/music/ChartView.vue'
 import { layoutChart, parseChart } from '@/music'
 
+import { buildBalancedBody } from '../../scripts/generate-test-pack.ts'
 import { chart, libraryApp, song } from './library-harness'
 
 /**
@@ -18,37 +19,10 @@ const SIZE = 5000
 const WORDS = ['gracia', 'luz', 'camino', 'mercy', 'river', 'morning', 'corazón', 'alba', 'paz']
 const CORPUS_DIR = resolve(process.cwd(), 'tests/fixtures/chordpro/public-domain')
 
-const HEADER_DIRECTIVE_RE =
-  /^\s*\{\s*(?:title|t|subtitle|st|artist|composer|lyricist|key|tempo|time|capo|meta|copyright|x_[\w-]+|diagrams|columns|colb|image)\b[^}]*\}\s*$/i
-
 function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b)
   const mid = Math.floor(sorted.length / 2)
   return sorted[mid] ?? 0
-}
-
-function buildCleanBody(raw: string, targetBytes = 2800): string {
-  const cleaned = raw
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
-    .filter((line) => !HEADER_DIRECTIVE_RE.test(line))
-    .join('\n')
-    .trim()
-  const sections: string[] = []
-  for (const match of cleaned.matchAll(/\{start_of_([a-z]+)[^}]*\}[\s\S]*?\{end_of_\1\}/gi)) {
-    const block = match[0].trim()
-    if (block.length > 0) sections.push(block)
-  }
-  const encoder = new TextEncoder()
-  const parts = [cleaned]
-  let idx = 0
-  while (sections.length > 0 && encoder.encode(parts.join('\n\n')).byteLength < targetBytes) {
-    const next = sections[idx % sections.length]
-    if (next === undefined) break
-    parts.push(next)
-    idx += 1
-  }
-  return parts.join('\n\n')
 }
 
 function realisticTemplates(): readonly string[] {
@@ -58,7 +32,7 @@ function realisticTemplates(): readonly string[] {
     'santo-santo-santo.chordpro',
     'castillo-fuerte.chordpro',
   ]
-  return names.map((name) => buildCleanBody(readFileSync(resolve(CORPUS_DIR, name), 'utf8')))
+  return names.map((name) => buildBalancedBody(readFileSync(resolve(CORPUS_DIR, name), 'utf8')))
 }
 
 function items() {
