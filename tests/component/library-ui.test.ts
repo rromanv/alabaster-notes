@@ -781,4 +781,19 @@ describe('changes made while an earlier one is pending', () => {
     await app.settle()
     expect(text()).not.toContain(format('export.leftOut', { titles: 'No chart' }))
   })
+
+  it('cancels the search debounce on route leave so a slow song navigation is never aborted', async () => {
+    app = await libraryApp(LIBRARY, '/library')
+    // Simulate a lazy SongView chunk load slower than SongList's 120ms search debounce.
+    app.router.beforeResolve(async (to) => {
+      if (to.name === 'song') {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+    })
+    await type('[data-testid="library-search"]', 'Amazing')
+    const failure = await app.router.push(`/songs/${songId(1)}`)
+    await app.settle()
+    expect(failure).toBeUndefined()
+    expect(app.router.currentRoute.value.path).toBe(`/songs/${songId(1)}`)
+  })
 })

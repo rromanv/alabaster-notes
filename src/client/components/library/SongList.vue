@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Check, LibraryBig, NotebookPen, Search } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
@@ -49,21 +49,29 @@ watch(
   },
 )
 
+let typing: ReturnType<typeof setTimeout> | undefined
+function clearTyping(): void {
+  if (typing !== undefined) {
+    clearTimeout(typing)
+    typing = undefined
+  }
+}
+
 function update(patch: Partial<ListQuery>): void {
+  clearTyping()
   void router.replace({ query: writeQuery({ ...query.value, ...patch }, props.locked) })
 }
 
-let typing: ReturnType<typeof setTimeout> | undefined
 function onSearch(value: string): void {
   search.value = value
-  clearTimeout(typing)
+  clearTyping()
   typing = setTimeout(() => {
+    typing = undefined
     update({ q: value })
   }, 120)
 }
-onBeforeUnmount(() => {
-  clearTimeout(typing)
-})
+onBeforeRouteLeave(clearTyping)
+onBeforeUnmount(clearTyping)
 
 const languages = computed(() =>
   [
