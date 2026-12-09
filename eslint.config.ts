@@ -81,6 +81,7 @@ export default defineConfigWithVueTs(
   globalIgnores([
     '**/dist/**',
     '**/.e2e/**',
+    '**/.test-packs/**',
     '**/.wrangler/**',
     'coverage/**',
     'playwright-report/**',

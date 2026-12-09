@@ -32,15 +32,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
       - run: pnpm format:check
       - run: pnpm test
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
-      # B3 PLAN.md §18 AM14: the editor's mobile and accessibility specs again on WebKit, the
-      # engine Safari uses. It adds evidence; it doesn't replace the Human Gate on real devices.
+      # B3 PLAN.md §18 AM14 & Milestone D AM6: mobile/accessibility editor, performance and backup
+      # specs again on WebKit, the engine Safari uses. Adds evidence; never replaces Human Gates.
       - run: pnpm exec playwright install --with-deps webkit
-      - run: pnpm exec playwright test tests/e2e/editor.spec.ts --grep @webkit
+      - run: pnpm exec playwright test tests/e2e/editor.spec.ts tests/e2e/milestone-d-webkit.spec.ts --grep @webkit
         env:
           E2E_BROWSER: webkit
 

@@ -1,0 +1,45 @@
+{title: Holy, Holy, Holy}
+{artist: Reginald Heber}
+{composer: John Bacchus Dykes}
+{key: D}
+{tempo: 88}
+{time: 4/4}
+{meta: language en}
+{meta: hymnal Nicaea}
+{x_alabaster_note: Modulates up a whole step on Verse 4}
+
+{cb: Opening guitar arpeggio}
+{start_of_tab}
+e|------2-----------2------|
+B|----3---3-------3---3----|
+G|--2-------2---2-------2--|
+D|0-----------0------------|
+{end_of_tab}
+
+{start_of_verse: Verse 1}
+[D]Holy, [Bm7]holy, [A]holy! [D]Lord [G]God Al[D]mighty!
+[A]Early in the [D]morn[Bm]ing our [A]song shall [E7]rise to [A]Thee;
+[D]Holy, [Bm7]holy, [A]holy! [D]Merci[G]ful and [D]mighty!
+[Bm7]God in three [G]Per[Em7]sons, [A7]blessed Trini[D]ty!
+{end_of_verse}
+
+{start_of_grid: Interlude}
+| D . G . | A . Bm7 . | G . D/F# . | A7 . D . |
+{end_of_grid}
+
+{start_of_verse: Verse 2}
+[D]Holy, [Bm7]holy, [A]holy! [D]All the [G]saints a[D]dore Thee,
+[A]Casting down their [D]gold[Bm]en crowns a[A]round the [E7]glassy [A]sea;
+[D]Cherubim and [Bm7]seraphim [D]falling [G]down be[D]fore Thee,
+[Bm7]Who wert, and [G]art, and [Em7]ever[A7]more shalt [D]be.
+{end_of_verse}
+
+{highlight: Lift key up one whole step for Verse 4}
+{key: E}
+
+{start_of_verse: Verse 4}
+[E]Holy, [C#m7]holy, [B]holy! [E]Lord [A]God Al[E]mighty!
+[B]All Thy works shall [E]praise Thy [C#m]Name, in [B]earth, and [F#7]sky, and [B]sea;
+[E]Holy, [C#m7]holy, [B]holy! [E]Merci[A]ful and [E]mighty!
+[C#m7]God in three [A]Per[F#m7]sons, [B7]blessed Trini[E]ty!
+{end_of_verse}

@@ -290,9 +290,15 @@ test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility'
     await removeProfile(profile)
   })
 
-  test('3. Settings shows v0.1.0 (<sha>) + build ID, and Refresh refuses while another tab performs via in-app navigation', async () => {
+  test('3. Settings shows package SemVer (<sha>) + build ID, and Refresh refuses while another tab performs via in-app navigation', async () => {
     session = await launch(profile)
     const { page: tab1, context } = session
+
+    const isPerformingLockHeld = () =>
+      tab1.evaluate(async () => {
+        const snapshot = await navigator.locks.query()
+        return (snapshot.held ?? []).some((lock) => lock.name === 'alabaster-performing')
+      })
 
     // Install Build A and verify Settings -> About semantic version & build ID
     const appVersion = (JSON.parse(readFileSync('package.json', 'utf8')) as { version: string })
@@ -300,6 +306,7 @@ test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility'
     const versionPattern = new RegExp(`^v${appVersion.replaceAll('.', '\\.')} \\([0-9a-f]{7}\\)$`)
     await tab1.goto(`${server.origin}/settings`)
     await waitForShell(tab1, 'verified')
+    await expect(tab1.getByRole('button', { name: t('action.signIn') })).toBeVisible()
     await expect(tab1.getByTestId('app-version')).toHaveText(versionPattern)
     await expect(tab1.getByTestId('app-build')).toHaveText(BUILD_A.id)
 
@@ -307,6 +314,9 @@ test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility'
     const tab2 = await context.newPage()
     await tab2.goto(`${server.origin}/library`)
     await waitForShell(tab2, 'verified')
+    await expect(
+      tab2.getByTestId('library-gate').getByRole('button', { name: t('action.signIn') }),
+    ).toBeVisible()
     await tab2.evaluate((id) => {
       // Navigate through Vue Router via link click simulation on same-document history
       const a = document.createElement('a')
@@ -317,6 +327,7 @@ test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility'
       a.remove()
     }, ALICE_SONG_1)
     await expect(tab2.getByTestId('performance-view')).toBeVisible()
+    await expect.poll(isPerformingLockHeld, { timeout: 10_000 }).toBe(true)
 
     // Stage Build B in background -> Update Ready shows on Tab 1, stays hidden on performing Tab 2
     server.setRoot(BUILD_B.dir)
@@ -333,9 +344,14 @@ test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility'
     await expect(tab1.getByTestId('update-blocked')).toHaveText(t('update.blocked.performing'))
     await expect(tab1.getByTestId('app-build')).toHaveText(BUILD_A.id)
 
-    // Tab 2 exits Performance Mode via in-app Back button -> releases shared performing lock
+    // Tab 2 exits Performance Mode via in-app Back button -> wait for route exit, SongView LibraryGate mount & shared lock release
     await tab2.getByTestId('perf-exit').click()
     await expect(tab2.getByTestId('performance-view')).toHaveCount(0)
+    await expect(tab2).not.toHaveURL(/\/perform\//)
+    await expect(
+      tab2.getByTestId('library-gate').getByRole('button', { name: t('action.signIn') }),
+    ).toBeVisible()
+    await expect.poll(isPerformingLockHeld, { timeout: 10_000 }).toBe(false)
 
     // Tab 1 clicks Refresh again -> Build B activates and Tab 1 reloads cleanly onto Build B
     await tab1.getByTestId('update-refresh').click()

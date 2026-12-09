@@ -9,6 +9,7 @@ import {
   isMarker,
   isOnSongHeader,
   linesOf,
+  normalizeOnSongKeyValue,
   type ImportFormat,
 } from './detect'
 import type { ImportExtension } from './read-files'
@@ -208,6 +209,10 @@ function headerDirective(line: string, flags: Flag[], lineNo: number): string {
   }
   const lower = name.toLowerCase()
   if (lower === 'ccli') return `{meta: ccli ${value}}`
+  if (lower === 'key') {
+    const normalized = normalizeOnSongKeyValue(value)
+    if (normalized !== null) return `{key: ${normalized}}`
+  }
   const directive = HEADER_DIRECTIVES[lower]
   if (directive !== undefined) return `{${directive}: ${value}}`
   flags.push({ line: lineNo, code: 'unknownHeader' })

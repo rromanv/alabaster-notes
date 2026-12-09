@@ -12,3 +12,4 @@ coverage
 .dev.vars.*
 **/.check-deploy-*.json
 /build/
+.test-packs/

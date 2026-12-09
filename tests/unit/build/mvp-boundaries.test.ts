@@ -1,0 +1,98 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+import { describe, expect, it } from 'vitest'
+
+import { checkDeployConfig, DEFAULT_PATHS } from '../../../scripts/check-deploy-config.ts'
+
+const ROOT = process.cwd()
+
+const FORBIDDEN_PACKAGES = [
+  'tesseract.js',
+  'pdfjs-dist',
+  'chordsheetjs',
+  '@cloudflare/r2',
+  'webmidi',
+] as const
+
+const FORBIDDEN_WRANGLER_BINDINGS = [
+  'r2_buckets',
+  'kv_namespaces',
+  'durable_objects',
+  'queues',
+  'vectorize',
+  'ai',
+] as const
+
+const FORBIDDEN_CLIENT_APIS = [
+  /\bnavigator\.bluetooth\b/,
+  /\brequestMIDIAccess\b/,
+  /\bTesseract\b/,
+] as const
+
+function walkSourceFiles(dir: string): string[] {
+  const out: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...walkSourceFiles(full))
+    else if (/\.(?:ts|mts|vue)$/.test(entry.name)) out.push(full)
+  }
+  return out
+}
+
+describe('MVP boundary & P1/P2 exclusion checks (PRD §10 #20, Milestone D AM9)', () => {
+  it('reuses checkDeployConfig with zero failures and excludes paid/non-MVP Cloudflare bindings', () => {
+    expect(checkDeployConfig(DEFAULT_PATHS)).toEqual([])
+    const wrangler = JSON.parse(readFileSync(resolve(ROOT, 'wrangler.json'), 'utf8')) as Record<
+      string,
+      unknown
+    >
+    const preview =
+      typeof wrangler.env === 'object' && wrangler.env !== null
+        ? ((wrangler.env as Record<string, unknown>).preview as Record<string, unknown> | undefined)
+        : undefined
+    for (const key of FORBIDDEN_WRANGLER_BINDINGS) {
+      expect(wrangler[key]).toBeUndefined()
+      expect(preview?.[key]).toBeUndefined()
+    }
+  })
+
+  it('has no forbidden P1/P2 or GPL dependencies in package.json or pnpm-lock.yaml', () => {
+    const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>
+      devDependencies?: Record<string, string>
+    }
+    const allDeps = new Set([
+      ...Object.keys(pkg.dependencies ?? {}),
+      ...Object.keys(pkg.devDependencies ?? {}),
+    ])
+    const lockfile = readFileSync(resolve(ROOT, 'pnpm-lock.yaml'), 'utf8')
+    for (const forbidden of FORBIDDEN_PACKAGES) {
+      expect(allDeps.has(forbidden)).toBe(false)
+      expect(lockfile.toLowerCase()).not.toContain(`/${forbidden.toLowerCase()}@`)
+      expect(lockfile.toLowerCase()).not.toContain(`'${forbidden.toLowerCase()}':`)
+      expect(lockfile.toLowerCase()).not.toContain(` ${forbidden.toLowerCase()}:`)
+    }
+  })
+
+  it('contains no Web Bluetooth, Web MIDI, or OCR APIs in src/client/', () => {
+    const files = walkSourceFiles(resolve(ROOT, 'src/client'))
+    expect(files.length).toBeGreaterThan(0)
+    for (const file of files) {
+      const content = readFileSync(file, 'utf8')
+      for (const pattern of FORBIDDEN_CLIENT_APIS) {
+        expect(pattern.test(content), `${file} matched ${String(pattern)}`).toBe(false)
+      }
+    }
+  })
+
+  it('keeps IndexedDB text-first with no permanent scan or binary blob stores', () => {
+    const stores = JSON.parse(
+      readFileSync(resolve(ROOT, 'tests/fixtures/db/library-v1.stores.json'), 'utf8'),
+    ) as Record<string, string>
+    const names = Object.keys(stores)
+    expect(names.some((name) => /scan|image|pdf|blob|file|attachment|audio/i.test(name))).toBe(
+      false,
+    )
+  })
+})

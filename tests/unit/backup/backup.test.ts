@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { buildHardenedZipBlob, MAX_ZIP_ENTRIES, readHardenedZip } from '@/archive/zip'
 import { exportFullBackup, parseBackupBytes } from '@/backup/archive'
 import { buildBackupRestorePlan, type BackupRestoreOptions } from '@/backup/plan'
-import { BACKUP_FORMAT, BACKUP_SCHEMA_VERSION, BackupError } from '@/backup/schema'
+import { BACKUP_FORMAT, BACKUP_SCHEMA_VERSION } from '@/backup/schema'
 import { restoreBackup } from '@/db/library/backup-operations'
 import { readBackupRestoreSnapshot, readFullBackupSnapshot } from '@/db/library/live'
 import {
@@ -731,9 +731,12 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
     })
 
     const zipSlip = new JSZip()
-    zipSlip.file('../evil.txt', 'nope')
+    zipSlip.file('../evil.txt', 'nope', { createFolders: false })
     const slipBytes = await zipSlip.generateAsync({ type: 'uint8array' })
-    await expect(parseBackupBytes(slipBytes)).rejects.toBeInstanceOf(BackupError)
+    await expect(parseBackupBytes(slipBytes)).rejects.toMatchObject({
+      name: 'BackupError',
+      code: 'unsafePath',
+    })
 
     // Draft parity (Sol R2 #3): a draft whose fitted "Canto (backup draft)" arrangement body
     // is <= 65,536 bytes (e.g. 65,511 bytes) exports, parses, and restores cleanly, while a draft

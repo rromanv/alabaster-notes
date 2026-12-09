@@ -1034,6 +1034,58 @@ describe('switching away from a songbook whose unsynced edits can’t be counted
     expect(tab.state.profile?.userId).toBe(BOB.id)
     close(tab)
   })
+
+  it('a run aborted while waiting for LOCK_NAME (alabaster-enrollment) never drains, calls refresh, or supersedes a newer refresh (Milestone D AM12)', async () => {
+    const idb = freshIndexedDb()
+    const api = fakeApi()
+    const registry = createDeviceRegistry(idb.deps)
+    await registry.open()
+    let releaseLock!: () => void
+    let markLockEntered!: () => void
+    const lockEntered = new Promise<void>((resolve) => {
+      markLockEntered = resolve
+    })
+    let heldFirst = false
+    let refreshCalls = 0
+    const queuedLocks = {
+      async request<T>(_name: string, callback: () => Promise<T>): Promise<T> {
+        if (!heldFirst) {
+          heldFirst = true
+          markLockEntered()
+          await new Promise<void>((resolve) => {
+            releaseLock = resolve
+          })
+        }
+        return callback()
+      },
+    }
+    const state = freshState()
+    const runtime = new AccountRuntime({
+      state,
+      registry,
+      indexedDb: idb.deps,
+      http: api.http,
+      label: 'Mac',
+      online: () => true,
+      navigate: () => undefined,
+      locks: queuedLocks,
+    })
+    const origRefresh = runtime.refresh.bind(runtime)
+    runtime.refresh = async () => {
+      refreshCalls += 1
+      return origRefresh()
+    }
+    const runPromise = runtime.run('launch')
+    await lockEntered
+    // Abort via suspend() while run('launch') is blocked on LOCK_NAME (alabaster-enrollment).
+    runtime.suspend()
+    releaseLock()
+    await runPromise
+    expect(refreshCalls).toBe(0)
+    expect(api.requests).toEqual([])
+    runtime.stop()
+    registry.dispose()
+  })
 })
 
 function must<T>(value: T | null | undefined): T {

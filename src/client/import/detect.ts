@@ -86,6 +86,16 @@ const HEADER_VALUES: Readonly<Record<string, RegExp>> = {
   duration: /^\d{1,2}:\d{2}$/,
 }
 
+const BRACKETED_KEY = /^\[([^[\]]*)\]$/
+
+/** Normalizes an OnSong `Key:` value, stripping one outer `[…]` pair only when the key is valid. */
+export function normalizeOnSongKeyValue(raw: string): string | null {
+  const trimmed = raw.trim()
+  const bracketed = BRACKETED_KEY.exec(trimmed)
+  const candidate = bracketed === null ? trimmed : (bracketed[1] ?? '').trim()
+  return KEY_VALUE.test(candidate) ? candidate : null
+}
+
 /** The header a line names (`key`, `artist`…), lower-cased, whatever its value; or null. */
 export function headerName(line: string): string | null {
   const match = ONSONG_HEADER.exec(line)
@@ -99,6 +109,7 @@ export function isOnSongHeader(line: string): boolean {
 }
 
 export function hasHeaderShape(name: string, value: string): boolean {
+  if (name === 'key') return normalizeOnSongKeyValue(value) !== null
   const shape = HEADER_VALUES[name]
   return shape === undefined || shape.test(value)
 }

@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { Check, LibraryBig, NotebookPen, Search } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import {
+  onBeforeRouteLeave,
+  onBeforeRouteUpdate,
+  RouterLink,
+  useRoute,
+  useRouter,
+} from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
@@ -49,21 +55,37 @@ watch(
   },
 )
 
-function update(patch: Partial<ListQuery>): void {
-  void router.replace({ query: writeQuery({ ...query.value, ...patch }, props.locked) })
+let typing: ReturnType<typeof setTimeout> | undefined
+function clearTyping(): void {
+  if (typing !== undefined) {
+    clearTimeout(typing)
+    typing = undefined
+  }
 }
 
-let typing: ReturnType<typeof setTimeout> | undefined
+function update(patch: Partial<ListQuery>): void {
+  const pending = typing !== undefined ? { q: search.value } : {}
+  clearTyping()
+  void router.replace({
+    query: writeQuery({ ...query.value, ...pending, ...patch }, props.locked),
+  })
+}
+
 function onSearch(value: string): void {
   search.value = value
-  clearTimeout(typing)
+  clearTyping()
   typing = setTimeout(() => {
+    typing = undefined
     update({ q: value })
   }, 120)
 }
-onBeforeUnmount(() => {
-  clearTimeout(typing)
+onBeforeRouteUpdate((to) => {
+  clearTyping()
+  const nextQ = readQuery(to.query, props.locked).q
+  if (nextQ !== search.value) search.value = nextQ
 })
+onBeforeRouteLeave(clearTyping)
+onBeforeUnmount(clearTyping)
 
 const languages = computed(() =>
   [

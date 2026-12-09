@@ -14,7 +14,7 @@ import { batchFiles, batchZipFiles } from '@/export/batch'
 import { zipFile } from '@/export/download'
 import { parseChart } from '@/music'
 import { convert } from '@/import/convert'
-import { classifyLine, detectFormat } from '@/import/detect'
+import { classifyLine, detectFormat, normalizeOnSongKeyValue } from '@/import/detect'
 import {
   decodeText,
   MAX_IMPORT_ZIPS,
@@ -1492,5 +1492,62 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
     ])
     const bigManifestBytes = new Uint8Array(await bigManifestZip.arrayBuffer())
     await expect(parseBackupBytes(bigManifestBytes)).rejects.toMatchObject({ code: 'chartsExport' })
+  })
+})
+
+describe('OnSong bracketed Key: [X] normalization (Milestone D AM2)', () => {
+  it('accepts valid single-bracketed keys including unicode accidentals and internal spacing', () => {
+    const valid: readonly (readonly [string, string])[] = [
+      ['G', 'G'],
+      ['[G]', 'G'],
+      ['[ G ]', 'G'],
+      ['[G] ', 'G'],
+      ['[Dm]', 'Dm'],
+      ['[F#m]', 'F#m'],
+      ['[F♯m]', 'F♯m'],
+      ['[Bb m]', 'Bb m'],
+      ['[E♭ minor]', 'E♭ minor'],
+    ]
+    for (const [input, expected] of valid) {
+      expect(normalizeOnSongKeyValue(input)).toBe(expected)
+      const text = `Title: Be Thou My Vision\nKey: ${input}\n\n[G]Be Thou my vision`
+      expect(detectFormat(text, '.onsong')).toBe('onsong')
+      const out = convert(text, 'onsong', { extension: '.onsong' })
+      expect(out.source).toContain(`{key: ${expected}}`)
+      expect(out.flags).toEqual([])
+    }
+  })
+
+  it('rejects false-positive bracketed lyrics and malformed key headers with headerValue', () => {
+    const invalid = [
+      '[of my heart]',
+      '[G] major lift',
+      'of [G]',
+      '[G][C]',
+      '[[G]]',
+      '[G',
+      '[]',
+      '[   ]',
+    ]
+    for (const bad of invalid) {
+      expect(normalizeOnSongKeyValue(bad)).toBeNull()
+      const text = `Title: Sample Hymn\nKey: ${bad}\n\n[G]Sing praise`
+      const out = convert(text, 'onsong', { extension: '.onsong' })
+      expect(out.source).not.toContain('{key:')
+      expect(out.source).toContain(`Key: ${bad}`)
+      expect(out.flags).toContainEqual({ line: 2, code: 'headerValue' })
+    }
+  })
+
+  it('never strips brackets from body lines or other headers, and pins .txt detection side effect', () => {
+    const onsong = `Title: [G] Is In Title\nKey: [D]\n\nVerse 1:\n[D]Come Thou Fount\nKey: [G] stays literal in body`
+    const out = convert(onsong, 'onsong', { extension: '.onsong' })
+    expect(out.source).toContain('{title: [G] Is In Title}')
+    expect(out.source).toContain('{key: D}')
+    expect(out.source).toContain('Key: [G] stays literal in body')
+
+    // A .txt file with Key: [G] and inline chords is now recognised as OnSong rather than ChordPro.
+    const txtWithBracketKey = `Key: [G]\n\n[G]Amazing [C]grace`
+    expect(detectFormat(txtWithBracketKey, '.txt')).toBe('onsong')
   })
 })
