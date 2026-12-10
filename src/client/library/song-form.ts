@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 import type { CopyKey } from '@/copy/en'
-import { isWritableValue } from '@/music/light'
+import { isWritableValue, parseDurationSeconds } from '@/music/light'
 
 import { LIMITS } from '../../shared/limits'
 
@@ -18,6 +18,7 @@ export interface SongFormValues {
   readonly composers: readonly string[]
   readonly tempo: string
   readonly time: string
+  readonly duration: string
   readonly copyright: string
 }
 
@@ -76,6 +77,10 @@ function songFormSchema(changed: ReadonlySet<string>) {
     time: z.string().refine(
       ifChanged('time', (value) => value.trim() === '' || /^\d{1,2}\/\d{1,2}$/.test(value.trim())),
       message('form.error.time'),
+    ),
+    duration: z.string().refine(
+      ifChanged('duration', (value) => value.trim() === '' || parseDurationSeconds(value) !== null),
+      message('form.error.duration'),
     ),
     copyright: z
       .string()

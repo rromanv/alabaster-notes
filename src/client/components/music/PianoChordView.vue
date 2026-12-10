@@ -73,13 +73,13 @@ const label = computed(() => {
 </script>
 
 <template>
-  <figure class="inline-flex flex-col items-center gap-1" data-testid="piano-diagram">
+  <figure class="inline-flex max-w-full flex-col items-center gap-1" data-testid="piano-diagram">
     <svg
       v-if="ok !== null"
       role="img"
       :aria-label="label"
       :viewBox="`0 0 ${width} ${HEIGHT}`"
-      class="stroke-foreground"
+      class="h-auto max-w-full stroke-foreground"
       :width="width * 1.5"
       :height="HEIGHT * 1.5"
     >

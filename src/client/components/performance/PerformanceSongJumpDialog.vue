@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -11,6 +13,8 @@ import {
 } from '@/components/ui/dialog'
 import { format, t } from '@/copy/en'
 import type { ResolvedSetlistEntry } from '@/db/library/live'
+import { formatDuration } from '@/music/light'
+import { entryDurationSeconds, summarizeSetlistDuration } from '@/setlists/duration'
 import { missingArrangementName } from '@/setlists/use-setlists'
 import { useReadinessStore } from '@/stores/readiness'
 
@@ -35,6 +39,28 @@ function titleOf(item: ResolvedSetlistEntry): string {
     missingArrangementName(item, t('setlist.unnamedArrangement'))
   )
 }
+
+const runtimeLabel = computed(() => {
+  const summary = summarizeSetlistDuration(props.entries)
+  if (summary.timedCount === 0) return null
+  const duration = formatDuration(summary.totalSeconds)
+  return summary.timedCount === summary.totalCount
+    ? format('setlist.runtime.full', { duration })
+    : format('setlist.runtime.partial', {
+        duration,
+        timed: summary.timedCount,
+        total: summary.totalCount,
+      })
+})
+
+const durationByEntryId = computed(() => {
+  const map = new Map<string, string>()
+  for (const item of props.entries) {
+    const seconds = entryDurationSeconds(item)
+    if (seconds !== null) map.set(item.entry.id, formatDuration(seconds))
+  }
+  return map
+})
 </script>
 
 <template>
@@ -43,6 +69,13 @@ function titleOf(item: ResolvedSetlistEntry): string {
       <DialogHeader>
         <DialogTitle>{{ t('perform.songJump') }}</DialogTitle>
         <DialogDescription>{{ t('perform.songJumpDescription') }}</DialogDescription>
+        <p
+          v-if="runtimeLabel !== null"
+          class="text-xs font-medium text-muted-foreground tabular-nums"
+          data-testid="perf-jump-runtime"
+        >
+          {{ runtimeLabel }}
+        </p>
       </DialogHeader>
 
       <ol
@@ -76,6 +109,13 @@ function titleOf(item: ResolvedSetlistEntry): string {
               <span class="truncate font-medium">{{ titleOf(item) }}</span>
             </div>
             <div class="flex shrink-0 items-center gap-1.5">
+              <span
+                v-if="durationByEntryId.has(item.entry.id)"
+                class="text-xs text-muted-foreground tabular-nums"
+                data-testid="perf-jump-duration"
+              >
+                {{ durationByEntryId.get(item.entry.id) }}
+              </span>
               <Badge v-if="item.entry.keyOverride" variant="secondary">
                 {{ item.entry.keyOverride }}
               </Badge>
@@ -91,7 +131,12 @@ function titleOf(item: ResolvedSetlistEntry): string {
       </ol>
 
       <DialogFooter>
-        <Button type="button" variant="outline" @click="emit('update:open', false)">
+        <Button
+          type="button"
+          variant="outline"
+          class="min-h-11"
+          @click="emit('update:open', false)"
+        >
           {{ t('action.done') }}
         </Button>
       </DialogFooter>

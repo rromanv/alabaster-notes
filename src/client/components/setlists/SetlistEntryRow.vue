@@ -14,7 +14,7 @@ import type { ResolvedSetlistEntry } from '@/db/library/live'
 import { registerDirtyForm } from '@/editor/unsaved'
 import { KEYS } from '@/library/key-options'
 import { cn } from '@/lib/utils'
-import { readHeader } from '@/music/light'
+import { formatDuration, parseDurationSeconds, readHeader } from '@/music/light'
 import { missingArrangementName } from '@/setlists/use-setlists'
 
 import { LIMITS } from '../../../shared/limits'
@@ -67,11 +67,18 @@ const missingName = computed(() =>
   missingArrangementName(props.item, t('setlist.unnamedArrangement')),
 )
 
-const originalKey = computed(() =>
+const entryHeader = computed(() =>
   props.item.arrangement === null || props.item.status === 'missing'
     ? null
-    : readHeader(props.item.arrangement.source).key,
+    : readHeader(props.item.arrangement.source),
 )
+
+const originalKey = computed(() => entryHeader.value?.key ?? null)
+
+const formattedDuration = computed(() => {
+  const seconds = parseDurationSeconds(entryHeader.value?.duration)
+  return seconds === null ? null : formatDuration(seconds)
+})
 
 const hasOverrides = computed(
   () =>
@@ -158,6 +165,14 @@ function saveNotes(): void {
               data-testid="entry-capo-badge"
             >
               {{ format('setlist.entry.capoFret', { fret: props.item.entry.capoOverride }) }}
+            </Badge>
+            <Badge
+              v-if="formattedDuration !== null"
+              variant="outline"
+              class="tabular-nums"
+              data-testid="entry-duration-badge"
+            >
+              {{ formattedDuration }}
             </Badge>
             <Badge v-if="props.item.status === 'archived'" variant="outline">
               {{ t('setlist.archivedBadge') }}

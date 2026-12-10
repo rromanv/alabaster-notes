@@ -6,19 +6,22 @@ import { RouterLink } from 'vue-router'
 import AccountSection from '@/components/AccountSection.vue'
 import BrandMark from '@/components/BrandMark.vue'
 import BackupSection from '@/components/backup/BackupSection.vue'
+import PerformancePedalDialog from '@/components/performance/PerformancePedalDialog.vue'
 import ReadinessNotice from '@/components/ReadinessNotice.vue'
 import SignOutDialog from '@/components/SignOutDialog.vue'
 import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
 import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import SyncSection from '@/components/sync/SyncSection.vue'
+import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { t } from '@/copy/en'
+import { format, t } from '@/copy/en'
 import type { AppTheme } from '@/db/library/preferences'
 import { noticeLabel } from '@/legal/label'
 import { NOTICES } from '@/legal/notices.generated'
 import { useAppTheme } from '@/lib/theme'
 import { formatAppVersion } from '@/lib/version'
 import { usePreference } from '@/library/use-preference'
+import { formatPedalKey, type PedalBindings } from '@/performance/pedals'
 import { settingsReadinessView, type RecoveryAction } from '@/readiness/copy-map'
 import { useSongbookNotices } from '@/readiness/use-songbook-notices'
 import { useAccountStore } from '@/stores/account'
@@ -38,8 +41,26 @@ const view = computed(() =>
 )
 const appTheme = useAppTheme()
 const instrument = usePreference('instrument')
+const pedalBindings = usePreference('perf.pedalBindings')
+const pedalsOpen = ref(false)
 const versionLine = formatAppVersion(__APP_VERSION__, __GIT_SHA__, __DEPLOY_CHANNEL__)
 const buildLine = __BUILD_ID__
+
+const pedalSummary = computed(() => {
+  const bindings = pedalBindings.value.value
+  if (bindings.pageDown !== null && bindings.pageUp !== null) {
+    return format('perform.pedalsSummary', {
+      down: formatPedalKey(bindings.pageDown),
+      up: formatPedalKey(bindings.pageUp),
+    })
+  }
+  return t('perform.pedalsSummaryUnset')
+})
+
+function onPedalBindingsChange(next: PedalBindings): void {
+  if (readiness.resuming) return
+  void pedalBindings.set(next)
+}
 
 // The app line reflects what is stored right now, not only what was stored at launch.
 onMounted(() => {
@@ -141,7 +162,36 @@ function onInstrumentChange(value: unknown): void {
             </ToggleGroupItem>
           </ToggleGroup>
         </div>
+
+        <div
+          v-if="library.session !== null"
+          class="flex flex-wrap items-center justify-between gap-3 p-4"
+        >
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span class="text-sm font-medium">{{ t('perform.pedals') }}</span>
+            <p class="text-sm text-muted-foreground" data-testid="settings-pedals-summary">
+              {{ pedalSummary }}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            class="min-h-11"
+            :disabled="readiness.resuming"
+            data-testid="settings-open-pedals"
+            @click="pedalsOpen = true"
+          >
+            {{ t('perform.pedalsConfigure') }}
+          </Button>
+        </div>
       </div>
+
+      <PerformancePedalDialog
+        v-if="library.session !== null"
+        v-model:open="pedalsOpen"
+        :bindings="pedalBindings.value.value"
+        @update:bindings="onPedalBindingsChange"
+      />
     </section>
 
     <SyncSection />

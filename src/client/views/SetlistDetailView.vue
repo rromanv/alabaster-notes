@@ -41,7 +41,9 @@ import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
 import { useRouteHeading } from '@/library/use-route-heading'
 import { cn } from '@/lib/utils'
+import { formatDuration } from '@/music/light'
 import { exportSetlistBundle, SetlistBundleError } from '@/setlists/bundle'
+import { summarizeSetlistDuration } from '@/setlists/duration'
 import { useSetlistDetail } from '@/setlists/use-setlists'
 import { useReadinessStore } from '@/stores/readiness'
 
@@ -86,6 +88,19 @@ const moreTrigger = (): HTMLElement | null => moreTriggerRef.value?.$el ?? null
 const missingCount = computed(
   () => entries.value.filter((item) => item.status === 'missing').length,
 )
+
+const runtimeLabel = computed(() => {
+  const summary = summarizeSetlistDuration(entries.value)
+  if (summary.timedCount === 0) return null
+  const duration = formatDuration(summary.totalSeconds)
+  return summary.timedCount === summary.totalCount
+    ? format('setlist.runtime.full', { duration })
+    : format('setlist.runtime.partial', {
+        duration,
+        timed: summary.timedCount,
+        total: summary.totalCount,
+      })
+})
 
 const exportNote = computed(() => {
   if (missingCount.value === 0) return t('setlist.exportNote')
@@ -452,13 +467,20 @@ function onExportDismiss(): void {
                   {{ t('setlist.archivedBadge') }}
                 </Badge>
               </div>
-              <p
-                v-if="setlist.date"
-                class="text-sm text-muted-foreground"
-                data-testid="setlist-date"
+              <div
+                v-if="setlist.date || runtimeLabel !== null"
+                class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-muted-foreground"
               >
-                {{ setlist.date }}
-              </p>
+                <span v-if="setlist.date" data-testid="setlist-date">{{ setlist.date }}</span>
+                <span v-if="setlist.date && runtimeLabel !== null" aria-hidden="true">·</span>
+                <span
+                  v-if="runtimeLabel !== null"
+                  class="tabular-nums"
+                  data-testid="setlist-runtime"
+                >
+                  {{ runtimeLabel }}
+                </span>
+              </div>
             </div>
 
             <div

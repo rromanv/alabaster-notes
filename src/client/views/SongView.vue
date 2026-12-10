@@ -11,6 +11,7 @@ import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import RenameDialog from '@/components/library/RenameDialog.vue'
 import ChartView from '@/components/music/ChartView.vue'
+import ChordDiagramPopover from '@/components/music/ChordDiagramPopover.vue'
 import SongMapRibbon from '@/components/music/SongMapRibbon.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -43,12 +44,17 @@ import type { ExportKind } from '@/export/batch'
 import { failureKey, languageName } from '@/library/messages'
 import { buildSongMap } from '@/library/section-map'
 import { useOwnerSession } from '@/library/use-owner'
+import { usePreference } from '@/library/use-preference'
 import { useRouteHeading } from '@/library/use-route-heading'
 import { useSongDetail } from '@/library/use-song'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { cn } from '@/lib/utils'
-import type { ChartLayout } from '@/music'
-import { readHeader } from '@/music/light'
+import type { ChartLayout, DisplayChord } from '@/music'
+import { formatDuration, parseDurationSeconds, readHeader } from '@/music/light'
+import {
+  buildChordDiagramSelection,
+  type ChordDiagramSelection,
+} from '@/performance/chord-selection'
 import { getSongListOrigin } from '@/router'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
@@ -182,6 +188,7 @@ const details = computed(() => {
     if (h.key !== null) rows.push({ label: t('form.key'), value: h.key })
     if (h.tempo !== null) rows.push({ label: t('form.tempo'), value: h.tempo })
     if (h.time !== null) rows.push({ label: t('form.time'), value: h.time })
+    if (h.duration !== null) rows.push({ label: t('form.duration'), value: h.duration })
     if (h.copyright !== null) rows.push({ label: t('form.copyright'), value: h.copyright })
   }
   const s = song.value
@@ -218,12 +225,17 @@ const hasExtraDetails = computed(
     details.value.length > 0 || (detail.value?.tags.length ?? 0) > 0 || Boolean(song.value?.notes),
 )
 
+const instrument = usePreference('instrument')
+const musicModule = shallowRef<typeof import('@/music') | null>(null)
+const activeChord = shallowRef<ChordDiagramSelection | null>(null)
+
 // The chart, through the lazily loaded engine.
 const layout = shallowRef<ChartLayout | null>(null)
 watch(
   () => arrangement.value?.source,
   async (source) => {
     layout.value = null
+    activeChord.value = null
     if (source === undefined) return
     // A missing engine chunk shows Reload; it never touches storage (MR F5).
     const music = await import('@/music').catch((error: unknown) => {
@@ -231,11 +243,40 @@ watch(
       return null
     })
     if (music !== null && arrangement.value?.source === source) {
+      musicModule.value = music
       layout.value = music.layoutChart(music.parseChart(source), {})
     }
   },
   { immediate: true },
 )
+
+watch([songId, selectedId], () => {
+  activeChord.value = null
+})
+
+function onSelectChord(payload: {
+  readonly mark: DisplayChord
+  readonly anchor: HTMLElement
+}): void {
+  if (activeChord.value?.anchor === payload.anchor) {
+    activeChord.value = null
+    return
+  }
+  const music = musicModule.value
+  const currentLayout = layout.value
+  if (music === null || currentLayout === null) return
+  activeChord.value = buildChordDiagramSelection(
+    music,
+    payload.mark,
+    payload.anchor,
+    currentLayout.capo,
+  )
+}
+
+const formattedDuration = computed(() => {
+  const seconds = parseDurationSeconds(header.value?.duration)
+  return seconds === null ? null : formatDuration(seconds)
+})
 
 const capoHint = computed(() => {
   const fret = layout.value?.capoHint ?? null
@@ -248,6 +289,7 @@ const hasHeaderMeta = computed(
     header.value?.key != null ||
     header.value?.tempo != null ||
     header.value?.time != null ||
+    formattedDuration.value !== null ||
     capoHint.value !== null,
 )
 
@@ -759,6 +801,13 @@ function prepareActive() {
               >
                 {{ header.time }}
               </span>
+              <span
+                v-if="formattedDuration !== null"
+                class="rounded-md bg-raised px-2 py-0.5 text-xs font-medium text-foreground tabular-nums"
+                data-testid="song-duration-pill"
+              >
+                {{ formattedDuration }}
+              </span>
               <Badge variant="outline" data-testid="song-status">{{
                 song.isArchived === 1
                   ? t('song.archived')
@@ -851,7 +900,18 @@ function prepareActive() {
                 :entries="songMapEntries"
                 :section-id-prefix="sectionIdPrefix"
               />
-              <ChartView v-if="layout" :layout="layout" :section-id-prefix="sectionIdPrefix" />
+              <ChartView
+                v-if="layout"
+                :layout="layout"
+                :section-id-prefix="sectionIdPrefix"
+                interactive-chords
+                @select-chord="onSelectChord"
+              />
+              <ChordDiagramPopover
+                :selection="activeChord"
+                :default-instrument="instrument.value.value"
+                @close="activeChord = null"
+              />
               <RenameDialog
                 v-model:open="renaming"
                 :name="arrangement.name"
