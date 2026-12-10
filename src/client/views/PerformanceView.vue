@@ -814,10 +814,10 @@ function openSectionsDrawer(): void {
   sectionsOpen.value = true
 }
 
-function jumpToSection(blockIndex: number): void {
+function jumpToSection(blockIndex: number): boolean {
   const container = scrollAreaRef.value
   const sectionEl = document.getElementById(`${sectionIdPrefix}-${blockIndex}`)
-  if (container === null || sectionEl === null) return
+  if (container === null || sectionEl === null) return false
   autoScroller.pause()
   activeChord.value = null
   clearPendingScrollTargets()
@@ -838,6 +838,7 @@ function jumpToSection(blockIndex: number): void {
     const heading = sectionEl.querySelector<HTMLElement>('h3')
     heading?.focus({ preventScroll: true })
   })
+  return true
 }
 
 function jumpRelativeSection(delta: -1 | 1): void {
@@ -850,8 +851,7 @@ function jumpRelativeSection(delta: -1 | 1): void {
       : entries.findIndex((entry) => entry.blockIndex === detectCurrentSectionBlockIndex())
   const nextIndex = Math.min(entries.length - 1, Math.max(0, (idx < 0 ? 0 : idx) + delta))
   const target = entries[nextIndex]
-  if (target !== undefined) {
-    jumpToSection(target.blockIndex)
+  if (target !== undefined && jumpToSection(target.blockIndex)) {
     pendingSectionIndex = prefersReducedMotion() ? null : { index: nextIndex, expiresAt: now + 450 }
   }
 }
@@ -932,11 +932,8 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 function isInteractiveControlTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
-  return (
-    target.closest(
-      'button, a[href], summary, [role="button"], [role="menuitem"], [role="radio"]',
-    ) !== null
-  )
+  if (target.closest('[data-chord-popover]') !== null) return false
+  return target.closest('button, a[href], summary, [role="button"], [role="menuitem"]') !== null
 }
 
 // Single source of truth for stage keyboard & Bluetooth HID pedal input (replaces C1 listener).

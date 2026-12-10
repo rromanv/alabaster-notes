@@ -243,8 +243,7 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
     expect(document.body.querySelector('[data-testid="guitar-capo"]')).toBeNull()
 
     // Both Guitar and Piano buttons are directly Tab-reachable (rovingFocus disabled so stage
-    // arrow pedals never trap keyboard users out of Piano preview), and Space activates them
-    // cleanly without triggering auto-scroll.
+    // arrow pedals never trap keyboard users out of Piano preview).
     const guitarBtn = must(
       document.body.querySelector<HTMLButtonElement>('[data-testid="chord-popover-guitar"]'),
       'guitar toggle',
@@ -255,20 +254,6 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
     )
     expect(guitarBtn.tabIndex).toBe(0)
     expect(pianoBtn.tabIndex).toBe(0)
-    pianoBtn.focus()
-    const spaceOnPiano = new KeyboardEvent('keydown', {
-      key: ' ',
-      code: 'Space',
-      bubbles: true,
-      cancelable: true,
-    })
-    pianoBtn.dispatchEvent(spaceOnPiano)
-    await app.settle()
-    expect(spaceOnPiano.defaultPrevented).toBe(false)
-    expect(
-      app.wrapper.get('[data-testid="perf-autoscroll-toggle"]').attributes('aria-pressed'),
-    ).toBe('false')
-    expect(document.body.querySelector('[data-testid="chord-diagram-popover"]')).not.toBeNull()
 
     // Switch preview to Piano -> sounding A without capo subtitle
     pianoBtn.click()
@@ -468,7 +453,8 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
     await app.settle()
     expect(scrollArea.scrollTop).toBe(0)
 
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(10_000)
+    const baseNow = Date.now() + 10_000
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow)
     try {
       window.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
@@ -477,12 +463,44 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
       expect(scrollArea.scrollTop).toBe(425)
 
       // Capture-phase Space toggles auto-scroll cleanly without AutoScroller double-toggling
-      nowSpy.mockReturnValue(10_500)
+      nowSpy.mockReturnValue(baseNow + 500)
       scrollArea.focus()
       scrollArea.dispatchEvent(
         new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }),
       )
       await app.settle()
+      expect(
+        app.wrapper.get('[data-testid="perf-autoscroll-toggle"]').attributes('aria-pressed'),
+      ).toBe('true')
+
+      // Bound Space pedal dismisses open chord popover AND runs action without focus-reopen loop
+      const chordBtn = must(app.wrapper.findAll('button[data-chord-button]')[0], 'chord button')
+      await chordBtn.trigger('click')
+      await app.settle()
+      const closeBtn = must(
+        document.body.querySelector<HTMLButtonElement>('[data-testid="chord-popover-close"]'),
+        'popover close button',
+      )
+      closeBtn.focus()
+      nowSpy.mockReturnValue(baseNow + 1_000)
+      closeBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }),
+      )
+      await app.settle()
+      expect(document.body.querySelector('[data-testid="chord-diagram-popover"]')).toBeNull()
+      expect(
+        app.wrapper.get('[data-testid="perf-autoscroll-toggle"]').attributes('aria-pressed'),
+      ).toBe('false')
+
+      // Second bound Space press runs action again and does not reopen the popover
+      nowSpy.mockReturnValue(baseNow + 1_500)
+      const activeTarget =
+        document.activeElement instanceof HTMLElement ? document.activeElement : window
+      activeTarget.dispatchEvent(
+        new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }),
+      )
+      await app.settle()
+      expect(document.body.querySelector('[data-testid="chord-diagram-popover"]')).toBeNull()
       expect(
         app.wrapper.get('[data-testid="perf-autoscroll-toggle"]').attributes('aria-pressed'),
       ).toBe('true')
