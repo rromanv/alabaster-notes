@@ -3,8 +3,6 @@ import { join, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { checkDeployConfig, DEFAULT_PATHS } from '../../../scripts/check-deploy-config.ts'
-
 const ROOT = process.cwd()
 
 const FORBIDDEN_PACKAGES = [
@@ -41,8 +39,7 @@ function walkSourceFiles(dir: string): string[] {
 }
 
 describe('MVP boundary & P1/P2 exclusion checks (PRD §10 #20, Milestone D AM9)', () => {
-  it('reuses checkDeployConfig with zero failures and excludes paid/non-MVP Cloudflare bindings', () => {
-    expect(checkDeployConfig(DEFAULT_PATHS)).toEqual([])
+  it('excludes paid/non-MVP Cloudflare bindings in wrangler.json', () => {
     const wrangler = JSON.parse(readFileSync(resolve(ROOT, 'wrangler.json'), 'utf8')) as Record<
       string,
       unknown

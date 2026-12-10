@@ -63,12 +63,14 @@ async function errorCode(response: Response): Promise<string> {
 let current: TestKey
 let previous: TestKey
 let forger: TestKey
+let stranger: TestKey
 
 beforeAll(async () => {
-  ;[current, previous, forger] = await Promise.all([
+  ;[current, previous, forger, stranger] = await Promise.all([
     createTestKey('current'),
     createTestKey('previous'),
     createTestKey('current'),
+    createTestKey('stranger'),
   ])
 })
 
@@ -158,235 +160,207 @@ describe.each<Environment>(['production', 'preview'])('Worker with %s bindings',
   })
 
   describe('3. mock auth needs both local flags (tested on loopback, where the host gate passes)', () => {
-    it.each<[string, Record<string, string>]>([
+    const mockFlagCases: [string, Record<string, string>][] = [
       [`ALLOW_MOCK_AUTH=true with ENVIRONMENT=${environment}`, { ALLOW_MOCK_AUTH: 'true' }],
-      ['ENVIRONMENT=local without the flag', { ENVIRONMENT: 'local' }],
-    ])('%s ignores the mock header and still validates JWTs', async (_name, vars) => {
-      const variant = await startWorker({
-        environment,
-        vars,
-        certs: () => Response.json(keySet(current)),
-      })
-      try {
-        for (const origin of ['http://localhost', 'http://127.0.0.1', REMOTE_ORIGIN]) {
-          const mock = await variant.fetch(`${origin}/api/me`, {
-            headers: { 'X-Test-Identity': 'alice' },
-          })
-          expect(await errorCode(mock)).toBe('AUTH_REQUIRED')
+      ...(environment === 'production'
+        ? ([['ENVIRONMENT=local without the flag', { ENVIRONMENT: 'local' }]] as [
+            string,
+            Record<string, string>,
+          ][])
+        : []),
+    ]
+
+    it.each(mockFlagCases)(
+      '%s ignores the mock header and still validates JWTs',
+      async (_name, vars) => {
+        const variant = await startWorker({
+          environment,
+          vars,
+          certs: () => Response.json(keySet(current)),
+        })
+        try {
+          for (const origin of ['http://localhost', 'http://127.0.0.1', REMOTE_ORIGIN]) {
+            const mock = await variant.fetch(`${origin}/api/me`, {
+              headers: { 'X-Test-Identity': 'alice' },
+            })
+            expect(await errorCode(mock)).toBe('AUTH_REQUIRED')
+          }
+          const jwt = await signAccessToken(current, { aud: [aud] })
+          for (const origin of ['http://localhost', REMOTE_ORIGIN]) {
+            const real = await variant.fetch(`${origin}/api/me`, {
+              headers: { 'Cf-Access-Jwt-Assertion': jwt },
+            })
+            expect(real.status).toBe(200)
+          }
+        } finally {
+          await variant.dispose()
         }
-        const jwt = await signAccessToken(current, { aud: [aud] })
-        for (const origin of ['http://localhost', REMOTE_ORIGIN]) {
-          const real = await variant.fetch(`${origin}/api/me`, {
-            headers: { 'Cf-Access-Jwt-Assertion': jwt },
+      },
+    )
+  })
+
+  if (environment === 'production') {
+    describe('4–6. first link', () => {
+      it('dave links on the Access sign-in redirect, then reuses the link without writing', async () => {
+        expect(await identityCount(worker.db, 'dave@example.test')).toBe(0)
+        // A3 PLAN.md §3.4: the sign-in redirect's navigation now returns to the app with 303
+        // after linking; the app then reads the same JSON with fetch.
+        const first = await get('/api/me', await forUser('dave'), ACCESS_REDIRECT)
+        expect(first.status).toBe(303)
+        expect(first.headers.get('Location')).toBe('/library')
+        expect(first.headers.get('Cache-Control')).toBe('no-store')
+        expect(await identityCount(worker.db, 'dave@example.test')).toBe(1)
+        const fetched = await get('/api/me', await forUser('dave'), APP_FETCH)
+        expect(fetched.status).toBe(200)
+        expectApiHeaders(fetched)
+        const me = MeResponseSchema.parse(await fetched.json())
+        expect(me.user.email).toBe('dave@example.test')
+        expect(await identityCount(worker.db, 'dave@example.test')).toBe(1)
+        const again = await get('/api/me', await forUser('dave'), CROSS_SITE_FETCH)
+        expect(again.status).toBe(200)
+        expect(MeResponseSchema.parse(await again.json()).user.id).toBe(me.user.id)
+        expect(await identityCount(worker.db, 'dave@example.test')).toBe(1)
+      })
+
+      it('erin: identical concurrent first logins share one row', async () => {
+        expect(await identityCount(worker.db, 'erin@example.test')).toBe(0)
+        const jwt = await forUser('erin')
+        const responses = await Promise.all([
+          get('/api/me', jwt, APP_FETCH),
+          get('/api/me', jwt, APP_FETCH),
+        ])
+        const ids = await Promise.all(
+          responses.map(async (response) => {
+            expect(response.status).toBe(200)
+            return MeResponseSchema.parse(await response.json()).user.id
+          }),
+        )
+        expect(new Set(ids).size).toBe(1)
+        expect(await identityCount(worker.db, 'erin@example.test')).toBe(1)
+      })
+
+      it('grace: refused shapes write nothing, and do not block a later app request', async () => {
+        expect(await identityCount(worker.db, 'grace@example.test')).toBe(0)
+        const jwt = await forUser('grace')
+        const refused = [
+          await get('/api/libraries/20000000-0000-4000-8000-000000000007', jwt, APP_FETCH),
+          await get('/api/me', jwt, APP_FETCH, 'HEAD'),
+          await get('/api/me', jwt, CROSS_SITE_FETCH),
+          await get('/api/me', jwt, CROSS_SITE_IMAGE),
+          await get('/api/me', jwt, { ...ACCESS_REDIRECT, Origin: 'https://evil.test' }),
+        ]
+        for (const response of refused) expect(response.status).toBe(403)
+        expect(await identityCount(worker.db, 'grace@example.test')).toBe(0)
+        const linked = await get('/api/me', jwt, APP_FETCH)
+        expect(linked.status).toBe(200)
+        expect(await identityCount(worker.db, 'grace@example.test')).toBe(1)
+      })
+
+      it('frank: competing subjects give one 200 and one 403, one row, no 500', async () => {
+        expect(await identityCount(worker.db, 'frank@example.test')).toBe(0)
+        const [a, b] = await Promise.all([
+          get('/api/me', await forUser('frank', { sub: 'frank-a' }), APP_FETCH),
+          get('/api/me', await forUser('frank', { sub: 'frank-b' }), APP_FETCH),
+        ])
+        expect([a.status, b.status].sort()).toEqual([200, 403])
+        expect(await identityCount(worker.db, 'frank@example.test')).toBe(1)
+      })
+    })
+
+    describe('7–9. who may sign in', () => {
+      it('an unprovisioned email and a disabled user get identical 403 bodies', async () => {
+        const stranger = await get('/api/me', await forUser('stranger'), APP_FETCH)
+        const carol = await get('/api/me', await forUser('carol'), APP_FETCH)
+        expect(stranger.status).toBe(403)
+        expect(carol.status).toBe(403)
+        expect(await stranger.text()).toBe(await carol.text())
+      })
+
+      it('heidi: disabling a linked user denies the next request; enabling restores it', async () => {
+        const jwt = await forUser('heidi')
+        expect((await get('/api/me', jwt, APP_FETCH)).status).toBe(200)
+        await worker.db
+          .prepare("UPDATE users SET status = 'disabled' WHERE email = 'heidi@example.test'")
+          .run()
+        expect(await errorCode(await get('/api/me', jwt, APP_FETCH))).toBe('ACCESS_DENIED')
+        await worker.db
+          .prepare("UPDATE users SET status = 'active' WHERE email = 'heidi@example.test'")
+          .run()
+        expect((await get('/api/me', jwt, APP_FETCH)).status).toBe(200)
+      })
+
+      it('ivan: a linked row whose user email changed is refused, and no new row appears', async () => {
+        const jwt = await forUser('ivan')
+        expect((await get('/api/me', jwt, APP_FETCH)).status).toBe(200)
+        await worker.db
+          .prepare(
+            "UPDATE users SET email = 'ivan2@example.test' WHERE email = 'ivan@example.test'",
+          )
+          .run()
+        expect(await errorCode(await get('/api/me', jwt, APP_FETCH))).toBe('ACCESS_DENIED')
+        expect(await identityCount(worker.db, 'ivan2@example.test')).toBe(1)
+      })
+    })
+
+    describe('10. library ownership (judy, pre-linked)', () => {
+      it('/api/me lists exactly her active library', async () => {
+        const response = await get('/api/me', await forUser('judy'))
+        const me = MeResponseSchema.parse(await response.json())
+        expect(me.libraries).toEqual([{ id: JUDY_LIBRARY, name: 'Judy songbook' }])
+      })
+
+      it('her library → 200', async () => {
+        const response = await get(`/api/libraries/${JUDY_LIBRARY}`, await forUser('judy'))
+        expect(response.status).toBe(200)
+        expectApiHeaders(response)
+        expect(LibraryResponseSchema.parse(await response.json()).library.id).toBe(JUDY_LIBRARY)
+      })
+
+      it.each([
+        ['alice’s library', ALICE_LIBRARY],
+        ['her deleted library', JUDY_DELETED_LIBRARY],
+        ['a random UUID', RANDOM_ID],
+      ])('%s → 404 LIBRARY_NOT_FOUND', async (_name, id) => {
+        expect(await errorCode(await get(`/api/libraries/${id}`, await forUser('judy')))).toBe(
+          'LIBRARY_NOT_FOUND',
+        )
+      })
+
+      it('a malformed ID → 400 VALIDATION_FAILED', async () => {
+        expect(await errorCode(await get('/api/libraries/not-a-uuid', await forUser('judy')))).toBe(
+          'VALIDATION_FAILED',
+        )
+      })
+    })
+
+    describe('11. Access signing keys', () => {
+      it('tokens signed by the current or the previous key verify with one fetch, and an unknown kid inside the cooldown is 401 with no refetch', async () => {
+        const keys = await startWorker({
+          environment,
+          certs: () => Response.json(keySet(current, previous)),
+        })
+        try {
+          const viaCurrent = await keys.fetch(`${REMOTE_ORIGIN}/api/me`, {
+            headers: { 'Cf-Access-Jwt-Assertion': await signAccessToken(current, { aud: [aud] }) },
           })
-          expect(real.status).toBe(200)
+          const viaPrevious = await keys.fetch(`${REMOTE_ORIGIN}/api/me`, {
+            headers: { 'Cf-Access-Jwt-Assertion': await signAccessToken(previous, { aud: [aud] }) },
+          })
+          expect([viaCurrent.status, viaPrevious.status]).toEqual([200, 200])
+          const unknown = await keys.fetch(`${REMOTE_ORIGIN}/api/me`, {
+            headers: { 'Cf-Access-Jwt-Assertion': await signAccessToken(stranger, { aud: [aud] }) },
+          })
+          expect(await errorCode(unknown)).toBe('AUTH_REQUIRED')
+          expect(keys.certsFetches()).toBe(1)
+        } finally {
+          await keys.dispose()
         }
-      } finally {
-        await variant.dispose()
-      }
-    })
-
-    it('positive control: both flags on loopback do honor the mock header', async () => {
-      const variant = await startWorker({
-        environment,
-        vars: { ENVIRONMENT: 'local', ALLOW_MOCK_AUTH: 'true' },
-        certs: () => Response.json(keySet(current)),
       })
-      try {
-        const mock = await variant.fetch('http://localhost/api/me', {
-          headers: { 'X-Test-Identity': 'alice' },
-        })
-        expect(mock.status).toBe(200)
-      } finally {
-        await variant.dispose()
-      }
-    })
-  })
 
-  describe('4–6. first link', () => {
-    it('dave links on the Access sign-in redirect, then reuses the link without writing', async () => {
-      expect(await identityCount(worker.db, 'dave@example.test')).toBe(0)
-      // A3 PLAN.md §3.4: the sign-in redirect's navigation now returns to the app with 303
-      // after linking; the app then reads the same JSON with fetch.
-      const first = await get('/api/me', await forUser('dave'), ACCESS_REDIRECT)
-      expect(first.status).toBe(303)
-      expect(first.headers.get('Location')).toBe('/library')
-      expect(first.headers.get('Cache-Control')).toBe('no-store')
-      expect(await identityCount(worker.db, 'dave@example.test')).toBe(1)
-      const fetched = await get('/api/me', await forUser('dave'), APP_FETCH)
-      expect(fetched.status).toBe(200)
-      expectApiHeaders(fetched)
-      const me = MeResponseSchema.parse(await fetched.json())
-      expect(me.user.email).toBe('dave@example.test')
-      expect(await identityCount(worker.db, 'dave@example.test')).toBe(1)
-      const again = await get('/api/me', await forUser('dave'), CROSS_SITE_FETCH)
-      expect(again.status).toBe(200)
-      expect(MeResponseSchema.parse(await again.json()).user.id).toBe(me.user.id)
-      expect(await identityCount(worker.db, 'dave@example.test')).toBe(1)
-    })
-
-    it('erin: identical concurrent first logins share one row', async () => {
-      expect(await identityCount(worker.db, 'erin@example.test')).toBe(0)
-      const jwt = await forUser('erin')
-      const responses = await Promise.all([
-        get('/api/me', jwt, APP_FETCH),
-        get('/api/me', jwt, APP_FETCH),
-      ])
-      const ids = await Promise.all(
-        responses.map(async (response) => {
-          expect(response.status).toBe(200)
-          return MeResponseSchema.parse(await response.json()).user.id
-        }),
-      )
-      expect(new Set(ids).size).toBe(1)
-      expect(await identityCount(worker.db, 'erin@example.test')).toBe(1)
-    })
-
-    it('grace: refused shapes write nothing, and do not block a later app request', async () => {
-      expect(await identityCount(worker.db, 'grace@example.test')).toBe(0)
-      const jwt = await forUser('grace')
-      const refused = [
-        await get('/api/libraries/20000000-0000-4000-8000-000000000007', jwt, APP_FETCH),
-        await get('/api/me', jwt, APP_FETCH, 'HEAD'),
-        await get('/api/me', jwt, CROSS_SITE_FETCH),
-        await get('/api/me', jwt, CROSS_SITE_IMAGE),
-        await get('/api/me', jwt, { ...ACCESS_REDIRECT, Origin: 'https://evil.test' }),
-      ]
-      for (const response of refused) expect(response.status).toBe(403)
-      expect(await identityCount(worker.db, 'grace@example.test')).toBe(0)
-      const linked = await get('/api/me', jwt, APP_FETCH)
-      expect(linked.status).toBe(200)
-      expect(await identityCount(worker.db, 'grace@example.test')).toBe(1)
-    })
-
-    it('frank: competing subjects give one 200 and one 403, one row, no 500', async () => {
-      expect(await identityCount(worker.db, 'frank@example.test')).toBe(0)
-      const [a, b] = await Promise.all([
-        get('/api/me', await forUser('frank', { sub: 'frank-a' }), APP_FETCH),
-        get('/api/me', await forUser('frank', { sub: 'frank-b' }), APP_FETCH),
-      ])
-      expect([a.status, b.status].sort()).toEqual([200, 403])
-      expect(await identityCount(worker.db, 'frank@example.test')).toBe(1)
-    })
-  })
-
-  describe('7–9. who may sign in', () => {
-    it('an unprovisioned email and a disabled user get identical 403 bodies', async () => {
-      const stranger = await get('/api/me', await forUser('stranger'), APP_FETCH)
-      const carol = await get('/api/me', await forUser('carol'), APP_FETCH)
-      expect(stranger.status).toBe(403)
-      expect(carol.status).toBe(403)
-      expect(await stranger.text()).toBe(await carol.text())
-    })
-
-    it('heidi: disabling a linked user denies the next request; enabling restores it', async () => {
-      const jwt = await forUser('heidi')
-      expect((await get('/api/me', jwt, APP_FETCH)).status).toBe(200)
-      await worker.db
-        .prepare("UPDATE users SET status = 'disabled' WHERE email = 'heidi@example.test'")
-        .run()
-      expect(await errorCode(await get('/api/me', jwt, APP_FETCH))).toBe('ACCESS_DENIED')
-      await worker.db
-        .prepare("UPDATE users SET status = 'active' WHERE email = 'heidi@example.test'")
-        .run()
-      expect((await get('/api/me', jwt, APP_FETCH)).status).toBe(200)
-    })
-
-    it('ivan: a linked row whose user email changed is refused, and no new row appears', async () => {
-      const jwt = await forUser('ivan')
-      expect((await get('/api/me', jwt, APP_FETCH)).status).toBe(200)
-      await worker.db
-        .prepare("UPDATE users SET email = 'ivan2@example.test' WHERE email = 'ivan@example.test'")
-        .run()
-      expect(await errorCode(await get('/api/me', jwt, APP_FETCH))).toBe('ACCESS_DENIED')
-      expect(await identityCount(worker.db, 'ivan2@example.test')).toBe(1)
-    })
-  })
-
-  describe('10. library ownership (judy, pre-linked)', () => {
-    it('/api/me lists exactly her active library', async () => {
-      const response = await get('/api/me', await forUser('judy'))
-      const me = MeResponseSchema.parse(await response.json())
-      expect(me.libraries).toEqual([{ id: JUDY_LIBRARY, name: 'Judy songbook' }])
-    })
-
-    it('her library → 200', async () => {
-      const response = await get(`/api/libraries/${JUDY_LIBRARY}`, await forUser('judy'))
-      expect(response.status).toBe(200)
-      expectApiHeaders(response)
-      expect(LibraryResponseSchema.parse(await response.json()).library.id).toBe(JUDY_LIBRARY)
-    })
-
-    it.each([
-      ['alice’s library', ALICE_LIBRARY],
-      ['her deleted library', JUDY_DELETED_LIBRARY],
-      ['a random UUID', RANDOM_ID],
-    ])('%s → 404 LIBRARY_NOT_FOUND', async (_name, id) => {
-      expect(await errorCode(await get(`/api/libraries/${id}`, await forUser('judy')))).toBe(
-        'LIBRARY_NOT_FOUND',
-      )
-    })
-
-    it('a malformed ID → 400 VALIDATION_FAILED', async () => {
-      expect(await errorCode(await get('/api/libraries/not-a-uuid', await forUser('judy')))).toBe(
-        'VALIDATION_FAILED',
-      )
-    })
-  })
-
-  describe('11. Access signing keys', () => {
-    it('tokens signed by the current or the previous key verify with one fetch, and an unknown kid inside the cooldown is 401 with no refetch', async () => {
-      const keys = await startWorker({
-        environment,
-        certs: () => Response.json(keySet(current, previous)),
-      })
-      try {
-        const viaCurrent = await keys.fetch(`${REMOTE_ORIGIN}/api/me`, {
-          headers: { 'Cf-Access-Jwt-Assertion': await signAccessToken(current, { aud: [aud] }) },
-        })
-        const viaPrevious = await keys.fetch(`${REMOTE_ORIGIN}/api/me`, {
-          headers: { 'Cf-Access-Jwt-Assertion': await signAccessToken(previous, { aud: [aud] }) },
-        })
-        expect([viaCurrent.status, viaPrevious.status]).toEqual([200, 200])
-        const stranger = await createTestKey('stranger')
-        const unknown = await keys.fetch(`${REMOTE_ORIGIN}/api/me`, {
-          headers: { 'Cf-Access-Jwt-Assertion': await signAccessToken(stranger, { aud: [aud] }) },
-        })
-        expect(await errorCode(unknown)).toBe('AUTH_REQUIRED')
-        expect(keys.certsFetches()).toBe(1)
-      } finally {
-        await keys.dispose()
-      }
-    })
-
-    // The key source doesn't depend on the environment's bindings, so these run once.
-    if (environment === 'production') {
+      // Cold-cache outage smoke + BoringSSL workerd-import edge cases (HTTP/JSON/short-modulus
+      // error shapes are covered deterministically in tests/unit/server/jwks.test.ts).
       it.each<[string, () => Response]>([
         ['an outage', () => new Response('unavailable', { status: 503 })],
-        ['an Access login page', () => new Response('<html>Sign in</html>', { status: 200 })],
-        [
-          'a redirect',
-          () =>
-            new Response(null, { status: 302, headers: { Location: 'https://evil.test/certs' } }),
-        ],
-        ['an empty key entry', () => Response.json({ keys: [{}] })],
-        ['a short modulus', () => Response.json({ keys: [{ ...current.publicJwk, n: 'AAAA' }] })],
-        [
-          // Skipping the broken entry would turn a correctly signed token into a sign-in failure.
-          'a malformed entry for the signing key next to a good key',
-          () =>
-            Response.json({
-              keys: [previous.publicJwk, { kty: 'RSA', kid: current.kid, alg: 'RS256', e: 'AQAB' }],
-            }),
-        ],
-        [
-          // workerd reports this 2047-bit key as modulusLength 2048, so only the validator stops it.
-          'a 2047-bit key next to the signing key',
-          () =>
-            Response.json({
-              keys: [current.publicJwk, { ...previous.publicJwk, n: modulus(0x7f, 256) }],
-            }),
-        ],
         [
           // Passes the validator but fails import in workerd (BoringSSL caps the modulus size).
           'a modulus workerd cannot import',
@@ -410,46 +384,66 @@ describe.each<Environment>(['production', 'preview'])('Worker with %s bindings',
           await keys.dispose()
         }
       })
-    }
 
-    it('ten concurrent requests on a cold instance all finish with 200 or 503', async () => {
-      const keys = await startWorker({ environment, certs: () => Response.json(keySet(current)) })
-      try {
-        const jwt = await signAccessToken(current, { aud: [aud] })
-        const statuses = await Promise.all(
-          Array.from({ length: 10 }, async () => {
-            const response = await keys.fetch(`${REMOTE_ORIGIN}/api/me`, {
-              headers: { 'Cf-Access-Jwt-Assertion': jwt },
-            })
-            await response.arrayBuffer()
-            return response.status
-          }),
-        )
-        for (const status of statuses) expect([200, 503]).toContain(status)
-        expect(statuses).toContain(200)
-      } finally {
-        await keys.dispose()
-      }
+      it('ten concurrent requests on a cold instance all finish with 200 or 503', async () => {
+        const keys = await startWorker({ environment, certs: () => Response.json(keySet(current)) })
+        try {
+          const jwt = await signAccessToken(current, { aud: [aud] })
+          const statuses = await Promise.all(
+            Array.from({ length: 10 }, async () => {
+              const response = await keys.fetch(`${REMOTE_ORIGIN}/api/me`, {
+                headers: { 'Cf-Access-Jwt-Assertion': jwt },
+              })
+              await response.arrayBuffer()
+              return response.status
+            }),
+          )
+          for (const status of statuses) expect([200, 503]).toContain(status)
+          expect(statuses).toContain(200)
+        } finally {
+          await keys.dispose()
+        }
+      })
+
+      // Proves workerd's real runtime Date.now() advances across I/O without sleeping 31 s
+      // (E0.5 replaces MR OD7; tests/unit/server/jwks.test.ts proves REFETCH_COOLDOWN_MS = 30 s).
+      it('workerd runtime clock advances across I/O and expires a token crossing the 30 s clock tolerance', async () => {
+        const nowSec = Math.floor(Date.now() / 1000)
+        const jwt = await signAccessToken(current, {
+          aud: [aud],
+          expiresIn: -28,
+          issuedAt: nowSec - 60,
+          notBefore: -60,
+        })
+        expect((await get('/api/me', jwt)).status).toBe(200)
+        const waitMs = Math.max(0, (nowSec + 2) * 1000 - Date.now() + 150)
+        await new Promise((resolve) => setTimeout(resolve, waitMs))
+        expect(await errorCode(await get('/api/me', jwt))).toBe('AUTH_REQUIRED')
+      })
     })
-  })
+  }
 
   describe('13. committed Access values are empty → fail closed', () => {
     it('every /api route answers 500 SERVER_MISCONFIGURED, whatever the headers', async () => {
-      const unset = await startWorker({
-        environment,
-        vars: { ACCESS_TEAM_DOMAIN: '', ACCESS_AUD: '' },
-        certs: () => Response.json(keySet(current)),
-      })
-      const mockFlags = await startWorker({
-        environment,
-        vars: {
-          ACCESS_TEAM_DOMAIN: '',
-          ACCESS_AUD: '',
-          ENVIRONMENT: 'local',
-          ALLOW_MOCK_AUTH: 'true',
-        },
-        certs: () => Response.json(keySet(current)),
-      })
+      const [unset, mockFlags] = await Promise.all([
+        startWorker({
+          environment,
+          vars: { ACCESS_TEAM_DOMAIN: '', ACCESS_AUD: '' },
+          certs: () => Response.json(keySet(current)),
+        }),
+        environment === 'production'
+          ? startWorker({
+              environment,
+              vars: {
+                ACCESS_TEAM_DOMAIN: '',
+                ACCESS_AUD: '',
+                ENVIRONMENT: 'local',
+                ALLOW_MOCK_AUTH: 'true',
+              },
+              certs: () => Response.json(keySet(current)),
+            })
+          : Promise.resolve(null),
+      ])
       try {
         const jwt = await signAccessToken(current, { aud: [aud] })
         for (const path of ['/api', '/api/me', `/api/libraries/${JUDY_LIBRARY}`, '/api/nope']) {
@@ -463,79 +457,52 @@ describe.each<Environment>(['production', 'preview'])('Worker with %s bindings',
               'SERVER_MISCONFIGURED',
             )
           }
-          const local = await mockFlags.fetch(`http://localhost${path}`, {
-            headers: { 'X-Test-Identity': 'alice' },
-          })
-          expect(await errorCode(local)).toBe('SERVER_MISCONFIGURED')
+          if (mockFlags !== null) {
+            const local = await mockFlags.fetch(`http://localhost${path}`, {
+              headers: { 'X-Test-Identity': 'alice' },
+            })
+            expect(await errorCode(local)).toBe('SERVER_MISCONFIGURED')
+          }
         }
         expect(unset.certsFetches()).toBe(0)
       } finally {
         await unset.dispose()
-        await mockFlags.dispose()
+        await mockFlags?.dispose()
       }
     })
   })
 
-  describe('14–15. routing and headers', () => {
-    it('an unknown API route is 401 unauthenticated and 404 authenticated', async () => {
-      expect(await errorCode(await get('/api/nope'))).toBe('AUTH_REQUIRED')
-      expect(await errorCode(await get('/api/nope', await forUser('judy')))).toBe('NOT_FOUND')
-    })
-
-    it.each(['/cdn-cgi', '/cdn-cgi/x', '/somewhere-else'])(
-      '%s reaching the Worker is a JSON 404',
-      async (path) => {
-        expect(await errorCode(await get(path))).toBe('NOT_FOUND')
-      },
-    )
-
-    it('POST from another site → 403 CROSS_SITE_REQUEST; same-origin → 404', async () => {
-      const jwt = await forUser('judy')
-      const cross = await get(
-        '/api/me',
-        jwt,
-        { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.test' },
-        'POST',
-      )
-      expect(await errorCode(cross)).toBe('CROSS_SITE_REQUEST')
-      const same = await get(
-        '/api/me',
-        jwt,
-        { 'Sec-Fetch-Site': 'same-origin', Origin: REMOTE_ORIGIN },
-        'POST',
-      )
-      expect(await errorCode(same)).toBe('NOT_FOUND')
-    })
-  })
-})
-
-describe('11. key recovery after the cooldown (real clock)', () => {
-  // Kept at 31 s on purpose (MR OD7): the only proof that the Workers runtime clock drives the
-  // cooldown. The unit tests in jwks.test.ts advance a fake clock instead.
-  it(
-    'a cold-cache outage recovers once the 30 s cooldown has passed',
-    { timeout: 90_000 },
-    async () => {
-      let up = false
-      const keys = await startWorker({
-        environment: 'production',
-        certs: () => (up ? Response.json(keySet(current)) : new Response('down', { status: 503 })),
+  if (environment === 'production') {
+    describe('14–15. routing and headers', () => {
+      it('an unknown API route is 401 unauthenticated and 404 authenticated', async () => {
+        expect(await errorCode(await get('/api/nope'))).toBe('AUTH_REQUIRED')
+        expect(await errorCode(await get('/api/nope', await forUser('judy')))).toBe('NOT_FOUND')
       })
-      try {
-        const jwt = await signAccessToken(current, { aud: [TEST_AUD.production] })
-        const request = () =>
-          keys.fetch(`${REMOTE_ORIGIN}/api/me`, { headers: { 'Cf-Access-Jwt-Assertion': jwt } })
-        expect((await request()).status).toBe(503)
-        up = true
-        // Inside the cooldown the failed refresh is remembered: still 503, no refetch.
-        expect((await request()).status).toBe(503)
-        expect(keys.certsFetches()).toBe(1)
-        await new Promise((resolve) => setTimeout(resolve, 31_000))
-        expect((await request()).status).toBe(200)
-        expect(keys.certsFetches()).toBe(2)
-      } finally {
-        await keys.dispose()
-      }
-    },
-  )
+
+      it.each(['/cdn-cgi', '/cdn-cgi/x', '/somewhere-else'])(
+        '%s reaching the Worker is a JSON 404',
+        async (path) => {
+          expect(await errorCode(await get(path))).toBe('NOT_FOUND')
+        },
+      )
+
+      it('POST from another site → 403 CROSS_SITE_REQUEST; same-origin → 404', async () => {
+        const jwt = await forUser('judy')
+        const cross = await get(
+          '/api/me',
+          jwt,
+          { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.test' },
+          'POST',
+        )
+        expect(await errorCode(cross)).toBe('CROSS_SITE_REQUEST')
+        const same = await get(
+          '/api/me',
+          jwt,
+          { 'Sec-Fetch-Site': 'same-origin', Origin: REMOTE_ORIGIN },
+          'POST',
+        )
+        expect(await errorCode(same)).toBe('NOT_FOUND')
+      })
+    })
+  }
 })

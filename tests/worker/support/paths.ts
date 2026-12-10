@@ -1,6 +1,7 @@
-import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -56,6 +57,75 @@ export function wrangler(args: readonly string[]): WranglerResult {
     throw new Error(`wrangler ${args.join(' ')} failed:\n${result.stdout}\n${result.stderr}`)
   }
   return { stdout: result.stdout, stderr: result.stderr }
+}
+
+/** Async Wrangler CLI runner for concurrent setup and independent migration checks. */
+export function wranglerAsync(args: readonly string[]): Promise<WranglerResult> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(join(ROOT, 'node_modules', '.bin', 'wrangler'), args, {
+      cwd: ROOT,
+      env: { ...cleanEnv(), WRANGLER_SEND_METRICS: 'false' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+    child.once('error', reject)
+    child.once('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(`wrangler ${args.join(' ')} failed:\n${stdout}\n${stderr}`))
+      } else {
+        resolvePromise({ stdout, stderr })
+      }
+    })
+  })
+}
+
+/** Locates Wrangler's local Miniflare D1 SQLite file containing `d1_migrations`. */
+export function localD1SqlitePath(persistDir: string): string {
+  const d1Dir = join(persistDir, 'v3', 'd1', 'miniflare-D1DatabaseObject')
+  const matches: string[] = []
+  for (const file of readdirSync(d1Dir)) {
+    if (!file.endsWith('.sqlite')) continue
+    const candidate = join(d1Dir, file)
+    const db = new DatabaseSync(candidate)
+    try {
+      const row = db
+        .prepare(
+          "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'd1_migrations'",
+        )
+        .get() as { ok?: number } | undefined
+      if (row?.ok === 1) matches.push(candidate)
+    } finally {
+      db.close()
+    }
+  }
+  if (matches.length !== 1 || matches[0] === undefined) {
+    throw new Error(
+      `Expected 1 D1 database with d1_migrations in ${d1Dir}, found ${matches.length}`,
+    )
+  }
+  return matches[0]
+}
+
+/** Opens the local D1 SQLite file directly via `node:sqlite`, runs `fn`, and closes cleanly. */
+export function withLocalD1<T>(persistDir: string, fn: (db: DatabaseSync) => T): T {
+  const db = new DatabaseSync(localD1SqlitePath(persistDir))
+  try {
+    return fn(db)
+  } finally {
+    db.close()
+  }
+}
+
+/** Runs a read-only SQL query against a Wrangler-persisted local D1 database. */
+export function queryLocalD1<T>(persistDir: string, sql: string): T[] {
+  return withLocalD1(persistDir, (db) => db.prepare(sql).all() as T[])
 }
 
 interface WranglerJson {

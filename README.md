@@ -247,7 +247,7 @@ The test sign-in works only when `ENVIRONMENT=local` and `ALLOW_MOCK_AUTH=true` 
 | `pnpm test` | Unit, component, and Worker integration tests (Vitest); Worker tests run the Wrangler-built API in the local Workers runtime against Wrangler-migrated databases |
 | `pnpm build` | Production build, `scripts/verify-build.ts` (including where the music engine, search and ZIP code land, and whether the license notices match the build), and a Wrangler dry-run bundle of the API |
 | `pnpm notices` | Rebuilds and regenerates `src/client/legal/notices.generated.ts` from what the build bundles |
-| `pnpm test:e2e` | Builds three distinct production releases (A, B, and C) and runs the Playwright offline suite, the `wrangler dev` API suite, and the enrollment suite (sign-in, download, account switching, and signed-out behavior behind a local Access stand-in) in Chromium |
+| `pnpm test:e2e` | Builds three distinct production releases (A, B, and C) plus prebuilt local D1 templates in parallel, then runs the Playwright offline, `wrangler dev` API, enrollment, editor, setlists, backup, sync, and visual suites in parallel Chromium workers |
 | `pnpm test-packs` | Generates gitignored physical-device testing ZIPs in `.test-packs/` (`public-domain-charts.zip`, `public-domain-arrangements.zip`, and `representative-5000-backup.zip`) for preview `[Human Gate]` checks |
 | `pnpm check:deploy-config` | Fails on any unsafe or unreviewed setting in `wrangler.json` or `bootstrap/wrangler.json`, and on any migration that could remove or change existing data without a reviewed marker (also part of `pnpm test`) |
 | `pnpm check:migrations` | Fails if the database schema and the committed migrations disagree (also part of `pnpm test`) |
@@ -269,7 +269,7 @@ pnpm exec playwright install webkit
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the active slice (Slice E0)
+- `PLAN.md` — approved technical implementation plan for the active slice (Slice E0.5)
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
 - `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, and Slice E0 in §J)

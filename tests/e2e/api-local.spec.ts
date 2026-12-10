@@ -28,44 +28,6 @@ async function expectAppShell(response: APIResponse): Promise<void> {
 
 test.describe.configure({ mode: 'serial' })
 
-test.describe('wrangler dev with local mock auth', () => {
-  let dev: WranglerDev
-
-  test.beforeAll(async () => {
-    dev = await startWranglerDev({
-      name: 'local-mock',
-      env: 'production',
-      assets: BUILD_A.dir,
-      vars: { ENVIRONMENT: 'local', ALLOW_MOCK_AUTH: 'true' },
-    })
-  })
-
-  test.afterAll(async () => {
-    await dev.stop()
-  })
-
-  test('reserved paths are answered by the Worker as JSON, never the app page', async ({
-    request,
-    page,
-  }) => {
-    for (const path of RESERVED) {
-      const response = await request.get(`${dev.origin}${path}`, {
-        headers: { Accept: 'text/html' },
-      })
-      expect(response.headers()['content-type']).toBe('application/json; charset=utf-8')
-      expect(response.headers()['cache-control']).toBe('no-store')
-      expect(await response.text()).not.toContain('<div id="app"')
-    }
-    // As a real browser navigation too.
-    const navigation = await page.goto(`${dev.origin}/api/unknown`)
-    expect(navigation?.headers()['content-type']).toBe('application/json; charset=utf-8')
-  })
-
-  test('the app shell is served with the _headers CSP', async ({ request }) => {
-    await expectAppShell(await request.get(`${dev.origin}/library`))
-  })
-})
-
 for (const env of ['production', 'preview'] as const) {
   test.describe(`wrangler dev with ${env} configuration`, () => {
     let dev: WranglerDev
@@ -85,10 +47,21 @@ for (const env of ['production', 'preview'] as const) {
       await expectJsonError(response, 401, 'AUTH_REQUIRED')
     })
 
-    test('reserved paths are JSON and the app still loads', async ({ request }) => {
+    test('reserved paths are JSON (even with Accept: text/html) and the app shell carries _headers CSP', async ({
+      request,
+      page,
+    }) => {
       for (const path of RESERVED) {
-        const response = await request.get(`${dev.origin}${path}`)
+        const response = await request.get(`${dev.origin}${path}`, {
+          headers: { Accept: 'text/html' },
+        })
         expect(response.headers()['content-type']).toBe('application/json; charset=utf-8')
+        expect(response.headers()['cache-control']).toBe('no-store')
+        expect(await response.text()).not.toContain('<div id="app"')
+      }
+      if (env === 'production') {
+        const navigation = await page.goto(`${dev.origin}/api/unknown`)
+        expect(navigation?.headers()['content-type']).toBe('application/json; charset=utf-8')
       }
       await expectAppShell(await request.get(`${dev.origin}/library`))
     })

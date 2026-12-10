@@ -40,11 +40,18 @@ export interface AppSession {
   close(): Promise<void>
 }
 
+const openContextsByProfile = new Map<string, Set<BrowserContext>>()
+
 export async function newProfile(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'alabaster-e2e-'))
 }
 
 export async function removeProfile(profile: string): Promise<void> {
+  const open = openContextsByProfile.get(profile)
+  if (open !== undefined) {
+    openContextsByProfile.delete(profile)
+    await Promise.all([...open].map((ctx) => ctx.close().catch(() => undefined)))
+  }
   await rm(profile, { recursive: true, force: true })
 }
 
@@ -57,6 +64,12 @@ export async function launch(profile: string, options: LaunchOptions = {}): Prom
     hasTouch: options.touch ?? false,
     isMobile: options.touch ?? false,
   })
+  let tracked = openContextsByProfile.get(profile)
+  if (tracked === undefined) {
+    tracked = new Set()
+    openContextsByProfile.set(profile, tracked)
+  }
+  tracked.add(context)
   await context.addInitScript({ content: CSP_COLLECTOR })
   const page = context.pages()[0] ?? (await context.newPage())
   const failedRequests: string[] = []
@@ -71,7 +84,10 @@ export async function launch(profile: string, options: LaunchOptions = {}): Prom
       page.evaluate(
         () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
       ),
-    close: () => context.close(),
+    close: async () => {
+      tracked.delete(context)
+      await context.close()
+    },
   }
 }
 

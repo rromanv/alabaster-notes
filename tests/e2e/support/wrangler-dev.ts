@@ -1,9 +1,11 @@
 /**
- * Starts real `wrangler dev` instances for the API E2E spec (PLAN.md §10.3). Each instance gets
- * its own persist directory, migrated and seeded with the Wrangler CLI for the same `--env`.
+ * Starts real `wrangler dev` instances for E2E specs (PLAN.md §10.3). Clones a prebuilt D1
+ * template prepared by `scripts/build-e2e.ts` when available (falling back to running Wrangler
+ * D1 commands directly), and isolates persist dirs, HTTP ports, and inspector ports per worker.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { mkdirSync, rmSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +13,8 @@ import { fileURLToPath } from 'node:url'
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 const WRANGLER = join(ROOT, 'node_modules', '.bin', 'wrangler')
 const STATE = join(ROOT, '.e2e', 'wrangler')
+export const D1_TEMPLATES_DIR = join(ROOT, '.e2e', 'wrangler-templates')
+export const D1_TEMPLATE_READY = '.ready'
 
 const E2E_TEAM_DOMAIN = 'https://alabaster-e2e.cloudflareaccess.com'
 const E2E_AUD = 'e2'.repeat(32)
@@ -27,6 +31,19 @@ export interface WranglerDevOptions {
 export interface WranglerDev {
   readonly origin: string
   stop(): Promise<void>
+}
+
+export function d1TemplateDir(
+  env: WranglerDevOptions['env'],
+  seeds: readonly string[] = [],
+): string {
+  const digest = createHash('sha256')
+    .update(env)
+    .update('\0')
+    .update(seeds.join('\0'))
+    .digest('hex')
+    .slice(0, 12)
+  return join(D1_TEMPLATES_DIR, `${env}-${digest}`)
 }
 
 function childEnv(): NodeJS.ProcessEnv {
@@ -58,6 +75,21 @@ async function freePort(): Promise<number> {
   })
 }
 
+async function killChildGroup(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined || child.exitCode !== null) return
+  const exited = new Promise<void>((resolve) => {
+    child.once('exit', () => {
+      resolve()
+    })
+  })
+  try {
+    process.kill(-child.pid, 'SIGTERM')
+  } catch {
+    return
+  }
+  await exited
+}
+
 async function waitUntilServing(
   origin: string,
   child: ChildProcess,
@@ -70,15 +102,22 @@ async function waitUntilServing(
       await fetch(`${origin}/api/me`)
       return
     } catch {
-      await new Promise((resolve) => setTimeout(resolve, 250))
+      await new Promise((resolve) => setTimeout(resolve, 100))
     }
   }
   throw new Error(`wrangler dev did not start:\n${log()}`)
 }
 
-export async function startWranglerDev(options: WranglerDevOptions): Promise<WranglerDev> {
-  const persist = join(STATE, options.name)
+function preparePersistDir(options: WranglerDevOptions): string {
+  const persist = join(STATE, `${options.name}-${process.pid}-${randomUUID().slice(0, 8)}`)
   rmSync(persist, { recursive: true, force: true })
+  const seeds = options.seeds ?? []
+  const template = d1TemplateDir(options.env, seeds)
+  if (existsSync(join(template, D1_TEMPLATE_READY))) {
+    cpSync(template, persist, { recursive: true })
+    rmSync(join(persist, D1_TEMPLATE_READY), { force: true })
+    return persist
+  }
   mkdirSync(persist, { recursive: true })
   const env = envFlag(options.env)
   run(['d1', 'migrations', 'apply', 'DB', '--local', env, '--persist-to', persist])
@@ -93,52 +132,72 @@ export async function startWranglerDev(options: WranglerDevOptions): Promise<Wra
     '--file',
     'tests/fixtures/d1/seed-local.sql',
   ])
-  for (const seed of options.seeds ?? []) {
+  for (const seed of seeds) {
     run(['d1', 'execute', 'DB', '--local', env, '--persist-to', persist, '--file', seed])
   }
+  return persist
+}
 
-  const port = await freePort()
+export async function startWranglerDev(options: WranglerDevOptions): Promise<WranglerDev> {
+  const persist = preparePersistDir(options)
+  const env = envFlag(options.env)
   const vars = { ACCESS_TEAM_DOMAIN: E2E_TEAM_DOMAIN, ACCESS_AUD: E2E_AUD, ...options.vars }
-  const args = [
-    'dev',
-    '--local',
-    env,
-    '--ip',
-    '127.0.0.1',
-    '--port',
-    String(port),
-    '--persist-to',
-    persist,
-    '--assets',
-    options.assets,
-    '--show-interactive-dev-session=false',
-    '--live-reload=false',
-    '--log-level',
-    'warn',
-    ...Object.entries(vars).flatMap(([name, value]) => ['--var', `${name}:${value}`]),
-  ]
-  const child = spawn(WRANGLER, args, {
-    cwd: ROOT,
-    env: childEnv(),
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  let output = ''
-  child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()))
-  child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()))
+  const maxAttempts = 3
 
-  const origin = `http://127.0.0.1:${String(port)}`
-  await waitUntilServing(origin, child, () => output)
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const port = await freePort()
+    let inspectorPort = await freePort()
+    while (inspectorPort === port) inspectorPort = await freePort()
 
-  return {
-    origin,
-    async stop() {
-      if (child.pid !== undefined && child.exitCode === null) {
-        const exited = new Promise((resolve) => child.once('exit', resolve))
-        process.kill(-child.pid, 'SIGTERM')
-        await exited
+    const args = [
+      'dev',
+      '--local',
+      env,
+      '--ip',
+      '127.0.0.1',
+      '--port',
+      String(port),
+      '--inspector-port',
+      String(inspectorPort),
+      '--persist-to',
+      persist,
+      '--assets',
+      options.assets,
+      '--show-interactive-dev-session=false',
+      '--live-reload=false',
+      '--log-level',
+      'warn',
+      ...Object.entries(vars).flatMap(([name, value]) => ['--var', `${name}:${value}`]),
+    ]
+    const child = spawn(WRANGLER, args, {
+      cwd: ROOT,
+      env: childEnv(),
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let output = ''
+    child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()))
+    child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()))
+
+    const origin = `http://127.0.0.1:${String(port)}`
+    try {
+      await waitUntilServing(origin, child, () => output)
+      return {
+        origin,
+        async stop() {
+          await killChildGroup(child)
+          rmSync(persist, { recursive: true, force: true })
+        },
       }
-      rmSync(persist, { recursive: true, force: true })
-    },
+    } catch (error) {
+      await killChildGroup(child)
+      const portConflict = /EADDRINUSE|address already in use|port.*in use/i.test(output)
+      if (!portConflict || attempt === maxAttempts) {
+        rmSync(persist, { recursive: true, force: true })
+        throw error
+      }
+    }
   }
+  rmSync(persist, { recursive: true, force: true })
+  throw new Error('wrangler dev failed to bind a free port')
 }

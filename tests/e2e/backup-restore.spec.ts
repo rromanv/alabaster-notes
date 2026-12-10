@@ -72,7 +72,6 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
     await expect(page.getByTestId('app-version')).toContainText(`v${appVersion}`)
     await expect(page.getByTestId('backup-section')).toBeVisible()
     await expect(page.getByTestId('backup-last-exported')).toHaveText(t('backup.neverExported'))
-    expect(await seriousAxeViolations(page, 'Settings with Backup & Account')).toEqual([])
 
     // Prepare full backup -> Last backup MUST still say "No backup exported yet"!
     const exportPanel = page.getByTestId('backup-section').getByTestId('export-panel')

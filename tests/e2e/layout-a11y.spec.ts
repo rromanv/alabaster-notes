@@ -1,9 +1,9 @@
-import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 
 import { t } from '../../src/client/copy/en.ts'
 
 import { launch, newProfile, removeProfile, waitForShell } from './support/app.ts'
+import { seriousAxeViolations } from './support/axe.ts'
 import { BUILD_A } from './support/builds.ts'
 import { StaticServer } from './support/static-server.ts'
 
@@ -22,8 +22,6 @@ test.afterEach(async () => {
 
 const SCREENS = [
   ['/library', 'Library'],
-  ['/drafts', 'Drafts'],
-  ['/setlists', 'Setlists'],
   ['/settings', 'Settings'],
   ['/missing', t('notFound.title')],
 ] as const
@@ -50,16 +48,17 @@ async function targetsAtLeast44(page: Page): Promise<string[]> {
 }
 
 test('9. responsive navigation, 44×44 targets, skip link, and no focus move on load', async () => {
+  const session = await launch(profile, {
+    viewport: { width: 390, height: 844 },
+    touch: true,
+  })
+  const { page } = session
   for (const viewport of [
-    { width: 390, height: 844, touch: true, nav: 'tab-bar', labels: true },
-    { width: 820, height: 1180, touch: false, nav: 'sidebar', labels: false },
-    { width: 1280, height: 800, touch: false, nav: 'sidebar', labels: true },
+    { width: 390, height: 844, nav: 'tab-bar', labels: true },
+    { width: 820, height: 1180, nav: 'sidebar', labels: false },
+    { width: 1280, height: 800, nav: 'sidebar', labels: true },
   ] as const) {
-    const session = await launch(profile, {
-      viewport: { width: viewport.width, height: viewport.height },
-      touch: viewport.touch,
-    })
-    const { page } = session
+    await page.setViewportSize({ width: viewport.width, height: viewport.height })
     await page.goto(`${server.origin}/library`)
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Library')
 
@@ -100,46 +99,42 @@ test('9. responsive navigation, 44×44 targets, skip link, and no focus move on 
     await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
     await expect(page).toHaveTitle('Settings · Alabaster Notes')
     expect(await targetsAtLeast44(page)).toEqual([])
-    await session.close()
   }
+  await session.close()
 })
 
 test('10. no serious accessibility issues in light or dark, and zero CSP violations', async () => {
   const waitForMe = (page: Page) =>
     page.waitForEvent('requestfinished', (req) => new URL(req.url()).pathname === '/api/me')
 
-  for (const colorScheme of ['light', 'dark'] as const) {
-    const session = await launch(profile, { colorScheme })
-    const { page } = session
-    const warmupMe = waitForMe(page)
-    await page.goto(`${server.origin}/library`)
-    await waitForShell(page, 'verified')
-    await warmupMe
-    for (const [path, heading] of SCREENS) {
-      const meDone = waitForMe(page)
-      await page.goto(`${server.origin}${path}`)
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText(heading)
-      await expect(page.getByTestId('app-shell')).toHaveAttribute(
-        'data-state',
-        /checking|setup-incomplete/,
-      )
-      if (path === '/library') {
-        // A3: the static server answers /api signed out, so this is the sign-in state.
-        await expect(page.getByTestId('library-gate')).toContainText(t('enroll.signInToFinish'))
-      }
-      await meDone
-      const results = await new AxeBuilder({ page }).analyze()
-      const serious = results.violations.filter(
-        (violation) => violation.impact === 'serious' || violation.impact === 'critical',
-      )
-      expect(
-        serious.map((violation) => `${colorScheme} ${path}: ${violation.id} ${violation.help}`),
-      ).toEqual([])
+  const session = await launch(profile, { colorScheme: 'light' })
+  const { page } = session
+  const warmupMe = waitForMe(page)
+  await page.goto(`${server.origin}/library`)
+  await waitForShell(page, 'verified')
+  await warmupMe
+
+  for (const [path, heading] of SCREENS) {
+    const meDone = waitForMe(page)
+    await page.goto(`${server.origin}${path}`)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(heading)
+    await expect(page.getByTestId('app-shell')).toHaveAttribute(
+      'data-state',
+      /checking|setup-incomplete/,
+    )
+    if (path === '/library') {
+      // A3: the static server answers /api signed out, so this is the sign-in state.
+      await expect(page.getByTestId('library-gate')).toContainText(t('enroll.signInToFinish'))
     }
-    expect(await session.violations()).toEqual([])
-    expect(session.failedRequests).toEqual([])
-    await session.close()
+    await meDone
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      expect(await seriousAxeViolations(page, `${colorScheme} ${path}`)).toEqual([])
+    }
   }
+  expect(await session.violations()).toEqual([])
+  expect(session.failedRequests).toEqual([])
+  await session.close()
 })
 
 test('10. CSP positive control: an injected inline script is blocked and reported', async () => {

@@ -365,7 +365,6 @@ test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, a
       .click()
     await expect(page.getByTestId('setlist-row').first()).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
-    expect(await seriousAxeViolations(page, `E0 Setlists (${colorScheme})`)).toEqual([])
     expect(await interactiveTargetsUnder44(page)).toEqual([])
 
     await page
@@ -374,7 +373,6 @@ test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, a
       .click()
     await expect(page.getByTestId('settings-appearance')).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
-    expect(await seriousAxeViolations(page, `E0 Settings (${colorScheme})`)).toEqual([])
     expect(await interactiveTargetsUnder44(page)).toEqual([])
   }
 

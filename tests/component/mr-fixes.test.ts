@@ -180,11 +180,15 @@ describe('Edit details never drops a chart while saying Saved (F1)', () => {
     await app.wrapper.get('input[name="title"]').setValue('Luz del alba')
     // 201 valid artist lines of 300 characters each: together they pass the chart's limit.
     const line = 'A'.repeat(300)
+    const addButton = buttonNamed(t('form.addArtist'))
+    for (let i = 0; i < 201; i += 1) addButton.click()
+    await flushPromises()
     for (let i = 0; i < 201; i += 1) {
-      buttonNamed(t('form.addArtist')).click()
-      await flushPromises()
-      await app.wrapper.get(`input[name="artists.${i}"]`).setValue(line)
+      const input = app.wrapper.get<HTMLInputElement>(`input[name="artists.${i}"]`).element
+      input.value = line
+      input.dispatchEvent(new Event('input'))
     }
+    await flushPromises()
     await app.wrapper.get('[data-testid="song-form"]').trigger('submit')
     await app.settle()
     expect(app.wrapper.get('[data-testid="save-status"]').attributes('data-state')).toBe('failed')

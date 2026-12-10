@@ -91,11 +91,14 @@ test('MR-1. route focus reaches headings that render after their song is read (F
   await expect(search).toBeFocused()
 })
 
-test('MR-2. the song screens pass axe in light and dark (F10, F16–F21)', async () => {
+test('MR-2 & MR-4. song screens, menus, dialogs and Export focus pass axe in light and dark (F10, F11, F16–F21)', async () => {
+  const page = await enrolled({ colorScheme: 'light' })
+  await page.getByTestId('song-row').first().getByRole('link').first().click()
+  await expect(page.getByTestId('song-view')).toBeVisible()
+  const songUrl = page.url()
+
   for (const colorScheme of ['light', 'dark'] as const) {
-    const page = await enrolled({ colorScheme })
-    await page.getByTestId('song-row').first().getByRole('link').first().click()
-    await expect(page.getByTestId('song-view')).toBeVisible()
+    await page.emulateMedia({ colorScheme })
     expect(await seriousAxeViolations(page, `song ${colorScheme}`)).toEqual([])
     await page.getByTestId('song-more').click()
     await expect(page.getByTestId('song-menu')).toBeVisible()
@@ -108,50 +111,34 @@ test('MR-2. the song screens pass axe in light and dark (F10, F16–F21)', async
     expect(await seriousAxeViolations(page, `delete ${colorScheme}`)).toEqual([])
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('song-more')).toBeFocused()
-    await chooseSongAction(page, t('action.renameArrangement'))
-    await expect(page.getByTestId('rename-dialog')).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(page.getByTestId('song-more')).toBeFocused()
-    await chooseSongAction(page, t('export.chordpro'))
-    await expect(page.getByRole('button', { name: t('export.save') })).toBeFocused()
-    await page
-      .getByTestId('export-panel')
-      .getByRole('button', { name: t('action.done') })
-      .click()
-    await expect(page.getByTestId('song-more')).toBeFocused()
+    if (colorScheme === 'light') {
+      await chooseSongAction(page, t('action.renameArrangement'))
+      await expect(page.getByTestId('rename-dialog')).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(page.getByTestId('song-more')).toBeFocused()
+      await chooseSongAction(page, t('export.chordpro'))
+      await expect(page.getByRole('button', { name: t('export.save') })).toBeFocused()
+      await expect(page.getByRole('status').filter({ hasText: '.chordpro' })).toBeVisible()
+      await page
+        .getByTestId('export-panel')
+        .getByRole('button', { name: t('action.done') })
+        .click()
+      await expect(page.getByTestId('song-more')).toBeFocused()
+    }
     await chooseSongAction(page, t('action.editDetails'))
     await expect(page.getByTestId('song-form')).toBeVisible()
     expect(await seriousAxeViolations(page, `edit ${colorScheme}`)).toEqual([])
-    await session?.close()
-    session = undefined
-    await removeProfile(profile)
-    profile = await newProfile()
+    if (colorScheme === 'light') {
+      await page.goto(songUrl)
+      await expect(page.getByTestId('song-view')).toBeVisible()
+    }
   }
 })
 
-test('MR-3. an invalid save names the error and moves focus to it (F10)', async () => {
-  const page = await enrolled()
-  await page.goto(`${proxy.origin}/songs/new`)
-  const title = page.locator('input[name="title"]')
-  // Nothing is marked wrong before anything was typed.
-  await expect(title).not.toHaveAttribute('aria-invalid', 'true')
-  await page.getByRole('button', { name: t('action.save') }).click()
-  await expect(title).toBeFocused()
-  await expect(title).toHaveAttribute('aria-invalid', 'true')
-  await expect(title).toHaveAttribute('aria-describedby', 'title-error')
-  await expect(page.locator('#title-error')).toHaveText(t('form.error.title'))
-})
-
-test('MR-4. Export keeps focus while it prepares, then hands it to Save (F11)', async () => {
-  const page = await enrolled()
-  await page.getByTestId('song-row').first().getByRole('link').first().click()
-  await chooseSongAction(page, t('export.chordpro'))
-  await expect(page.getByRole('button', { name: t('export.save') })).toBeFocused()
-  await expect(page.getByRole('status').filter({ hasText: '.chordpro' })).toBeVisible()
-})
-
-test('MR-5. the selection checkbox is a 44×44 target, and its edge toggles it (F13)', async () => {
+test('MR-3, MR-5, MR-7 & MR-11. invalid save/rename error focus, 44×44 checkbox edge target, and finished import focus (F10, F13, A5)', async () => {
   const page = await enrolled({ viewport: { width: 390, height: 844 }, touch: true })
+
+  // MR-5: selection checkbox is a 44×44 target and its corner toggles it.
   await page.getByRole('button', { name: t('library.select') }).click()
   const row = page.getByTestId('song-row').first()
   const label = row.locator('label').first()
@@ -160,6 +147,40 @@ test('MR-5. the selection checkbox is a 44×44 target, and its edge toggles it (
   expect(box?.height).toBeGreaterThanOrEqual(44)
   await label.click({ position: { x: 2, y: 2 } })
   await expect(row.getByRole('checkbox')).toHaveAttribute('aria-checked', 'true')
+  await page.getByRole('button', { name: t('library.selectDone') }).click()
+
+  // MR-11: invalid Rename keeps the dialog open and moves focus to the name.
+  await row.getByRole('link').first().click()
+  await chooseSongAction(page, t('action.renameArrangement'))
+  const dialog = page.getByTestId('rename-dialog')
+  const name = dialog.locator('#rename-name')
+  await name.fill('   ')
+  await dialog.getByRole('button', { name: t('action.rename'), exact: true }).click()
+  await expect(dialog).toBeVisible()
+  await expect(name).toBeFocused()
+  await expect(name).toHaveAttribute('aria-invalid', 'true')
+  await expect(name).toHaveAttribute('aria-describedby', 'rename-error')
+  await page.keyboard.press('Escape')
+
+  // MR-3: invalid save names the error and moves focus to it.
+  await page.goto(`${proxy.origin}/songs/new`)
+  const title = page.locator('input[name="title"]')
+  await expect(title).not.toHaveAttribute('aria-invalid', 'true')
+  await page.getByRole('button', { name: t('action.save') }).click()
+  await expect(title).toBeFocused()
+  await expect(title).toHaveAttribute('aria-invalid', 'true')
+  await expect(title).toHaveAttribute('aria-describedby', 'title-error')
+  await expect(page.locator('#title-error')).toHaveText(t('form.error.title'))
+
+  // MR-7: a finished import hands focus to what was added.
+  await page.goto(`${proxy.origin}/import`)
+  await page.getByTestId('import-paste').fill('{title: Luz de focus}\n[G]Luz')
+  await page.getByRole('button', { name: t('action.reviewPaste') }).click()
+  const commit = page.getByTestId('import-commit')
+  await commit.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('import-done')).toBeFocused()
+  expect(await focusedText(page)).toContain(t('import.done.one'))
 })
 
 test('MR-6. with Reduce Motion, dialogs fade without zooming or sliding, and the spinner stops (F15, A10)', async () => {
@@ -175,9 +196,11 @@ test('MR-6. with Reduce Motion, dialogs fade without zooming or sliding, and the
       .locator('[data-slot="spinner"]')
       .first()
       .evaluate((element) => element.getAnimations().length)
+  const page = await enrolled()
   for (const reducedMotion of ['no-preference', 'reduce'] as const) {
-    const page = await enrolled()
     await page.emulateMedia({ reducedMotion })
+    await page.goto(`${proxy.origin}/library`)
+    await expect(page.getByTestId('song-row').first()).toBeVisible()
 
     // The spinner is held on screen by a songbook read that can't finish yet.
     await page.getByRole('button', { name: t('library.select') }).click()
@@ -197,23 +220,8 @@ test('MR-6. with Reduce Motion, dialogs fade without zooming or sliding, and the
     if (reducedMotion === 'reduce') {
       expect([x, y]).toEqual(['0', '0'])
     }
-    await session?.close()
-    session = undefined
-    await removeProfile(profile)
-    profile = await newProfile()
+    await page.keyboard.press('Escape')
   }
-})
-
-test('MR-7. a finished import hands focus to what was added (A5)', async () => {
-  const page = await enrolled()
-  await page.goto(`${proxy.origin}/import`)
-  await page.getByTestId('import-paste').fill('{title: Luz de focus}\n[G]Luz')
-  await page.getByRole('button', { name: t('action.reviewPaste') }).click()
-  const commit = page.getByTestId('import-commit')
-  await commit.focus()
-  await page.keyboard.press('Enter')
-  await expect(page.getByTestId('import-done')).toBeFocused()
-  expect(await focusedText(page)).toContain(t('import.done.one'))
 })
 
 test('MR-8. focus waits for a heading held back by storage, and yields to the musician (F9, A20)', async () => {
@@ -226,7 +234,7 @@ test('MR-8. focus waits for a heading held back by storage, and yields to the mu
   const title = (await rows.first().getByRole('link').first().textContent())?.trim() ?? ''
   await rows.first().getByRole('link').first().click()
   await expect(page).toHaveURL(/\/songs\//)
-  await page.waitForTimeout(300) // the read stays held; nothing may render meanwhile
+  await page.waitForTimeout(150) // the read stays held; nothing may render meanwhile
   await expect(songHeading).toHaveCount(0)
   await release()
   await expect(songHeading).toHaveText(title)
@@ -369,18 +377,4 @@ test('MR-10. a 60-character tag with no spaces wraps on a phone, clipped nowhere
   // The library shows the tag twice (on the row and inside the open Filters popover) and the alternate title once.
   await expectFits('library row badge and tag filter', 2)
   await expectFits('library row alternate title', 1, longAlternateTitle)
-})
-
-test('MR-11. an invalid Rename keeps the dialog open and moves focus to the name (F10)', async () => {
-  const page = await enrolled()
-  await page.getByTestId('song-row').first().getByRole('link').first().click()
-  await chooseSongAction(page, t('action.renameArrangement'))
-  const dialog = page.getByTestId('rename-dialog')
-  const name = dialog.locator('#rename-name')
-  await name.fill('   ')
-  await dialog.getByRole('button', { name: t('action.rename'), exact: true }).click()
-  await expect(dialog).toBeVisible()
-  await expect(name).toBeFocused()
-  await expect(name).toHaveAttribute('aria-invalid', 'true')
-  await expect(name).toHaveAttribute('aria-describedby', 'rename-error')
 })

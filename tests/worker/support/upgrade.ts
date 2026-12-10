@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { reviewedMarkers } from '../../../scripts/check-deploy-config'
-import { COMPATIBILITY_DATE, wrangler } from './paths'
+import { COMPATIBILITY_DATE, withLocalD1, wranglerAsync } from './paths'
 import { currentRun } from './run'
 
 /**
@@ -42,9 +42,20 @@ function quoteIdentifier(name: string): string {
   return `"${name.replaceAll('"', '""')}"`
 }
 
-/** A throwaway Wrangler project with these migrations applied and `seed` loaded. */
-function project(migrations: readonly MigrationFile[], seed: string) {
-  const dir = join(currentRun().instancesDir, `upgrade-${randomUUID()}`)
+const seededTemplates = new Map<string, Promise<string>>()
+
+function templateKey(migrations: readonly MigrationFile[], seed: string): string {
+  const hash = createHash('sha256')
+  for (const file of migrations) hash.update(file.name).update('\0').update(file.sql).update('\0')
+  hash.update(seed)
+  return hash.digest('hex')
+}
+
+async function buildSeededTemplate(
+  migrations: readonly MigrationFile[],
+  seed: string,
+): Promise<string> {
+  const dir = join(currentRun().instancesDir, `upgrade-tpl-${randomUUID()}`)
   mkdirSync(join(dir, 'migrations'), { recursive: true })
   for (const file of migrations) writeFileSync(join(dir, 'migrations', file.name), file.sql)
   writeFileSync(join(dir, 'seed.sql'), seed)
@@ -64,44 +75,59 @@ function project(migrations: readonly MigrationFile[], seed: string) {
     }),
   )
   const base = ['-c', join(dir, 'wrangler.json'), '--local', '--persist-to', join(dir, 'd1')]
-  const run = (args: string[]) => wrangler(['d1', ...args, ...base]).stdout
-  run(['migrations', 'apply', 'DB'])
-  run(['execute', 'DB', '--file', join(dir, 'seed.sql')])
-  return { dir, run }
+  await wranglerAsync(['d1', 'migrations', 'apply', 'DB', ...base])
+  await wranglerAsync(['d1', 'execute', 'DB', '--file', join(dir, 'seed.sql'), ...base])
+  return dir
 }
 
-function query<T>(run: (args: string[]) => string, sql: string): T[][] {
-  const out = run(['execute', 'DB', '--json', '--command', sql])
-  return (JSON.parse(out) as { results: T[] }[]).map((result) => result.results)
+/** A throwaway Wrangler project cloned from a cached migrated+seeded template. */
+async function project(migrations: readonly MigrationFile[], seed: string) {
+  const key = templateKey(migrations, seed)
+  let pending = seededTemplates.get(key)
+  if (pending === undefined) {
+    pending = buildSeededTemplate(migrations, seed)
+    seededTemplates.set(key, pending)
+  }
+  const templateDir = await pending
+  const dir = join(currentRun().instancesDir, `upgrade-${randomUUID()}`)
+  cpSync(templateDir, dir, { recursive: true })
+  const persistDir = join(dir, 'd1')
+  const base = ['-c', join(dir, 'wrangler.json'), '--local', '--persist-to', persistDir]
+  const run = async (args: string[]) => (await wranglerAsync(['d1', ...args, ...base])).stdout
+  return { dir, persistDir, run }
 }
 
-function snapshot(run: (args: string[]) => string): Snapshot {
+function snapshot(persistDir: string): Snapshot {
   // GLOB, not LIKE: in LIKE, `_` matches any character, which would also skip a table like
   // `acfx`. table_xinfo, not table_info: generated columns are listed too (hidden 2 and 3).
   // sqlite_sequence is compared too, so a rebuild cannot lower an AUTOINCREMENT high-water mark.
-  const [listing = []] = query<{ t: string; c: string }>(
-    run,
-    "SELECT m.name AS t, p.name AS c FROM sqlite_master m, pragma_table_xinfo(m.name) p WHERE m.type = 'table' AND (m.name NOT GLOB 'sqlite_*' OR m.name = 'sqlite_sequence') AND m.name NOT GLOB '_cf_*' AND m.name <> 'd1_migrations' AND p.hidden IN (0, 2, 3) ORDER BY m.name, p.cid",
-  )
-  const columns = new Map<string, string[]>()
-  for (const { t, c } of listing) columns.set(t, [...(columns.get(t) ?? []), c])
-  const tables = [...columns.keys()]
-  const selects = tables.map((table) => {
-    const list = (columns.get(table) ?? [])
-      .map((column) => `quote(${quoteIdentifier(column)}) AS ${quoteIdentifier(column)}`)
-      .join(', ')
-    // d1_migrations is D1's own AUTOINCREMENT ledger; its sequence moves with every migration.
-    const own = table === 'sqlite_sequence' ? " WHERE name <> 'd1_migrations'" : ''
-    return `SELECT ${list} FROM ${quoteIdentifier(table)}${own}`
+  return withLocalD1(persistDir, (db) => {
+    const listing = db
+      .prepare(
+        "SELECT m.name AS t, p.name AS c FROM sqlite_master m, pragma_table_xinfo(m.name) p WHERE m.type = 'table' AND (m.name NOT GLOB 'sqlite_*' OR m.name = 'sqlite_sequence') AND m.name NOT GLOB '_cf_*' AND m.name <> 'd1_migrations' AND p.hidden IN (0, 2, 3) ORDER BY m.name, p.cid",
+      )
+      .all() as { t: string; c: string }[]
+    const columns = new Map<string, string[]>()
+    for (const { t, c } of listing) columns.set(t, [...(columns.get(t) ?? []), c])
+    const tables = [...columns.keys()]
+    return new Map(
+      tables.map((table) => {
+        const names = columns.get(table) ?? []
+        const list = names
+          .map((column) => `quote(${quoteIdentifier(column)}) AS ${quoteIdentifier(column)}`)
+          .join(', ')
+        // d1_migrations is D1's own AUTOINCREMENT ledger; its sequence moves with every migration.
+        const own = table === 'sqlite_sequence' ? " WHERE name <> 'd1_migrations'" : ''
+        const rows = (
+          db.prepare(`SELECT ${list} FROM ${quoteIdentifier(table)}${own}`).all() as Record<
+            string,
+            string
+          >[]
+        ).map((row) => names.map((name) => String(row[name])))
+        return [table.toLowerCase(), { columns: names.map((name) => name.toLowerCase()), rows }]
+      }),
+    )
   })
-  const results = selects.length === 0 ? [] : query<Record<string, string>>(run, selects.join('; '))
-  return new Map(
-    tables.map((table, index) => {
-      const names = columns.get(table) ?? []
-      const rows = (results[index] ?? []).map((row) => names.map((name) => String(row[name])))
-      return [table.toLowerCase(), { columns: names.map((name) => name.toLowerCase()), rows }]
-    }),
-  )
 }
 
 /** Rows projected onto `columns`, as a multiset: serialized row → count. */
@@ -179,25 +205,28 @@ function failureReason(error: unknown): string {
 }
 
 /** Gaps in `seed` once loaded on the schema `migrations` build: empty tables, all-NULL columns. */
-export function seedCoverage(migrations: readonly MigrationFile[], seed: string): string[] {
-  return coverage(snapshot(project(migrations, seed).run))
+export async function seedCoverage(
+  migrations: readonly MigrationFile[],
+  seed: string,
+): Promise<string[]> {
+  return coverage(snapshot((await project(migrations, seed)).persistDir))
 }
 
 /**
  * Applies `previous` and loads `seed`, then applies `next` and compares every value. `seed` must
  * fit the schema `previous` builds, and must cover it (`seedCoverage`).
  */
-export function checkUpgrade(
+export async function checkUpgrade(
   previous: readonly MigrationFile[],
   next: MigrationFile,
   seed: string,
-): UpgradeResult {
-  const { dir, run } = project(previous, seed)
-  const before = snapshot(run)
+): Promise<UpgradeResult> {
+  const { dir, persistDir, run } = await project(previous, seed)
+  const before = snapshot(persistDir)
   const gaps = coverage(before)
   writeFileSync(join(dir, 'migrations', next.name), next.sql)
   try {
-    run(['migrations', 'apply', 'DB'])
+    await run(['migrations', 'apply', 'DB'])
   } catch (error) {
     return {
       applied: false,
@@ -209,6 +238,6 @@ export function checkUpgrade(
   }
   return {
     applied: true,
-    problems: [...gaps, ...compare(before, snapshot(run), reviewedMarkers(next.sql))],
+    problems: [...gaps, ...compare(before, snapshot(persistDir), reviewedMarkers(next.sql))],
   }
 }

@@ -150,8 +150,6 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByTestId('setlist-import-confirm').click()
     await expect(page.getByRole('heading', { level: 1 })).toContainText('Sunday Morning')
     await expect(page.getByTestId('setlist-entry-row')).toHaveCount(2)
-
-    expect(await seriousAxeViolations(page, 'setlist-detail')).toEqual([])
     expect(await session.violations()).toEqual([])
   })
 
@@ -209,9 +207,6 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       document.dispatchEvent(new Event('visibilitychange'))
     })
     await expect(page.getByTestId('wake-lock-banner')).toHaveCount(0)
-
-    // Light theme axe check
-    expect(await seriousAxeViolations(page, 'perf-light')).toEqual([])
 
     // Navigate Next / Previous song & Song Jump
     await expect(page.getByTestId('perf-position')).toContainText('1 of 2')

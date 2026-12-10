@@ -111,12 +111,10 @@ function found(read: readonly string[]): string[] {
 }
 
 describe('stylesheet imports on the pinned toolchain', () => {
+  // Distinct package.json exports-resolution shapes on the pinned Tailwind/Vite toolchain.
+  // Pure CSS @import syntax variants are covered without Vite in tests/unit/build/notices.test.ts.
   it.each([
     ['a quoted import', '@import "pkg-deep";', ['pkg-deep']],
-    ['no space after @import', '@import"pkg-deep";', ['pkg-deep']],
-    ['url() without quotes', '@import url(pkg-deep);', ['pkg-deep']],
-    ['a relative path into node_modules', '@import "../node_modules/pkg-deep/index.css";', ['pkg-deep']],
-    ['a commented-out import beside a real one', '/* @import "pkg-string"; */\n@import "pkg-deep";', ['pkg-deep']],
     ['a string exports entry with a nested import', '@import "pkg-string";', ['pkg-deep', 'pkg-string']],
     ['the more specific wildcard prefix', '@import "pkg-star/themes/dark.css";', ['pkg-deep', 'pkg-star']],
     ['a wildcard tie broken by its suffix', '@import "pkg-tie/themes/dark.css";', ['pkg-deep', 'pkg-tie']],

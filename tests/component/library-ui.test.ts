@@ -521,13 +521,14 @@ describe('Library search focus and a switch mid-build', () => {
     'builds the new account’s index when a switch lands mid-build',
     { timeout: 30_000 },
     async () => {
-      // Big enough that Alice's index is still building when the switch lands.
-      const many = Array.from({ length: 3000 }, (_, i) => [
+      // Multiple arrangement pages yield to the browser during index build, so indexReady is still
+      // false when the switch lands right after lists arrive.
+      const many = Array.from({ length: 250 }, (_, i) => [
         song(i + 100),
         chart(i + 100, i + 100, `[G]Line ${i}`),
       ]).flat()
       app = await libraryApp(many, '/library', { settle: false })
-      while (app.library.lists === null) await new Promise((resolve) => setTimeout(resolve, 5))
+      while (app.library.lists === null) await new Promise((resolve) => setTimeout(resolve, 0))
       expect(app.library.indexReady).toBe(false)
       await app.switchTo(BOB, [song(40, { title: 'Bob Only' }), chart(40, 40, '[G]Bob sings')])
       const deadline = Date.now() + 10_000
