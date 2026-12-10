@@ -551,9 +551,10 @@ describe('visual editor, a long chart (§14)', () => {
     const best = (run: () => unknown): number => {
       let fastest = Infinity
       for (let round = 0; round < 5; round += 1) {
-        const started = performance.now()
+        const started = process.threadCpuUsage()
         run()
-        fastest = Math.min(fastest, performance.now() - started)
+        const used = process.threadCpuUsage(started)
+        fastest = Math.min(fastest, (used.user + used.system) / 1000)
       }
       return fastest
     }
