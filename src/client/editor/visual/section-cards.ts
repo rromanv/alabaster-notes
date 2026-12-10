@@ -29,7 +29,13 @@ function isCommentSection(node: PMNode): boolean {
   )
 }
 
-function isSectionBoundary(node: PMNode): boolean {
+function isExplicitCardStop(node: PMNode): boolean {
+  if (node.type.name !== 'kept') return false
+  const role = String(node.attrs.role)
+  return role === 'sectionStart' || role === 'sectionEnd' || role === 'literal'
+}
+
+function isCommentCardStop(node: PMNode): boolean {
   if (node.type.name !== 'kept') return false
   const role = String(node.attrs.role)
   return (
@@ -93,7 +99,7 @@ function buildSectionCardDecorations(doc: PMNode): DecorationSet {
           closed = true
           break
         }
-        if (isSectionBoundary(next.node)) break
+        if (isExplicitCardStop(next.node)) break
         end = j
       }
       const cardEnd = closed ? end : trimTrailingBlanks(blocks, i, end)
@@ -110,7 +116,7 @@ function buildSectionCardDecorations(doc: PMNode): DecorationSet {
       let end = i
       for (let j = i + 1; j < blocks.length; j += 1) {
         const next = blocks[j]
-        if (next === undefined || isSectionBoundary(next.node)) break
+        if (next === undefined || isCommentCardStop(next.node)) break
         end = j
       }
       const cardEnd = trimTrailingBlanks(blocks, i, end)

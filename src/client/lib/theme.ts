@@ -1,7 +1,7 @@
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
 
 import { observe, type Observer } from '@/db/library/live'
-import { readPreference, writePreference, type AppTheme } from '@/db/library/preferences'
+import { readStoredPreference, writePreference, type AppTheme } from '@/db/library/preferences'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 
@@ -65,7 +65,14 @@ export function applyAppTheme(theme: AppTheme): void {
 }
 
 const currentTheme = ref<AppTheme>('system')
-let inFlightWrites = 0
+const inFlightByLibrary = new Map<string, number>()
+const writeChains = new Map<string, Promise<void>>()
+
+function adjustInFlight(libraryId: string, delta: 1 | -1): void {
+  const next = (inFlightByLibrary.get(libraryId) ?? 0) + delta
+  if (next <= 0) inFlightByLibrary.delete(libraryId)
+  else inFlightByLibrary.set(libraryId, next)
+}
 
 export function initAppTheme(): AppTheme {
   const initial = readCachedAppTheme()
@@ -76,7 +83,7 @@ export function initAppTheme(): AppTheme {
 
 /**
  * Mounted once in `AppShell` to observe the active songbook's `app.theme` preference without
- * clobbering the pre-mount cached value before Dexie finishes reading.
+ * clobbering a signed-out cached value before Dexie finishes reading or when no row exists yet.
  */
 export function useAppThemeSync(): void {
   const library = useLibraryStore()
@@ -93,14 +100,16 @@ export function useAppThemeSync(): void {
       applyAppTheme(cached)
       return
     }
+    const { libraryId } = session
     observer = observe(
       () => access.library(),
-      (db) => readPreference(db, session.libraryId, 'app.theme'),
+      (db) => readStoredPreference(db, libraryId, 'app.theme'),
       (stored) => {
-        if (inFlightWrites > 0) return
-        currentTheme.value = stored
-        applyAppTheme(stored)
-        writeCachedAppTheme(stored)
+        if ((inFlightByLibrary.get(libraryId) ?? 0) > 0) return
+        const resolved = stored ?? readCachedAppTheme()
+        currentTheme.value = resolved
+        applyAppTheme(resolved)
+        writeCachedAppTheme(resolved)
       },
       () => undefined,
     )
@@ -129,12 +138,20 @@ export function useAppTheme(): {
     const access = library.access()
     const session = library.session
     if (access === null || session === null) return
-    inFlightWrites += 1
-    try {
-      await writePreference(access, session, 'app.theme', next)
-    } finally {
-      inFlightWrites -= 1
-    }
+    const { libraryId } = session
+    adjustInFlight(libraryId, 1)
+    const previous = writeChains.get(libraryId) ?? Promise.resolve()
+    const current = previous
+      .catch(() => undefined)
+      .then(async () => {
+        await writePreference(access, session, 'app.theme', next)
+      })
+      .finally(() => {
+        adjustInFlight(libraryId, -1)
+        if (writeChains.get(libraryId) === current) writeChains.delete(libraryId)
+      })
+    writeChains.set(libraryId, current)
+    await current
   }
 
   return { value: currentTheme, set }

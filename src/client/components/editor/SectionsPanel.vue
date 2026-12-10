@@ -88,6 +88,8 @@ function refused(result: SectionResult): void {
   if (result.ok) return
   if (result.reason === 'lineEnding') notice.value = t('sections.lineEnding')
   else if (result.reason === 'boundary') notice.value = t('sections.boundary')
+  else if (result.reason === 'looseLines') notice.value = t('sections.looseLines')
+  else if (result.reason === 'malformed') notice.value = t('sections.malformed')
 }
 
 // Add ------------------------------------------------------------------------------------------

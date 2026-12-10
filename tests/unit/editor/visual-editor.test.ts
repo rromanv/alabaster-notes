@@ -520,6 +520,24 @@ describe('visual editor', () => {
     expect(chorusEnd?.classList.contains('ce-card')).toBe(true)
     expect(chorusEnd?.classList.contains('ce-card-chorus')).toBe(true)
     expect(chorusEnd?.querySelector('.ce-kept-title')?.textContent).toBe('End of Refrain')
+
+    // Mid-section {tempo}/{time} does not split an explicit card, and a bodyless trailing comment cue stays plain.
+    const withMidTempo = [
+      '{start_of_bridge: Bridge}',
+      '{tempo: 92}',
+      '[Em]Lift high the name',
+      '{end_of_bridge}',
+      '',
+      '{c: Chorus}',
+    ].join('\n')
+    const midHarness = open(withMidTempo)
+    expect(midHarness.editor.view.dom.querySelectorAll('.ce-card-start')).toHaveLength(1)
+    const bridgeEnd = midHarness.editor.view.dom.querySelector<HTMLElement>('.ce-kept-sectionEnd')
+    expect(bridgeEnd?.classList.contains('ce-card-bridge')).toBe(true)
+    expect(bridgeEnd?.classList.contains('ce-card-end')).toBe(true)
+    const trailingNote = midHarness.editor.view.dom.querySelector<HTMLElement>('.ce-kept-note')
+    expect(trailingNote?.dataset.sectionHeading).toBeUndefined()
+    expect(trailingNote?.classList.contains('ce-card')).toBe(false)
   })
 })
 

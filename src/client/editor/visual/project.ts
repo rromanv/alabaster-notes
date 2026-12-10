@@ -75,7 +75,6 @@ const COMMON_META_DIRECTIVES = new Set([
   'scripture',
   'restrictions',
   'midi',
-  'midi-index',
   'footer',
   'header',
 ])
@@ -143,10 +142,66 @@ function roleOf(parsed: ParsedChart, directive: DirectiveRef, index: number): Ke
   }
 }
 
+function commentSectionHeadings(
+  parsed: ParsedChart,
+  literal: ReadonlyMap<number, { end: number; unclosed: boolean }>,
+): Map<number, string> {
+  const candidates: Array<{ readonly line: number; readonly label: string }> = []
+  const headingLines = new Set<number>()
+  for (let i = 0; i < parsed.lines.length; i += 1) {
+    if (literal.has(i)) {
+      i = literal.get(i)?.end ?? i
+      continue
+    }
+    const chartLine = parsed.chartLines[i]
+    const text = parsed.lines[i]?.text ?? ''
+    if (
+      chartLine?.kind !== 'directive' ||
+      chartLine.section !== null ||
+      chartLine.directives.length !== 1
+    ) {
+      continue
+    }
+    const directive = parsed.directives[chartLine.directives[0] ?? -1]
+    if (
+      directive?.kind !== 'comment' ||
+      text.slice(directive.start, directive.end) !== text.trim()
+    ) {
+      continue
+    }
+    const label = parseCommentSectionHeading({
+      kind: 'comment',
+      style: directive.commentStyle ?? 'plain',
+      text: directive.value,
+    })
+    if (label !== null) {
+      candidates.push({ line: i, label })
+      headingLines.add(i)
+    }
+  }
+
+  const promoted = new Map<number, string>()
+  for (const { line, label } of candidates) {
+    let hasBody = false
+    for (let j = line + 1; j < parsed.lines.length; j += 1) {
+      if (literal.has(j) || headingLines.has(j)) break
+      const nextLine = parsed.chartLines[j]
+      if (nextLine === undefined || nextLine.section !== null) break
+      if (nextLine.kind !== 'blank') {
+        hasBody = true
+        break
+      }
+    }
+    if (hasBody) promoted.set(line, label)
+  }
+  return promoted
+}
+
 function keptLine(
   parsed: ParsedChart,
   index: number,
   text: string,
+  commentHeadings: ReadonlyMap<number, string>,
 ): { role: KeptRole; label: string | null; kind: string | null } {
   const line = parsed.chartLines[index]
   if (line?.kind === 'comment') return { role: 'note', label: null, kind: null }
@@ -164,15 +219,9 @@ function keptLine(
     const section = line.section === null ? undefined : parsed.sections[line.section]
     return { role, label: section?.label ?? null, kind: section?.kind ?? null }
   }
-  if (role === 'note' && line.section === null && directive.kind === 'comment') {
-    const heading = parseCommentSectionHeading({
-      kind: 'comment',
-      style: directive.commentStyle ?? 'plain',
-      text: directive.value,
-    })
-    if (heading !== null) {
-      return { role, label: heading, kind: inferCommentSectionKind(heading) }
-    }
+  const commentLabel = commentHeadings.get(index)
+  if (role === 'note' && commentLabel !== undefined) {
+    return { role, label: commentLabel, kind: inferCommentSectionKind(commentLabel) }
   }
   return { role, label: null, kind: null }
 }
@@ -217,6 +266,7 @@ export function project(
     lines.map((line) => line.text),
   )
   if (literal === null) return null
+  const commentHeadings = commentSectionHeadings(parsed, literal)
   const blocks: Block[] = []
   let hasCustom = false
   for (let index = 0; index < lines.length; index += 1) {
@@ -256,7 +306,7 @@ export function project(
       chartLine?.kind === 'unreadable' ||
       chartLine?.kind === 'blank'
         ? { role: 'custom' as const, label: null, kind: null }
-        : keptLine(parsed, index, fullText)
+        : keptLine(parsed, index, fullText, commentHeadings)
     if (kept.role === 'custom') hasCustom = true
     blocks.push({ type: 'kept', raw: line.text, eol: line.terminator, ...kept })
   }

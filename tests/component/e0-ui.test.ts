@@ -209,6 +209,20 @@ describe('SwipeRow (E0-04)', () => {
     await nextTick()
     expect(Number.parseInt(archive.style.width, 10)).toBe(72)
     expect(Number.parseFloat(archive.style.opacity)).toBe(1)
+
+    // Entering Select mode mid-drag tears down the active gesture so further moves cannot slide the row.
+    fg.dispatchEvent(pointerEvent('pointerdown', { clientX: 340, clientY: 20 }))
+    fg.dispatchEvent(pointerEvent('pointermove', { clientX: 200, clientY: 20 }))
+    await nextTick()
+    const selectBtn = app.wrapper
+      .findAll('button')
+      .find((b) => b.text().trim() === t('library.select'))
+    await selectBtn?.trigger('click')
+    await app.settle()
+    fg.dispatchEvent(pointerEvent('pointermove', { clientX: 120, clientY: 20 }))
+    await nextTick()
+    expect(fg.style.transform).toBe('')
+    expect(app.wrapper.find('[data-testid="swipe-end-actions"]').exists()).toBe(false)
   })
 })
 
@@ -456,6 +470,9 @@ describe('SongView Back navigation, Song Map ribbon & section cards (E0-06, E0-0
       `/songs/${songId(1)}`,
     )
 
+    await vi.waitFor(() => {
+      expect(app?.wrapper.find('[data-testid="song-capo-pill"]').exists()).toBe(true)
+    })
     expect(app.wrapper.get('[data-testid="song-key-pill"]').text()).toBe('D')
     expect(app.wrapper.get('[data-testid="song-capo-pill"]').text()).toBe('Capo 2')
     expect(app.wrapper.findAll('[data-testid="chart-section-card"]')).toHaveLength(3)
@@ -579,7 +596,9 @@ describe('SongView Back navigation, Song Map ribbon & section cards (E0-06, E0-0
       [song(1, { title: 'Vamos A Cantar' }), chart(1, 1, mixedChart)],
       `/songs/${songId(1)}`,
     )
-    expect(app.wrapper.findAll('[data-testid="chart-section-card"]')).toHaveLength(3)
+    await vi.waitFor(() => {
+      expect(app?.wrapper.findAll('[data-testid="chart-section-card"]')).toHaveLength(3)
+    })
     expect(
       app.wrapper.findAll('[data-testid="song-map-chip"]').map((c) => c.text().trim()),
     ).toEqual(['I', 'C', 'V1'])
@@ -606,5 +625,13 @@ describe('Settings Appearance switch (E0-01)', () => {
     await app.settle()
     expect(document.documentElement.dataset.theme).toBeUndefined()
     expect(localStorage.getItem('alabaster:theme')).toBeNull()
+  })
+
+  it('preserves a pre-existing signed-out cached theme when the songbook has no stored app.theme row', async () => {
+    localStorage.setItem('alabaster:theme', 'dark')
+    delete document.documentElement.dataset.theme
+    app = await libraryApp([song(1, { title: 'Grace' })], '/settings', { shell: true })
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(localStorage.getItem('alabaster:theme')).toBe('dark')
   })
 })

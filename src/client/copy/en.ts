@@ -615,6 +615,7 @@ export const proposed = {
     'Some sections in this chart can’t be read cleanly, so they can be changed only in Source mode.',
   'sections.boundary':
     'This section shares a line with other text, so it can be moved, duplicated, or deleted only in Source mode.',
+  'sections.looseLines': 'Loose lines sit next to this section, so reorder it in Source mode.',
   'sections.attribute': 'This section’s name is written in a way only Source mode can change.',
   'sections.nameError': 'Section names can’t use curly braces.',
   'sections.commentNameError': 'Use a standard section name like Verse 2, Chorus, or Bridge.',

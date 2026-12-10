@@ -95,17 +95,24 @@ export const PREFERENCE_DEFAULTS: Readonly<PreferenceValues> = {
   'backup.lastExportedAt': null,
 }
 
+export async function readStoredPreference<K extends PreferenceKey>(
+  db: Dexie,
+  libraryId: string,
+  key: K,
+): Promise<PreferenceValue<K> | null> {
+  const schema: z.ZodType<PreferenceValues[K]> = PREFERENCE_SCHEMAS[key]
+  const record = await libraryTables(db).preferences.get(key)
+  if (record?.libraryId !== libraryId) return null
+  const parsed = schema.safeParse(record.value)
+  return parsed.success ? parsed.data : null
+}
+
 export async function readPreference<K extends PreferenceKey>(
   db: Dexie,
   libraryId: string,
   key: K,
 ): Promise<PreferenceValue<K>> {
-  const schema: z.ZodType<PreferenceValues[K]> = PREFERENCE_SCHEMAS[key]
-  const fallback = PREFERENCE_DEFAULTS[key]
-  const record = await libraryTables(db).preferences.get(key)
-  if (record?.libraryId !== libraryId) return fallback
-  const parsed = schema.safeParse(record.value)
-  return parsed.success ? parsed.data : fallback
+  return (await readStoredPreference(db, libraryId, key)) ?? PREFERENCE_DEFAULTS[key]
 }
 
 /** Saves one preference under the same identity check and account lock as every library write. */

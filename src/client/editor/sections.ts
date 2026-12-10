@@ -54,7 +54,7 @@ export type SectionResult =
   | { readonly ok: true; readonly source: string; readonly cursorLine: number }
   | {
       readonly ok: false
-      readonly reason: 'malformed' | 'boundary' | 'name' | 'attribute' | 'lineEnding'
+      readonly reason: 'malformed' | 'boundary' | 'name' | 'attribute' | 'lineEnding' | 'looseLines'
     }
 
 interface Line {
@@ -215,7 +215,10 @@ export function readSections(
 }
 
 /** The sections a changed chart must have, as kind and label pairs. */
-function shape(parsed: ParsedChart): string[] {
+function shape(parsed: ParsedChart, explicitOnly = false): string[] {
+  if (explicitOnly) {
+    return parsed.sections.map((section) => JSON.stringify([section.kind, section.label]))
+  }
   return readSections(parsed.source, parsed).rows.map((row) =>
     JSON.stringify([row.kind, row.label]),
   )
@@ -226,11 +229,13 @@ function checked(
   source: string,
   expected: (current: string[]) => string[],
   cursorLine: number,
+  explicitOnly = false,
 ): SectionResult {
   const after = parseChart(source)
   const ok =
     after.mode === 'structured' &&
-    JSON.stringify(shape(after)) === JSON.stringify(expected(shape(before))) &&
+    JSON.stringify(shape(after, explicitOnly)) ===
+      JSON.stringify(expected(shape(before, explicitOnly))) &&
     !after.issues.some(
       (issue) => issue.code === 'sectionMismatch' || issue.code === 'unclosedBlock',
     )
@@ -289,16 +294,20 @@ export function addSection(
   // The line that was last now has text after it.
   const result = joinExactly(bom, changed, eol)
   if (result === null) return SPLIT
-  const position = after === undefined ? list.rows.length : after.index + 1
+  const explicitPosition =
+    after === undefined
+      ? parsed.sections.length
+      : parsed.sections.filter((section) => section.startLine <= after.startLine).length
   return checked(
     parsed,
     result,
     (current) => [
-      ...current.slice(0, position),
+      ...current.slice(0, explicitPosition),
       JSON.stringify([name, label.trim()]),
-      ...current.slice(position),
+      ...current.slice(explicitPosition),
     ],
     startAt + 1,
+    true,
   )
 }
 
@@ -342,14 +351,19 @@ export function renameSection(source: string, index: number, label: string): Sec
         : `: ${name}`
   const nextText = text.slice(0, directive.valueStart) + value + text.slice(directive.valueEnd)
   const result = source.slice(0, line.start) + nextText + source.slice(line.start + text.length)
+  const explicitOnly = row.origin === 'block'
+  const targetIndex = explicitOnly
+    ? parsed.sections.findIndex((section) => section.startLine === row.startLine)
+    : index
   return checked(
     parsed,
     result,
     (current) =>
       current.map((entry, position) =>
-        position === index ? JSON.stringify([expectedKind, expectedLabel]) : entry,
+        position === targetIndex ? JSON.stringify([expectedKind, expectedLabel]) : entry,
       ),
     row.startLine,
+    explicitOnly,
   )
 }
 
@@ -368,11 +382,16 @@ export function duplicateSection(source: string, index: number): SectionResult {
   ]
   const result = joinExactly(bom, changed, eol)
   if (result === null) return SPLIT
+  const explicitOnly = row.origin === 'block'
+  const targetIndex = explicitOnly
+    ? parsed.sections.findIndex((section) => section.startLine === row.startLine)
+    : index
   return checked(
     parsed,
     result,
-    (current) => [...current.slice(0, index + 1), ...current.slice(index)],
+    (current) => [...current.slice(0, targetIndex + 1), ...current.slice(targetIndex)],
     at + 1,
+    explicitOnly,
   )
 }
 
@@ -387,9 +406,6 @@ export function moveSection(source: string, index: number, direction: -1 | 1): S
   const { bom, lines, eol } = linesOf(source)
   const a = lines.slice(first.startLine, first.endLine + 1)
   const between = lines.slice(first.endLine + 1, second.startLine)
-  if (second.origin === 'comment' && between.some((line) => line.text.trim() !== '')) {
-    return { ok: false, reason: 'boundary' }
-  }
   const b = lines.slice(second.startLine, second.endLine + 1)
   const changed = [
     ...lines.slice(0, first.startLine),
@@ -401,21 +417,58 @@ export function moveSection(source: string, index: number, direction: -1 | 1): S
   const movedTo = direction === -1 ? first.startLine : first.startLine + b.length + between.length
   const result = joinExactly(bom, changed, eol)
   if (result === null) return SPLIT
-  return checked(
-    parsed,
-    result,
-    (current) => {
-      const next = [...current]
-      const left = next[first.index]
-      const right = next[second.index]
-      if (left !== undefined && right !== undefined) {
-        next[first.index] = right
-        next[second.index] = left
-      }
-      return next
-    },
-    movedTo,
-  )
+
+  const bothBlocks = first.origin === 'block' && second.origin === 'block'
+  if (bothBlocks) {
+    const firstBlock = parsed.sections.findIndex((section) => section.startLine === first.startLine)
+    const secondBlock = parsed.sections.findIndex(
+      (section) => section.startLine === second.startLine,
+    )
+    return checked(
+      parsed,
+      result,
+      (current) => {
+        const next = [...current]
+        const left = next[firstBlock]
+        const right = next[secondBlock]
+        if (left !== undefined && right !== undefined) {
+          next[firstBlock] = right
+          next[secondBlock] = left
+        }
+        return next
+      },
+      movedTo,
+      true,
+    )
+  }
+
+  const after = parseChart(result)
+  const afterList = readSections(result, after)
+  const expectedShape = [...shape(parsed, false)]
+  const leftShape = expectedShape[first.index]
+  const rightShape = expectedShape[second.index]
+  if (leftShape !== undefined && rightShape !== undefined) {
+    expectedShape[first.index] = rightShape
+    expectedShape[second.index] = leftShape
+  }
+  const shapeMatches =
+    after.mode === 'structured' &&
+    !after.issues.some(
+      (issue) => issue.code === 'sectionMismatch' || issue.code === 'unclosedBlock',
+    ) &&
+    JSON.stringify(shape(after, false)) === JSON.stringify(expectedShape)
+  if (!shapeMatches) return { ok: false, reason: 'looseLines' }
+
+  const spansMatch = afterList.rows.every((row, position) => {
+    const span = row.endLine - row.startLine + 1
+    if (position === first.index) return span === b.length
+    if (position === second.index) return span === a.length
+    const prev = list.rows[position]
+    return prev !== undefined && span === prev.endLine - prev.startLine + 1
+  })
+  if (!spansMatch) return { ok: false, reason: 'looseLines' }
+
+  return { ok: true, source: result, cursorLine: movedTo }
 }
 
 export function deleteSection(source: string, index: number): SectionResult {
@@ -427,10 +480,15 @@ export function deleteSection(source: string, index: number): SectionResult {
   const kept = changed.length === 0 ? [{ text: '', terminator: '' }] : changed
   const result = joinExactly(bom, kept, eol)
   if (result === null) return SPLIT
+  const explicitOnly = row.origin === 'block'
+  const targetIndex = explicitOnly
+    ? parsed.sections.findIndex((section) => section.startLine === row.startLine)
+    : index
   return checked(
     parsed,
     result,
-    (current) => current.filter((_entry, position) => position !== index),
+    (current) => current.filter((_entry, position) => position !== targetIndex),
     Math.max(0, Math.min(row.startLine, kept.length - 1)),
+    explicitOnly,
   )
 }

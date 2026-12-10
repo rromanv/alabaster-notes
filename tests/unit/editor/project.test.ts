@@ -221,5 +221,14 @@ describe('visual projection', () => {
       'verse',
     ])
     expect(softly?.type === 'kept' ? [softly.label, softly.kind] : null).toEqual([null, null])
+
+    // Bodyless comment cues (e.g., a trailing `{c: Chorus}` cue) stay ordinary notes so Visual
+    // Editor, ChartView, and SectionsPanel agree 1:1.
+    const cueProj = must(project('{c: Verse 1}\n[G]Hello\n\n{c: Chorus}'))
+    const trailingCue = cueProj.blocks.at(-1)
+    expect(trailingCue?.type === 'kept' ? [trailingCue.role, trailingCue.label] : null).toEqual([
+      'note',
+      null,
+    ])
   })
 })

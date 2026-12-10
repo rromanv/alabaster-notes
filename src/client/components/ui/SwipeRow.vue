@@ -50,6 +50,7 @@ const endDrawerEl = ref<HTMLElement | null>(null)
 
 const offset = ref(0)
 const dragging = ref(false)
+const dragRowWidth = ref(0)
 
 let activePointerId: number | null = null
 let startX = 0
@@ -64,13 +65,17 @@ const showStart = computed(() => props.hasStartActions && offset.value > 0)
 const showEnd = computed(() => props.hasEndActions && offset.value < 0)
 
 function startCommitThreshold(): number {
-  const width = rootEl.value?.offsetWidth ?? 0
-  return Math.max(props.startWidth + FULL_SWIPE_EXTRA_PX, Math.round(width * FULL_SWIPE_RATIO))
+  return Math.max(
+    props.startWidth + FULL_SWIPE_EXTRA_PX,
+    Math.round(dragRowWidth.value * FULL_SWIPE_RATIO),
+  )
 }
 
 function endCommitThreshold(): number {
-  const width = rootEl.value?.offsetWidth ?? 0
-  return Math.max(props.endWidth + FULL_SWIPE_EXTRA_PX, Math.round(width * FULL_SWIPE_RATIO))
+  return Math.max(
+    props.endWidth + FULL_SWIPE_EXTRA_PX,
+    Math.round(dragRowWidth.value * FULL_SWIPE_RATIO),
+  )
 }
 
 const startCommit = computed(
@@ -138,6 +143,14 @@ function resetGesture(): void {
   activePointerId = null
   lock = 'none'
   dragging.value = false
+  dragRowWidth.value = 0
+}
+
+function abortGesture(): void {
+  if (activePointerId !== null) {
+    releaseCapture(activePointerId)
+    resetGesture()
+  }
 }
 
 function onPointerDown(event: PointerEvent): void {
@@ -166,7 +179,7 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (activePointerId === null || event.pointerId !== activePointerId) return
+  if (props.disabled || activePointerId === null || event.pointerId !== activePointerId) return
   const dx = event.clientX - startX
   const dy = event.clientY - startY
 
@@ -186,6 +199,7 @@ function onPointerMove(event: PointerEvent): void {
         return
       }
       lock = 'horizontal'
+      dragRowWidth.value = rootEl.value?.offsetWidth ?? 0
       dragging.value = true
       suppressNextClick = true
       clearSuppressTimer()
@@ -203,7 +217,7 @@ function onPointerMove(event: PointerEvent): void {
   }
 
   const raw = startOffset + dx
-  const width = rootEl.value?.offsetWidth ?? 0
+  const width = dragRowWidth.value
   const min = props.hasEndActions
     ? -(props.fullSwipeEnd
         ? Math.max(props.endWidth + 72, Math.round(width * 0.75))
@@ -359,21 +373,30 @@ watch(
 watch(
   () => props.disabled,
   (disabled) => {
-    if (disabled) close(true)
+    if (disabled) {
+      abortGesture()
+      close(true)
+    }
   },
 )
 
 watch(
   () => props.hasStartActions,
   (enabled) => {
-    if (!enabled && offset.value > 0) close(true)
+    if (!enabled && offset.value > 0) {
+      abortGesture()
+      close(true)
+    }
   },
 )
 
 watch(
   () => props.hasEndActions,
   (enabled) => {
-    if (!enabled && offset.value < 0) close(true)
+    if (!enabled && offset.value < 0) {
+      abortGesture()
+      close(true)
+    }
   },
 )
 

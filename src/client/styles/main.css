@@ -1,6 +1,26 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 
+@custom-variant dark {
+  &:where(
+    [data-perf-theme='dark'],
+    [data-perf-theme='dark'] *,
+    [data-theme='dark']:not([data-perf-theme='light']),
+    [data-theme='dark']:not([data-perf-theme='light']) *
+  ) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(
+      :not([data-theme='light']):not([data-theme='light'] *):not([data-perf-theme='light']):not(
+          [data-perf-theme='light'] *
+        )
+    ) {
+      @slot;
+    }
+  }
+}
+
 /*
  * Hybrid Integrated Accent Bridge theme (PRD §5.3, Slice E0).
  * Light: Parchment & Terracotta with Warm Gold bridge accent (#85560B AA text/star stroke).

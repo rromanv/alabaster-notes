@@ -94,8 +94,14 @@ function sliceBetween(startMarker: string, endMarker?: string): string {
   return CSS.slice(start, end)
 }
 
-const light = sliceBetween(':root {', '@media (prefers-color-scheme: dark)')
-const dark = sliceBetween('@media (prefers-color-scheme: dark)', "html[data-theme='light']")
+const light = sliceBetween(
+  ':root {',
+  "@media (prefers-color-scheme: dark) {\n  :root:where(:not([data-theme='light'])) {",
+)
+const dark = sliceBetween(
+  "@media (prefers-color-scheme: dark) {\n  :root:where(:not([data-theme='light'])) {",
+  "html[data-theme='light']",
+)
 const appDark = sliceBetween("html[data-theme='dark'] {", '@theme inline')
 const perfLight = sliceBetween("html[data-perf-theme='light'] {", "html[data-perf-theme='dark']")
 const perfDark = sliceBetween(
@@ -174,7 +180,8 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + app dark + all 7 Perfo
     expect(CSS).not.toContain('color-mix(in oklch')
   })
 
-  it('scopes prefers-color-scheme dark queries with :where() so Performance Mode overrides always win', () => {
+  it('scopes prefers-color-scheme dark queries with :where() and binds Tailwind dark: variant to data-theme', () => {
+    expect(CSS).toContain('@custom-variant dark')
     expect(CSS).toContain(":root:where(:not([data-theme='light']))")
     expect(CSS).toContain(
       "html[data-perf-contrast='high'][data-perf-theme='system']:where(:not([data-theme='light']))",

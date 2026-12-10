@@ -203,6 +203,56 @@ describe('sections', () => {
       '{c: Bridge}',
       '[C]Two',
     ].join('\n')
-    expect(moveSection(withLoose, 1, -1)).toEqual({ ok: false, reason: 'boundary' })
+    expect(moveSection(withLoose, 1, -1)).toEqual({ ok: false, reason: 'looseLines' })
+
+    // Refuse moving a comment section down past an explicit block followed by trailing loose text / {chorus}.
+    const withTrailing = [
+      '{title: Song}',
+      '',
+      '{c: Verse 1}',
+      '[G]First verse line',
+      '',
+      '{start_of_chorus: Chorus}',
+      '[C]Chorus line',
+      '{end_of_chorus}',
+      '',
+      '{chorus}',
+    ].join('\n')
+    expect(moveSection(withTrailing, 0, 1)).toEqual({ ok: false, reason: 'looseLines' })
+    expect(moveSection(withTrailing, 1, -1)).toEqual({ ok: false, reason: 'looseLines' })
+
+    // Swapping across a bodyless comment cue between sections is safe and round-trips.
+    const withCueBetween = [
+      '{start_of_verse: Verse 1}',
+      '[G]One',
+      '{end_of_verse}',
+      '',
+      '{c: Chorus}',
+      '',
+      '{c: Bridge}',
+      '[C]Two',
+    ].join('\n')
+    const swappedCue = ok(moveSection(withCueBetween, 1, -1))
+    expect(readSections(swappedCue).rows.map((row) => row.label)).toEqual(['Bridge', 'Verse 1'])
+    expect(ok(moveSection(swappedCue, 0, 1))).toBe(withCueBetween)
+
+    // Deleting an explicit block directly under a bodyless comment heading still succeeds.
+    const underBodyless = [
+      '{c: Verse 1}',
+      '{start_of_verse}',
+      'a',
+      '{end_of_verse}',
+      '[G] ending',
+    ].join('\n')
+    expect(ok(deleteSection(underBodyless, 0))).toBe('{c: Verse 1}\n[G] ending')
+
+    const underChorusCue = [
+      '{c: Chorus}',
+      '{start_of_verse: Verse 1}',
+      'a',
+      '{end_of_verse}',
+      'x',
+    ].join('\n')
+    expect(ok(deleteSection(underChorusCue, 0))).toBe('{c: Chorus}\nx')
   })
 })
