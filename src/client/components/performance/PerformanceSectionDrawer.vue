@@ -9,6 +9,7 @@ import {
   DialogRoot,
   DialogTitle,
 } from 'reka-ui'
+import { watch } from 'vue'
 
 import { Button } from '@/components/ui/button'
 import { t } from '@/copy/en'
@@ -37,6 +38,13 @@ const TONE_CLASSES: Readonly<Record<SectionTone, string>> = {
 }
 
 let jumpedThisClose = false
+
+watch(
+  () => props.open,
+  (open) => {
+    if (open) jumpedThisClose = false
+  },
+)
 
 function onSelectSection(blockIndex: number): void {
   if (readiness.resuming) return

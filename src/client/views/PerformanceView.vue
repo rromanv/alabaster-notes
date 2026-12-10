@@ -225,6 +225,12 @@ const scrolling = ref(false)
 const scrollAreaRef = useTemplateRef<HTMLElement>('scrollAreaRef')
 const pedalGate = createPedalGate()
 let pendingPageTarget: { readonly top: number; readonly expiresAt: number } | null = null
+let pendingSectionIndex: { readonly index: number; readonly expiresAt: number } | null = null
+
+function clearPendingScrollTargets(): void {
+  pendingPageTarget = null
+  pendingSectionIndex = null
+}
 
 const unsubWake = wakeLock.subscribe((next) => {
   wakeLockState.value = next
@@ -292,7 +298,7 @@ onBeforeUnmount(() => {
   unsubWake()
   unsubScroll()
   pedalGate.reset()
-  pendingPageTarget = null
+  clearPendingScrollTargets()
   autoScroller.dispose()
   void wakeLock.stop()
   // AM15a: Broadcast `performance-ended` strictly AFTER the shared Web Lock settles and releases.
@@ -331,7 +337,7 @@ watch(activeSessionKey, () => {
   applyMessage.value = null
   activeChord.value = null
   sectionsOpen.value = false
-  pendingPageTarget = null
+  clearPendingScrollTargets()
   pedalGate.reset()
   autoScroller.reset()
   if (scrollAreaRef.value !== null) scrollAreaRef.value.scrollTop = 0
@@ -461,6 +467,13 @@ watch(layout, () => {
 
 const songMapEntries = computed(() =>
   layout.value === null ? [] : buildSongMap(layout.value.blocks),
+)
+
+watch(
+  () => songMapEntries.value.length,
+  (len) => {
+    if (len < 2) sectionsOpen.value = false
+  },
 )
 
 const stageCapoApplicable = computed(
@@ -746,7 +759,7 @@ const nextUpTempoBadge = computed(() => {
 function goToEntry(entryId: string): void {
   if (!isSetlistMode.value || setlistId.value === '') return
   activeChord.value = null
-  pendingPageTarget = null
+  clearPendingScrollTargets()
   autoScroller.pause()
   void router.replace({
     name: 'perform-setlist',
@@ -807,7 +820,7 @@ function jumpToSection(blockIndex: number): void {
   if (container === null || sectionEl === null) return
   autoScroller.pause()
   activeChord.value = null
-  pendingPageTarget = null
+  clearPendingScrollTargets()
   activeSectionBlockIndex.value = blockIndex
   const topOffset =
     sectionEl.getBoundingClientRect().top -
@@ -830,16 +843,23 @@ function jumpToSection(blockIndex: number): void {
 function jumpRelativeSection(delta: -1 | 1): void {
   const entries = songMapEntries.value
   if (entries.length < 2) return
-  const currentBlock = detectCurrentSectionBlockIndex()
-  const idx = entries.findIndex((entry) => entry.blockIndex === currentBlock)
+  const now = Date.now()
+  const idx =
+    pendingSectionIndex !== null && now < pendingSectionIndex.expiresAt
+      ? Math.min(entries.length - 1, Math.max(0, pendingSectionIndex.index))
+      : entries.findIndex((entry) => entry.blockIndex === detectCurrentSectionBlockIndex())
   const nextIndex = Math.min(entries.length - 1, Math.max(0, (idx < 0 ? 0 : idx) + delta))
   const target = entries[nextIndex]
-  if (target !== undefined) jumpToSection(target.blockIndex)
+  if (target !== undefined) {
+    jumpToSection(target.blockIndex)
+    pendingSectionIndex = prefersReducedMotion() ? null : { index: nextIndex, expiresAt: now + 450 }
+  }
 }
 
 function pageScroll(direction: -1 | 1): void {
   autoScroller.pause()
   activeChord.value = null
+  pendingSectionIndex = null
   const el = scrollAreaRef.value
   if (el === null) return
   const now = Date.now()
@@ -865,7 +885,7 @@ function pageScroll(direction: -1 | 1): void {
 }
 
 function onResetAutoScroll(): void {
-  pendingPageTarget = null
+  clearPendingScrollTargets()
   autoScroller.reset()
 }
 
@@ -912,8 +932,11 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 function isInteractiveControlTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
-  if (target.closest('[data-chord-popover]') !== null) return false
-  return target.closest('button, a[href], summary, [role="button"], [role="menuitem"]') !== null
+  return (
+    target.closest(
+      'button, a[href], summary, [role="button"], [role="menuitem"], [role="radio"]',
+    ) !== null
+  )
 }
 
 // Single source of truth for stage keyboard & Bluetooth HID pedal input (replaces C1 listener).
@@ -1122,10 +1145,10 @@ const missingEntryName = computed(() =>
       tabindex="0"
       class="min-h-0 flex-1 overflow-y-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] py-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       data-testid="perf-scroll-area"
-      @wheel.passive="pendingPageTarget = null"
+      @wheel.passive="clearPendingScrollTargets()"
       @touchstart.passive="
         (e) => {
-          pendingPageTarget = null
+          clearPendingScrollTargets()
           swipe.onTouchStart(e)
         }
       "
@@ -1348,7 +1371,7 @@ const missingEntryName = computed(() =>
               </span>
               <span
                 v-if="nextUpTempoBadge !== null"
-                class="rounded bg-raised px-1.5 py-0.5 text-[11px] font-medium text-foreground tabular-nums"
+                class="max-w-28 truncate rounded bg-raised px-1.5 py-0.5 text-[11px] font-medium text-foreground tabular-nums"
                 data-testid="perf-next-up-tempo"
               >
                 {{ nextUpTempoBadge }}

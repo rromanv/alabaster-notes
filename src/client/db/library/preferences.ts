@@ -133,7 +133,14 @@ const SongStageOverridesSchema: z.ZodType<SongStageOverrides> = z
   .transform((raw) => {
     const out: Record<string, SongStageOverride> = {}
     for (const [songId, value] of Object.entries(raw)) {
-      if (songId.trim() === '' || songId === '__proto__' || songId === 'constructor') continue
+      if (
+        songId.trim() === '' ||
+        songId === '__proto__' ||
+        songId === 'constructor' ||
+        songId === 'prototype'
+      ) {
+        continue
+      }
       const parsed = SongStageOverrideEntrySchema.safeParse(value)
       if (parsed.success) out[songId] = parsed.data
     }

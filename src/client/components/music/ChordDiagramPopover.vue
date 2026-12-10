@@ -50,6 +50,7 @@ watch(
 
 const isOpen = computed(() => props.selection !== null)
 
+// Reka PopoverContent overwrites aria-labelledby with triggerId ("") when no PopoverTrigger exists.
 watch(
   [isOpen, headingEl],
   ([open, el]) => {
@@ -138,7 +139,6 @@ function onCloseAutoFocus(event: Event): void {
       align="center"
       :side-offset="8"
       :aria-label="headerTitle"
-      :aria-labelledby="headingId"
       data-chord-popover=""
       data-testid="chord-diagram-popover"
       class="flex w-80 flex-col gap-3 p-3.5"
@@ -190,6 +190,7 @@ function onCloseAutoFocus(event: Event): void {
       <ToggleGroup
         type="single"
         variant="filter"
+        :roving-focus="false"
         :model-value="previewInstrument"
         :aria-label="t('diagram.popover.instrumentSwitch')"
         class="grid w-full grid-cols-2"

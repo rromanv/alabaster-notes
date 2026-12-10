@@ -242,8 +242,36 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
     // Header subtitle suppresses duplicate guitar-capo figcaption
     expect(document.body.querySelector('[data-testid="guitar-capo"]')).toBeNull()
 
+    // Both Guitar and Piano buttons are directly Tab-reachable (rovingFocus disabled so stage
+    // arrow pedals never trap keyboard users out of Piano preview), and Space activates them
+    // cleanly without triggering auto-scroll.
+    const guitarBtn = must(
+      document.body.querySelector<HTMLButtonElement>('[data-testid="chord-popover-guitar"]'),
+      'guitar toggle',
+    )
+    const pianoBtn = must(
+      document.body.querySelector<HTMLButtonElement>('[data-testid="chord-popover-piano"]'),
+      'piano toggle',
+    )
+    expect(guitarBtn.tabIndex).toBe(0)
+    expect(pianoBtn.tabIndex).toBe(0)
+    pianoBtn.focus()
+    const spaceOnPiano = new KeyboardEvent('keydown', {
+      key: ' ',
+      code: 'Space',
+      bubbles: true,
+      cancelable: true,
+    })
+    pianoBtn.dispatchEvent(spaceOnPiano)
+    await app.settle()
+    expect(spaceOnPiano.defaultPrevented).toBe(false)
+    expect(
+      app.wrapper.get('[data-testid="perf-autoscroll-toggle"]').attributes('aria-pressed'),
+    ).toBe('false')
+    expect(document.body.querySelector('[data-testid="chord-diagram-popover"]')).not.toBeNull()
+
     // Switch preview to Piano -> sounding A without capo subtitle
-    document.body.querySelector<HTMLButtonElement>('[data-testid="chord-popover-piano"]')?.click()
+    pianoBtn.click()
     await app.settle()
     expect(
       must(
