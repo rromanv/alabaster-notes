@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
 import { mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 
@@ -13,6 +14,7 @@ import type {
   TunerTrackLike,
 } from '@/performance/tuner-controller'
 import type { TunerPresetId } from '@/performance/tuner-presets'
+import ToolsView from '@/views/ToolsView.vue'
 
 import type { SnapshotItem } from '../../src/shared/api/snapshot'
 
@@ -370,5 +372,107 @@ describe('Slice E2: Offline Tuner Dialog & Song View Integration', () => {
       expect(document.querySelector('[data-testid="tuner-dialog"]')).toBeNull()
     })
     expect(document.activeElement).toBe(moreBtn)
+  })
+
+  it('runs standalone Metronome and Tuner in ToolsView and stops audio/mic when switching segments', async () => {
+    const activeWave = synthSine(440)
+    const stopTrack = vi.fn()
+    const closeCtx = vi.fn(() => Promise.resolve())
+    const rafCallbacks: FrameRequestCallback[] = []
+    let fakeNow = 0
+
+    const track: TunerTrackLike = { stop: stopTrack }
+    const stream: TunerMediaStreamLike = { getTracks: () => [track] }
+    const analyser: TunerAnalyserLike = {
+      fftSize: 4096,
+      smoothingTimeConstant: 0,
+      getFloatTimeDomainData: (target) => {
+        target.set(activeWave.subarray(0, target.length))
+      },
+      disconnect: vi.fn(),
+    }
+    const ctx: TunerAudioContextLike = {
+      state: 'running',
+      sampleRate: 48_000,
+      resume: () => Promise.resolve(),
+      close: closeCtx,
+      createMediaStreamSource: () => ({ connect: vi.fn(), disconnect: vi.fn() }),
+      createAnalyser: () => analyser,
+    }
+
+    const wrapper = mount(ToolsView, {
+      attachTo: document.body,
+      global: { plugins: [createPinia()] },
+      props: {
+        metronomeOptions: {
+          createAudioContext: () => null,
+          audioSessionHost: null,
+          doc: null,
+          win: null,
+        },
+        tunerControllerOptions: {
+          getUserMedia: () => Promise.resolve(stream),
+          createAudioContext: () => ctx,
+          audioSessionHost: null,
+          nowMs: () => fakeNow,
+          requestFrame: (cb) => {
+            rafCallbacks.push(cb)
+            return rafCallbacks.length
+          },
+          cancelFrame: () => undefined,
+          doc: null,
+          win: null,
+        },
+      },
+    })
+
+    // Defaults to Metronome at 80 BPM 4/4, click OFF
+    expect(wrapper.get('[data-testid="tools-metro-bpm"]').text()).toBe('80')
+    expect(wrapper.findAll('[data-testid="tools-beat-pip"]')).toHaveLength(4)
+    expect(wrapper.get('[data-testid="tools-metro-click"]').attributes('aria-pressed')).toBe(
+      'false',
+    )
+
+    // Adjust BPM (+5, -1 => 84), select 6/8 (6 pips), start 1-bar count-in
+    await wrapper.get('[data-testid="tools-bpm-plus-5"]').trigger('click')
+    await wrapper.get('[data-testid="tools-bpm-minus-1"]').trigger('click')
+    expect(wrapper.get('[data-testid="tools-metro-bpm"]').text()).toBe('84')
+    await wrapper.get('[data-testid="tools-meter-6-8"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="tools-beat-pip"]')).toHaveLength(6)
+    await wrapper.get('[data-testid="tools-metro-count-in"]').trigger('click')
+    expect(wrapper.get('[data-testid="tools-count-in-badge"]').text()).toBe(
+      format('perform.timing.countInProgress', { beat: 1, total: 6 }),
+    )
+    expect(wrapper.get('[data-testid="tools-metro-toggle"]').attributes('aria-pressed')).toBe(
+      'true',
+    )
+
+    // Switch to Tuner -> metronome stops immediately, tuner detects A4 in tune
+    await wrapper.get('[data-testid="tools-tab-tuner"]').trigger('click')
+    await nextTick()
+    expect(wrapper.get('[data-testid="tools-metro-toggle"]').attributes('aria-pressed')).toBe(
+      'false',
+    )
+
+    await wrapper.get('[data-testid="tuner-toggle"]').trigger('click')
+    await vi.waitFor(() => {
+      expect(rafCallbacks.length).toBeGreaterThan(0)
+    })
+    fakeNow += 60
+    rafCallbacks.shift()?.(fakeNow)
+    await nextTick()
+    expect(wrapper.get('[data-testid="tuner-note"]').text()).toBe('A4')
+    expect(wrapper.get('[data-testid="tuner-direction"]').text()).toBe(t('tuner.inTune'))
+
+    // Switch back to Metronome -> mic track stopped cleanly, reset restores 80 BPM 4/4
+    await wrapper.get('[data-testid="tools-tab-metronome"]').trigger('click')
+    await nextTick()
+    expect(stopTrack).toHaveBeenCalledTimes(1)
+    expect(closeCtx).toHaveBeenCalledTimes(1)
+    await wrapper.get('[data-testid="tools-metro-reset"]').trigger('click')
+    expect(wrapper.get('[data-testid="tools-metro-bpm"]').text()).toBe('80')
+    expect(wrapper.findAll('[data-testid="tools-beat-pip"]')).toHaveLength(4)
+
+    wrapper.unmount()
   })
 })

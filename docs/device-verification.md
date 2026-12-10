@@ -352,12 +352,13 @@ Run on **preview** (`v1.3.0-preview.<sha>` in **Settings → About**) on physica
    - Run the visual BPM pulse and 1-bar count-in (e.g., `72 · 4/4` and `66 · 6/8`) for 1–2 minutes alongside a reference metronome on physical iPhone/iPad; confirm zero audible/visual drift and smooth mid-bar click toggling without skipped or doubled beats.
    - Check beat-pip hierarchy (downbeat, secondary accent, regular beat, and hollow inactive baseline) across Light, Dark, and High Contrast Performance themes, and with iOS **Reduce Motion** enabled.
 3. **Physical Microphone Permission, Real-Instrument Tuning & Post-Mic Audio Routing:**
-   - Open the offline **Tuner** from both Performance Mode and **Song View → More song actions → Tuner** in airplane mode.
+   - Open the offline **Tuner** from Performance Mode, **Song View → More song actions → Tuner**, and the standalone **Tools** tab (**Metronome | Tuner**) in airplane mode.
    - Tap **Start Tuner**, allow microphone access, and tune a real guitar, bass, ukulele, or violin (or reference tone) across **Chromatic** and instrument presets (both Auto string detection and tap-to-lock string).
-   - Confirm steady cents-gauge tracking (including immediately on first permission grant), verify the orange iOS microphone indicator disappears immediately upon tapping **Stop Tuner**, closing the dialog, or switching apps, and verify denying microphone permission displays calm recovery guidance.
-   - Immediately after closing the Tuner, turn click sound ON in Performance Mode and confirm normal speaker volume (not stuck on low-volume earpiece routing).
-4. **Responsive Stage Fit (iPhone Portrait/Landscape & iPad):**
-   - Confirm Performance Mode header, timing strip (including during 1-bar count-in and `12/8`), **Tempo & Meter** popover, **Tuner** dialog (including scrolling cleanly on landscape iPhone), chart, and footer fit with zero horizontal overflow and comfortable 44×44 touch targets.
+   - Confirm steady cents-gauge tracking (including immediately on first permission grant), verify the orange iOS microphone indicator disappears immediately upon tapping **Stop Tuner**, closing the dialog, switching back to **Metronome** in **Tools**, or switching apps, and verify denying microphone permission displays calm recovery guidance.
+   - Immediately after closing the Tuner (or switching **Tuner → Metronome** on **Tools**), turn click sound ON and confirm normal speaker volume (not stuck on low-volume earpiece routing).
+4. **Responsive Stage & Tools Fit (iPhone Portrait/Landscape & iPad):**
+   - Confirm bottom/sidebar tabs show `Library · Tools · Setlists · Settings` (with drafts accessible via **Library → Filter → Status → Drafts**).
+   - Confirm Performance Mode header, timing strip (including during 1-bar count-in and `12/8`), **Tempo & Meter** popover, **Tuner** dialog (including scrolling cleanly on landscape iPhone), **Tools** view (**Metronome** and **Tuner** segments), chart, and footer fit with zero horizontal overflow and comfortable 44×44 touch targets.
 
 | Check | Device / OS / Browser | Observation | Pass? |
 | --- | --- | --- | --- |

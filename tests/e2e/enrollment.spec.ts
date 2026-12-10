@@ -120,7 +120,9 @@ test('E1. enrollment: progress, saved counts, Ready offline, one device, the who
   await expect(page.getByTestId('song-count')).toHaveText(
     format('library.count.other', { count: ALICE.songs }),
   )
-  await page.getByRole('link', { name: 'Drafts', exact: true }).click()
+  await page.getByTestId('filters-trigger').click()
+  await page.getByTestId('filter-status').selectOption('drafts')
+  await page.keyboard.press('Escape')
   await expect(page.getByTestId('song-count')).toHaveText(
     format('drafts.count.other', { count: ALICE.drafts }),
   )

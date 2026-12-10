@@ -41,7 +41,7 @@ const cacheOf = (build: { id: string }) => (name: string) =>
 function bOnlyChunk(): string {
   const inA = new Set(readdirSync(`${BUILD_A.dir}/assets`))
   const chunk = readdirSync(`${BUILD_B.dir}/assets`).find(
-    (name) => name.startsWith('DraftsView-') && !inA.has(name),
+    (name) => name.startsWith('SetlistsView-') && !inA.has(name),
   )
   if (chunk === undefined) throw new Error('No B-only chunk found')
   return `/assets/${chunk}`
@@ -101,8 +101,8 @@ test('4. an update installs in the background and never disrupts the running win
 
   // Offline, the page still opens an A route it never visited.
   await server.stop()
-  await page.getByRole('link', { name: 'Drafts', exact: true }).click()
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Drafts')
+  await page.getByRole('link', { name: 'Setlists', exact: true }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Setlists')
   // A3: the browser is still online and the API answered signed out at launch (§15 C7).
   await expect(page.getByTestId('library-gate').locator('p')).toHaveText(t('enroll.signInToFinish'))
   expect(await session.violations()).toEqual([])

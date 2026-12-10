@@ -548,24 +548,26 @@ describe('SongView Back navigation, Song Map ribbon & section cards (E0-06, E0-0
     expect(app.router.currentRoute.value.query.fav).toBe('1')
   })
 
-  it('returns cleanly from Drafts -> Song and filtered Library -> Song under createStandaloneWebHistory (installed PWA)', async () => {
+  it('returns cleanly from filtered Library (drafts) -> Song under createStandaloneWebHistory (installed PWA)', async () => {
     app = await libraryApp(
       [
         song(1, { title: 'Draft Hymn', isDraft: true }),
         chart(1, 1, '{title: Draft Hymn}\n[G]Line'),
       ],
-      '/drafts',
+      '/library?status=drafts',
       { history: createStandaloneWebHistory() },
     )
-    expect(getSongListOrigin()?.name).toBe('drafts')
+    expect(getSongListOrigin()?.name).toBe('library')
+    expect(getSongListOrigin()?.query.status).toBe('drafts')
 
     await app.router.push(`/songs/${songId(1)}`)
     await app.settle()
-    // Under standalone history, history.state.back is null; Back still returns to Drafts in 1 click.
+    // Under standalone history, history.state.back is null; Back still returns to filtered Library in 1 click.
     expect(window.history.state?.back ?? null).toBeNull()
     await app.wrapper.get('[data-testid="song-back"]').trigger('click')
     await app.settle()
-    expect(app.router.currentRoute.value.name).toBe('drafts')
+    expect(app.router.currentRoute.value.name).toBe('library')
+    expect(app.router.currentRoute.value.query.status).toBe('drafts')
   })
 
   it('falls back to Library when deep-linking directly to a song', async () => {

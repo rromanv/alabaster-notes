@@ -30,6 +30,7 @@ describe('build checks', () => {
   const LAZY = ['/assets/music.js', '/assets/jszip.js', '/assets/visual.js', '/assets/source.js']
   /** The screens and editor chunks every passing build has (B3 PLAN.md §2.3, C1 §6, C2 §3). */
   const editorChunks = (): ChunkRecord[] => [
+    chunk('assets/ToolsView.js', ['src/client/views/ToolsView.vue']),
     chunk('assets/SongView.js', ['src/client/views/SongView.vue']),
     chunk('assets/ImportView.js', ['src/client/views/ImportView.vue']),
     chunk('assets/SetlistsView.js', ['src/client/views/SetlistsView.vue']),
@@ -91,6 +92,7 @@ describe('build checks', () => {
     const chunks = [
       chunk('assets/index.js', ['src/client/main.ts'], { isEntry: true }),
       chunk('assets/LibraryView.js', ['src/client/views/LibraryView.vue']),
+      chunk('assets/ToolsView.js', ['src/client/views/ToolsView.vue']),
       chunk('assets/ImportView.js', ['src/client/views/ImportView.vue']),
       chunk('assets/SetlistsView.js', ['src/client/views/SetlistsView.vue']),
       chunk('assets/SetlistDetailView.js', ['src/client/views/SetlistDetailView.vue']),

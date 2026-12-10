@@ -12,7 +12,7 @@ import { documentTitle, type CopyKey } from '@/copy/en'
 import { focusHeading, requestHeadingFocus } from '@/lib/route-focus'
 
 export interface SongListOrigin {
-  readonly name: 'library' | 'drafts'
+  readonly name: 'library'
   readonly fullPath: string
   readonly query: LocationQuery
 }
@@ -137,11 +137,12 @@ export function createAppRouter(
         meta: { titleKey: 'import.title' },
       },
       {
-        path: '/drafts',
-        name: 'drafts',
-        component: () => import('@/views/DraftsView.vue'),
-        meta: { titleKey: 'nav.drafts' },
+        path: '/tools',
+        name: 'tools',
+        component: () => import('@/views/ToolsView.vue'),
+        meta: { titleKey: 'nav.tools' },
       },
+      { path: '/drafts', redirect: '/library?status=drafts' },
       {
         path: '/setlists',
         name: 'setlists',
@@ -189,9 +190,9 @@ export function createAppRouter(
 
   router.afterEach((to, from, failure) => {
     if (failure !== undefined) return
-    // Track the most recent Library/Drafts location (including filter query changes) before the
+    // Track the most recent Library location (including filter query changes) before the
     // same-path early return so SongView Back restores filters under both tab and standalone history.
-    if (to.name === 'library' || to.name === 'drafts') {
+    if (to.name === 'library') {
       songListOrigin = {
         name: to.name,
         fullPath: to.fullPath,

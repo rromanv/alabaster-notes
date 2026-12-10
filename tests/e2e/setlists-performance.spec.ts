@@ -591,7 +591,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
         .poll(() =>
           page.evaluate(() => {
             const els = document.querySelectorAll<HTMLElement>(
-              '[data-testid="perf-timing-strip"] button, [data-testid="perf-timing-popover"] button, [data-testid="tuner-dialog"] button',
+              '[data-testid="perf-timing-strip"] button, [data-testid="perf-timing-popover"] button, [data-testid="tuner-dialog"] button, [data-testid="tools-view"] button',
             )
             const bad: string[] = []
             for (const el of els) {
@@ -698,6 +698,42 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByTestId('perf-contrast-high').click()
     await page.getByRole('button', { name: t('action.done') }).click()
     expect(await seriousAxeViolations(page, 'e2-timing-dark-high-contrast')).toEqual([])
+
+    // Standalone Tools tab offline: Metronome + Tuner without any song selected & /drafts redirect
+    await page.goto(`${proxy.origin}/tools`)
+    await expect(page.getByTestId('tools-view')).toBeVisible()
+    await expect(page.getByTestId('tools-metro-bpm')).toHaveText('80')
+    await checkViewportTargetsAndOverflow(390)
+    await page.getByTestId('tools-meter-6-8').click()
+    await expect(page.getByTestId('tools-beat-pip')).toHaveCount(6)
+    await page.getByTestId('tools-metro-count-in').click()
+    await expect(page.getByTestId('tools-count-in-badge')).toHaveText(
+      format('perform.timing.countInProgress', { beat: 1, total: 6 }),
+    )
+    await page.getByTestId('tools-metro-click').click()
+    await expect(page.getByTestId('tools-audio-fallback')).toBeVisible()
+    expect(await seriousAxeViolations(page, 'e2-tools-metronome')).toEqual([])
+
+    await page.evaluate(() => {
+      const audio = (window as unknown as { __e2Audio: { mode: string; freqHz: number } }).__e2Audio
+      audio.mode = 'tuner'
+      audio.freqHz = 440
+    })
+    await page.getByTestId('tools-tab-tuner').click()
+    await expect(page.getByTestId('tools-tuner-panel')).toBeVisible()
+    await checkViewportTargetsAndOverflow(390)
+    await page.getByTestId('tuner-toggle').click()
+    await expect(page.getByTestId('tuner-note')).toHaveText('A4')
+    await expect(page.getByTestId('tuner-direction')).toHaveText(t('tuner.inTune'))
+    expect(await seriousAxeViolations(page, 'e2-tools-tuner')).toEqual([])
+    await page.getByTestId('tools-tab-metronome').click()
+    const stoppedAfterTools = await page.evaluate(
+      () => (window as unknown as { __e2Audio: { stoppedTracks: number } }).__e2Audio.stoppedTracks,
+    )
+    expect(stoppedAfterTools).toBeGreaterThanOrEqual(1)
+
+    await page.goto(`${proxy.origin}/drafts`)
+    await expect(page).toHaveURL(/\/library\?status=drafts$/)
 
     expect(await session.violations()).toEqual([])
   })

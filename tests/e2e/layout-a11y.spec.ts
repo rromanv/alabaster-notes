@@ -69,7 +69,7 @@ test('9. responsive navigation, 44×44 targets, skip link, and no focus move on 
     await expect(navigation).toHaveCount(1)
     await expect(navigation.getByRole('link')).toHaveText([
       'Library',
-      'Drafts',
+      'Tools',
       'Setlists',
       'Settings',
     ])
@@ -77,7 +77,7 @@ test('9. responsive navigation, 44×44 targets, skip link, and no focus move on 
       'aria-current',
       'page',
     )
-    const label = navigation.getByText('Drafts', { exact: true })
+    const label = navigation.getByText('Tools', { exact: true })
     if (viewport.labels) await expect(label).toBeVisible()
     else await expect(label).toHaveClass(/sr-only/)
 

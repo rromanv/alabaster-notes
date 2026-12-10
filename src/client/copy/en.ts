@@ -12,7 +12,6 @@ export const approved = {
   'app.tagline': 'Every note, a fragrant offering.',
 
   'nav.library': 'Library',
-  'nav.drafts': 'Drafts',
   'nav.setlists': 'Setlists',
   'nav.settings': 'Settings',
 
@@ -1216,6 +1215,20 @@ export const proposed = {
   'perform.pedals.presetApplied': 'Applied {preset} preset.',
   'perform.pedals.resetDone': 'Restored default pedal keys.',
   // Slice E2: Stage timing & offline tuner.
+  'nav.tools': 'Tools',
+  'tools.subtitle': 'Metronome and offline tuner, ready anytime.',
+  'tools.modeLabel': 'Stage tool',
+  'tools.tab.metronome': 'Metronome',
+  'tools.tab.tuner': 'Tuner',
+  'tools.metronome.description':
+    'Visual beat pulse, 1-bar count-in, and optional sine click. Works completely offline.',
+  'tools.metronome.tempoUnit': 'BPM · {meter}',
+  'tools.metronome.resetDefault': 'Reset to Default',
+  'tools.metronome.start': 'Start',
+  'tools.metronome.stop': 'Stop',
+  'tools.metronome.countIn': '1-Bar Count-in',
+  'tools.metronome.clickOn': 'Click On',
+  'tools.metronome.clickOff': 'Click Off',
   'perform.timing.region': 'Stage timing and tuner',
   'perform.timing.startPulse': 'Start beat pulse',
   'perform.timing.stopPulse': 'Stop beat pulse',

@@ -184,8 +184,8 @@ test('7(d). after the whole shell cache is evicted, Try Again saves the app agai
   // The fresh attempt carries offline launch again, with the server down.
   await server.stop()
   session = await launch(profile, { offline: true })
-  await session.page.goto(`${server.origin}/drafts`)
-  await expect(session.page.getByRole('heading', { level: 1 })).toHaveText('Drafts')
+  await session.page.goto(`${server.origin}/tools`)
+  await expect(session.page.getByRole('heading', { level: 1 })).toHaveText('Tools')
   await openSettings(session.page)
   await waitForShell(session.page, 'verified')
   await session.close()

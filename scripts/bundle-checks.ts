@@ -37,6 +37,7 @@ const LAZY = [
 /** Screens that must not statically pull the full music engine (`PerformanceView` loads it dynamically). */
 const LIGHT_SCREENS = [
   'LibraryView',
+  'ToolsView',
   'SetlistsView',
   'SetlistDetailView',
   'PerformanceView',
@@ -48,6 +49,7 @@ const JSZIP_PATTERN = /node_modules\/jszip\//
 /** Screens that load no editor library until an editor opens. */
 const SCREENS = [
   'LibraryView',
+  'ToolsView',
   'SongView',
   'ChartEditorView',
   'ImportView',

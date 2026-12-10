@@ -107,8 +107,9 @@ describe('Library', () => {
     expect(app.account.outbox).toBe(1)
   })
 
-  it('locks Drafts to drafts and filters Library by status', async () => {
+  it('redirects /drafts to Library drafts filter and filters Library by status', async () => {
     app = await libraryApp(LIBRARY, '/drafts')
+    expect(app.router.currentRoute.value.fullPath).toBe('/library?status=drafts')
     expect(
       app.wrapper.findAll('[data-testid="song-row"]').map((row) => row.attributes('data-song')),
     ).toEqual([songId(2)])
