@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import AccountSection from '@/components/AccountSection.vue'
+import BrandMark from '@/components/BrandMark.vue'
 import BackupSection from '@/components/backup/BackupSection.vue'
 import ReadinessNotice from '@/components/ReadinessNotice.vue'
 import SignOutDialog from '@/components/SignOutDialog.vue'
@@ -200,6 +201,13 @@ function onInstrumentChange(value: unknown): void {
         <span>{{ t('settings.aboutHeading') }}</span>
       </h2>
       <div class="divide-y divide-border rounded-xl border bg-card">
+        <div class="flex items-center gap-3.5 p-4" data-testid="about-brand">
+          <BrandMark class="size-10 shrink-0" />
+          <div class="flex min-w-0 flex-col gap-0.5">
+            <p class="text-base font-semibold tracking-tight">{{ t('app.name') }}</p>
+            <p class="text-sm italic text-muted-foreground">{{ t('app.tagline') }}</p>
+          </div>
+        </div>
         <dl class="divide-y divide-border">
           <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3">
             <dt class="text-sm text-muted-foreground">{{ t('settings.version') }}</dt>

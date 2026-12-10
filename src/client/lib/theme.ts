@@ -9,6 +9,8 @@ export const APP_THEME_STORAGE_KEY = 'alabaster:theme'
 
 const LIGHT_THEME_COLOR = '#FCF8F3'
 const DARK_THEME_COLOR = '#141210'
+const LIGHT_ICON_HREF = '/icon-light.svg'
+const DARK_ICON_HREF = '/icon-dark.svg'
 
 function parseAppTheme(raw: unknown): AppTheme {
   return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'system'
@@ -54,6 +56,34 @@ function updateThemeColorMeta(theme: AppTheme): void {
   }
 }
 
+function updateThemeIconLinks(theme: AppTheme): void {
+  if (typeof document === 'undefined') return
+  const lightLink = document.querySelector<HTMLLinkElement>(
+    'link[rel="icon"][data-theme-icon="light"]',
+  )
+  const darkLink = document.querySelector<HTMLLinkElement>(
+    'link[rel="icon"][data-theme-icon="dark"]',
+  )
+  if (lightLink === null && darkLink === null) return
+  if (theme === 'system') {
+    if (lightLink !== null) {
+      lightLink.setAttribute('href', LIGHT_ICON_HREF)
+      lightLink.media = '(prefers-color-scheme: light)'
+    }
+    if (darkLink !== null) {
+      darkLink.setAttribute('href', DARK_ICON_HREF)
+      darkLink.media = '(prefers-color-scheme: dark)'
+    }
+    return
+  }
+  const href = theme === 'dark' ? DARK_ICON_HREF : LIGHT_ICON_HREF
+  for (const link of [lightLink, darkLink]) {
+    if (link === null) continue
+    link.setAttribute('href', href)
+    link.removeAttribute('media')
+  }
+}
+
 export function applyAppTheme(theme: AppTheme): void {
   if (typeof document === 'undefined') return
   if (theme === 'system') {
@@ -62,6 +92,7 @@ export function applyAppTheme(theme: AppTheme): void {
     document.documentElement.dataset.theme = theme
   }
   updateThemeColorMeta(theme)
+  updateThemeIconLinks(theme)
 }
 
 const currentTheme = ref<AppTheme>('system')

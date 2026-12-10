@@ -8,6 +8,7 @@ import type {
   ChartIssueCode,
   ChartLine,
   ChartSection,
+  ChordAnalysis,
   DirectiveRef,
   KeyEvent,
   LyricToken,
@@ -406,6 +407,15 @@ export function parseChart(source: string): ParsedChart {
   )
   const solfege = usesSolfege(bracketTokens)
   if (solfege) builder.issues.push({ code: 'solfegeChords', line: null })
+  const analyzedChords = new Map<string, ChordAnalysis>()
+  const analyzeChord = (raw: string): ChordAnalysis => {
+    const cached = analyzedChords.get(raw)
+    if (cached !== undefined) return cached
+    const next: ChordAnalysis =
+      solfege && isSolfegeToken(raw) ? { kind: 'text', raw } : analyzeToken(raw)
+    analyzedChords.set(raw, next)
+    return next
+  }
 
   const chartLines: ChartLine[] = lines.map((sourceLine, index): ChartLine => {
     const text = sourceLine.text
@@ -459,10 +469,7 @@ export function parseChart(source: string): ParsedChart {
         lyricTokens.push({ kind: 'directive', directive, start: token.start, end: token.end })
       } else if (token.kind === 'chord') {
         if (token.raw === '') continue
-        const analysis =
-          solfege && isSolfegeToken(token.raw)
-            ? { kind: 'text' as const, raw: token.raw }
-            : analyzeToken(token.raw)
+        const analysis = analyzeChord(token.raw)
         if (analysis.kind === 'text') {
           builder.issues.push({ code: 'unsupportedChord', line: index, text: token.raw })
         } else if (analysis.kind === 'chord' && analysis.quality === null) {

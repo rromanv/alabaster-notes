@@ -287,3 +287,21 @@ Run on **preview** (`v1.1.0-preview.<sha>` in **Settings → About**) on physica
 | J.4 Bulk actions & bottom-row clearance above bulk bar | | | Pending |
 | J.5 SongView Back (installed PWA), Song Map & VoiceOver | | | Pending |
 
+---
+
+## K. Brand Icon & Light/Dark Launch Splash (`[Human Gate] Brand`)
+
+Run on **preview** and **production** on physical iPhone and iPad (iOS/iPadOS 27 Home Screen PWA) and Mac Safari:
+
+1. **Home Screen & Dock Icon:** Remove any older Home Screen shortcut, re-add from Safari (**Share → Add to Home Screen** on iPhone/iPad; **File → Add to Dock** on Mac), and confirm the new **Obsidian & Warm Gold Alabaster Vessel** icon appears cleanly without corner clipping or legacy teal `"AN"`.
+2. **Light & Dark Native Launch Splash:**
+   - Set iOS/iPadOS Appearance to **Light**, force-quit the installed app, and relaunch (test both portrait and landscape on iPad): verify the warm Parchment (`#FCF8F3`) splash screen with the Terracotta Alabaster Vessel emblem, **"Alabaster Notes"**, and *"Every note, a fragrant offering."* transitions smoothly into the app.
+   - Switch iOS/iPadOS Appearance to **Dark**, force-quit, and relaunch: verify the Obsidian (`#141210`) splash screen with the Gold/Terracotta Alabaster Vessel emblem transitions smoothly with no white flash.
+3. **Browser Tab Favicon & In-App Mark:** In Safari and Chrome, confirm the tab favicon switches between Terracotta (Light) and Obsidian/Gold (Dark) with both OS appearance and **Settings → Appearance**, and confirm the Alabaster Vessel emblem appears cleanly in the sidebar and **Settings → About**.
+
+| Check | Device / OS / Browser | Observation | Pass? |
+| --- | --- | --- | --- |
+| K.1 Home Screen & Dock icon | | | Pending |
+| K.2 Light & Dark native splash (portrait & iPad landscape) | | | Pending |
+| K.3 Adaptive favicon & in-app brand mark | | | Pending |
+

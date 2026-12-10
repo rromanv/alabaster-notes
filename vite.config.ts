@@ -148,7 +148,7 @@ export default defineConfig({
         lang: 'en',
         dir: 'ltr',
         theme_color: '#141210',
-        background_color: '#FCF8F3',
+        background_color: '#141210',
         icons: [
           { src: '/pwa-64x64.png', sizes: '64x64', type: 'image/png' },
           { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
@@ -164,7 +164,7 @@ export default defineConfig({
       injectManifest: {
         rollupFormat: 'iife',
         globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest,woff2}'],
-        globIgnores: ['sw.js'],
+        globIgnores: ['sw.js', 'splash/**'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         manifestTransforms: [integrityTransform(resolve(root, outDir))],
         // The worker's packages need notices too (B2 PLAN.md §17 AM18).

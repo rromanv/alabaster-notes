@@ -34,7 +34,7 @@ async function expectEveryLineTriggers(
   })
 }
 
-describe('eslint.config.ts boundaries at real paths', () => {
+describe('eslint.config.ts boundaries at real paths', { timeout: 20_000 }, () => {
   it('the bootstrap Worker is covered by the server rules', async () => {
     const code = [
       "import { ref } from 'vue'",

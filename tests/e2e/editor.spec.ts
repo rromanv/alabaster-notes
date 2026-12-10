@@ -763,6 +763,7 @@ test('B3-12. while a confirmed switch waits on the network, the chart takes noth
   proxy.mode = signedIn('bob')
   await openEditor(page, 1)
   const notice = page.getByTestId('editor-account-notice')
+  await expect(notice.getByRole('button')).toBeVisible()
   // The switch waits for /api/me; nothing goes into the outgoing songbook meanwhile (Sol R8).
   let release = (): void => undefined
   const pending = new Promise<void>((resolve) => {
