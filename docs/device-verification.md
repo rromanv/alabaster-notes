@@ -305,3 +305,35 @@ Run on **preview** and **production** on physical iPhone and iPad (iOS/iPadOS 27
 | K.2 Light & Dark native splash (portrait & iPad landscape) | | | Pending |
 | K.3 Adaptive favicon & in-app brand mark | | | Pending |
 
+---
+
+## L. Slice E1 — Stage Performance & Bluetooth Pedals (`[Human Gate] E1`)
+
+Run on **preview** (`v1.2.0-preview.<sha>` in **Settings → About**) on physical iPhone, iPad (iOS/iPadOS 27 installed Home Screen PWA + Safari), and Mac Safari—including offline in airplane mode after setup:
+
+1. **Bluetooth Page-Turner Pedal Pairing & Key Assignments (`PERF-10`):**
+   - Pair a physical Bluetooth page-turner pedal (such as AirTurn, PageFlip, Donner, or iRig BlueTurn in keyboard mode) in OS Bluetooth settings.
+   - Open **Settings → Preferences → Foot pedal & keys** (and **Performance Mode → Display → Foot pedal & keys**), test switching presets (**Standard**, **Up & Down Arrows**, **2-Button Arrows**) and assigning custom keys via **Change** (“Press a pedal or key…”).
+   - Confirm pressing `Escape` cancels key assignment without closing the dialog, and verify saved assignments persist after closing and reopening the installed app offline.
+2. **Stage Page Turns, Overlap & Foot-Switch Stability:**
+   - Open a multi-page song in Performance Mode in both portrait and landscape and trigger **Page Down** / **Page Up** from the foot pedal and on-screen buttons.
+   - Confirm ~15% visual overlap with zero sliced or skipped chord/lyric lines, confirm holding a foot switch down does not rapid-fire pages, and confirm quick switch taps do not double-turn.
+3. **Tap-Any-Chord Diagram Popover (Song View & Performance Mode):**
+   - On iPhone (portrait) and iPad (portrait & landscape, across Light, Dark, and High contrast stage themes), tap chords in both Song View and transposed + capo Performance Mode.
+   - Confirm Guitar diagrams match the played fret shapes with a single `Sounds [chord] · Capo [fret]` header subtitle, switch to **Piano** preview on a multi-octave slash chord (such as `G/B` or `D/F#`) to verify it fits without clipping, confirm unsupported chords show the calm unavailable notice, and verify that pressing a foot pedal while a diagram is open dismisses the diagram and turns the page.
+   - Spot-check VoiceOver and keyboard navigation across tappable chord buttons.
+4. **Section-Jump Drawer & “Next up” Stage Footer (`PERF-09`):**
+   - On a multi-section song, open **Sections** and jump to a Chorus or Bridge while auto-scroll is running; confirm smooth scrolling and that auto-scroll pauses automatically.
+   - In a setlist, confirm the **Next up** strip cleanly shows the next song’s title, effective key and capo, tempo, and rehearsal cue (and **End of setlist** on the final song) without crowding or horizontal overflow on iPhone and iPad.
+5. **Per-Song Text Size, Timed Auto-Scroll & Setlist Runtime:**
+   - Set distinct text sizes (**This song** vs **All songs**) and scroll speeds on two songs in a setlist, reload offline, and confirm each song keeps its own settings on this device.
+   - Open a song with a saved **Duration** (`{duration: M:SS}`, 30 seconds or longer), start **Timed** auto-scroll, and confirm it paces smoothly to the song’s length—including after rotating orientation or changing text size—and confirm **Setlist Detail** and **Setlist Order** show truthful full and partial runtime totals.
+
+| Check | Device / OS / Browser | Observation | Pass? |
+| --- | --- | --- | --- |
+| L.1 Bluetooth pedal pairing, presets, custom capture & offline persistence | | | Pending |
+| L.2 ~15% overlap page turns, line snapping & repeat/bounce protection | | | Pending |
+| L.3 Chord diagram popover (Guitar capo, Piano slash chord, pedal dismiss, VoiceOver) | | | Pending |
+| L.4 Section-jump drawer & “Next up” stage footer (iPhone & iPad) | | | Pending |
+| L.5 Per-song text size/speed, timed auto-scroll & truthful setlist runtime | | | Pending |
+
