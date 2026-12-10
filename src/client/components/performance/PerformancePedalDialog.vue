@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 
 import PedalBindingsPanel from '@/components/performance/PedalBindingsPanel.vue'
 import { Button } from '@/components/ui/button'
@@ -12,7 +12,10 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { t } from '@/copy/en'
-import type { PedalBindings } from '@/performance/pedals'
+import { activePedalPreset, type PedalBindings } from '@/performance/pedals'
+import { useReadinessStore } from '@/stores/readiness'
+
+const readiness = useReadinessStore()
 
 const props = defineProps<{
   open: boolean
@@ -24,7 +27,9 @@ const emit = defineEmits<{
   'update:bindings': [value: PedalBindings]
 }>()
 
+const panelRef = useTemplateRef('panelRef')
 const capturing = ref(false)
+const isDefault = computed(() => activePedalPreset(props.bindings) === 'standard')
 
 watch(
   () => props.open,
@@ -38,29 +43,46 @@ function onEscapeKeyDown(event: KeyboardEvent): void {
     event.preventDefault()
   }
 }
+
+function onResetDefaults(): void {
+  panelRef.value?.resetDefaults()
+}
 </script>
 
 <template>
   <Dialog :open="props.open" @update:open="(value) => emit('update:open', value)">
     <DialogContent
-      class="max-h-[85dvh] overflow-y-auto"
+      class="flex max-h-[85dvh] flex-col gap-3 p-4 sm:p-6"
       data-testid="perf-pedal-dialog"
       @escape-key-down="onEscapeKeyDown"
     >
-      <DialogHeader>
+      <DialogHeader class="shrink-0">
         <DialogTitle>{{ t('perform.pedals') }}</DialogTitle>
         <DialogDescription>{{ t('perform.pedalsDescription') }}</DialogDescription>
       </DialogHeader>
 
-      <PedalBindingsPanel
-        :bindings="props.bindings"
-        :active="props.open"
-        @update:bindings="(next) => emit('update:bindings', next)"
-        @capturing-change="(active) => (capturing = active)"
-      />
+      <div class="min-h-0 flex-1 overflow-y-auto">
+        <PedalBindingsPanel
+          ref="panelRef"
+          :bindings="props.bindings"
+          :active="props.open"
+          @update:bindings="(next) => emit('update:bindings', next)"
+          @capturing-change="(active) => (capturing = active)"
+        />
+      </div>
 
-      <DialogFooter>
-        <Button type="button" class="min-h-11" @click="emit('update:open', false)">
+      <DialogFooter class="shrink-0 flex-row items-center justify-between gap-2 pt-1">
+        <Button
+          type="button"
+          variant="outline"
+          class="min-h-11"
+          :disabled="readiness.resuming || isDefault"
+          data-testid="pedal-reset-defaults"
+          @click="onResetDefaults"
+        >
+          {{ t('perform.pedals.reset') }}
+        </Button>
+        <Button type="button" class="min-h-11 px-5" @click="emit('update:open', false)">
           {{ t('action.done') }}
         </Button>
       </DialogFooter>

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { useEventListener } from '@vueuse/core'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 
 import LiveRegion from '@/components/LiveRegion.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { NativeSelect } from '@/components/ui/native-select'
 import { format, t, type CopyKey } from '@/copy/en'
 import {
   activePedalPreset,
@@ -48,12 +49,13 @@ const PRESET_LIST: readonly { readonly id: PedalPresetId; readonly labelKey: Cop
   { id: 'twoButtonArrows', labelKey: 'perform.pedals.preset.twoButtonArrows' },
 ]
 
+const presetSelectId = useId()
 const capturingAction = ref<PedalAction | null>(null)
 const announcement = ref<string | null>(null)
 let swallowKeyupKey: string | null = null
 
 const currentPreset = computed(() => activePedalPreset(props.bindings))
-const isDefault = computed(() => currentPreset.value === 'standard')
+const selectedPreset = computed(() => currentPreset.value ?? 'custom')
 
 watch(capturingAction, (next) => {
   emit('capturing-change', next !== null)
@@ -104,12 +106,20 @@ function applyPreset(id: PedalPresetId): void {
   }
 }
 
+function onPresetChange(value: string | undefined): void {
+  if (value === 'standard' || value === 'arrowsVertical' || value === 'twoButtonArrows') {
+    applyPreset(value)
+  }
+}
+
 function resetDefaults(): void {
   if (readiness.resuming) return
   capturingAction.value = null
   emit('update:bindings', DEFAULT_PEDAL_BINDINGS)
   announcement.value = t('perform.pedals.resetDone')
 }
+
+defineExpose({ resetDefaults })
 
 useEventListener(
   window,
@@ -166,24 +176,26 @@ useEventListener(
 </script>
 
 <template>
-  <div class="flex flex-col gap-4" :inert="readiness.resuming" data-testid="pedal-bindings-panel">
-    <div class="flex flex-col gap-2">
-      <span class="text-sm font-medium">{{ t('perform.pedals.presets') }}</span>
-      <div class="flex flex-wrap gap-1.5">
-        <Button
-          v-for="preset in PRESET_LIST"
-          :key="preset.id"
-          type="button"
-          :variant="currentPreset === preset.id ? 'default' : 'outline'"
-          class="min-h-11 px-3"
-          :aria-pressed="currentPreset === preset.id ? 'true' : 'false'"
-          :disabled="readiness.resuming"
-          :data-testid="`pedal-preset-${preset.id}`"
-          @click="applyPreset(preset.id)"
-        >
+  <div class="flex flex-col gap-2.5" :inert="readiness.resuming" data-testid="pedal-bindings-panel">
+    <div class="flex items-center justify-between gap-3">
+      <label :for="presetSelectId" class="shrink-0 text-sm font-medium">
+        {{ t('perform.pedals.presets') }}
+      </label>
+      <NativeSelect
+        :id="presetSelectId"
+        :model-value="selectedPreset"
+        :disabled="readiness.resuming"
+        class="max-w-56"
+        data-testid="pedal-preset-select"
+        @update:model-value="onPresetChange"
+      >
+        <option v-for="preset in PRESET_LIST" :key="preset.id" :value="preset.id">
           {{ t(preset.labelKey) }}
-        </Button>
-      </div>
+        </option>
+        <option v-if="currentPreset === null" value="custom" disabled>
+          {{ t('perform.pedals.preset.custom') }}
+        </option>
+      </NativeSelect>
     </div>
 
     <LiveRegion
@@ -196,7 +208,7 @@ useEventListener(
       <li
         v-for="action in PEDAL_ACTIONS"
         :key="action"
-        class="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+        class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5"
         :data-testid="`pedal-row-${action}`"
       >
         <div class="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -266,18 +278,5 @@ useEventListener(
         </div>
       </li>
     </ul>
-
-    <div class="flex justify-start">
-      <Button
-        type="button"
-        variant="outline"
-        class="min-h-11"
-        :disabled="readiness.resuming || isDefault"
-        data-testid="pedal-reset-defaults"
-        @click="resetDefaults"
-      >
-        {{ t('perform.pedals.reset') }}
-      </Button>
-    </div>
   </div>
 </template>

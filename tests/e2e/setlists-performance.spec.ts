@@ -329,8 +329,17 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.locator('button[data-chord-button]').first().click()
     await expect(page.getByTestId('chord-diagram-popover')).toBeVisible()
     await expect(page.getByTestId('chord-popover-title')).toHaveText('G/B')
-    // Switch to Piano preview and verify 3-octave slash chord SVG never overflows the popover
+    const guitarSize = await page.getByTestId('chord-diagram-popover').evaluate((el) => ({
+      width: (el as HTMLElement).offsetWidth,
+      height: (el as HTMLElement).offsetHeight,
+    }))
+    // Switch to Piano preview and verify card keeps the exact same dimensions & 3-octave SVG never overflows
     await page.getByTestId('chord-popover-piano').click()
+    const pianoSize = await page.getByTestId('chord-diagram-popover').evaluate((el) => ({
+      width: (el as HTMLElement).offsetWidth,
+      height: (el as HTMLElement).offsetHeight,
+    }))
+    expect(pianoSize).toEqual(guitarSize)
     const pianoOverflow = await page.evaluate(() => {
       const pop = document.querySelector<HTMLElement>('[data-testid="chord-diagram-popover"]')
       const svg = pop?.querySelector('svg')
@@ -463,7 +472,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     // Configure pedal bindings via Display -> Foot pedal & keys (Up & Down Arrows preset)
     await page.getByTestId('perf-open-display').click()
     await page.getByTestId('perf-open-pedals').click()
-    await page.getByTestId('pedal-preset-arrowsVertical').click()
+    await page.getByTestId('pedal-preset-select').selectOption('arrowsVertical')
     await page.getByRole('button', { name: t('action.done') }).click()
 
     // Reload offline -> per-song zoom (20px on Song 1) and custom pedal preset persist

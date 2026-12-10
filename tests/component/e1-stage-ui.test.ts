@@ -419,10 +419,13 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
     expect(document.body.querySelector('[data-testid="pedal-listening"]')).toBeNull()
     expect(document.body.querySelector('[data-testid="perf-pedal-dialog"]')).not.toBeNull()
 
-    // Apply Up & Down Arrows preset, then bind Space to toggleAutoScroll
-    document.body
-      .querySelector<HTMLButtonElement>('[data-testid="pedal-preset-arrowsVertical"]')
-      ?.click()
+    // Apply Up & Down Arrows preset via dropdown, then bind Space to toggleAutoScroll
+    const presetSelect = must(
+      document.body.querySelector<HTMLSelectElement>('[data-testid="pedal-preset-select"]'),
+      'pedal preset select',
+    )
+    presetSelect.value = 'arrowsVertical'
+    presetSelect.dispatchEvent(new Event('change', { bubbles: true }))
     await app.settle()
     document.body
       .querySelector<HTMLButtonElement>('[data-testid="pedal-change-toggleAutoScroll"]')
@@ -432,6 +435,7 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
       new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }),
     )
     await app.settle()
+    expect(presetSelect.value).toBe('custom')
     expect(
       must(
         document.body.querySelector('[data-testid="pedal-key-toggleAutoScroll"]'),
@@ -567,9 +571,12 @@ describe('Slice E1: SetlistDetailView runtime & SettingsView pedal configuration
 
     await app.wrapper.get('[data-testid="settings-open-pedals"]').trigger('click')
     await app.settle()
-    document.body
-      .querySelector<HTMLButtonElement>('[data-testid="pedal-preset-arrowsVertical"]')
-      ?.click()
+    const settingsPresetSelect = must(
+      document.body.querySelector<HTMLSelectElement>('[data-testid="pedal-preset-select"]'),
+      'settings pedal preset select',
+    )
+    settingsPresetSelect.value = 'arrowsVertical'
+    settingsPresetSelect.dispatchEvent(new Event('change', { bubbles: true }))
     await app.settle()
 
     expect(app.wrapper.get('[data-testid="settings-pedals-summary"]').text()).toBe(

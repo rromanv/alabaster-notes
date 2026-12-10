@@ -146,7 +146,7 @@ function onCloseAutoFocus(event: Event): void {
       @interact-outside="onInteractOutside"
       @close-auto-focus="onCloseAutoFocus"
     >
-      <div class="flex items-start justify-between gap-2">
+      <div class="flex min-h-11 items-start justify-between gap-2">
         <div class="flex min-w-0 flex-col">
           <h2
             :id="headingId"
@@ -177,7 +177,7 @@ function onCloseAutoFocus(event: Event): void {
         </Button>
       </div>
 
-      <div class="flex justify-center overflow-hidden">
+      <div class="flex h-36 items-center justify-center overflow-hidden">
         <GuitarChordDiagram
           v-if="previewInstrument === 'guitar'"
           :diagram="props.selection.guitarDiagram"
