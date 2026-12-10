@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue'
-import { computed, ref, useId, watch } from 'vue'
+import { computed, ref, useId, useTemplateRef, watch } from 'vue'
 
 import GuitarChordDiagram from '@/components/music/GuitarChordDiagram.vue'
 import PianoChordView from '@/components/music/PianoChordView.vue'
@@ -21,6 +21,7 @@ const emit = defineEmits<{
 }>()
 
 const headingId = useId()
+const headingEl = useTemplateRef<HTMLElement>('headingEl')
 const previewInstrument = ref<InstrumentId>(props.defaultInstrument)
 let restoreFocusOnClose = false
 let lastAnchor: HTMLElement | null = null
@@ -48,6 +49,18 @@ watch(
 )
 
 const isOpen = computed(() => props.selection !== null)
+
+watch(
+  [isOpen, headingEl],
+  ([open, el]) => {
+    if (!open || el === null) return
+    const dialogEl = el.closest('[data-chord-popover]')
+    if (dialogEl instanceof HTMLElement) {
+      dialogEl.setAttribute('aria-labelledby', headingId)
+    }
+  },
+  { flush: 'post' },
+)
 
 const headerTitle = computed(() => {
   const sel = props.selection
@@ -124,6 +137,7 @@ function onCloseAutoFocus(event: Event): void {
       v-if="props.selection !== null"
       align="center"
       :side-offset="8"
+      :aria-label="headerTitle"
       :aria-labelledby="headingId"
       data-chord-popover=""
       data-testid="chord-diagram-popover"
@@ -136,6 +150,7 @@ function onCloseAutoFocus(event: Event): void {
         <div class="flex min-w-0 flex-col">
           <h2
             :id="headingId"
+            ref="headingEl"
             class="truncate text-lg font-semibold tracking-tight text-chord"
             data-testid="chord-popover-title"
           >

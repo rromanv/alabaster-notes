@@ -62,7 +62,10 @@ export function durationToPxPerSec(maxScrollTop: number, durationSeconds: number
   ) {
     return 0
   }
-  return Math.min(MAX_DERIVED_PX_PER_SEC, Math.max(MIN_DERIVED_PX_PER_SEC, maxScrollTop / durationSeconds))
+  return Math.min(
+    MAX_DERIVED_PX_PER_SEC,
+    Math.max(MIN_DERIVED_PX_PER_SEC, maxScrollTop / durationSeconds),
+  )
 }
 
 /** Finds the closest manual speed step (`1..10`) for a given px/s rate. */

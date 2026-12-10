@@ -26,7 +26,12 @@ export function parseDurationSeconds(raw: string | null | undefined): number | n
     }
   }
 
-  if (seconds === null || !Number.isFinite(seconds) || seconds < 1 || seconds > MAX_DURATION_SECONDS) {
+  if (
+    seconds === null ||
+    !Number.isFinite(seconds) ||
+    seconds < 1 ||
+    seconds > MAX_DURATION_SECONDS
+  ) {
     return null
   }
   return seconds

@@ -266,6 +266,222 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     expect(apiRequests).toEqual([])
     expect(await session.violations()).toEqual([])
   })
+
+  test('2b. Slice E1 offline stage performance: chord popover, Next Up, section drawer, 15%-overlap page turn + e.repeat, HID pedals, per-song zoom/speed & duration runtime @webkit', async () => {
+    session = await launch(profile)
+    await enrollAlice(session.page, proxy.origin)
+    await session.close()
+
+    session = await launch(profile, {
+      offline: true,
+      viewport: { width: 390, height: 844 },
+      touch: true,
+    })
+    const { page } = session
+
+    // Paste two multi-section songs with {duration}, {key}, {tempo} offline via Import Charts
+    const fillerLines = Array.from(
+      { length: 14 },
+      (_, i) => `[G]Verse lyric line ${i + 1} [C]with chords`,
+    ).join('\n')
+    const songOneChart = [
+      '{title: Stage Opener}',
+      '{key: G}',
+      '{tempo: 78}',
+      '{duration: 3:00}',
+      '{sov: Verse 1}',
+      '[G/B]Grace [C]and peace [Weird99]forever',
+      fillerLines,
+      '{eov}',
+      '{soc: Chorus}',
+      '[D]Sing [Em]aloud [C]with joy',
+      fillerLines,
+      '{eoc}',
+      '{sob: Bridge}',
+      '[C]Lift [G]every voice',
+      '{eob}',
+    ].join('\n')
+
+    const songTwoChart = [
+      '{title: Quiet Closer}',
+      '{key: D}',
+      '{tempo: 72}',
+      '{duration: 4:10}',
+      '{sov: Verse 1}',
+      '[D]Softly [A]now',
+      '{eov}',
+    ].join('\n')
+
+    for (const raw of [songOneChart, songTwoChart]) {
+      await page.goto(`${proxy.origin}/import`)
+      await page.getByTestId('import-paste').fill(raw)
+      await page.getByRole('button', { name: t('action.reviewPaste') }).click()
+      await page.getByTestId('import-commit').click()
+      await expect(page.getByTestId('import-done')).toBeVisible()
+    }
+
+    // Open Song View for Stage Opener -> verify duration pill and tap-any-chord popover + 44x44 + axe
+    await page.goto(`${proxy.origin}/library`)
+    await page.getByTestId('library-search').fill('Stage Opener')
+    await page.getByRole('link', { name: /Stage Opener/ }).click()
+    await expect(page.getByTestId('song-duration-pill')).toHaveText('3:00')
+
+    await page.locator('button[data-chord-button]').first().click()
+    await expect(page.getByTestId('chord-diagram-popover')).toBeVisible()
+    await expect(page.getByTestId('chord-popover-title')).toHaveText('G/B')
+    // Switch to Piano preview and verify 3-octave slash chord SVG never overflows the popover
+    await page.getByTestId('chord-popover-piano').click()
+    const pianoOverflow = await page.evaluate(() => {
+      const pop = document.querySelector<HTMLElement>('[data-testid="chord-diagram-popover"]')
+      const svg = pop?.querySelector('svg')
+      if (!pop || !svg) return true
+      return svg.getBoundingClientRect().right > pop.getBoundingClientRect().right + 1
+    })
+    expect(pianoOverflow).toBe(false)
+    // Popover action buttons are all >=44×44
+    const smallPopoverButtons = await page.evaluate(() => {
+      const bad: string[] = []
+      for (const btn of document.querySelectorAll<HTMLElement>(
+        '[data-slot="popover-content"] button',
+      )) {
+        const box = btn.getBoundingClientRect()
+        if (box.width < 43.5 || box.height < 43.5)
+          bad.push(`${btn.textContent.trim()}:${box.width}x${box.height}`)
+      }
+      return bad
+    })
+    expect(smallPopoverButtons).toEqual([])
+    expect(await seriousAxeViolations(page, 'e1-song-chord-popover')).toEqual([])
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('chord-diagram-popover')).toHaveCount(0)
+
+    // Create a setlist with both songs (override Key A + Capo 2 on Song 1; Key E + Capo 2 + Cue on Song 2)
+    await page.goto(`${proxy.origin}/setlists`)
+    await page.getByTestId('create-setlist').click()
+    await page.getByTestId('setlist-name-input').fill('E1 Stage Run')
+    await page.getByTestId('setlist-form-submit').click()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('E1 Stage Run')
+
+    await page.getByTestId('add-song-to-setlist').click()
+    await page.getByTestId('song-picker-search').fill('Stage Opener')
+    await page.getByTestId('song-picker-select').first().click()
+    await page.getByTestId('song-picker-search').fill('Quiet Closer')
+    await page.getByTestId('song-picker-select').first().click()
+    await page.getByRole('button', { name: t('action.done') }).click()
+
+    // Truthful total setlist runtime: 3:00 + 4:10 = 7:10
+    await expect(page.getByTestId('setlist-runtime')).toHaveText(
+      format('setlist.runtime.full', { duration: '7:10' }),
+    )
+
+    const row1 = page.getByTestId('setlist-entry-row').nth(0)
+    await row1.getByTestId('entry-expand').click()
+    await row1.getByTestId('entry-key-select').selectOption('A')
+    await expect(row1.getByTestId('entry-key-badge')).toHaveText('A')
+    await row1.getByTestId('entry-capo-select').selectOption('2')
+    await expect(row1.getByTestId('entry-capo-badge')).toHaveText('Capo 2')
+
+    const row2 = page.getByTestId('setlist-entry-row').nth(1)
+    await row2.getByTestId('entry-expand').click()
+    await row2.getByTestId('entry-key-select').selectOption('E')
+    await expect(row2.getByTestId('entry-key-badge')).toHaveText('E')
+    await row2.getByTestId('entry-capo-select').selectOption('2')
+    await expect(row2.getByTestId('entry-capo-badge')).toHaveText('Capo 2')
+    await row2.getByTestId('entry-notes-input').fill('Keys pad swell')
+    await row2.getByTestId('entry-save-notes').click()
+    await expect(row2.getByTestId('entry-notes-preview')).toHaveText('Keys pad swell')
+
+    // Start Performance Mode at 390×844 mobile viewport
+    await page.getByTestId('start-performance').click()
+    await expect(page.getByTestId('performance-view')).toBeVisible()
+    await expect(page.getByTestId('perf-title')).toHaveText('Stage Opener')
+
+    // Zero horizontal overflow at 390px mobile
+    const overflow390 = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+    )
+    expect(overflow390).toBe(false)
+
+    // Next Up footer displays title, effective key/capo, tempo, and cue
+    await expect(page.getByTestId('perf-next-up-title')).toHaveText('Quiet Closer')
+    await expect(page.getByTestId('perf-next-up-key')).toHaveText('E · Capo 2')
+    await expect(page.getByTestId('perf-next-up-tempo')).toHaveText('72 BPM')
+    await expect(page.getByTestId('perf-next-up-cue')).toHaveText('Keys pad swell')
+
+    // Setlist Order dialog shows total runtime
+    await page.getByTestId('perf-open-jump').click()
+    await expect(page.getByTestId('perf-jump-runtime')).toHaveText(
+      format('setlist.runtime.full', { duration: '7:10' }),
+    )
+    await page.getByRole('button', { name: t('action.done') }).click()
+
+    // Chord popover honors transpose + capo, dark high-contrast axe clean with popover open
+    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-theme-dark').click()
+    await page.getByTestId('perf-contrast-high').click()
+    // Per-song zoom on Song 1 -> 20px (isolated from Song 2)
+    await page.getByTestId('perf-font-increase').click()
+    await page.getByRole('button', { name: t('action.done') }).click()
+    await expect(page.getByTestId('performance-view')).toHaveAttribute('data-perf-font', '20')
+
+    await page.locator('button[data-chord-button]').first().click()
+    await expect(page.getByTestId('chord-diagram-popover')).toBeVisible()
+    await expect(page.getByTestId('chord-popover-subtitle')).toContainText('Capo 2')
+    expect(await seriousAxeViolations(page, 'e1-perf-dark-chord-popover')).toEqual([])
+
+    // Smart 15%-overlap PageDown closes popover & scrolls; repeated keyboard.down (e.repeat) does not re-scroll
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.keyboard.down('PageDown')
+    await expect(page.getByTestId('chord-diagram-popover')).toHaveCount(0)
+    await expect
+      .poll(() => page.getByTestId('perf-scroll-area').evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(100)
+    const afterFirstTurn = await page.getByTestId('perf-scroll-area').evaluate((el) => el.scrollTop)
+    // Repeated keydown fires with repeat: true and must not advance further
+    await page.keyboard.down('PageDown')
+    await page.keyboard.up('PageDown')
+    const afterRepeat = await page.getByTestId('perf-scroll-area').evaluate((el) => el.scrollTop)
+    expect(afterRepeat).toBe(afterFirstTurn)
+
+    // Section-jump drawer jumps to Bridge and pauses auto-scroll
+    await page.getByTestId('perf-autoscroll-toggle').click()
+    await expect(page.getByTestId('perf-autoscroll-toggle')).toHaveAttribute('aria-pressed', 'true')
+    await page.getByTestId('perf-open-sections').click()
+    await expect(page.getByTestId('perf-section-drawer')).toBeVisible()
+    await page.getByTestId('perf-section-item').nth(2).click()
+    await expect(page.getByTestId('perf-section-drawer')).toHaveCount(0)
+    await expect(page.getByTestId('perf-autoscroll-toggle')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+
+    // Timed {duration} scroll pill shown and toggles cleanly
+    await expect(page.getByTestId('perf-scroll-mode')).toContainText('Timed 3:00')
+    await page.getByTestId('perf-scroll-mode').click()
+    await expect(page.getByTestId('perf-scroll-mode')).toHaveAttribute('aria-pressed', 'false')
+
+    // Configure pedal bindings via Display -> Foot pedal & keys (Up & Down Arrows preset)
+    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-open-pedals').click()
+    await page.getByTestId('pedal-preset-arrowsVertical').click()
+    await page.getByRole('button', { name: t('action.done') }).click()
+
+    // Reload offline -> per-song zoom (20px on Song 1) and custom pedal preset persist
+    await page.reload()
+    await expect(page.getByTestId('performance-view')).toHaveAttribute('data-perf-font', '20')
+    await page.getByTestId('perf-autoscroll-reset').click()
+    await page.keyboard.press('ArrowDown')
+    await expect
+      .poll(() => page.getByTestId('perf-scroll-area').evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(100)
+
+    // Song 2 keeps default 18px zoom and displays End of setlist
+    await page.getByTestId('perf-next-song').click()
+    await expect(page.getByTestId('perf-title')).toHaveText('Quiet Closer')
+    await expect(page.getByTestId('performance-view')).toHaveAttribute('data-perf-font', '18')
+    await expect(page.getByTestId('perf-end-of-setlist')).toBeVisible()
+    expect(await session.violations()).toEqual([])
+  })
 })
 
 test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility', () => {

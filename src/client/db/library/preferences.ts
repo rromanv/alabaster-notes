@@ -168,8 +168,7 @@ export function setSongStageOverride(
     return Object.fromEntries(Object.entries(current).filter(([id]) => id !== songId))
   }
   const existing = current[songId]
-  const fontSize =
-    patch.fontSize === undefined ? existing?.fontSize : (patch.fontSize ?? undefined)
+  const fontSize = patch.fontSize === undefined ? existing?.fontSize : (patch.fontSize ?? undefined)
   const scrollSpeed =
     patch.scrollSpeed === undefined ? existing?.scrollSpeed : (patch.scrollSpeed ?? undefined)
   const scrollMode =

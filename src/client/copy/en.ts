@@ -1180,8 +1180,8 @@ export const proposed = {
   'perform.defaultScrollSpeed': 'Default scroll speed',
   'perform.resetSongOverrides': 'Reset this song’s zoom & scroll',
   'perform.autoScroll.timed': 'Timed {duration}',
-  'perform.autoScroll.switchToManual': 'Timed scroll ({duration}). Tap to switch to manual speed.',
-  'perform.autoScroll.switchToTimed': 'Speed {speed}. Tap to pace from song length ({duration}).',
+  'perform.autoScroll.switchToManual': 'Timed {duration}. Switch to manual speed.',
+  'perform.autoScroll.switchToTimed': 'Speed {speed}. Switch to timed scroll ({duration}).',
   'perform.pedals': 'Foot pedal & keys',
   'perform.pedalsConfigure': 'Configure…',
   'perform.pedalsDescription':

@@ -74,7 +74,10 @@ function formatLightKey(key: LightKey): string {
  * `resolvePerformanceDisplay` (ignoring overrides on keyless/unparseable charts and preserving the
  * chart's mode on mode mismatch).
  */
-export function resolveNextUpKey(chartKeyRaw: string | null, overrideRaw: string | null): string | null {
+export function resolveNextUpKey(
+  chartKeyRaw: string | null,
+  overrideRaw: string | null,
+): string | null {
   const opening = parseLightKey(chartKeyRaw)
   if (opening === null) return null
   const wanted = parseLightKey(overrideRaw)

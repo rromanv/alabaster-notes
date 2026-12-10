@@ -135,8 +135,7 @@ export function measureLineBounds(container: HTMLElement): LineBound[] {
 }
 
 export type PedalGateDecision =
-  | { readonly allowed: true }
-  | { readonly allowed: false; readonly reason: 'repeat' | 'debounce' }
+  { readonly allowed: true } | { readonly allowed: false; readonly reason: 'repeat' | 'debounce' }
 
 export interface PedalGate {
   allow(repeat: boolean): PedalGateDecision
