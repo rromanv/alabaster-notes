@@ -33,7 +33,7 @@ async function targetsAtLeast44(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const small: string[] = []
     for (const element of document.querySelectorAll<HTMLElement>(
-      'a[href], button, summary, input[type="radio"], input[type="checkbox"]',
+      'a[href], button:not([data-chord-button]), summary, input[type="radio"], input[type="checkbox"]',
     )) {
       const role = element.getAttribute('role')
       const isBoxInput =

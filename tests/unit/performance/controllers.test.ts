@@ -107,6 +107,30 @@ describe('AutoScroller (PERF-05)', () => {
     // Reset scrolls back to top
     scroller.reset()
     expect(el.scrollTop).toBe(0)
+
+    // Timed {duration} mode paces dynamically to scrollHeight - clientHeight, adapts on resize,
+    // ignores sub-30s values, and pauses cleanly when maxTop shrinks to 0
+    scroller.setDurationSeconds(10)
+    expect(scroller.durationSeconds).toBeNull()
+    scroller.setDurationSeconds(70) // 700 px / 70 s = 10 px/s
+    expect(scroller.durationSeconds).toBe(70)
+    expect(scroller.currentPxPerSec()).toBe(10)
+    scroller.start()
+    step(0)
+    for (let t = 100; t <= 1000; t += 100) step(t)
+    expect(el.scrollTop).toBe(10)
+
+    // Dynamic zoom/orientation resize changes live scroll rate
+    el.scrollHeight = 1700 // maxTop = 1400 -> 20 px/s
+    for (let t = 1100; t <= 2000; t += 100) step(t)
+    expect(el.scrollTop).toBe(30)
+
+    // Shrinking chart to fit one screen (maxTop === 0) pauses cleanly instead of spinning RAF
+    el.scrollTop = 0
+    el.scrollHeight = el.clientHeight
+    step(2200)
+    expect(scroller.running).toBe(false)
+    expect(frames.size).toBe(0)
     scroller.dispose()
   })
 })

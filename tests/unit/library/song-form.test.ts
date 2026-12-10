@@ -13,6 +13,7 @@ const VALID: SongFormValues = {
   composers: [],
   tempo: '',
   time: '',
+  duration: '',
   copyright: '',
 }
 const none = new Set<string>()
@@ -89,6 +90,14 @@ describe('validateSongForm', () => {
     expect(validateSongForm({ ...VALID, time: '6/8' }, changed('time'))).toEqual({})
     expect(validateSongForm({ ...VALID, time: '6-8' }, changed('time')).time).toBe(
       'form.error.time',
+    )
+    expect(validateSongForm({ ...VALID, duration: '4:30' }, changed('duration'))).toEqual({})
+    expect(validateSongForm({ ...VALID, duration: '1:05:00' }, changed('duration'))).toEqual({})
+    expect(validateSongForm({ ...VALID, duration: '0:00' }, changed('duration')).duration).toBe(
+      'form.error.duration',
+    )
+    expect(validateSongForm({ ...VALID, duration: '4:75' }, changed('duration')).duration).toBe(
+      'form.error.duration',
     )
     expect(validateSongForm({ ...VALID, artists: ['Ana {x}'] }, changed('artists')).artists).toBe(
       'form.error.braces',

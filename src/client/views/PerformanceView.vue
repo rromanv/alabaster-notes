@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ChevronUp,
   ListMusic,
+  ListTree,
   Minus,
   Music2,
   Pause,
@@ -16,13 +17,26 @@ import {
   X,
 } from '@lucide/vue'
 import { useEventListener, useTitle } from '@vueuse/core'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LiveRegion from '@/components/LiveRegion.vue'
 import ChartView from '@/components/music/ChartView.vue'
+import ChordDiagramPopover from '@/components/music/ChordDiagramPopover.vue'
 import PerformanceDisplayDialog from '@/components/performance/PerformanceDisplayDialog.vue'
 import PerformanceKeyDialog from '@/components/performance/PerformanceKeyDialog.vue'
+import PerformancePedalDialog from '@/components/performance/PerformancePedalDialog.vue'
+import PerformanceSectionDrawer from '@/components/performance/PerformanceSectionDrawer.vue'
 import PerformanceSongJumpDialog from '@/components/performance/PerformanceSongJumpDialog.vue'
 import SaveTransposedDialog from '@/components/performance/SaveTransposedDialog.vue'
 import { Alert } from '@/components/ui/alert'
@@ -30,18 +44,36 @@ import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { documentTitle, documentTitleFor, format, t } from '@/copy/en'
 import { addArrangementFrom } from '@/db/library/operations'
+import {
+  setSongStageOverride,
+  type PerfFontSize,
+  type SongStageOverridePatch,
+} from '@/db/library/preferences'
 import { localRevOf } from '@/db/library/records'
 import { updateSetlistEntry } from '@/db/library/setlist-operations'
 import { failureKey } from '@/library/messages'
+import { buildSongMap } from '@/library/section-map'
 import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
 import { useRouteHeading } from '@/library/use-route-heading'
 import { useSongDetail } from '@/library/use-song'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { cn } from '@/lib/utils'
-import type { ChartLayout, ParsedChart } from '@/music'
-import { AutoScroller } from '@/performance/auto-scroll'
+import type { ChartLayout, DisplayChord, ParsedChart } from '@/music'
+import { formatDuration, parseDurationSeconds, readHeader } from '@/music/light'
+import {
+  AutoScroller,
+  MIN_DURATION_SCROLL_SECONDS,
+  nearestSpeedStep,
+} from '@/performance/auto-scroll'
+import {
+  buildChordDiagramSelection,
+  type ChordDiagramSelection,
+} from '@/performance/chord-selection'
 import type { ResolvedPerformanceDisplay } from '@/performance/key-state'
+import { buildNextUpInfo } from '@/performance/next-up'
+import { computePageTurnTarget, createPedalGate, measureLineBounds } from '@/performance/page-turn'
+import { actionForPedalKey, normalizePedalKey, type PedalBindings } from '@/performance/pedals'
 import { PerformingLock } from '@/performance/performing-lock'
 import { TRANSPOSE_REFUSAL_COPY } from '@/performance/refusal-copy'
 import { createSwipeHandler } from '@/performance/swipe'
@@ -144,7 +176,8 @@ useTitle(
   ),
 )
 
-// Preferences (PERF-03, MUS-07) ----------------------------------------------------------------
+// Preferences (PERF-03, MUS-07, PERF-10, E1) ---------------------------------------------------
+const sectionIdPrefix = useId()
 const instrument = usePreference('instrument')
 const fontSize = usePreference('perf.fontSize', { debounceMs: 250 })
 const lineSpacing = usePreference('perf.lineSpacing')
@@ -154,6 +187,21 @@ const theme = usePreference('perf.theme')
 const displayMode = usePreference('perf.display')
 const scrollSpeed = usePreference('perf.scrollSpeed', { debounceMs: 250 })
 const swipeNav = usePreference('perf.swipeNav')
+const pedalBindings = usePreference('perf.pedalBindings')
+const songOverrides = usePreference('perf.songOverrides', { debounceMs: 250 })
+
+const activeSongId = computed(() => currentSong.value?.id ?? null)
+const currentSongOverride = computed(() =>
+  activeSongId.value === null ? null : (songOverrides.value.value[activeSongId.value] ?? null),
+)
+const activeFontSize = computed<PerfFontSize>(
+  () => currentSongOverride.value?.fontSize ?? fontSize.value.value,
+)
+const hasSongFontOverride = computed(() => currentSongOverride.value?.fontSize !== undefined)
+const hasSongOverrides = computed(() => currentSongOverride.value !== null)
+const activeScrollSpeed = computed(
+  () => currentSongOverride.value?.scrollSpeed ?? scrollSpeed.value.value,
+)
 
 // Document-root theme & contrast so portaled dialogs and safe areas match (AM6, Neon Major #3).
 watch(
@@ -175,6 +223,14 @@ const wakeLockDismissed = ref(false)
 const autoScroller = new AutoScroller()
 const scrolling = ref(false)
 const scrollAreaRef = useTemplateRef<HTMLElement>('scrollAreaRef')
+const pedalGate = createPedalGate()
+let pendingPageTarget: { readonly top: number; readonly expiresAt: number } | null = null
+let pendingSectionIndex: { readonly index: number; readonly expiresAt: number } | null = null
+
+function clearPendingScrollTargets(): void {
+  pendingPageTarget = null
+  pendingSectionIndex = null
+}
 
 const unsubWake = wakeLock.subscribe((next) => {
   wakeLockState.value = next
@@ -182,14 +238,6 @@ const unsubWake = wakeLock.subscribe((next) => {
 const unsubScroll = autoScroller.subscribe((next) => {
   scrolling.value = next
 })
-
-watch(
-  () => scrollSpeed.value.value,
-  (speed) => {
-    autoScroller.setSpeed(speed)
-  },
-  { immediate: true },
-)
 
 watch(scrollAreaRef, (el) => {
   autoScroller.attach(el)
@@ -249,6 +297,8 @@ onBeforeUnmount(() => {
   unmounted = true
   unsubWake()
   unsubScroll()
+  pedalGate.reset()
+  clearPendingScrollTargets()
   autoScroller.dispose()
   void wakeLock.stop()
   // AM15a: Broadcast `performance-ended` strictly AFTER the shared Web Lock settles and releases.
@@ -285,6 +335,10 @@ watch(activeSessionKey, () => {
   sessionCapo.value = null
   pendingRebase.value = null
   applyMessage.value = null
+  activeChord.value = null
+  sectionsOpen.value = false
+  clearPendingScrollTargets()
+  pedalGate.reset()
   autoScroller.reset()
   if (scrollAreaRef.value !== null) scrollAreaRef.value.scrollTop = 0
 })
@@ -381,17 +435,147 @@ const keySummaryBadge = computed(() => {
   return parts.join(' · ')
 })
 
-// Dialogs --------------------------------------------------------------------------------------
+// Dialogs & Stage Overlays ---------------------------------------------------------------------
 const displayOpen = ref(false)
 const keyOpen = ref(false)
 const jumpOpen = ref(false)
+const sectionsOpen = ref(false)
+const pedalsOpen = ref(false)
 const saveOpen = ref(false)
 const savingArrangement = ref(false)
 const saveError = ref<string | null>(null)
+const activeSectionBlockIndex = ref(-1)
+const activeChord = shallowRef<ChordDiagramSelection | null>(null)
 
 const anyDialogOpen = computed(
-  () => displayOpen.value || keyOpen.value || jumpOpen.value || saveOpen.value,
+  () =>
+    displayOpen.value ||
+    keyOpen.value ||
+    jumpOpen.value ||
+    sectionsOpen.value ||
+    pedalsOpen.value ||
+    saveOpen.value,
 )
+
+watch(anyDialogOpen, (open) => {
+  if (open) activeChord.value = null
+})
+
+watch(layout, () => {
+  activeChord.value = null
+})
+
+const songMapEntries = computed(() =>
+  layout.value === null ? [] : buildSongMap(layout.value.blocks),
+)
+
+watch(
+  () => songMapEntries.value.length,
+  (len) => {
+    if (len < 2) sectionsOpen.value = false
+  },
+)
+
+const stageCapoApplicable = computed(
+  () => resolvedDisplay.value?.capoApplicable ?? instrument.value.value === 'guitar',
+)
+
+const chartDurationSeconds = computed(() => {
+  const raw =
+    parsedChart.value?.metadata.duration[0] ??
+    (currentArrangement.value === null
+      ? null
+      : readHeader(currentArrangement.value.source).duration)
+  return parseDurationSeconds(raw)
+})
+
+const scrollDurationSeconds = computed(() =>
+  chartDurationSeconds.value !== null && chartDurationSeconds.value >= MIN_DURATION_SCROLL_SECONDS
+    ? chartDurationSeconds.value
+    : null,
+)
+
+const formattedScrollDuration = computed(() =>
+  scrollDurationSeconds.value === null ? null : formatDuration(scrollDurationSeconds.value),
+)
+
+const isDurationScrollActive = computed(
+  () =>
+    scrollDurationSeconds.value !== null &&
+    (currentSongOverride.value?.scrollMode === 'duration' ||
+      (currentSongOverride.value?.scrollMode === undefined &&
+        currentSongOverride.value?.scrollSpeed === undefined)),
+)
+
+watch(
+  [isDurationScrollActive, scrollDurationSeconds, activeScrollSpeed],
+  ([timed, durationSec, manualSpeed]) => {
+    autoScroller.setDurationSeconds(timed ? durationSec : null)
+    autoScroller.setSpeed(manualSpeed)
+  },
+  { immediate: true },
+)
+
+function patchCurrentSongOverride(patch: SongStageOverridePatch | null): void {
+  if (readiness.resuming) return
+  const songId = activeSongId.value
+  if (songId === null) return
+  const next = setSongStageOverride(songOverrides.value.value, songId, patch)
+  void songOverrides.set(next)
+}
+
+function onUpdateSongFontSize(next: PerfFontSize): void {
+  if (readiness.resuming) return
+  if (activeSongId.value !== null) {
+    patchCurrentSongOverride({ fontSize: next })
+  } else {
+    void fontSize.set(next)
+  }
+}
+
+function onUpdateDefaultFontSize(next: PerfFontSize): void {
+  if (readiness.resuming) return
+  void fontSize.set(next)
+}
+
+function onUpdateDefaultScrollSpeed(next: number): void {
+  if (readiness.resuming) return
+  void scrollSpeed.set(next)
+}
+
+function onResetSongOverrides(): void {
+  patchCurrentSongOverride(null)
+}
+
+function onOpenPedalsFromDisplay(): void {
+  if (readiness.resuming) return
+  displayOpen.value = false
+  pedalsOpen.value = true
+}
+
+function onUpdatePedalBindings(next: PedalBindings): void {
+  if (readiness.resuming) return
+  void pedalBindings.set(next)
+}
+
+function onSelectChord(payload: {
+  readonly mark: DisplayChord
+  readonly anchor: HTMLElement
+}): void {
+  if (activeChord.value?.anchor === payload.anchor) {
+    activeChord.value = null
+    return
+  }
+  const bundle = engine.value
+  const currentLayout = layout.value
+  if (bundle === null || currentLayout === null) return
+  activeChord.value = buildChordDiagramSelection(
+    bundle.music,
+    payload.mark,
+    payload.anchor,
+    currentLayout.capo,
+  )
+}
 
 const suggestedNewArrangementName = computed(() => {
   const baseName = currentArrangement.value?.name ?? t('name.original')
@@ -535,7 +719,7 @@ async function onConfirmSaveTransposed(name: string): Promise<void> {
   }
 }
 
-// Navigation & Page Scrolling (PERF-04, PERF-05) -----------------------------------------------
+// Navigation, Section Jump, Page Turning & HID Pedals (PERF-04, PERF-05, PERF-09, PERF-10) -----
 const canGoPrevious = computed(() => isSetlistMode.value && currentEntryIndex.value > 0)
 const canGoNext = computed(
   () =>
@@ -544,8 +728,38 @@ const canGoNext = computed(
     currentEntryIndex.value < setlistEntries.value.length - 1,
 )
 
+const nextSetlistEntry = computed(() =>
+  canGoNext.value ? (setlistEntries.value[currentEntryIndex.value + 1] ?? null) : null,
+)
+
+const nextUpInfo = computed(() =>
+  buildNextUpInfo(nextSetlistEntry.value, {
+    capoApplicable: stageCapoApplicable.value,
+    fallbackArrangementName: t('setlist.unnamedArrangement'),
+  }),
+)
+
+const nextUpKeyBadge = computed(() => {
+  const info = nextUpInfo.value
+  if (info === null) return null
+  const parts: string[] = []
+  if (info.effectiveKey !== null) parts.push(info.effectiveKey)
+  if (info.effectiveCapo > 0) {
+    parts.push(format('setlist.entry.capoFret', { fret: info.effectiveCapo }))
+  }
+  return parts.length > 0 ? parts.join(' · ') : null
+})
+
+const nextUpTempoBadge = computed(() => {
+  const info = nextUpInfo.value
+  if (info?.tempo == null) return null
+  return info.tempoIsBpm ? format('perform.tempoBpm', { bpm: info.tempo }) : info.tempo
+})
+
 function goToEntry(entryId: string): void {
   if (!isSetlistMode.value || setlistId.value === '') return
+  activeChord.value = null
+  clearPendingScrollTargets()
   autoScroller.pause()
   void router.replace({
     name: 'perform-setlist',
@@ -566,21 +780,139 @@ function goNext(): void {
   if (next !== undefined) goToEntry(next.entry.id)
 }
 
-function pageScroll(direction: -1 | 1): void {
-  autoScroller.pause()
-  const el = scrollAreaRef.value
-  if (el === null) return
-  const reduced =
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  const step = Math.max(120, Math.round(el.clientHeight * 0.8))
-  el.scrollBy({ top: direction * step, behavior: reduced ? 'auto' : 'smooth' })
+  )
+}
+
+function detectCurrentSectionBlockIndex(): number {
+  const entries = songMapEntries.value
+  const container = scrollAreaRef.value
+  if (entries.length === 0) return -1
+  if (container === null) return entries[0]?.blockIndex ?? -1
+  const containerTop = container.getBoundingClientRect().top + 32
+  let current = entries[0]?.blockIndex ?? -1
+  for (const entry of entries) {
+    const el = document.getElementById(`${sectionIdPrefix}-${entry.blockIndex}`)
+    if (el === null) continue
+    if (el.getBoundingClientRect().top <= containerTop) {
+      current = entry.blockIndex
+    } else {
+      break
+    }
+  }
+  return current
+}
+
+function openSectionsDrawer(): void {
+  if (readiness.resuming) return
+  activeChord.value = null
+  activeSectionBlockIndex.value = detectCurrentSectionBlockIndex()
+  sectionsOpen.value = true
+}
+
+function jumpToSection(blockIndex: number): boolean {
+  const container = scrollAreaRef.value
+  const sectionEl = document.getElementById(`${sectionIdPrefix}-${blockIndex}`)
+  if (container === null || sectionEl === null) return false
+  autoScroller.pause()
+  activeChord.value = null
+  clearPendingScrollTargets()
+  activeSectionBlockIndex.value = blockIndex
+  const topOffset =
+    sectionEl.getBoundingClientRect().top -
+    container.getBoundingClientRect().top +
+    container.scrollTop -
+    16
+  const maxTop = Math.max(0, container.scrollHeight - container.clientHeight)
+  const targetTop = Math.max(0, Math.min(maxTop, Math.round(topOffset)))
+  if (typeof container.scrollTo === 'function') {
+    container.scrollTo({ top: targetTop, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  } else {
+    container.scrollTop = targetTop
+  }
+  void nextTick(() => {
+    const heading = sectionEl.querySelector<HTMLElement>('h3')
+    heading?.focus({ preventScroll: true })
+  })
+  return true
+}
+
+function jumpRelativeSection(delta: -1 | 1): void {
+  const entries = songMapEntries.value
+  if (entries.length < 2) return
+  const now = Date.now()
+  const idx =
+    pendingSectionIndex !== null && now < pendingSectionIndex.expiresAt
+      ? Math.min(entries.length - 1, Math.max(0, pendingSectionIndex.index))
+      : entries.findIndex((entry) => entry.blockIndex === detectCurrentSectionBlockIndex())
+  const nextIndex = Math.min(entries.length - 1, Math.max(0, (idx < 0 ? 0 : idx) + delta))
+  const target = entries[nextIndex]
+  if (target !== undefined && jumpToSection(target.blockIndex)) {
+    pendingSectionIndex = prefersReducedMotion() ? null : { index: nextIndex, expiresAt: now + 450 }
+  }
+}
+
+function pageScroll(direction: -1 | 1): void {
+  autoScroller.pause()
+  activeChord.value = null
+  pendingSectionIndex = null
+  const el = scrollAreaRef.value
+  if (el === null) return
+  const now = Date.now()
+  const baseScrollTop =
+    pendingPageTarget !== null && now < pendingPageTarget.expiresAt
+      ? pendingPageTarget.top
+      : el.scrollTop
+  const result = computePageTurnTarget({
+    scrollTop: baseScrollTop,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+    direction,
+    lineBounds: measureLineBounds(el),
+  })
+  if (!result.moved) return
+  const reduced = prefersReducedMotion()
+  pendingPageTarget = reduced ? null : { top: result.targetTop, expiresAt: now + 450 }
+  if (typeof el.scrollTo === 'function') {
+    el.scrollTo({ top: result.targetTop, behavior: reduced ? 'auto' : 'smooth' })
+  } else {
+    el.scrollTop = result.targetTop
+  }
+}
+
+function onResetAutoScroll(): void {
+  clearPendingScrollTargets()
+  autoScroller.reset()
 }
 
 function stepSpeed(delta: -1 | 1): void {
   if (readiness.resuming) return
-  const next = Math.min(10, Math.max(1, scrollSpeed.value.value + delta))
-  void scrollSpeed.set(next)
+  const base = isDurationScrollActive.value
+    ? autoScroller.currentPxPerSec() > 0
+      ? nearestSpeedStep(autoScroller.currentPxPerSec())
+      : activeScrollSpeed.value
+    : activeScrollSpeed.value
+  const next = Math.min(10, Math.max(1, base + delta))
+  if (activeSongId.value !== null) {
+    patchCurrentSongOverride({ scrollSpeed: next, scrollMode: 'manual' })
+  } else {
+    void scrollSpeed.set(next)
+  }
+}
+
+function toggleDurationScrollMode(): void {
+  if (readiness.resuming || scrollDurationSeconds.value === null) return
+  if (isDurationScrollActive.value) {
+    const rate = autoScroller.currentPxPerSec()
+    const base = rate > 0 ? nearestSpeedStep(rate) : activeScrollSpeed.value
+    patchCurrentSongOverride({ scrollSpeed: base, scrollMode: 'manual' })
+  } else {
+    patchCurrentSongOverride({ scrollSpeed: null, scrollMode: 'duration' })
+  }
 }
 
 const swipe = createSwipeHandler({
@@ -595,27 +927,67 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true
   const tag = target.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
-  return target.closest('[role="slider"], [role="dialog"]') !== null
+  return target.closest('[role="slider"], [role="dialog"]:not([data-chord-popover])') !== null
 }
 
-useEventListener(window, 'keydown', (event: KeyboardEvent) => {
-  if (event.defaultPrevented || anyDialogOpen.value || readiness.resuming) return
-  if (event.altKey || event.ctrlKey || event.metaKey) return
-  if (isEditableTarget(event.target)) return
-  if (event.key === 'ArrowLeft' && canGoPrevious.value) {
+function isInteractiveControlTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.closest('[data-chord-popover]') !== null) return false
+  return target.closest('button, a[href], summary, [role="button"], [role="menuitem"]') !== null
+}
+
+// Single source of truth for stage keyboard & Bluetooth HID pedal input (replaces C1 listener).
+useEventListener(
+  window,
+  'keydown',
+  (event: KeyboardEvent) => {
+    if (event.defaultPrevented || anyDialogOpen.value || readiness.resuming) return
+    if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (isEditableTarget(event.target)) return
+    const normalized = normalizePedalKey(event)
+    if (normalized === null) return
+    const action = actionForPedalKey(pedalBindings.value.value, normalized)
+    if (action === null) return
+    if (
+      (normalized === 'Space' || normalized === 'Enter') &&
+      isInteractiveControlTarget(event.target)
+    ) {
+      return
+    }
+
+    // Always claim bound keys (including suppressed repeats/bounces) to block native scroll/double-toggle.
     event.preventDefault()
-    goPrevious()
-  } else if (event.key === 'ArrowRight' && canGoNext.value) {
-    event.preventDefault()
-    goNext()
-  } else if (event.key === 'PageUp') {
-    event.preventDefault()
-    pageScroll(-1)
-  } else if (event.key === 'PageDown') {
-    event.preventDefault()
-    pageScroll(1)
-  }
-})
+    event.stopPropagation()
+    const decision = pedalGate.allow(event.repeat)
+    if (!decision.allowed) return
+
+    activeChord.value = null
+    switch (action) {
+      case 'pageDown':
+        pageScroll(1)
+        break
+      case 'pageUp':
+        pageScroll(-1)
+        break
+      case 'nextSong':
+        goNext()
+        break
+      case 'prevSong':
+        goPrevious()
+        break
+      case 'toggleAutoScroll':
+        autoScroller.toggle()
+        break
+      case 'nextSection':
+        jumpRelativeSection(1)
+        break
+      case 'prevSection':
+        jumpRelativeSection(-1)
+        break
+    }
+  },
+  { capture: true },
+)
 
 const missingEntryName = computed(() =>
   currentSetlistEntry.value === null
@@ -628,16 +1000,16 @@ const missingEntryName = computed(() =>
   <div
     class="flex h-dvh flex-col overflow-hidden bg-background text-foreground"
     data-testid="performance-view"
-    :data-perf-font="String(fontSize.value.value)"
+    :data-perf-font="String(activeFontSize)"
     :data-perf-spacing="lineSpacing.value.value"
     :data-perf-chord-color="chordColor.value.value"
   >
     <!-- Top Performance Header -->
     <header
-      class="flex shrink-0 items-center justify-between gap-2 border-b bg-background/95 pt-[calc(0.75rem+env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-2 pl-[max(0.75rem,env(safe-area-inset-left))]"
+      class="flex shrink-0 items-center justify-between gap-1 border-b bg-background/95 pt-[calc(0.75rem+env(safe-area-inset-top))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-2 pl-[max(0.5rem,env(safe-area-inset-left))] sm:gap-2 sm:pr-[max(0.75rem,env(safe-area-inset-right))] sm:pl-[max(0.75rem,env(safe-area-inset-left))]"
       data-testid="perf-header"
     >
-      <div class="flex min-w-0 flex-1 items-center gap-2">
+      <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
         <RouterLink
           :to="backLocation"
           replace
@@ -656,7 +1028,7 @@ const missingEntryName = computed(() =>
           >
             {{ chartTitle }}
           </h1>
-          <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
             <span
               v-if="isSetlistMode && setlistEntries.length > 0"
               class="tabular-nums"
@@ -681,6 +1053,19 @@ const missingEntryName = computed(() =>
       </div>
 
       <div class="flex shrink-0 items-center gap-1" :inert="readiness.resuming">
+        <Button
+          v-if="songMapEntries.length >= 2"
+          type="button"
+          variant="outline"
+          size="icon"
+          class="size-11"
+          :disabled="readiness.resuming"
+          :aria-label="t('perform.sections')"
+          data-testid="perf-open-sections"
+          @click="openSectionsDrawer"
+        >
+          <ListTree aria-hidden="true" />
+        </Button>
         <Button
           v-if="isSetlistMode && setlistEntries.length > 0"
           type="button"
@@ -757,7 +1142,13 @@ const missingEntryName = computed(() =>
       tabindex="0"
       class="min-h-0 flex-1 overflow-y-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] py-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       data-testid="perf-scroll-area"
-      @touchstart.passive="swipe.onTouchStart"
+      @wheel.passive="clearPendingScrollTargets()"
+      @touchstart.passive="
+        (e) => {
+          clearPendingScrollTargets()
+          swipe.onTouchStart(e)
+        }
+      "
       @touchmove.passive="swipe.onTouchMove"
       @touchend="swipe.onTouchEnd"
       @touchcancel="swipe.onTouchCancel"
@@ -918,138 +1309,238 @@ const missingEntryName = computed(() =>
               <p>{{ t('perform.modeMismatchNotice') }}</p>
             </Alert>
 
-            <ChartView :layout="layout" performance />
+            <ChartView
+              :layout="layout"
+              performance
+              :section-id-prefix="sectionIdPrefix"
+              interactive-chords
+              @select-chord="onSelectChord"
+            />
           </template>
         </template>
       </div>
     </div>
 
-    <!-- Bottom Touch Navigation & Auto-Scroll Bar (PERF-04, PERF-05) -->
+    <ChordDiagramPopover
+      :selection="activeChord"
+      :default-instrument="instrument.value.value"
+      @close="activeChord = null"
+    />
+
+    <!-- Bottom Stage Footer: Next Up + Touch Navigation & Auto-Scroll Bar (PERF-04, PERF-05, E1) -->
     <footer
       :inert="readiness.resuming"
-      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-background/95 pt-2 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))]"
+      class="flex shrink-0 flex-col gap-1.5 border-t bg-background/95 pt-1.5 pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))]"
       data-testid="perf-footer"
     >
-      <!-- Song Prev / Next -->
-      <div v-if="isSetlistMode" class="flex items-center gap-1">
-        <Button
-          type="button"
-          variant="outline"
-          class="min-h-11 min-w-11 px-3"
-          :disabled="!canGoPrevious"
-          :aria-label="t('perform.previous')"
-          data-testid="perf-prev-song"
-          @click="goPrevious"
-        >
-          <ChevronLeft aria-hidden="true" />
-          <span class="hidden sm:inline">{{ t('perform.previous') }}</span>
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          class="min-h-11 min-w-11 px-3"
-          :disabled="!canGoNext"
-          :aria-label="t('perform.next')"
-          data-testid="perf-next-song"
-          @click="goNext"
-        >
-          <span class="hidden sm:inline">{{ t('perform.next') }}</span>
-          <ChevronRight aria-hidden="true" />
-        </Button>
+      <!-- Next Up Stage Cue (setlist mode only, non-interactive glance bar) -->
+      <div
+        v-if="isSetlistMode && setlistEntries.length > 0"
+        class="border-b border-border/70 pb-1.5 text-xs"
+      >
+        <div v-if="nextUpInfo !== null" class="flex flex-col gap-0.5" data-testid="perf-next-up">
+          <div class="flex min-w-0 items-center justify-between gap-2">
+            <div class="flex min-w-0 flex-1 items-center gap-1.5">
+              <span class="shrink-0 font-medium text-muted-foreground">
+                {{ t('perform.nextUp.label') }}
+              </span>
+              <span
+                class="min-w-0 truncate font-medium text-foreground"
+                data-testid="perf-next-up-title"
+              >
+                {{ nextUpInfo.title }}
+              </span>
+            </div>
+            <div class="flex shrink-0 items-center gap-1">
+              <span
+                v-if="nextUpInfo.status === 'missing'"
+                class="rounded bg-raised px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+                data-testid="perf-next-up-missing"
+              >
+                {{ t('perform.nextUp.missing') }}
+              </span>
+              <span
+                v-if="nextUpKeyBadge !== null"
+                class="rounded bg-key-pill px-1.5 py-0.5 font-mono text-[11px] font-semibold text-key-pill-fg"
+                data-testid="perf-next-up-key"
+              >
+                {{ nextUpKeyBadge }}
+              </span>
+              <span
+                v-if="nextUpTempoBadge !== null"
+                class="max-w-28 truncate rounded bg-raised px-1.5 py-0.5 text-[11px] font-medium text-foreground tabular-nums"
+                data-testid="perf-next-up-tempo"
+              >
+                {{ nextUpTempoBadge }}
+              </span>
+            </div>
+          </div>
+          <p
+            v-if="nextUpInfo.cue !== null"
+            class="truncate text-xs text-muted-foreground"
+            data-testid="perf-next-up-cue"
+          >
+            {{ nextUpInfo.cue }}
+          </p>
+        </div>
+        <p v-else class="text-xs text-muted-foreground" data-testid="perf-end-of-setlist">
+          {{ t('perform.nextUp.endOfSetlist') }}
+        </p>
       </div>
 
-      <!-- Auto-Scroll Controls -->
-      <div class="flex items-center gap-1" role="group" :aria-label="t('perform.autoScroll')">
-        <Button
-          type="button"
-          :variant="scrolling ? 'default' : 'outline'"
-          class="min-h-11 px-3"
-          :aria-pressed="scrolling ? 'true' : 'false'"
-          :aria-label="scrolling ? t('perform.autoScroll.pause') : t('perform.autoScroll.start')"
-          data-testid="perf-autoscroll-toggle"
-          @click="autoScroller.toggle()"
-        >
-          <Pause v-if="scrolling" aria-hidden="true" />
-          <Play v-else aria-hidden="true" />
-          <span class="hidden md:inline">
-            {{ scrolling ? t('perform.autoScroll.pause') : t('perform.autoScroll.start') }}
+      <!-- Transport Controls Row -->
+      <div class="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+        <!-- Song Prev / Next -->
+        <div v-if="isSetlistMode" class="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="outline"
+            class="min-h-11 min-w-11 px-3"
+            :disabled="!canGoPrevious"
+            :aria-label="t('perform.previous')"
+            data-testid="perf-prev-song"
+            @click="goPrevious"
+          >
+            <ChevronLeft aria-hidden="true" />
+            <span class="hidden sm:inline">{{ t('perform.previous') }}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            class="min-h-11 min-w-11 px-3"
+            :disabled="!canGoNext"
+            :aria-label="t('perform.next')"
+            data-testid="perf-next-song"
+            @click="goNext"
+          >
+            <span class="hidden sm:inline">{{ t('perform.next') }}</span>
+            <ChevronRight aria-hidden="true" />
+          </Button>
+        </div>
+
+        <!-- Auto-Scroll Controls -->
+        <div class="flex items-center gap-1" role="group" :aria-label="t('perform.autoScroll')">
+          <Button
+            type="button"
+            :variant="scrolling ? 'default' : 'outline'"
+            class="min-h-11 px-3"
+            :aria-pressed="scrolling ? 'true' : 'false'"
+            :aria-label="scrolling ? t('perform.autoScroll.pause') : t('perform.autoScroll.start')"
+            data-testid="perf-autoscroll-toggle"
+            @click="autoScroller.toggle()"
+          >
+            <Pause v-if="scrolling" aria-hidden="true" />
+            <Play v-else aria-hidden="true" />
+            <span class="hidden md:inline">
+              {{ scrolling ? t('perform.autoScroll.pause') : t('perform.autoScroll.start') }}
+            </span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            class="size-11"
+            :disabled="!isDurationScrollActive && activeScrollSpeed <= 1"
+            :aria-label="t('perform.autoScroll.slower')"
+            data-testid="perf-speed-down"
+            @click="stepSpeed(-1)"
+          >
+            <Minus aria-hidden="true" />
+          </Button>
+          <Button
+            v-if="formattedScrollDuration !== null"
+            type="button"
+            :variant="isDurationScrollActive ? 'secondary' : 'outline'"
+            class="min-h-11 min-w-11 px-2 text-xs font-medium tabular-nums"
+            :aria-pressed="isDurationScrollActive ? 'true' : 'false'"
+            :aria-label="
+              isDurationScrollActive
+                ? format('perform.autoScroll.switchToManual', {
+                    duration: formattedScrollDuration,
+                  })
+                : format('perform.autoScroll.switchToTimed', {
+                    speed: activeScrollSpeed,
+                    duration: formattedScrollDuration,
+                  })
+            "
+            data-testid="perf-scroll-mode"
+            @click="toggleDurationScrollMode"
+          >
+            <span v-if="isDurationScrollActive">
+              {{ format('perform.autoScroll.timed', { duration: formattedScrollDuration }) }}
+            </span>
+            <span v-else data-testid="perf-speed-value">{{ activeScrollSpeed }}</span>
+          </Button>
+          <span
+            v-else
+            class="min-w-8 text-center text-sm font-medium tabular-nums"
+            :aria-label="format('perform.autoScroll.speedValue', { speed: activeScrollSpeed })"
+            data-testid="perf-speed-value"
+          >
+            {{ activeScrollSpeed }}
           </span>
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="icon"
-          class="size-11"
-          :disabled="scrollSpeed.value.value <= 1"
-          :aria-label="t('perform.autoScroll.slower')"
-          data-testid="perf-speed-down"
-          @click="stepSpeed(-1)"
-        >
-          <Minus aria-hidden="true" />
-        </Button>
-        <span
-          class="min-w-8 text-center text-sm font-medium tabular-nums"
-          :aria-label="format('perform.autoScroll.speedValue', { speed: scrollSpeed.value.value })"
-          data-testid="perf-speed-value"
-        >
-          {{ scrollSpeed.value.value }}
-        </span>
-        <Button
-          type="button"
-          variant="outline"
-          size="icon"
-          class="size-11"
-          :disabled="scrollSpeed.value.value >= 10"
-          :aria-label="t('perform.autoScroll.faster')"
-          data-testid="perf-speed-up"
-          @click="stepSpeed(1)"
-        >
-          <Plus aria-hidden="true" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          class="size-11"
-          :aria-label="t('perform.autoScroll.reset')"
-          data-testid="perf-autoscroll-reset"
-          @click="autoScroller.reset()"
-        >
-          <RotateCcw aria-hidden="true" />
-        </Button>
-      </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            class="size-11"
+            :disabled="!isDurationScrollActive && activeScrollSpeed >= 10"
+            :aria-label="t('perform.autoScroll.faster')"
+            data-testid="perf-speed-up"
+            @click="stepSpeed(1)"
+          >
+            <Plus aria-hidden="true" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            class="size-11"
+            :aria-label="t('perform.autoScroll.reset')"
+            data-testid="perf-autoscroll-reset"
+            @click="onResetAutoScroll"
+          >
+            <RotateCcw aria-hidden="true" />
+          </Button>
+        </div>
 
-      <!-- On-screen Page Up / Page Down -->
-      <div class="flex items-center gap-1">
-        <Button
-          type="button"
-          variant="outline"
-          size="icon"
-          class="size-11"
-          :aria-label="t('perform.pageUp')"
-          data-testid="perf-page-up"
-          @click="pageScroll(-1)"
-        >
-          <ChevronUp aria-hidden="true" />
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="icon"
-          class="size-11"
-          :aria-label="t('perform.pageDown')"
-          data-testid="perf-page-down"
-          @click="pageScroll(1)"
-        >
-          <ChevronDown aria-hidden="true" />
-        </Button>
+        <!-- On-screen Page Up / Page Down -->
+        <div class="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            class="size-11"
+            :aria-label="t('perform.pageUp')"
+            data-testid="perf-page-up"
+            @click="pageScroll(-1)"
+          >
+            <ChevronUp aria-hidden="true" />
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            class="size-11"
+            :aria-label="t('perform.pageDown')"
+            data-testid="perf-page-down"
+            @click="pageScroll(1)"
+          >
+            <ChevronDown aria-hidden="true" />
+          </Button>
+        </div>
       </div>
     </footer>
 
-    <!-- Dialogs -->
+    <!-- Dialogs & Drawers -->
     <PerformanceDisplayDialog
       v-model:open="displayOpen"
-      :font-size="fontSize.value.value"
+      :font-size="activeFontSize"
+      :default-font-size="fontSize.value.value"
+      :default-scroll-speed="scrollSpeed.value.value"
+      :has-song="activeSongId !== null"
+      :has-song-font-override="hasSongFontOverride"
+      :has-song-overrides="hasSongOverrides"
       :line-spacing="lineSpacing.value.value"
       :chord-color="chordColor.value.value"
       :contrast="contrast.value.value"
@@ -1057,13 +1548,31 @@ const missingEntryName = computed(() =>
       :display="displayMode.value.value"
       :swipe-nav="swipeNav.value.value"
       :has-setlist="isSetlistMode"
-      @update:font-size="(v) => void fontSize.set(v)"
+      @update:song-font-size="onUpdateSongFontSize"
+      @update:default-font-size="onUpdateDefaultFontSize"
+      @update:default-scroll-speed="onUpdateDefaultScrollSpeed"
+      @reset-song-overrides="onResetSongOverrides"
+      @open-pedals="onOpenPedalsFromDisplay"
       @update:line-spacing="(v) => void lineSpacing.set(v)"
       @update:chord-color="(v) => void chordColor.set(v)"
       @update:contrast="(v) => void contrast.set(v)"
       @update:theme="(v) => void theme.set(v)"
       @update:display="(v) => void displayMode.set(v)"
       @update:swipe-nav="(v) => void swipeNav.set(v)"
+    />
+
+    <PerformancePedalDialog
+      v-model:open="pedalsOpen"
+      :bindings="pedalBindings.value.value"
+      @update:bindings="onUpdatePedalBindings"
+    />
+
+    <PerformanceSectionDrawer
+      v-if="songMapEntries.length >= 2"
+      v-model:open="sectionsOpen"
+      :entries="songMapEntries"
+      :active-block-index="activeSectionBlockIndex"
+      @select="jumpToSection"
     />
 
     <PerformanceKeyDialog
@@ -1095,7 +1604,7 @@ const missingEntryName = computed(() =>
       v-model:open="jumpOpen"
       :entries="setlistEntries"
       :current-entry-id="currentSetlistEntry?.entry.id ?? null"
-      :show-capo="capoApplicable"
+      :show-capo="stageCapoApplicable"
       @select="goToEntry"
     />
 

@@ -4,6 +4,7 @@
  */
 export { parseChart } from './parse/parse-chart'
 export {
+  chordText,
   layoutChart,
   type ChartLayout,
   type ChartNotice,

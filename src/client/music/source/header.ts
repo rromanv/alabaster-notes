@@ -18,6 +18,7 @@ export const HEADER_FIELDS = [
   'key',
   'tempo',
   'time',
+  'duration',
   'copyright',
   'language',
 ] as const
@@ -152,6 +153,7 @@ export interface ChartHeader {
   readonly key: string | null
   readonly tempo: string | null
   readonly time: string | null
+  readonly duration: string | null
   readonly copyright: string | null
   readonly language: string | null
 }
@@ -175,6 +177,7 @@ export function readHeader(source: string): ChartHeader {
     key: keyEvent === undefined || keyEvent.value === '' ? null : keyEvent.value,
     tempo: first('tempo'),
     time: first('time'),
+    duration: first('duration'),
     copyright: first('copyright'),
     language: first('language'),
   }

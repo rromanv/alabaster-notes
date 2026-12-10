@@ -100,8 +100,10 @@ async function touchSwipe(
 
 async function interactiveTargetsUnder44(page: Page): Promise<string[]> {
   return page.evaluate(() => {
+    // Inline lyric-anchored chord tokens (`[data-chord-button]`) follow WCAG 2.5.8 Inline Exception
+    // to preserve PERF-02 chord-over-word spacing; all chrome & popover buttons remain >=44×44.
     const selectors =
-      'main a, main button, main [role="checkbox"], [data-slot="popover-content"] button, [data-slot="popover-content"] select, [data-testid="bulk-action-bar"] button'
+      'main a, main button:not([data-chord-button]), main [role="checkbox"], [data-slot="popover-content"] button, [data-slot="popover-content"] select, [data-testid="bulk-action-bar"] button'
     const bad: string[] = []
     for (const el of document.querySelectorAll<HTMLElement>(selectors)) {
       const style = getComputedStyle(el)

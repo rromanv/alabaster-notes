@@ -196,6 +196,15 @@ Slice E0 starts Post-MVP (P1) with a warm visual identity refresh, faster mobile
 - **Atomic bulk management:** Multi-select in Library and Drafts now supports bulk **Add to Setlist** (existing or inline new setlist, capped cleanly for portable bundles, opening the setlist right after), **Add Tag**, **Favorite/Unfavorite**, **Archive/Restore**, **Delete** (confirmed, preserving `SET-04` setlist entry names), and batch **Export**.
 - **Musical Song View, clickable Song Map & unified section cards:** Responsive 2-row mobile header with reliable 1-click **Back** navigation (across browser tabs and installed iOS/iPadOS Home Screen PWAs), inline Key/Capo/BPM/Time pills, a horizontal clickable EN/ES **Song Map** ribbon (`I`, `V1`, `PC`, `C`, `B`, `Inst`, `O`), and clean full-border color-coded section cards (including `{comment}`-headed sections like `Intro` and `Verse 1`) without any bottom playback bar. Physical iPhone/iPad verification is tracked in section J of [`docs/device-verification.md`](docs/device-verification.md).
 
+## What Slice E1 adds (`v1.2.0`)
+
+Slice E1 brings hands-free stage navigation, instant chord references, and per-song reading comfort to Song View and Performance Mode—entirely offline on this device:
+
+- **Tap-any-chord diagram popover (Song View & Performance Mode):** Tap any chord right on the chart to view a Guitar or Piano voicing without losing your place or changing your arrangement. Diagrams honor live transposition and guitar capo (showing the played guitar shape with a `Sounds [chord] · Capo [fret]` header, while Piano shows the sounding voicing cleanly, including multi-octave slash chords) and display a calm notice whenever a chord diagram isn’t available yet.
+- **“Next up” stage footer & Section-jump drawer:** During a setlist, a quiet, non-interactive **Next up** strip above the transport controls shows the next song’s title, effective key and capo, tempo, and rehearsal cue (or **End of setlist** on the final song). On multi-section songs, tap **Sections** to open a right-edge drawer using the unified English/Spanish section list and jump straight to any section while pausing auto-scroll automatically.
+- **Smart page turns & Bluetooth foot pedals:** Page Up and Page Down advance with ~15% visual overlap and line-boundary snapping so chord-and-lyric lines aren’t sliced in half or skipped. Pair any keyboard-mode Bluetooth page-turner pedal (such as AirTurn, PageFlip, Donner, or iRig BlueTurn) in your device’s Bluetooth settings, then pick a preset (**Standard**, **Up & Down Arrows**, **2-Button Arrows**) or assign custom keys—with held-key repeat and switch-bounce protection—in **Settings → Preferences → Foot pedal & keys** or **Performance Mode → Display → Foot pedal & keys**.
+- **Per-song text size, timed auto-scroll & setlist runtime:** Adjust text size for **This song** or **All songs** and tune scroll speed per song—saved locally on this device so each screen keeps its own reading comfort without altering your charts. Add an optional **Duration** (`{duration}`) in **Edit Details** (shown in Song View, Setlist Detail, and **Setlist Order**) to pace **Timed** auto-scroll automatically to songs 30 seconds or longer and see truthful full or partial setlist runtimes. Physical iPhone, iPad, and Mac hardware verification is tracked in section L of [`docs/device-verification.md`](docs/device-verification.md).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -269,7 +278,7 @@ pnpm exec playwright install webkit
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the active slice (Slice E0.5)
+- `PLAN.md` — approved technical implementation plan for the active slice (Slice E1)
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner's checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, and Slice E0 in §J)
+- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, and Slice E1 in §L)

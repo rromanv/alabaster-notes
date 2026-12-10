@@ -75,6 +75,7 @@ interface FormState {
   key: string
   tempo: string
   time: string
+  duration: string
   copyright: string
 }
 
@@ -95,6 +96,7 @@ function empty(): FormState {
     key: '',
     tempo: '',
     time: '',
+    duration: '',
     copyright: '',
   }
 }
@@ -138,6 +140,7 @@ function fromLibrary(): FormState {
     key: header?.key ?? '',
     tempo: header?.tempo ?? '',
     time: header?.time ?? '',
+    duration: header?.duration ?? '',
     copyright: header?.copyright ?? '',
   }
 }
@@ -193,6 +196,7 @@ const FIELDS: SongField[] = [
   'key',
   'tempo',
   'time',
+  'duration',
   'copyright',
 ]
 const changed = computed(() => FIELDS.filter((field) => !same(form[field], initial.value[field])))
@@ -289,7 +293,7 @@ function chartChanges(): DirectiveChange[] {
     changes.push(...listChanges('artist', initial.value.artists, form.artists))
   if (touched.has('composers'))
     changes.push(...listChanges('composer', initial.value.composers, form.composers))
-  for (const field of ['key', 'tempo', 'time', 'copyright'] as const) {
+  for (const field of ['key', 'tempo', 'time', 'duration', 'copyright'] as const) {
     if (touched.has(field)) changes.push({ field, op: { set: text(form[field]) } })
   }
   return changes
@@ -399,7 +403,7 @@ async function write(): Promise<void> {
     // A song with no chart gets one only when a chart detail changed, not for a title or language
     // edit alone (B2 PLAN.md §3.2).
     const chartFieldChanged = (
-      ['artists', 'composers', 'key', 'tempo', 'time', 'copyright'] as const
+      ['artists', 'composers', 'key', 'tempo', 'time', 'duration', 'copyright'] as const
     ).some((field) => touched.has(field))
     let chart:
       | { kind: 'first'; name: string; source: string }
@@ -486,6 +490,7 @@ function labelOf(field: SongField): string {
     key: 'form.key',
     tempo: 'form.tempo',
     time: 'form.time',
+    duration: 'form.duration',
     copyright: 'form.copyright',
   }
   return t(keys[field])
@@ -804,7 +809,7 @@ const failureLine = computed(() => {
               </NativeSelect>
             </Field>
             <Field
-              v-for="field in ['tempo', 'time', 'copyright'] as const"
+              v-for="field in ['tempo', 'time', 'duration', 'copyright'] as const"
               :key="field"
               :data-invalid="shownError(field) ? 'true' : undefined"
             >
@@ -813,6 +818,7 @@ const failureLine = computed(() => {
                 :id="`field-${field}`"
                 v-model="form[field]"
                 :name="field"
+                :placeholder="field === 'duration' ? t('form.durationPlaceholder') : undefined"
                 :inputmode="field === 'tempo' ? 'numeric' : undefined"
                 :aria-invalid="shownError(field) ? 'true' : undefined"
                 :aria-describedby="describedBy(field)"

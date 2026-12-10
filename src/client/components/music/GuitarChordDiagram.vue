@@ -8,7 +8,11 @@ import type { GuitarDiagram, Unavailable } from '@/music'
  * A guitar chord diagram (MUS-05, B1 PLAN.md §7.4): six strings, five frets, dots, open and muted
  * marks, the base fret and the capo. When no shape exists it says so; it never invents one.
  */
-const props = defineProps<{ diagram: GuitarDiagram | Unavailable; chord: string }>()
+const props = defineProps<{
+  diagram: GuitarDiagram | Unavailable
+  chord: string
+  hideCapoCaption?: boolean
+}>()
 
 const STRING_X = [15, 29, 43, 57, 71, 85] as const
 const TOP = 24
@@ -135,7 +139,7 @@ const description = computed(() => {
       </text>
     </svg>
     <figcaption
-      v-if="ok !== null && ok.capo > 0"
+      v-if="ok !== null && ok.capo > 0 && !props.hideCapoCaption"
       class="text-sm text-muted-foreground"
       data-testid="guitar-capo"
     >

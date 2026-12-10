@@ -3,6 +3,7 @@
  * built on the lexer alone. It never reaches the full parser or Tonal (a test walks its imports), so
  * the Library screen and every save path can use it without loading the full engine.
  */
+export { formatDuration, parseDurationSeconds } from './source/duration'
 export { lyricsOf, readHeader, type ChartHeader, type HeaderField } from './source/header'
 export {
   isWritableValue,

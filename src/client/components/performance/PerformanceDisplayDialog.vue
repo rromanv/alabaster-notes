@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Minus, Plus } from '@lucide/vue'
+import { ChevronRight, Minus, Plus, RotateCcw } from '@lucide/vue'
+import { computed, ref, watch } from 'vue'
 
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -30,6 +31,11 @@ const readiness = useReadinessStore()
 const props = defineProps<{
   open: boolean
   fontSize: PerfFontSize
+  defaultFontSize: PerfFontSize
+  defaultScrollSpeed: number
+  hasSong: boolean
+  hasSongFontOverride: boolean
+  hasSongOverrides: boolean
   lineSpacing: PerfLineSpacing
   chordColor: PerfChordColor
   contrast: PerfContrast
@@ -41,7 +47,11 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
-  'update:fontSize': [value: PerfFontSize]
+  'update:songFontSize': [value: PerfFontSize]
+  'update:defaultFontSize': [value: PerfFontSize]
+  'update:defaultScrollSpeed': [value: number]
+  resetSongOverrides: []
+  openPedals: []
   'update:lineSpacing': [value: PerfLineSpacing]
   'update:chordColor': [value: PerfChordColor]
   'update:contrast': [value: PerfContrast]
@@ -51,12 +61,42 @@ const emit = defineEmits<{
 }>()
 
 const MAX_FONT_SIZE = PERF_FONT_SIZES[PERF_FONT_SIZES.length - 1] ?? 32
+const fontScope = ref<'song' | 'all'>(props.hasSong ? 'song' : 'all')
+
+watch([() => props.open, () => props.hasSong], ([isOpen, hasSong]) => {
+  if (!hasSong) {
+    fontScope.value = 'all'
+  } else if (isOpen) {
+    fontScope.value = 'song'
+  }
+})
+
+const displayedFontSize = computed<PerfFontSize>(() =>
+  fontScope.value === 'song' && props.hasSong ? props.fontSize : props.defaultFontSize,
+)
+
+function onFontScopeChange(val: unknown): void {
+  if (readiness.resuming) return
+  if (val === 'song' && props.hasSong) fontScope.value = 'song'
+  else if (val === 'all') fontScope.value = 'all'
+}
 
 function stepFont(delta: -1 | 1): void {
   if (readiness.resuming) return
-  const index = PERF_FONT_SIZES.indexOf(props.fontSize)
+  const index = PERF_FONT_SIZES.indexOf(displayedFontSize.value)
   const next = PERF_FONT_SIZES[index + delta]
-  if (next !== undefined) emit('update:fontSize', next)
+  if (next === undefined) return
+  if (fontScope.value === 'song' && props.hasSong) {
+    emit('update:songFontSize', next)
+  } else {
+    emit('update:defaultFontSize', next)
+  }
+}
+
+function stepDefaultSpeed(delta: -1 | 1): void {
+  if (readiness.resuming) return
+  const next = Math.min(10, Math.max(1, props.defaultScrollSpeed + delta))
+  if (next !== props.defaultScrollSpeed) emit('update:defaultScrollSpeed', next)
 }
 
 function onLineSpacing(val: unknown): void {
@@ -96,40 +136,119 @@ function onDisplay(val: unknown): void {
       </DialogHeader>
 
       <div class="flex flex-col gap-5" :inert="readiness.resuming">
+        <div class="flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-sm font-medium">{{ t('perform.fontSize') }}</span>
+            <div class="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                class="size-11"
+                :disabled="readiness.resuming || displayedFontSize <= PERF_FONT_SIZES[0]"
+                :aria-label="t('perform.decreaseFont')"
+                data-testid="perf-font-decrease"
+                @click="stepFont(-1)"
+              >
+                <Minus aria-hidden="true" />
+              </Button>
+              <span
+                class="min-w-14 text-center text-sm font-medium tabular-nums"
+                data-testid="perf-font-value"
+              >
+                {{ format('perform.fontSizeValue', { size: displayedFontSize }) }}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                class="size-11"
+                :disabled="readiness.resuming || displayedFontSize >= MAX_FONT_SIZE"
+                :aria-label="t('perform.increaseFont')"
+                data-testid="perf-font-increase"
+                @click="stepFont(1)"
+              >
+                <Plus aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+
+          <ToggleGroup
+            v-if="props.hasSong"
+            type="single"
+            variant="filter"
+            :disabled="readiness.resuming"
+            :model-value="fontScope"
+            :aria-label="t('perform.fontScope')"
+            class="grid w-full grid-cols-2"
+            data-testid="perf-font-scope"
+            @update:model-value="onFontScopeChange"
+          >
+            <ToggleGroupItem value="song" data-testid="perf-font-scope-song">
+              {{ t('perform.fontScope.song') }}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="all" data-testid="perf-font-scope-all">
+              {{ t('perform.fontScope.all') }}
+            </ToggleGroupItem>
+          </ToggleGroup>
+
+          <p
+            v-if="fontScope === 'all' && props.hasSongFontOverride"
+            class="text-xs text-muted-foreground"
+            data-testid="perf-font-override-hint"
+          >
+            {{ format('perform.fontScope.songOverrideHint', { size: props.fontSize }) }}
+          </p>
+        </div>
+
         <div class="flex items-center justify-between gap-3">
-          <span class="text-sm font-medium">{{ t('perform.fontSize') }}</span>
+          <span class="text-sm font-medium">{{ t('perform.defaultScrollSpeed') }}</span>
           <div class="flex items-center gap-2">
             <Button
               type="button"
               variant="outline"
               size="icon"
               class="size-11"
-              :disabled="readiness.resuming || props.fontSize <= PERF_FONT_SIZES[0]"
-              :aria-label="t('perform.decreaseFont')"
-              data-testid="perf-font-decrease"
-              @click="stepFont(-1)"
+              :disabled="readiness.resuming || props.defaultScrollSpeed <= 1"
+              :aria-label="t('perform.autoScroll.slower')"
+              data-testid="perf-default-speed-down"
+              @click="stepDefaultSpeed(-1)"
             >
               <Minus aria-hidden="true" />
             </Button>
             <span
-              class="min-w-14 text-center text-sm font-medium tabular-nums"
-              data-testid="perf-font-value"
+              class="min-w-8 text-center text-sm font-medium tabular-nums"
+              data-testid="perf-default-speed-value"
             >
-              {{ format('perform.fontSizeValue', { size: props.fontSize }) }}
+              {{ props.defaultScrollSpeed }}
             </span>
             <Button
               type="button"
               variant="outline"
               size="icon"
               class="size-11"
-              :disabled="readiness.resuming || props.fontSize >= MAX_FONT_SIZE"
-              :aria-label="t('perform.increaseFont')"
-              data-testid="perf-font-increase"
-              @click="stepFont(1)"
+              :disabled="readiness.resuming || props.defaultScrollSpeed >= 10"
+              :aria-label="t('perform.autoScroll.faster')"
+              data-testid="perf-default-speed-up"
+              @click="stepDefaultSpeed(1)"
             >
               <Plus aria-hidden="true" />
             </Button>
           </div>
+        </div>
+
+        <div v-if="props.hasSong && props.hasSongOverrides">
+          <Button
+            type="button"
+            variant="outline"
+            class="min-h-11 w-full justify-center gap-2"
+            :disabled="readiness.resuming"
+            data-testid="perf-reset-song-overrides"
+            @click="emit('resetSongOverrides')"
+          >
+            <RotateCcw class="size-4" aria-hidden="true" />
+            <span>{{ t('perform.resetSongOverrides') }}</span>
+          </Button>
         </div>
 
         <div class="flex flex-col gap-2">
@@ -265,10 +384,24 @@ function onDisplay(val: unknown): void {
             {{ t('perform.swipeNav') }}
           </Label>
         </div>
+
+        <Button
+          type="button"
+          variant="outline"
+          class="min-h-11 w-full justify-between"
+          :disabled="readiness.resuming"
+          data-testid="perf-open-pedals"
+          @click="emit('openPedals')"
+        >
+          <span>{{ t('perform.pedals') }}</span>
+          <ChevronRight class="size-4 text-muted-foreground" aria-hidden="true" />
+        </Button>
       </div>
 
       <DialogFooter>
-        <Button type="button" @click="emit('update:open', false)">{{ t('action.done') }}</Button>
+        <Button type="button" class="min-h-11" @click="emit('update:open', false)">
+          {{ t('action.done') }}
+        </Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

@@ -9,10 +9,10 @@ import {
   type SectionTone,
 } from '@/library/section-map'
 import { cn } from '@/lib/utils'
-import type { ChartLayout, ChartNotice, LayoutLine } from '@/music'
+import type { ChartLayout, ChartNotice, DisplayChord, LayoutLine } from '@/music'
 
 /**
- * Renders a `ChartLayout` (B1 PLAN.md §5, E0-08) and nothing else: no controls, no storage.
+ * Renders a `ChartLayout` (B1 PLAN.md §5, E0-08, E1 §3.1) and nothing else: no controls, no storage.
  * Named/typed sections (including standard `{comment: Verse 1}` / `{comment: Intro}` headings)
  * render as full-border cards with subtle tonal distinction; headerless blocks stay borderless.
  * Every chord stays bound to its word with `min-h-lh` baseline parity (B2-6).
@@ -21,7 +21,27 @@ const props = defineProps<{
   layout: ChartLayout
   performance?: boolean
   sectionIdPrefix?: string
+  interactiveChords?: boolean
 }>()
+
+const emit = defineEmits<{
+  selectChord: [payload: { readonly mark: DisplayChord; readonly anchor: HTMLElement }]
+}>()
+
+function isTappableChord(mark: DisplayChord | null): mark is DisplayChord {
+  return (
+    props.interactiveChords &&
+    mark !== null &&
+    (mark.status === 'ok' || mark.status === 'asWritten')
+  )
+}
+
+function onChordClick(mark: DisplayChord, event: MouseEvent): void {
+  const anchor = event.currentTarget
+  if (anchor instanceof HTMLElement) {
+    emit('selectChord', { mark, anchor })
+  }
+}
 
 const CARD_CLASSES: Readonly<Record<SectionTone, string>> = {
   chorus: 'border-section-chorus-border bg-section-chorus-surface',
@@ -145,8 +165,25 @@ const COMMENT_CLASSES = {
                 :key="`segment-${segmentIndex}`"
                 class="inline-flex flex-col"
               >
+                <button
+                  v-if="hasMarks(line) && isTappableChord(segment.mark)"
+                  type="button"
+                  class="relative min-h-lh cursor-pointer appearance-none rounded border-0 bg-transparent p-0 pr-1 text-left font-semibold text-chord transition-colors after:absolute after:-inset-x-1 after:-inset-y-1.5 after:content-[''] hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  :class="{
+                    'underline decoration-dotted':
+                      layout.changed && segment.mark.status === 'asWritten',
+                  }"
+                  :aria-label="format('chart.showChordDiagram', { chord: segment.mark.text })"
+                  aria-haspopup="dialog"
+                  :data-chord-status="segment.mark.status"
+                  data-chord-button=""
+                  data-testid="chart-chord"
+                  @click="onChordClick(segment.mark, $event)"
+                >
+                  {{ segment.mark.text }}
+                </button>
                 <span
-                  v-if="hasMarks(line)"
+                  v-else-if="hasMarks(line)"
                   class="min-h-lh pr-1"
                   :class="[
                     segment.mark?.status === 'annotation'
