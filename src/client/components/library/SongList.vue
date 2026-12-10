@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Check, LibraryBig, NotebookPen, Search } from '@lucide/vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { Check, LibraryBig, NotebookPen, Search, SlidersHorizontal, Star, X } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   onBeforeRouteLeave,
   onBeforeRouteUpdate,
@@ -12,13 +12,15 @@ import {
 import EmptyState from '@/components/EmptyState.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Toggle } from '@/components/ui/toggle'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t } from '@/copy/en'
-import { setFlag } from '@/db/library/operations'
+import { deleteSongs, setFlag, setSongsFlag } from '@/db/library/operations'
+import type { AddSongsToSetlistItem } from '@/db/library/setlist-operations'
 import {
   applyQuery,
   readQuery,
@@ -29,19 +31,28 @@ import {
 } from '@/library/filters'
 import { failureKey, languageName } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
+import { cn } from '@/lib/utils'
 import { useLibraryStore } from '@/stores/library'
+import { useReadinessStore } from '@/stores/readiness'
 
+import AddToSetlistDialog from './AddToSetlistDialog.vue'
+import BulkActionBar from './BulkActionBar.vue'
+import BulkTagDialog from './BulkTagDialog.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
 import ExportPanel from './ExportPanel.vue'
 import SongRow from './SongRow.vue'
 
 /**
- * The song list behind Library and Drafts (B2 PLAN.md §6.1, LIB-03, LIB-04). The query lives in
- * the URL. Rows come 100 at a time; Select all means every song matching the filters.
+ * The song list behind Library and Drafts (B2 PLAN.md §6.1, E0-02–E0-05).
+ * Search, Favorites quick toggle, and portaled Filters Popover live on one compact row;
+ * rows support touch swipe actions and multi-select atomic bulk management.
  */
 const props = defineProps<{ locked?: Status }>()
 
 const PAGE = 100
+const LARGE_DELETE_THRESHOLD = 25
 const library = useLibraryStore()
+const readiness = useReadinessStore()
 const owner = useOwnerSession()
 const route = useRoute()
 const router = useRouter()
@@ -87,6 +98,9 @@ onBeforeRouteUpdate((to) => {
 onBeforeRouteLeave(clearTyping)
 onBeforeUnmount(clearTyping)
 
+const filtersOpen = ref(false)
+const openSwipeId = ref<string | null>(null)
+
 const languages = computed(() =>
   [
     ...new Set(
@@ -119,9 +133,83 @@ const filtered = computed(
     (props.locked === undefined && query.value.status !== 'active'),
 )
 
+const activeFilterCount = computed(() => {
+  let count = 0
+  if (query.value.sort !== 'title') count += 1
+  if (props.locked === undefined && query.value.status !== 'active') count += 1
+  if (query.value.language !== null) count += 1
+  count += query.value.tags.length
+  return count
+})
+
+interface ActiveChip {
+  readonly key: string
+  readonly label: string
+  readonly remove: () => void
+}
+
+const activeChips = computed<readonly ActiveChip[]>(() => {
+  const chips: ActiveChip[] = []
+  if (query.value.favorites) {
+    chips.push({
+      key: 'favorites',
+      label: t('library.filter.favorites'),
+      remove: () => {
+        update({ favorites: false })
+      },
+    })
+  }
+  if (props.locked === undefined && query.value.status !== 'active') {
+    const label =
+      query.value.status === 'drafts' ? t('library.status.drafts') : t('library.status.archived')
+    chips.push({
+      key: `status:${query.value.status}`,
+      label,
+      remove: () => {
+        update({ status: 'active' })
+      },
+    })
+  }
+  if (query.value.language !== null) {
+    chips.push({
+      key: `lang:${query.value.language}`,
+      label: languageName(query.value.language),
+      remove: () => {
+        update({ language: null })
+      },
+    })
+  }
+  for (const tagId of query.value.tags) {
+    const label = library.tagLabels.get(tagId)
+    if (label === undefined) continue
+    chips.push({
+      key: `tag:${tagId}`,
+      label,
+      remove: () => {
+        update({ tags: query.value.tags.filter((id) => id !== tagId) })
+      },
+    })
+  }
+  return chips
+})
+
+function clearFilters(): void {
+  update({
+    sort: 'title',
+    status: props.locked ?? 'active',
+    language: null,
+    tags: [],
+  })
+}
+
+const sortLabel = computed(() =>
+  query.value.sort === 'recent' ? t('library.sort.recent') : t('library.sort.title'),
+)
+
 const limit = ref(PAGE)
 watch(query, () => {
   limit.value = PAGE
+  openSwipeId.value = null
 })
 const shown = computed(() => results.value.slice(0, limit.value))
 
@@ -132,9 +220,13 @@ const countLine = computed(() => {
   return n === 1 ? t('library.count.one') : format('library.count.other', { count: n })
 })
 
-// Favorites ------------------------------------------------------------------------------------
+// Single-row favorite & status announcements ---------------------------------------------------
 
+const songCountEl = ref<HTMLElement | null>(null)
 const failure = ref<string | null>(null)
+const statusMessage = ref<string | null>(null)
+const bulkBusy = ref(false)
+
 async function onFavorite(songId: string, value: boolean): Promise<void> {
   const deps = owner.deps()
   if (deps === null) {
@@ -145,10 +237,48 @@ async function onFavorite(songId: string, value: boolean): Promise<void> {
   failure.value = result.kind === 'ok' ? null : t(failureKey(result.kind))
 }
 
-// Select and export ------------------------------------------------------------------------------
+function headingTarget(): HTMLElement | null {
+  const headingId = props.locked === 'drafts' ? 'drafts-heading' : 'library-heading'
+  return document.getElementById(headingId)
+}
+
+function fallbackFocusTarget(preferHeading = false): HTMLElement | null {
+  if (!preferHeading && songCountEl.value !== null && songCountEl.value.isConnected) {
+    return songCountEl.value
+  }
+  return headingTarget()
+}
+
+function rowLinkTarget(songId: string | null): HTMLElement | null {
+  if (songId === null) return null
+  return document.querySelector<HTMLElement>(`[data-song="${songId}"] a`)
+}
+
+let restoreToHeadingOnEmpty = false
+watch(
+  () => (props.locked === 'drafts' ? inScope.value.length : library.listSongs.length),
+  (count) => {
+    if (!restoreToHeadingOnEmpty) return
+    restoreToHeadingOnEmpty = false
+    if (count === 0) headingTarget()?.focus()
+  },
+  { flush: 'post' },
+)
+
+async function moveFocusAfterRemoval(willBeEmpty = false): Promise<void> {
+  restoreToHeadingOnEmpty = true
+  await nextTick()
+  fallbackFocusTarget(willBeEmpty)?.focus()
+}
+
+// Select, bulk actions, and swipe-triggered dialogs --------------------------------------------
 
 const selecting = ref(false)
 const selected = ref(new Set<string>())
+function startSelecting(): void {
+  openSwipeId.value = null
+  selecting.value = true
+}
 function toggle(songId: string, value: boolean): void {
   const next = new Set(selected.value)
   if (value) next.add(songId)
@@ -156,8 +286,6 @@ function toggle(songId: string, value: boolean): void {
   selected.value = next
 }
 const selectionKey = computed(() => [...selected.value].sort().join(','))
-// A selection holds only songs that match the current search and filters, on any page, so an
-// export never includes songs that are no longer listed (MR F8, OD3).
 watch(results, (matching) => {
   const ids = new Set(matching.map((song) => song.id))
   if ([...selected.value].every((id) => ids.has(id))) return
@@ -171,9 +299,294 @@ function doneSelecting(): void {
   selected.value = new Set()
 }
 
+const selectedSongs = computed(() => results.value.filter((song) => selected.value.has(song.id)))
+const allSelectedFavorited = computed(
+  () => selectedSongs.value.length > 0 && selectedSongs.value.every((song) => song.isFavorite),
+)
+const allSelectedArchived = computed(
+  () => selectedSongs.value.length > 0 && selectedSongs.value.every((song) => song.isArchived),
+)
+
+// Pending confirmation snapshots (shared by bulk bar & single-row swipe actions).
+const deleteConfirmOpen = ref(false)
+const deleteTargetIds = ref<readonly string[]>([])
+const deleteSingleTitle = ref<string | null>(null)
+const deleteReturnSongId = ref<string | null>(null)
+
+const archiveConfirmOpen = ref(false)
+const archiveTargetIds = ref<readonly string[]>([])
+const archiveSingleTitle = ref<string | null>(null)
+const archiveReturnSongId = ref<string | null>(null)
+
+const setlistDialogOpen = ref(false)
+const setlistTargetItems = ref<readonly AddSongsToSetlistItem[]>([])
+const setlistReturnSongId = ref<string | null>(null)
+const setlistNavigating = ref(false)
+
+const tagDialogOpen = ref(false)
+const tagTargetIds = ref<readonly string[]>([])
+
+const deleteDialogTitle = computed(() => {
+  if (deleteSingleTitle.value !== null && deleteTargetIds.value.length === 1) {
+    return format('confirm.deleteSong.title', { title: deleteSingleTitle.value })
+  }
+  const count = deleteTargetIds.value.length
+  return count === 1
+    ? t('library.bulk.deleteTitle.one')
+    : format('library.bulk.deleteTitle.other', { count })
+})
+
+const deleteDialogBody = computed(() => {
+  const count = deleteTargetIds.value.length
+  if (count >= LARGE_DELETE_THRESHOLD) {
+    return format('library.bulk.deleteBodyLarge', { count })
+  }
+  return count === 1 ? t('library.bulk.deleteBody.one') : t('library.bulk.deleteBody')
+})
+
+const archiveDialogTitle = computed(() => {
+  if (archiveSingleTitle.value !== null && archiveTargetIds.value.length === 1) {
+    return format('confirm.archive.title', { title: archiveSingleTitle.value })
+  }
+  const count = archiveTargetIds.value.length
+  return count === 1
+    ? t('library.bulk.archiveTitle.one')
+    : format('library.bulk.archiveTitle.other', { count })
+})
+
+function openBulkDelete(): void {
+  if (selected.value.size === 0) return
+  deleteSingleTitle.value = null
+  deleteReturnSongId.value = null
+  deleteTargetIds.value = [...selected.value]
+  deleteConfirmOpen.value = true
+}
+
+function openSwipeDelete(songId: string, title: string): void {
+  deleteSingleTitle.value = title
+  deleteReturnSongId.value = songId
+  deleteTargetIds.value = [songId]
+  deleteConfirmOpen.value = true
+}
+
+function openBulkArchive(): void {
+  if (selected.value.size === 0) return
+  archiveSingleTitle.value = null
+  archiveReturnSongId.value = null
+  archiveTargetIds.value = [...selected.value]
+  archiveConfirmOpen.value = true
+}
+
+function openSwipeArchive(songId: string, title: string): void {
+  archiveSingleTitle.value = title
+  archiveReturnSongId.value = songId
+  archiveTargetIds.value = [songId]
+  archiveConfirmOpen.value = true
+}
+
+function openBulkSetlist(): void {
+  if (selected.value.size === 0) return
+  setlistNavigating.value = false
+  setlistReturnSongId.value = null
+  setlistTargetItems.value = results.value
+    .filter((song) => selected.value.has(song.id))
+    .map((song) => ({ songId: song.id }))
+  setlistDialogOpen.value = true
+}
+
+function openSwipeSetlist(songId: string): void {
+  setlistNavigating.value = false
+  setlistReturnSongId.value = songId
+  setlistTargetItems.value = [{ songId }]
+  setlistDialogOpen.value = true
+}
+
+function openBulkTag(): void {
+  if (selected.value.size === 0) return
+  tagTargetIds.value = [...selected.value]
+  tagDialogOpen.value = true
+}
+
+function dialogReturnFocus(rowSongId: string | null): HTMLElement | null {
+  if (rowSongId !== null) return rowLinkTarget(rowSongId) ?? fallbackFocusTarget()
+  return selecting.value ? null : fallbackFocusTarget()
+}
+
+function setlistDialogReturnFocus(): HTMLElement | null {
+  if (setlistNavigating.value) return null
+  return dialogReturnFocus(setlistReturnSongId.value)
+}
+
+async function onConfirmDelete(): Promise<void> {
+  if (readiness.resuming || bulkBusy.value || deleteTargetIds.value.length === 0) return
+  const deps = owner.deps()
+  if (deps === null) {
+    failure.value = t(failureKey('stale'))
+    return
+  }
+  const wasSelecting = selecting.value
+  const ids = [...deleteTargetIds.value]
+  bulkBusy.value = true
+  failure.value = null
+  try {
+    const result = await deleteSongs(deps, ids)
+    if (result.kind !== 'ok') {
+      failure.value = t(failureKey(result.kind))
+      return
+    }
+    const { deletedCount } = result.value
+    if (wasSelecting) doneSelecting()
+    statusMessage.value =
+      deletedCount === 0
+        ? t('library.bulk.noneAvailable')
+        : deletedCount === 1
+          ? t('library.bulk.deleted.one')
+          : format('library.bulk.deleted.other', { count: deletedCount })
+    await moveFocusAfterRemoval()
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
+async function onConfirmArchive(): Promise<void> {
+  if (readiness.resuming || bulkBusy.value || archiveTargetIds.value.length === 0) return
+  const deps = owner.deps()
+  if (deps === null) {
+    failure.value = t(failureKey('stale'))
+    return
+  }
+  const wasSelecting = selecting.value
+  const ids = [...archiveTargetIds.value]
+  bulkBusy.value = true
+  failure.value = null
+  try {
+    const result = await setSongsFlag(deps, ids, 'isArchived', true)
+    if (result.kind !== 'ok') {
+      failure.value = t(failureKey(result.kind))
+      return
+    }
+    const { updatedCount } = result.value
+    if (wasSelecting) doneSelecting()
+    statusMessage.value =
+      updatedCount === 0
+        ? t('library.bulk.noChanges')
+        : updatedCount === 1
+          ? t('library.bulk.archived.one')
+          : format('library.bulk.archived.other', { count: updatedCount })
+    await moveFocusAfterRemoval()
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
+async function runRestore(ids: readonly string[], exitSelection: boolean): Promise<void> {
+  if (readiness.resuming || bulkBusy.value || ids.length === 0) return
+  const deps = owner.deps()
+  if (deps === null) {
+    failure.value = t(failureKey('stale'))
+    return
+  }
+  bulkBusy.value = true
+  failure.value = null
+  try {
+    const result = await setSongsFlag(deps, ids, 'isArchived', false)
+    if (result.kind !== 'ok') {
+      failure.value = t(failureKey(result.kind))
+      return
+    }
+    const { updatedCount } = result.value
+    if (exitSelection) doneSelecting()
+    statusMessage.value =
+      updatedCount === 0
+        ? t('library.bulk.noChanges')
+        : updatedCount === 1
+          ? t('library.bulk.restored.one')
+          : format('library.bulk.restored.other', { count: updatedCount })
+    await moveFocusAfterRemoval()
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
+async function onBulkToggleFavorite(): Promise<void> {
+  if (readiness.resuming || bulkBusy.value || selected.value.size === 0) return
+  const deps = owner.deps()
+  if (deps === null) {
+    failure.value = t(failureKey('stale'))
+    return
+  }
+  const targetValue = !allSelectedFavorited.value
+  const ids = [...selected.value]
+  bulkBusy.value = true
+  failure.value = null
+  try {
+    const result = await setSongsFlag(deps, ids, 'isFavorite', targetValue)
+    if (result.kind !== 'ok') {
+      failure.value = t(failureKey(result.kind))
+      return
+    }
+    const { updatedCount } = result.value
+    if (updatedCount === 0) {
+      statusMessage.value = t('library.bulk.noChanges')
+    } else if (targetValue) {
+      statusMessage.value =
+        updatedCount === 1
+          ? t('library.bulk.favorited.one')
+          : format('library.bulk.favorited.other', { count: updatedCount })
+    } else {
+      statusMessage.value =
+        updatedCount === 1
+          ? t('library.bulk.unfavorited.one')
+          : format('library.bulk.unfavorited.other', { count: updatedCount })
+    }
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
+function onSetlistAdded(payload: {
+  readonly setlistId: string
+  readonly setlistName: string
+  readonly addedCount: number
+}): void {
+  const fromBulk = setlistReturnSongId.value === null
+  failure.value = null
+  if (selecting.value) doneSelecting()
+  if (fromBulk) {
+    setlistNavigating.value = true
+    void router.push({ name: 'setlist', params: { setlistId: payload.setlistId } })
+    return
+  }
+  statusMessage.value =
+    payload.addedCount === 1
+      ? format('library.bulk.addedToSetlist.one', { name: payload.setlistName })
+      : format('library.bulk.addedToSetlist.other', {
+          count: payload.addedCount,
+          name: payload.setlistName,
+        })
+}
+
+function onBulkTagged(payload: {
+  readonly tag: string
+  readonly taggedCount: number
+  readonly alreadyTaggedCount: number
+  readonly missingCount: number
+}): void {
+  failure.value = null
+  if (selecting.value) doneSelecting()
+  statusMessage.value =
+    payload.taggedCount > 0
+      ? payload.taggedCount === 1
+        ? format('library.bulk.tagged.one', { tag: payload.tag })
+        : format('library.bulk.tagged.other', { count: payload.taggedCount, tag: payload.tag })
+      : payload.alreadyTaggedCount > 0
+        ? format('library.bulk.alreadyTagged', { tag: payload.tag })
+        : t('library.bulk.noneAvailable')
+}
+
+// Batch export (B2-2, B2-3, MR-6) --------------------------------------------------------------
+
 const leftOut = ref<readonly string[]>([])
-// The "left out" line describes one prepared file; a new selection starts over, and a
-// preparation still reading the old selection never writes its line afterwards.
 let selectionRound = 0
 watch(selectionKey, () => {
   selectionRound += 1
@@ -204,7 +617,10 @@ function clearSearch(): void {
 </script>
 
 <template>
-  <div class="flex flex-col gap-4" data-testid="song-list">
+  <div :class="cn('flex flex-col gap-3', selecting && 'pb-44 md:pb-4')" data-testid="song-list">
+    <LiveRegion role="alert" :text="failure" class="text-sm text-destructive" />
+    <LiveRegion :text="statusMessage" class="sr-only" data-testid="song-list-status" />
+
     <EmptyState
       v-if="inScope.length === 0 && props.locked === 'drafts'"
       headline="empty.drafts.headline"
@@ -230,122 +646,235 @@ function clearSearch(): void {
     </EmptyState>
 
     <template v-else>
-      <div class="flex flex-col gap-4">
-        <Field>
-          <FieldLabel for="library-search">{{ t('library.search.label') }}</FieldLabel>
-          <Input
-            id="library-search"
-            type="search"
-            data-testid="library-search"
-            :model-value="search"
-            @update:model-value="onSearch"
-          />
-        </Field>
+      <div class="flex flex-col gap-2">
+        <div class="flex items-center gap-2">
+          <div class="relative min-w-0 flex-1">
+            <label for="library-search" class="sr-only">{{ t('library.search.label') }}</label>
+            <Search
+              class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              id="library-search"
+              type="search"
+              data-testid="library-search"
+              :placeholder="t('library.search.placeholder')"
+              :model-value="search"
+              :class="cn('min-h-11 bg-card pl-9', search !== '' && 'pr-11')"
+              @update:model-value="onSearch"
+            />
+            <Button
+              v-if="search !== ''"
+              type="button"
+              variant="ghost"
+              size="icon"
+              class="absolute top-1/2 right-0 -translate-y-1/2"
+              :aria-label="t('action.clearSearch')"
+              data-testid="clear-search-button"
+              @click="clearSearch"
+            >
+              <X class="size-4" aria-hidden="true" />
+            </Button>
+          </div>
+
+          <Toggle
+            size="icon"
+            class="border bg-card data-[state=on]:border-bridge data-[state=on]:bg-raised"
+            data-testid="filter-favorites"
+            :model-value="query.favorites"
+            :aria-label="t('library.filter.favorites')"
+            @update:model-value="(value) => update({ favorites: value === true })"
+          >
+            <Star
+              :class="
+                cn(
+                  'size-4',
+                  query.favorites ? 'fill-star-fill stroke-star-stroke' : 'text-muted-foreground',
+                )
+              "
+              aria-hidden="true"
+            />
+          </Toggle>
+
+          <Popover v-model:open="filtersOpen">
+            <PopoverTrigger as-child>
+              <Button
+                type="button"
+                variant="outline"
+                class="shrink-0 bg-card px-3"
+                data-testid="filters-trigger"
+                :aria-label="
+                  activeFilterCount > 0
+                    ? format('action.filtersActive', { count: activeFilterCount })
+                    : t('action.filters')
+                "
+              >
+                <SlidersHorizontal class="size-4" aria-hidden="true" />
+                <span class="hidden sm:inline">{{ t('action.filters') }}</span>
+                <span
+                  v-if="activeFilterCount > 0"
+                  class="inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-foreground"
+                  aria-hidden="true"
+                >
+                  {{ activeFilterCount }}
+                </span>
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              :inert="readiness.resuming"
+              class="flex flex-col gap-4"
+              data-testid="filters-popover"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-sm font-semibold">{{ t('library.filters.heading') }}</span>
+                <Button
+                  v-if="activeFilterCount > 0"
+                  type="button"
+                  variant="ghost"
+                  class="px-2 text-xs"
+                  data-testid="clear-filters"
+                  @click="clearFilters"
+                >
+                  {{ t('action.clearFilters') }}
+                </Button>
+              </div>
+
+              <Field>
+                <FieldLabel for="library-sort">{{ t('library.sort.label') }}</FieldLabel>
+                <NativeSelect
+                  id="library-sort"
+                  :model-value="query.sort"
+                  @update:model-value="
+                    (value) => update({ sort: value === 'recent' ? 'recent' : 'title' })
+                  "
+                >
+                  <option value="title">{{ t('library.sort.title') }}</option>
+                  <option value="recent">{{ t('library.sort.recent') }}</option>
+                </NativeSelect>
+              </Field>
+
+              <Field v-if="props.locked === undefined">
+                <FieldLabel for="library-status">{{ t('library.filter.status') }}</FieldLabel>
+                <NativeSelect
+                  id="library-status"
+                  data-testid="filter-status"
+                  :model-value="query.status"
+                  @update:model-value="
+                    (value) => update({ status: STATUSES.find((s) => s === value) ?? 'active' })
+                  "
+                >
+                  <option value="active">{{ t('library.status.active') }}</option>
+                  <option value="drafts">{{ t('library.status.drafts') }}</option>
+                  <option value="archived">{{ t('library.status.archived') }}</option>
+                </NativeSelect>
+              </Field>
+
+              <Field v-if="languages.length > 0">
+                <FieldLabel for="library-language">{{ t('library.filter.language') }}</FieldLabel>
+                <NativeSelect
+                  id="library-language"
+                  :model-value="query.language ?? ''"
+                  @update:model-value="(value) => update({ language: value || null })"
+                >
+                  <option value="">{{ t('library.filter.anyLanguage') }}</option>
+                  <option v-for="language in languages" :key="language" :value="language">
+                    {{ languageName(language) }}
+                  </option>
+                </NativeSelect>
+              </Field>
+
+              <div v-if="tags.length > 0" class="flex flex-col gap-2">
+                <span id="library-tags-label" class="text-sm font-medium">{{
+                  t('library.filter.tags')
+                }}</span>
+                <!-- One tab stop for every tag, arrow keys between them (MR F20). -->
+                <ToggleGroup
+                  type="multiple"
+                  variant="filter"
+                  :spacing="2"
+                  class="w-full flex-wrap"
+                  aria-labelledby="library-tags-label"
+                  :model-value="query.tags"
+                  @update:model-value="
+                    (value) => update({ tags: Array.isArray(value) ? value.map(String) : [] })
+                  "
+                >
+                  <ToggleGroupItem
+                    v-for="tag in tags"
+                    :key="tag.id"
+                    :value="tag.id"
+                    class="max-w-full shrink py-2 text-left wrap-anywhere break-words whitespace-normal"
+                  >
+                    <Check
+                      v-if="query.tags.includes(tag.id)"
+                      aria-hidden="true"
+                      data-testid="tag-check"
+                    />
+                    {{ tag.label }}
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
+
         <LiveRegion
           :text="!library.indexReady && query.q !== '' ? t('library.search.preparing') : null"
           class="text-sm text-muted-foreground"
         />
-        <div class="flex flex-wrap items-end gap-3">
-          <Field class="w-auto">
-            <FieldLabel for="library-sort">{{ t('library.sort.label') }}</FieldLabel>
-            <NativeSelect
-              id="library-sort"
-              :model-value="query.sort"
-              @update:model-value="
-                (value) => update({ sort: value === 'recent' ? 'recent' : 'title' })
-              "
-            >
-              <option value="title">{{ t('library.sort.title') }}</option>
-              <option value="recent">{{ t('library.sort.recent') }}</option>
-            </NativeSelect>
-          </Field>
-          <Field v-if="props.locked === undefined" class="w-auto">
-            <FieldLabel for="library-status">{{ t('library.filter.status') }}</FieldLabel>
-            <NativeSelect
-              id="library-status"
-              data-testid="filter-status"
-              :model-value="query.status"
-              @update:model-value="
-                (value) => update({ status: STATUSES.find((s) => s === value) ?? 'active' })
-              "
-            >
-              <option value="active">{{ t('library.status.active') }}</option>
-              <option value="drafts">{{ t('library.status.drafts') }}</option>
-              <option value="archived">{{ t('library.status.archived') }}</option>
-            </NativeSelect>
-          </Field>
-          <Field v-if="languages.length > 0" class="w-auto">
-            <FieldLabel for="library-language">{{ t('library.filter.language') }}</FieldLabel>
-            <NativeSelect
-              id="library-language"
-              :model-value="query.language ?? ''"
-              @update:model-value="(value) => update({ language: value || null })"
-            >
-              <option value="">{{ t('library.filter.anyLanguage') }}</option>
-              <option v-for="language in languages" :key="language" :value="language">
-                {{ languageName(language) }}
-              </option>
-            </NativeSelect>
-          </Field>
-          <label class="flex min-h-11 items-center gap-3">
-            <Checkbox
-              :model-value="query.favorites"
-              @update:model-value="(value) => update({ favorites: value === true })"
-            />
-            <span>{{ t('library.filter.favorites') }}</span>
-          </label>
-        </div>
-        <div v-if="tags.length > 0" class="flex flex-col gap-2">
-          <span id="library-tags-label" class="text-sm font-medium">{{
-            t('library.filter.tags')
-          }}</span>
-          <!-- One tab stop for every tag, arrow keys between them (MR F20). -->
-          <ToggleGroup
-            type="multiple"
-            variant="filter"
-            :spacing="2"
-            class="w-full flex-wrap"
-            aria-labelledby="library-tags-label"
-            :model-value="query.tags"
-            @update:model-value="
-              (value) => update({ tags: Array.isArray(value) ? value.map(String) : [] })
-            "
+
+        <div
+          v-if="activeChips.length > 0"
+          class="flex flex-wrap items-center gap-1.5"
+          data-testid="active-filter-chips"
+        >
+          <Button
+            v-for="chip in activeChips"
+            :key="chip.key"
+            type="button"
+            variant="secondary"
+            class="h-auto max-w-full gap-1.5 px-3 py-1.5 text-left text-xs wrap-anywhere whitespace-normal"
+            :aria-label="format('action.removeFilter', { label: chip.label })"
+            @click="chip.remove()"
           >
-            <!-- A chosen tag shows a check as well as its fill, so state never rests on color (A9). -->
-            <ToggleGroupItem
-              v-for="tag in tags"
-              :key="tag.id"
-              :value="tag.id"
-              class="max-w-full shrink py-2 text-left wrap-anywhere whitespace-normal"
-            >
-              <Check
-                v-if="query.tags.includes(tag.id)"
-                aria-hidden="true"
-                data-testid="tag-check"
-              />
-              {{ tag.label }}
-            </ToggleGroupItem>
-          </ToggleGroup>
+            <span>{{ chip.label }}</span>
+            <X class="size-3.5 shrink-0" aria-hidden="true" />
+          </Button>
         </div>
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <p
-          data-testid="song-count"
-          class="text-sm text-muted-foreground"
-          aria-live="polite"
-          aria-atomic="true"
-        >
-          {{ countLine }}
-        </p>
+        <div class="flex items-baseline gap-2">
+          <p
+            ref="songCountEl"
+            data-testid="song-count"
+            tabindex="-1"
+            data-programmatic-focus
+            class="text-sm font-medium text-muted-foreground"
+            aria-live="polite"
+            aria-atomic="true"
+          >
+            {{ countLine }}
+          </p>
+          <span class="text-xs text-muted-foreground" data-testid="song-sort-label">
+            {{ sortLabel }}
+          </span>
+        </div>
         <div class="flex flex-wrap gap-2">
           <template v-if="selecting">
-            <Button variant="outline" @click="selectAll">
+            <Button type="button" variant="outline" @click="selectAll">
               {{ format('library.selectAll', { count: results.length }) }}
             </Button>
-            <Button variant="outline" @click="doneSelecting">{{ t('library.selectDone') }}</Button>
+            <Button type="button" variant="outline" @click="doneSelecting">
+              {{ t('library.selectDone') }}
+            </Button>
           </template>
-          <Button v-else-if="results.length > 0" variant="outline" @click="selecting = true">
+          <Button
+            v-else-if="results.length > 0"
+            type="button"
+            variant="outline"
+            @click="startSelecting"
+          >
             {{ t('library.select') }}
           </Button>
         </div>
@@ -353,10 +882,12 @@ function clearSearch(): void {
 
       <section
         v-if="selecting && selected.size > 0"
-        class="flex flex-col gap-3 rounded-lg border p-4"
+        class="flex flex-col gap-3 rounded-xl border bg-card p-4"
         data-testid="batch-export"
       >
-        <p>{{ format('library.selectedCount', { count: selected.size }) }}</p>
+        <p class="text-sm font-medium">
+          {{ format('library.selectedCount', { count: selected.size }) }}
+        </p>
         <div class="flex flex-wrap gap-4">
           <!-- Keyed by the selection, so a prepared file never outlives the songs it was made from. -->
           <ExportPanel
@@ -376,8 +907,6 @@ function clearSearch(): void {
         </p>
       </section>
 
-      <LiveRegion role="alert" :text="failure" class="text-destructive" />
-
       <EmptyState
         v-if="results.length === 0 && query.q.trim() !== ''"
         headline="empty.search.headline"
@@ -385,13 +914,19 @@ function clearSearch(): void {
         :params="{ query: query.q }"
         :icon="Search"
       >
-        <Button variant="outline" @click="clearSearch">{{ t('action.clearSearch') }}</Button>
+        <Button type="button" variant="outline" @click="clearSearch">
+          {{ t('action.clearSearch') }}
+        </Button>
       </EmptyState>
-      <p v-else-if="results.length === 0 && filtered" role="status">
+      <p
+        v-else-if="results.length === 0 && filtered"
+        role="status"
+        class="text-sm text-muted-foreground"
+      >
         {{ t('library.empty.filtered') }}
       </p>
 
-      <ul v-if="shown.length > 0" class="rounded-lg border">
+      <ul v-if="shown.length > 0" class="rounded-xl border bg-card">
         <SongRow
           v-for="song in shown"
           :key="song.id"
@@ -399,20 +934,77 @@ function clearSearch(): void {
           :alternate-title="library.songsById.get(song.id)?.alternateTitle ?? null"
           :summary="library.summaryOf(song.id)"
           :tags="library.labelsOf(song.id)"
+          :sort="query.sort"
           :selecting="selecting"
           :selected="selected.has(song.id)"
+          :open-swipe-id="openSwipeId"
+          @update:open-swipe-id="(id) => (openSwipeId = id)"
           @favorite="(value) => onFavorite(song.id, value)"
           @select="(value) => toggle(song.id, value)"
+          @add-to-setlist="openSwipeSetlist(song.id)"
+          @archive="openSwipeArchive(song.id, song.title)"
+          @restore="runRestore([song.id], false)"
+          @delete="openSwipeDelete(song.id, song.title)"
         />
       </ul>
       <Button
         v-if="results.length > shown.length"
+        type="button"
         variant="outline"
         class="self-center"
+        data-testid="show-more-songs"
         @click="limit += PAGE"
       >
         {{ t('library.showMore') }}
       </Button>
+
+      <BulkActionBar
+        v-if="selecting"
+        :selected-count="selected.size"
+        :all-favorited="allSelectedFavorited"
+        :all-archived="allSelectedArchived"
+        :busy="bulkBusy"
+        @add-to-setlist="openBulkSetlist"
+        @add-tag="openBulkTag"
+        @toggle-favorite="onBulkToggleFavorite"
+        @archive="openBulkArchive"
+        @restore="runRestore([...selected], true)"
+        @delete="openBulkDelete"
+      />
     </template>
+
+    <AddToSetlistDialog
+      v-model:open="setlistDialogOpen"
+      :items="setlistTargetItems"
+      :return-focus="setlistDialogReturnFocus"
+      @added="onSetlistAdded"
+    />
+
+    <BulkTagDialog
+      v-model:open="tagDialogOpen"
+      :song-ids="tagTargetIds"
+      :existing-tags="tags.map((item) => item.label)"
+      :return-focus="() => dialogReturnFocus(null)"
+      @tagged="onBulkTagged"
+    />
+
+    <ConfirmDialog
+      v-model:open="archiveConfirmOpen"
+      :title="archiveDialogTitle"
+      :body="t('confirm.archive.body')"
+      :confirm="t('action.archive')"
+      :return-focus="() => dialogReturnFocus(archiveReturnSongId)"
+      @confirm="onConfirmArchive"
+    />
+
+    <ConfirmDialog
+      v-model:open="deleteConfirmOpen"
+      :title="deleteDialogTitle"
+      :body="deleteDialogBody"
+      :confirm="t('action.delete')"
+      :return-focus="() => dialogReturnFocus(deleteReturnSongId)"
+      destructive
+      @confirm="onConfirmDelete"
+    />
   </div>
 </template>

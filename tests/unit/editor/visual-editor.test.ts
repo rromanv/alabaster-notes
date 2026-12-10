@@ -457,6 +457,88 @@ describe('visual editor', () => {
     harness.at('{key: G}\n[G]Ho'.length)
     expect(contextOf(harness.editor.state)).toMatchObject({ kind: 'cursor', line: 1 })
   })
+
+  it('decorates explicit and comment-style sections as tonal cards while keeping round-trip exact', () => {
+    const source = [
+      '{title: Battle Belongs}',
+      '{ccli: 7148126}',
+      '',
+      '{c: Intro}',
+      '[G]   [C2]',
+      '',
+      '{c: Verse 1}',
+      '[G]When all I see is the battle',
+      '',
+      '{start_of_chorus: Chorus}',
+      '[C2]So when I fight',
+      '{end_of_chorus}',
+      '',
+      '{c: Bridge}',
+      '[C2]Almighty fortress',
+    ].join('\n')
+    const harness = open(source)
+    expect(harness.text()).toBe(source)
+    stable(harness)
+
+    const dom = harness.editor.view.dom
+    const starts = [...dom.querySelectorAll<HTMLElement>('.ce-card-start')]
+    expect(
+      starts.map((el) => [
+        el.dataset.sectionHeading,
+        el.dataset.tone,
+        el.querySelector<HTMLElement>('.ce-kept-title')?.textContent,
+        el.querySelector<HTMLElement>('.ce-kept-raw')?.hidden,
+      ]),
+    ).toEqual([
+      ['true', 'muted', 'Intro', true],
+      ['true', 'verse', 'Verse 1', true],
+      ['true', 'chorus', 'Chorus', true],
+      ['true', 'bridge', 'Bridge', true],
+    ])
+    // Chord-only Intro line is included in the Intro card; separator blanks stay outside cards.
+    const ends = [...dom.querySelectorAll<HTMLElement>('.ce-card-end')]
+    expect(ends).toHaveLength(4)
+    expect(ends[0]?.classList.contains('ce-lyric')).toBe(true)
+    expect(ends[0]?.classList.contains('ce-card-muted')).toBe(true)
+    expect(ends[2]?.classList.contains('ce-kept-sectionEnd')).toBe(true)
+    expect(ends[2]?.classList.contains('ce-card-chorus')).toBe(true)
+
+    // Typing inside a comment-section card keeps exact byte-for-byte source and card structure.
+    harness.at(source.indexOf('battle') + 'battle'.length)
+    harness.type('!')
+    expect(harness.text()).toBe(source.replace('battle', 'battle!'))
+    stable(harness)
+    expect(dom.querySelectorAll('.ce-card-start')).toHaveLength(4)
+
+    // Renaming a section preserves .ce-card decoration classes on updated NodeViews.
+    const renamed = renameSection(harness.text(), 2, 'Refrain')
+    if (!renamed.ok) throw new Error(renamed.reason)
+    const nextProj = project(renamed.source)
+    if (nextProj === null) throw new Error('No projection')
+    replaceWith(harness.editor, nextProj, { cursor: null, fromSession: true })
+    const chorusEnd = dom.querySelector<HTMLElement>('.ce-kept-sectionEnd')
+    expect(chorusEnd?.classList.contains('ce-card')).toBe(true)
+    expect(chorusEnd?.classList.contains('ce-card-chorus')).toBe(true)
+    expect(chorusEnd?.querySelector('.ce-kept-title')?.textContent).toBe('End of Refrain')
+
+    // Mid-section {tempo}/{time} does not split an explicit card, and a bodyless trailing comment cue stays plain.
+    const withMidTempo = [
+      '{start_of_bridge: Bridge}',
+      '{tempo: 92}',
+      '[Em]Lift high the name',
+      '{end_of_bridge}',
+      '',
+      '{c: Chorus}',
+    ].join('\n')
+    const midHarness = open(withMidTempo)
+    expect(midHarness.editor.view.dom.querySelectorAll('.ce-card-start')).toHaveLength(1)
+    const bridgeEnd = midHarness.editor.view.dom.querySelector<HTMLElement>('.ce-kept-sectionEnd')
+    expect(bridgeEnd?.classList.contains('ce-card-bridge')).toBe(true)
+    expect(bridgeEnd?.classList.contains('ce-card-end')).toBe(true)
+    const trailingNote = midHarness.editor.view.dom.querySelector<HTMLElement>('.ce-kept-note')
+    expect(trailingNote?.dataset.sectionHeading).toBeUndefined()
+    expect(trailingNote?.classList.contains('ce-card')).toBe(false)
+  })
 })
 
 describe('visual editor, a long chart (§14)', () => {

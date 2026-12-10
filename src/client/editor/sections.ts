@@ -1,4 +1,5 @@
-import { parseChart, splitLines, type ParsedChart } from '@/music'
+import { inferCommentSectionKind, parseCommentSectionHeading } from '@/library/section-map'
+import { parseChart, splitLines, type DirectiveRef, type ParsedChart } from '@/music'
 
 /**
  * Section changes (B3 PLAN.md §7.2, EDT-06). Each is a pure function of the chart's text: it moves,
@@ -30,6 +31,8 @@ const WRITTEN: Readonly<Record<SectionKind, string>> = {
 
 export interface SectionRow {
   readonly index: number
+  /** `block` for `{start_of_...}`/`{end_of_...}` pairs; `comment` for `{c: Verse 1}` headings. */
+  readonly origin: 'block' | 'comment'
   /** As the parser reads it: `verse`, `chorus`, `tab`, `part`, … */
   readonly kind: string
   readonly label: string | null
@@ -51,7 +54,7 @@ export type SectionResult =
   | { readonly ok: true; readonly source: string; readonly cursorLine: number }
   | {
       readonly ok: false
-      readonly reason: 'malformed' | 'boundary' | 'name' | 'attribute' | 'lineEnding'
+      readonly reason: 'malformed' | 'boundary' | 'name' | 'attribute' | 'lineEnding' | 'looseLines'
     }
 
 interface Line {
@@ -106,10 +109,33 @@ function directiveAlone(parsed: ParsedChart, line: number): boolean {
   return text.slice(directive.start, directive.end) === text.trim()
 }
 
-function startDirective(parsed: ParsedChart, line: number) {
+function startDirective(parsed: ParsedChart, line: number): DirectiveRef | undefined {
   return parsed.directives.find(
     (directive) => directive.line === line && directive.kind === 'sectionStart',
   )
+}
+
+function commentHeadingAt(
+  parsed: ParsedChart,
+  line: number,
+): { readonly directive: DirectiveRef; readonly label: string } | null {
+  const chartLine = parsed.chartLines[line]
+  if (
+    chartLine?.kind !== 'directive' ||
+    chartLine.section !== null ||
+    chartLine.directives.length !== 1 ||
+    !directiveAlone(parsed, line)
+  ) {
+    return null
+  }
+  const directive = parsed.directives[chartLine.directives[0] ?? -1]
+  if (directive?.kind !== 'comment') return null
+  const label = parseCommentSectionHeading({
+    kind: 'comment',
+    style: directive.commentStyle ?? 'plain',
+    text: directive.value,
+  })
+  return label === null ? null : { directive, label }
 }
 
 export function readSections(
@@ -121,7 +147,9 @@ export function readSections(
     parsed.issues.some(
       (issue) => issue.code === 'sectionMismatch' || issue.code === 'unclosedBlock',
     )
-  const rows = parsed.sections.map((section, index): SectionRow => {
+  const explicitStarts = new Set<number>()
+  const unsorted: Omit<SectionRow, 'index'>[] = parsed.sections.map((section) => {
+    explicitStarts.add(section.startLine)
     const start = startDirective(parsed, section.startLine)
     // `trim` also sets aside a leading BOM, which the parser keeps in line 0's text.
     const whole =
@@ -129,7 +157,7 @@ export function readSections(
       directiveAlone(parsed, section.startLine) &&
       directiveAlone(parsed, section.endLine)
     return {
-      index,
+      origin: 'block',
       kind: section.kind,
       label: section.label,
       startLine: section.startLine,
@@ -138,12 +166,62 @@ export function readSections(
       renamable: start !== undefined && start.attributes.label === undefined,
     }
   })
+
+  const commentStarts = new Set<number>()
+  const commentEntries: Array<{
+    readonly line: number
+    readonly directive: DirectiveRef
+    readonly label: string
+  }> = []
+  for (let line = 0; line < parsed.lines.length; line += 1) {
+    const match = commentHeadingAt(parsed, line)
+    if (match === null) continue
+    commentStarts.add(line)
+    commentEntries.push({ line, ...match })
+  }
+
+  for (const entry of commentEntries) {
+    let cursor = entry.line + 1
+    while (cursor < parsed.lines.length) {
+      if (
+        explicitStarts.has(cursor) ||
+        commentStarts.has(cursor) ||
+        parsed.chartLines[cursor]?.section !== null
+      ) {
+        break
+      }
+      cursor += 1
+    }
+    let endLine = cursor - 1
+    while (endLine > entry.line && parsed.chartLines[endLine]?.kind === 'blank') {
+      endLine -= 1
+    }
+    if (endLine > entry.line) {
+      unsorted.push({
+        origin: 'comment',
+        kind: inferCommentSectionKind(entry.label),
+        label: entry.label,
+        startLine: entry.line,
+        endLine,
+        whole: true,
+        renamable: entry.directive.attributes.label === undefined,
+      })
+    }
+  }
+
+  unsorted.sort((a, b) => a.startLine - b.startLine)
+  const rows: SectionRow[] = unsorted.map((row, index) => ({ ...row, index }))
   return { rows, malformed }
 }
 
 /** The sections a changed chart must have, as kind and label pairs. */
-function shape(parsed: ParsedChart): string[] {
-  return parsed.sections.map((section) => JSON.stringify([section.kind, section.label]))
+function shape(parsed: ParsedChart, explicitOnly = false): string[] {
+  if (explicitOnly) {
+    return parsed.sections.map((section) => JSON.stringify([section.kind, section.label]))
+  }
+  return readSections(parsed.source, parsed).rows.map((row) =>
+    JSON.stringify([row.kind, row.label]),
+  )
 }
 
 function checked(
@@ -151,11 +229,13 @@ function checked(
   source: string,
   expected: (current: string[]) => string[],
   cursorLine: number,
+  explicitOnly = false,
 ): SectionResult {
   const after = parseChart(source)
   const ok =
     after.mode === 'structured' &&
-    JSON.stringify(shape(after)) === JSON.stringify(expected(shape(before))) &&
+    JSON.stringify(shape(after, explicitOnly)) ===
+      JSON.stringify(expected(shape(before, explicitOnly))) &&
     !after.issues.some(
       (issue) => issue.code === 'sectionMismatch' || issue.code === 'unclosedBlock',
     )
@@ -214,16 +294,20 @@ export function addSection(
   // The line that was last now has text after it.
   const result = joinExactly(bom, changed, eol)
   if (result === null) return SPLIT
-  const position = after === undefined ? list.rows.length : after.index + 1
+  const explicitPosition =
+    after === undefined
+      ? parsed.sections.length
+      : parsed.sections.filter((section) => section.startLine <= after.startLine).length
   return checked(
     parsed,
     result,
     (current) => [
-      ...current.slice(0, position),
+      ...current.slice(0, explicitPosition),
       JSON.stringify([name, label.trim()]),
-      ...current.slice(position),
+      ...current.slice(explicitPosition),
     ],
     startAt + 1,
+    true,
   )
 }
 
@@ -235,11 +319,26 @@ export function renameSection(source: string, index: number, label: string): Sec
   const row = usable(list, index, false)
   if (!isRow(row)) return row
   if (!row.renamable) return { ok: false, reason: 'attribute' }
-  const directive = startDirective(parsed, row.startLine)
+  const directive =
+    row.origin === 'block'
+      ? startDirective(parsed, row.startLine)
+      : commentHeadingAt(parsed, row.startLine)?.directive
   const line = parsed.lines[row.startLine]
   if (directive === undefined || line === undefined) return { ok: false, reason: 'malformed' }
   const text = line.text
   const name = label.trim()
+  let expectedKind = row.kind
+  let expectedLabel = name
+  if (row.origin === 'comment') {
+    const parsedLabel = parseCommentSectionHeading({
+      kind: 'comment',
+      style: directive.commentStyle ?? 'plain',
+      text: name,
+    })
+    if (parsedLabel === null) return { ok: false, reason: 'name' }
+    expectedKind = inferCommentSectionKind(parsedLabel)
+    expectedLabel = parsedLabel
+  }
   // `{start_of_chorus}` gains `: Refrain`; a value or a `:` already there keeps its form.
   const before = text.slice(directive.start + 1, directive.valueStart)
   const value =
@@ -252,14 +351,19 @@ export function renameSection(source: string, index: number, label: string): Sec
         : `: ${name}`
   const nextText = text.slice(0, directive.valueStart) + value + text.slice(directive.valueEnd)
   const result = source.slice(0, line.start) + nextText + source.slice(line.start + text.length)
+  const explicitOnly = row.origin === 'block'
+  const targetIndex = explicitOnly
+    ? parsed.sections.findIndex((section) => section.startLine === row.startLine)
+    : index
   return checked(
     parsed,
     result,
     (current) =>
       current.map((entry, position) =>
-        position === index ? JSON.stringify([row.kind, label.trim()]) : entry,
+        position === targetIndex ? JSON.stringify([expectedKind, expectedLabel]) : entry,
       ),
     row.startLine,
+    explicitOnly,
   )
 }
 
@@ -278,11 +382,16 @@ export function duplicateSection(source: string, index: number): SectionResult {
   ]
   const result = joinExactly(bom, changed, eol)
   if (result === null) return SPLIT
+  const explicitOnly = row.origin === 'block'
+  const targetIndex = explicitOnly
+    ? parsed.sections.findIndex((section) => section.startLine === row.startLine)
+    : index
   return checked(
     parsed,
     result,
-    (current) => [...current.slice(0, index + 1), ...current.slice(index)],
+    (current) => [...current.slice(0, targetIndex + 1), ...current.slice(targetIndex)],
     at + 1,
+    explicitOnly,
   )
 }
 
@@ -308,21 +417,58 @@ export function moveSection(source: string, index: number, direction: -1 | 1): S
   const movedTo = direction === -1 ? first.startLine : first.startLine + b.length + between.length
   const result = joinExactly(bom, changed, eol)
   if (result === null) return SPLIT
-  return checked(
-    parsed,
-    result,
-    (current) => {
-      const next = [...current]
-      const left = next[first.index]
-      const right = next[second.index]
-      if (left !== undefined && right !== undefined) {
-        next[first.index] = right
-        next[second.index] = left
-      }
-      return next
-    },
-    movedTo,
-  )
+
+  const bothBlocks = first.origin === 'block' && second.origin === 'block'
+  if (bothBlocks) {
+    const firstBlock = parsed.sections.findIndex((section) => section.startLine === first.startLine)
+    const secondBlock = parsed.sections.findIndex(
+      (section) => section.startLine === second.startLine,
+    )
+    return checked(
+      parsed,
+      result,
+      (current) => {
+        const next = [...current]
+        const left = next[firstBlock]
+        const right = next[secondBlock]
+        if (left !== undefined && right !== undefined) {
+          next[firstBlock] = right
+          next[secondBlock] = left
+        }
+        return next
+      },
+      movedTo,
+      true,
+    )
+  }
+
+  const after = parseChart(result)
+  const afterList = readSections(result, after)
+  const expectedShape = [...shape(parsed, false)]
+  const leftShape = expectedShape[first.index]
+  const rightShape = expectedShape[second.index]
+  if (leftShape !== undefined && rightShape !== undefined) {
+    expectedShape[first.index] = rightShape
+    expectedShape[second.index] = leftShape
+  }
+  const shapeMatches =
+    after.mode === 'structured' &&
+    !after.issues.some(
+      (issue) => issue.code === 'sectionMismatch' || issue.code === 'unclosedBlock',
+    ) &&
+    JSON.stringify(shape(after, false)) === JSON.stringify(expectedShape)
+  if (!shapeMatches) return { ok: false, reason: 'looseLines' }
+
+  const spansMatch = afterList.rows.every((row, position) => {
+    const span = row.endLine - row.startLine + 1
+    if (position === first.index) return span === b.length
+    if (position === second.index) return span === a.length
+    const prev = list.rows[position]
+    return prev !== undefined && span === prev.endLine - prev.startLine + 1
+  })
+  if (!spansMatch) return { ok: false, reason: 'looseLines' }
+
+  return { ok: true, source: result, cursorLine: movedTo }
 }
 
 export function deleteSection(source: string, index: number): SectionResult {
@@ -334,10 +480,15 @@ export function deleteSection(source: string, index: number): SectionResult {
   const kept = changed.length === 0 ? [{ text: '', terminator: '' }] : changed
   const result = joinExactly(bom, kept, eol)
   if (result === null) return SPLIT
+  const explicitOnly = row.origin === 'block'
+  const targetIndex = explicitOnly
+    ? parsed.sections.findIndex((section) => section.startLine === row.startLine)
+    : index
   return checked(
     parsed,
     result,
-    (current) => current.filter((_entry, position) => position !== index),
+    (current) => current.filter((_entry, position) => position !== targetIndex),
     Math.max(0, Math.min(row.startLine, kept.length - 1)),
+    explicitOnly,
   )
 }

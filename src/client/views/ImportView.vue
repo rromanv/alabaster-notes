@@ -1376,6 +1376,7 @@ const importLabel = computed(() =>
             v-if="outcome.kind === 'done'"
             ref="doneSummary"
             tabindex="-1"
+            data-programmatic-focus
             data-testid="import-done"
             class="flex flex-col gap-2"
           >

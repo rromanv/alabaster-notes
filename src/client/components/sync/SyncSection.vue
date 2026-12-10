@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { RefreshCw } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
@@ -228,38 +229,57 @@ async function confirmDiscard(): Promise<void> {
     v-if="library.session !== null"
     aria-labelledby="sync-heading"
     :inert="readiness.resuming"
-    class="mt-8 flex flex-col gap-3"
+    class="flex flex-col gap-2"
     data-testid="sync-section"
     :data-sync-status="status.kind"
   >
-    <h2 id="sync-heading" class="text-lg font-semibold">{{ t('sync.heading') }}</h2>
-    <div class="flex flex-col gap-4 rounded-lg border bg-card p-4">
-      <div class="flex flex-col gap-1.5">
+    <h2 id="sync-heading" class="flex items-center gap-2 text-sm font-semibold">
+      <RefreshCw class="size-4 text-muted-foreground" aria-hidden="true" />
+      <span>{{ t('sync.heading') }}</span>
+    </h2>
+    <div class="divide-y divide-border rounded-xl border bg-card">
+      <div class="flex flex-col gap-1.5 p-4">
         <p
           v-if="statusLine !== null"
-          class="flex items-center gap-2 text-base leading-relaxed font-medium"
+          class="flex items-center gap-2 text-sm leading-relaxed font-medium"
           data-testid="sync-status-line"
         >
           <Spinner v-if="status.kind === 'syncing'" class="size-4 shrink-0" aria-hidden="true" />
+          <span
+            v-else
+            class="size-2 shrink-0 rounded-full"
+            :class="
+              status.kind === 'error' ||
+              status.kind === 'storage-error' ||
+              status.kind === 'storage-full' ||
+              status.kind === 'denied' ||
+              status.kind === 'blocked'
+                ? 'bg-destructive'
+                : status.kind === 'conflict' || status.kind === 'auth-required'
+                  ? 'bg-bridge'
+                  : status.kind === 'up-to-date'
+                    ? 'bg-primary'
+                    : 'bg-muted-foreground'
+            "
+            aria-hidden="true"
+          />
           <span>{{ statusLine }}</span>
         </p>
-        <p
-          v-if="status.kind !== 'idle' || account.lastSyncedAt !== null"
-          class="text-sm text-muted-foreground"
-          data-testid="sync-last-synced"
-        >
-          {{ lastSyncedLine }}
-        </p>
-        <p
-          v-if="account.deviceLabel"
-          class="text-sm text-muted-foreground"
-          data-testid="sync-device"
-        >
-          {{ format('sync.device', { label: account.deviceLabel }) }}
-        </p>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          <p
+            v-if="status.kind !== 'idle' || account.lastSyncedAt !== null"
+            class="tabular-nums"
+            data-testid="sync-last-synced"
+          >
+            {{ lastSyncedLine }}
+          </p>
+          <p v-if="account.deviceLabel" data-testid="sync-device">
+            {{ format('sync.device', { label: account.deviceLabel }) }}
+          </p>
+        </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2 p-4">
         <Button
           variant="outline"
           class="min-h-11"
@@ -304,7 +324,7 @@ async function confirmDiscard(): Promise<void> {
 
       <div
         v-if="rejectedItems.length > 0"
-        class="flex flex-col gap-2 border-t pt-3"
+        class="flex flex-col gap-2 p-4"
         data-testid="sync-rejected-list"
       >
         <h3 class="text-sm font-semibold">{{ t('sync.rejected.heading') }}</h3>
@@ -312,7 +332,7 @@ async function confirmDiscard(): Promise<void> {
           <li
             v-for="item in rejectedItems"
             :key="item.entry.opId"
-            class="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background px-3 py-2 text-sm"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-raised px-3 py-2 text-sm"
             data-testid="sync-rejected-item"
           >
             <span class="min-w-0 break-words">
@@ -358,9 +378,13 @@ async function confirmDiscard(): Promise<void> {
           </li>
         </ul>
       </div>
-
-      <LiveRegion :text="actionAnnouncement" data-testid="sync-announcement" />
     </div>
+
+    <LiveRegion
+      :text="actionAnnouncement"
+      class="text-sm empty:hidden"
+      data-testid="sync-announcement"
+    />
 
     <ConfirmDialog
       v-model:open="discardOpen"

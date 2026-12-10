@@ -166,7 +166,16 @@ function lockedRole(tr: Transaction): string | null {
   const { from, oldEnd } = touchedRange(tr.before, tr.doc)
   for (let index = from; index < oldEnd; index += 1) {
     const node = tr.before.child(index)
-    if (node.type.name === 'kept') return String(node.attrs.role)
+    if (node.type.name === 'kept') {
+      if (
+        node.attrs.role === 'note' &&
+        typeof node.attrs.label === 'string' &&
+        node.attrs.label !== ''
+      ) {
+        return 'sectionStart'
+      }
+      return String(node.attrs.role)
+    }
   }
   return null
 }

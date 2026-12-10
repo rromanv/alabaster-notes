@@ -4,7 +4,7 @@ import 'fake-indexeddb/auto'
 
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { createMemoryHistory, type Router } from 'vue-router'
+import { createMemoryHistory, type Router, type RouterHistory } from 'vue-router'
 
 import AppShell from '@/layouts/AppShell.vue'
 import type { LibraryAccess } from '@/db/library/access'
@@ -84,7 +84,7 @@ export async function libraryApp(
   items: readonly SnapshotItem[],
   path = '/library',
   /** Mount inside the real AppShell (which remounts screens per library) instead of a bare view. */
-  options: { shell?: boolean; settle?: boolean } = {},
+  options: { shell?: boolean; settle?: boolean; history?: RouterHistory } = {},
 ): Promise<LibraryApp> {
   const enrolled = await enrolledLibrary(items)
   const { access } = await enrolled.connection()
@@ -107,7 +107,7 @@ export async function libraryApp(
     registry: () => current.registry(),
     registryHandle: () => current.registryHandle?.() ?? null,
   })
-  const router = createAppRouter(createMemoryHistory())
+  const router = createAppRouter(options.history ?? createMemoryHistory())
   await router.push(path)
   await router.isReady()
   const wrapper = mount(options.shell === true ? AppShell : { template: '<RouterView />' }, {

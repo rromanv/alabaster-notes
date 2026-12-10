@@ -23,6 +23,7 @@ import {
   type SectionRow,
 } from '@/editor/sections'
 import { sectionName } from '@/editor/visual/views'
+import { parseCommentSectionHeading } from '@/library/section-map'
 import { parseChart, type ParsedChart } from '@/music'
 
 import { LIMITS } from '../../../shared/limits'
@@ -48,7 +49,7 @@ const emit = defineEmits<{ change: [source: string, cursorLine: number] }>()
 const list = computed(() => readSections(props.parsed.source, props.parsed))
 
 const signature = (rows: readonly SectionRow[]): string =>
-  JSON.stringify(rows.map((row) => [row.kind, row.label, row.whole, row.renamable]))
+  JSON.stringify(rows.map((row) => [row.origin, row.kind, row.label, row.whole, row.renamable]))
 /** Whether the text acted on still has the sections shown; otherwise says so, and changes nothing. */
 function settled(): boolean {
   if (props.parsed.source === props.text) return true
@@ -84,7 +85,11 @@ function apply(result: SectionResult): void {
 }
 /** A change that would join two line breaks into one is refused out loud (Sol R3). */
 function refused(result: SectionResult): void {
-  if (!result.ok && result.reason === 'lineEnding') notice.value = t('sections.lineEnding')
+  if (result.ok) return
+  if (result.reason === 'lineEnding') notice.value = t('sections.lineEnding')
+  else if (result.reason === 'boundary') notice.value = t('sections.boundary')
+  else if (result.reason === 'looseLines') notice.value = t('sections.looseLines')
+  else if (result.reason === 'malformed') notice.value = t('sections.malformed')
 }
 
 // Add ------------------------------------------------------------------------------------------
@@ -152,8 +157,16 @@ function rename(name: string): void {
   const row = renaming.value
   if (row !== null && sameChart() && settled()) apply(renameSection(props.text, row.index, name))
 }
-const renameCheck = (name: string): CopyKey | null =>
-  validName(name) ? null : 'sections.nameError'
+const renameCheck = (name: string): CopyKey | null => {
+  if (!validName(name)) return 'sections.nameError'
+  if (
+    renaming.value?.origin === 'comment' &&
+    parseCommentSectionHeading({ kind: 'comment', style: 'plain', text: name.trim() }) === null
+  ) {
+    return 'sections.commentNameError'
+  }
+  return null
+}
 /** The rename dialog's words for a section; names keep to the arrangement-name limit. */
 const RENAME = {
   title: 'sections.renameTitle',

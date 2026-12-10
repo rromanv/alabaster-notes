@@ -1,33 +1,53 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { format, t, type CopyKey } from '@/copy/en'
-import type { ChartLayout, ChartNotice, LayoutBlock, LayoutLine } from '@/music'
+import { format, t } from '@/copy/en'
+import {
+  expandDisplaySections,
+  sectionHeading,
+  sectionTone,
+  type SectionTone,
+} from '@/library/section-map'
+import { cn } from '@/lib/utils'
+import type { ChartLayout, ChartNotice, LayoutLine } from '@/music'
 
 /**
- * Renders a `ChartLayout` (B1 PLAN.md §5) and nothing else: no controls, no storage. Every chord
- * is bound to its word, so lines wrap only at the gaps between words. All content is text
- * interpolation; nothing is ever rendered as HTML.
+ * Renders a `ChartLayout` (B1 PLAN.md §5, E0-08) and nothing else: no controls, no storage.
+ * Named/typed sections (including standard `{comment: Verse 1}` / `{comment: Intro}` headings)
+ * render as full-border cards with subtle tonal distinction; headerless blocks stay borderless.
+ * Every chord stays bound to its word with `min-h-lh` baseline parity (B2-6).
  */
-const props = defineProps<{ layout: ChartLayout; performance?: boolean }>()
+const props = defineProps<{
+  layout: ChartLayout
+  performance?: boolean
+  sectionIdPrefix?: string
+}>()
 
-const HEADINGS: Readonly<Record<string, CopyKey>> = {
-  verse: 'section.verse',
-  chorus: 'section.chorus',
-  bridge: 'section.bridge',
-  tab: 'section.tab',
-  grid: 'section.grid',
-  intro: 'section.intro',
-  instrumental: 'section.instrumental',
-  outro: 'section.outro',
+const CARD_CLASSES: Readonly<Record<SectionTone, string>> = {
+  chorus: 'border-section-chorus-border bg-section-chorus-surface',
+  bridge: 'border-section-bridge-border bg-section-bridge-surface',
+  verse: 'border-border bg-card',
+  muted: 'border-border bg-card',
 }
 
-function heading(block: LayoutBlock): string | null {
-  if (block.label !== null) return block.label
-  if (block.kind === null || !Object.hasOwn(HEADINGS, block.kind)) return null
-  const key = HEADINGS[block.kind]
-  return key === undefined ? null : t(key)
+const BADGE_CLASSES: Readonly<Record<SectionTone, string>> = {
+  chorus: 'bg-section-chorus-bg text-section-chorus-fg',
+  bridge: 'bg-section-bridge-bg text-section-bridge-fg',
+  verse: 'bg-section-verse-bg text-section-verse-fg',
+  muted: 'bg-raised text-muted-foreground',
 }
+
+const renderedBlocks = computed(() =>
+  expandDisplaySections(props.layout.blocks).map((block, blockIndex) => {
+    const label = sectionHeading(block)
+    return {
+      block,
+      blockIndex,
+      label,
+      tone: label === null ? null : sectionTone(block),
+    }
+  }),
+)
 
 function noticeText(notice: ChartNotice): string {
   switch (notice) {
@@ -63,7 +83,7 @@ const COMMENT_CLASSES = {
 
 <template>
   <article
-    class="flex flex-col gap-4 text-base leading-relaxed"
+    class="flex flex-col gap-3.5 text-base leading-relaxed"
     data-testid="chart"
     :data-perf-chart="props.performance ? '' : undefined"
   >
@@ -76,13 +96,38 @@ const COMMENT_CLASSES = {
       {{ notice }}
     </p>
     <section
-      v-for="(block, blockIndex) in layout.blocks"
+      v-for="{ block, blockIndex, label, tone } in renderedBlocks"
+      :id="
+        label !== null && props.sectionIdPrefix
+          ? `${props.sectionIdPrefix}-${blockIndex}`
+          : undefined
+      "
       :key="`block-${blockIndex}`"
-      class="space-y-1"
+      :data-block-index="label !== null ? blockIndex : undefined"
       :data-section="block.kind ?? undefined"
+      :data-testid="label !== null ? 'chart-section-card' : undefined"
+      :class="
+        label !== null && tone !== null
+          ? cn(
+              'scroll-mt-[calc(1rem+env(safe-area-inset-top))] space-y-1 rounded-xl border',
+              props.performance ? 'px-3 py-3 sm:px-4' : 'px-3.5 py-3',
+              CARD_CLASSES[tone],
+            )
+          : 'space-y-1'
+      "
     >
-      <h3 v-if="heading(block) !== null" class="text-sm font-semibold text-muted-foreground">
-        {{ heading(block) }}
+      <h3
+        v-if="label !== null && tone !== null"
+        tabindex="-1"
+        data-programmatic-focus
+        :class="
+          cn(
+            'mb-2 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-wider uppercase',
+            BADGE_CLASSES[tone],
+          )
+        "
+      >
+        {{ label }}
       </h3>
       <template v-for="(line, lineIndex) in block.lines" :key="`line-${lineIndex}`">
         <p
@@ -106,7 +151,7 @@ const COMMENT_CLASSES = {
                   :class="[
                     segment.mark?.status === 'annotation'
                       ? 'italic text-muted-foreground'
-                      : 'font-semibold text-primary',
+                      : 'font-semibold text-chord',
                     {
                       'underline decoration-dotted':
                         layout.changed && segment.mark?.status === 'asWritten',

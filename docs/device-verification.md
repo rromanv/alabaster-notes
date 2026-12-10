@@ -253,3 +253,37 @@ This creates three gitignored archives under `.test-packs/`:
 
 - [ ] All prior `[Human Gate]` sections (`A2`, `A3`, `MR`, `E`, `F`, `G`, `H`) and Section `I.1`–`I.3` recorded as passed on physical hardware.
 - [x] Owner approves private MVP release (`v1.0.0`), merging Milestone D to `main` and deploying `v1.0.0` to production (`--env=""`) (approved December 9, 2026).
+
+---
+
+## J. Slice E0 — Visual Revamp, Compact Lists, Swipe Actions, Bulk Management & Song View (`[Human Gate] E0`)
+
+Run on **preview** (`v1.1.0-preview.<sha>` in **Settings → About**) on physical iPhone and iPad (iOS/iPadOS 27 installed Home Screen PWA + Safari) in both **Light** and **Dark** system appearance:
+
+1. **Hybrid Integrated Accent Bridge Theme & Settings Appearance Switch (`E0-01`):**
+   - **Settings Appearance:** Switch between **System**, **Light**, and **Dark** in the revamped **Settings → Preferences** card; verify the entire app, status bar (`theme-color`), and grouped Settings cards switch cleanly and persist across reload.
+   - **Dark Mode:** Verify Obsidian-Alabaster surfaces (`#141210` / `#1C1916` / `#26221E`), Warm Gold primary buttons/chords (`#D9A441` / `#EAB354`), Terracotta bridge badges/surfaces (`#E08A5E`), and crisp readability on OLED without harsh pure black or white glare.
+   - **Light Mode:** Verify Parchment surfaces (`#FCF8F3` / `#FFFFFF` / `#F4ECE4`), Terracotta primary/chords (`#B04A22` / `#9A4A18`), Warm Gold bridge accents/star fill (`#D9A441`) paired with legible `#85560B` text and star outline (no pink shift on tinted pills).
+   - **Performance Mode:** Toggle all 3 chord colors (**Neutral**, **Warm**, **High contrast**), **Light** / **Dark** / **System**, and **High contrast** mode; confirm all 3 chord color options remain visually distinct and readable at 24–32 px font sizes on 390 px iPhone.
+2. **Slim Header, Filters Popover & Compact Song Rows (`E0-02`, `E0-03`):**
+   - Confirm Library fits noticeably more songs above the fold on iPhone (~60–66 px rows, slim 2-row header with inline Search, Favorites star toggle, and portaled **Filters** popover).
+   - Confirm opening **Filters** on iPhone never clips or overflows horizontally, and dismissing via outside tap works cleanly.
+3. **Edge-Safe Touch Swipe Gestures & Long-Swipe Commit (`E0-04`):**
+   - **Songs:** Short swipe right (starting away from the left screen edge) reveals **Favorite** + **Setlist**; long swipe right expands **Setlist** and opens Add to Setlist on release. Short swipe left reveals **Archive** / **Restore** + **Delete**; long swipe left expands **Delete** and opens the Delete confirmation dialog on release. Confirm swiping from the far left/right 28 px edge still respects iOS system gestures cleanly and vertical momentum scrolling never accidentally opens a swipe drawer.
+   - **Setlists:** Confirm swipe right reveals **Perform** only when the setlist has at least 1 song (long swipe opens Perform; ignored on empty setlists), and swipe left reveals **Archive** / **Restore** + **Delete** (long swipe opens Delete confirmation).
+4. **Multi-Select Bulk Management (`E0-05`):**
+   - Tap **Select**, check multiple songs, and confirm **Add to Setlist** (existing and inline new setlist — navigating directly into the setlist after adding), **Add Tag**, **Favorite/Unfavorite**, **Archive/Restore**, **Export**, and confirmed **Delete** work cleanly offline and sync afterward.
+   - Scroll to the last song (and **Show more songs** on libraries with >100 songs) while the fixed mobile bulk bar is visible and confirm they remain clearly visible and tappable above the bulk bar + bottom tab bar.
+5. **Song View Header, Back Navigation, Song Map & Unified Section Cards (`E0-06`, `E0-07`, `E0-08`):**
+   - Filter Library (e.g., Favorites or search query), open a song, tap **Edit Chart → Done**, then tap **Back** inside the installed Home Screen PWA: confirm 1-tap return to the filtered Library list (and same from **Drafts**).
+   - On a multi-section song (including charts mixing `{comment: Intro}` / `{comment: Verse 1}` with `{start_of_chorus}` and Spanish headings like `Estrofa 1`, `Coro`, `Puente`), verify every section renders inside a clean uniform full-border card (no thick left-border artifact), the horizontal **Song Map** ribbon scrolls smoothly without page overflow and jumps to each section card, and no bottom playback bar appears.
+   - Spot-check with **VoiceOver** that row actions, Filters popover, revamped Settings controls, bulk bar announcements, and Song Map chips announce clean, natural labels.
+
+| Check | Device / OS / Browser | Observation | Pass? |
+| --- | --- | --- | --- |
+| J.1 Hybrid Light/Dark & Performance 3 chord colors | | | Pending |
+| J.2 Compact Library header, Filters popover & rows | | | Pending |
+| J.3 Edge-safe touch swipe on Songs & Setlists | | | Pending |
+| J.4 Bulk actions & bottom-row clearance above bulk bar | | | Pending |
+| J.5 SongView Back (installed PWA), Song Map & VoiceOver | | | Pending |
+

@@ -427,10 +427,14 @@ describe('round 1 review fixes (PR #10)', () => {
     await app.settle()
     await app.router.push('/library')
     await app.settle()
-    expect(app.wrapper.find('[data-testid="tag-check"]').exists()).toBe(false)
+    await app.wrapper.get('[data-testid="filters-trigger"]').trigger('click')
+    await app.settle()
+    expect(document.querySelector('[data-testid="tag-check"]')).toBeNull()
     buttonNamed('Worship').click()
     await app.settle()
-    expect(app.wrapper.get('[data-testid="tag-check"]').attributes('aria-hidden')).toBe('true')
+    expect(document.querySelector('[data-testid="tag-check"]')?.getAttribute('aria-hidden')).toBe(
+      'true',
+    )
   })
 
   it('the rejected-files section is labelled only while its heading is there (F9)', async () => {

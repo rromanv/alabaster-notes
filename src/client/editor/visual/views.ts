@@ -2,6 +2,7 @@ import type { Node as PMNode } from '@tiptap/pm/model'
 import type { NodeView } from '@tiptap/pm/view'
 
 import { format, t, type CopyKey } from '@/copy/en'
+import { sectionTone } from '@/library/section-map'
 import { analyzeChord } from '@/music'
 
 /**
@@ -102,7 +103,9 @@ export function lockedDescription(role: string): string {
 
 export function keptView(initial: PMNode): NodeView {
   let node = initial
+  let currentRole: string | null = null
   const dom = document.createElement('div')
+  dom.className = 'ce-kept'
   dom.contentEditable = 'false'
   const title = span('ce-kept-title')
   const raw = document.createElement('pre')
@@ -113,21 +116,36 @@ export function keptView(initial: PMNode): NodeView {
     const role = String(node.attrs.role)
     const label = (node.attrs.label as string | null) ?? null
     const kind = (node.attrs.kind as string | null) ?? null
-    dom.className = `ce-kept ce-kept-${role}`
+    if (currentRole !== role) {
+      if (currentRole !== null) dom.classList.remove(`ce-kept-${currentRole}`)
+      dom.classList.add(`ce-kept-${role}`)
+      currentRole = role
+    }
     dom.dataset.role = role
     const name = sectionName(label, kind)
-    const section = role === 'sectionStart' || role === 'sectionEnd'
-    // Every locked line says what it is (§3.7); a section's own lines show only its name, and a
-    // stray end with no section to name shows its text instead.
-    if (role === 'sectionStart') title.textContent = name
-    else if (role === 'sectionEnd') {
+    const isCommentSection = role === 'note' && label !== null && label !== ''
+    const isSectionHeading = (role === 'sectionStart' && name !== '') || isCommentSection
+    const section = role === 'sectionStart' || role === 'sectionEnd' || isCommentSection
+    // Every locked line says what it is (§3.7); section headings show their badge cleanly while
+    // keeping raw bytes intact, and a stray end with no section to name shows its text instead.
+    if (isSectionHeading) {
+      title.textContent = name
+      dom.dataset.sectionHeading = 'true'
+      dom.dataset.tone = sectionTone({ kind, label })
+    } else if (role === 'sectionEnd') {
       title.textContent = name === '' ? '' : format('editor.sectionEnd', { name })
-    } else if (role === 'literal' && name !== '') title.textContent = name
-    else title.textContent = t(ROLE_LABELS[role] ?? 'editor.role.custom')
+      delete dom.dataset.sectionHeading
+      dom.dataset.tone = sectionTone({ kind, label })
+    } else {
+      delete dom.dataset.sectionHeading
+      delete dom.dataset.tone
+      if (role === 'literal' && name !== '') title.textContent = name
+      else title.textContent = t(ROLE_LABELS[role] ?? 'editor.role.custom')
+    }
     title.hidden = title.textContent === ''
     raw.hidden = section && !title.hidden
     raw.textContent = String(node.attrs.raw)
-    description.textContent = lockedDescription(role)
+    description.textContent = lockedDescription(isCommentSection ? 'sectionStart' : role)
   }
   render()
   return {

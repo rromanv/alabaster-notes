@@ -2,10 +2,10 @@ import { isKeyValue } from '@/music/light'
 
 import { isRealCalendarDate } from '../../../shared/date'
 import type { EntityBody } from '../../../shared/entities'
-import { LIMITS } from '../../../shared/limits'
-import type { SetlistEntryRecord, SetlistRecord } from '../records'
+import { LIMITS, MAX_SETLIST_ENTRIES } from '../../../shared/limits'
+import type { ArrangementRecord, SetlistEntryRecord, SetlistRecord, SongRecord } from '../records'
 
-import { byEntryOrder } from './live'
+import { byCreation, byEntryOrder } from './live'
 import type { WriteDeps } from './operations'
 import { bodyOf, localRevOf, recordOf } from './records'
 import { runWrite, type WriteContext, type WriteResult } from './writes'
@@ -255,6 +255,162 @@ export function addSetlistEntry(
       ),
     )
     return id
+  })
+}
+
+/** Keeps setlist bundle entry count (1 manifest + N charts) within `MAX_ZIP_ENTRIES` (250). */
+export { MAX_SETLIST_ENTRIES }
+
+export type AddSongsToSetlistTarget =
+  | { readonly kind: 'existing'; readonly setlistId: string }
+  | {
+      readonly kind: 'new'
+      readonly name: string
+      readonly date?: string | null
+      readonly notes?: string | null
+    }
+
+export interface AddSongsToSetlistItem {
+  readonly songId: string
+  readonly arrangementId?: string
+}
+
+export interface AddSongsToSetlistInput {
+  readonly target: AddSongsToSetlistTarget
+  readonly items: readonly AddSongsToSetlistItem[]
+}
+
+export type AddSongsToSetlistOutcome =
+  | {
+      readonly kind: 'added'
+      readonly setlistId: string
+      readonly addedCount: number
+      readonly skippedCount: number
+    }
+  | { readonly kind: 'empty'; readonly skippedCount: number }
+  | { readonly kind: 'limit-exceeded'; readonly max: number }
+
+/**
+ * Adds one or more songs (explicit arrangement or primary via `byCreation`) to an existing or
+ * newly created setlist inside a single atomic `runWrite` (E0-05, SET-02, SET-03).
+ */
+export function addSongsToSetlist(
+  deps: WriteDeps,
+  input: AddSongsToSetlistInput,
+): Promise<WriteResult<AddSongsToSetlistOutcome>> {
+  return run(deps, async (context, newId) => {
+    let existingSetlist: SetlistRecord | null = null
+    let newSetlistBody: EntityBody<'setlist'> | null = null
+
+    if (input.target.kind === 'new') {
+      const name = input.target.name.trim()
+      if (name === '' || name.length > LIMITS.setlistName) context.invalid()
+      const date = validateDate(context, input.target.date)
+      const notes = normalizeOptionalText(input.target.notes, LIMITS.setlistNotes)
+      if (notes !== null && notes.length > LIMITS.setlistNotes) context.invalid()
+      newSetlistBody = { name, date, notes, isArchived: false }
+    } else {
+      existingSetlist = await context.live('setlist', input.target.setlistId)
+    }
+
+    const songCache = new Map<string, SongRecord | null>()
+    const arrCache = new Map<string, readonly ArrangementRecord[]>()
+    const resolved: Array<{ readonly song: SongRecord; readonly arrangement: ArrangementRecord }> =
+      []
+    let skippedCount = 0
+
+    for (const item of input.items) {
+      let song = songCache.get(item.songId)
+      if (song === undefined) {
+        const fetched = await context.get('song', item.songId)
+        song =
+          fetched !== undefined &&
+          fetched.deletedAt === null &&
+          fetched.libraryId === context.libraryId
+            ? fetched
+            : null
+        songCache.set(item.songId, song)
+      }
+      if (song === null) {
+        skippedCount += 1
+        continue
+      }
+
+      if (item.arrangementId !== undefined) {
+        const arr = await context.get('arrangement', item.arrangementId)
+        if (
+          arr === undefined ||
+          arr.deletedAt !== null ||
+          arr.libraryId !== context.libraryId ||
+          arr.songId !== song.id
+        ) {
+          skippedCount += 1
+          continue
+        }
+        resolved.push({ song, arrangement: arr })
+        continue
+      }
+
+      let arrangements = arrCache.get(song.id)
+      if (arrangements === undefined) {
+        arrangements = (await context.liveBy('arrangement', 'songId', song.id)).sort(byCreation)
+        arrCache.set(song.id, arrangements)
+      }
+      const primary = arrangements[0]
+      if (primary === undefined) {
+        skippedCount += 1
+        continue
+      }
+      resolved.push({ song, arrangement: primary })
+    }
+
+    if (resolved.length === 0) {
+      return { kind: 'empty', skippedCount }
+    }
+
+    const existingEntries =
+      existingSetlist === null
+        ? []
+        : await context.liveBy('setlistEntry', 'setlistId', existingSetlist.id)
+
+    if (existingEntries.length + resolved.length > MAX_SETLIST_ENTRIES) {
+      return { kind: 'limit-exceeded', max: MAX_SETLIST_ENTRIES }
+    }
+
+    let setlistId: string
+    if (newSetlistBody !== null) {
+      setlistId = newId()
+      context.put('setlist', recordOf('setlist', newSetlistBody, envelope(context, setlistId)))
+    } else if (existingSetlist !== null) {
+      setlistId = existingSetlist.id
+    } else {
+      return context.changed()
+    }
+
+    const maxPos = existingEntries.reduce((max, item) => Math.max(max, item.position), -1)
+    for (let i = 0; i < resolved.length; i += 1) {
+      const entry = resolved[i]
+      if (entry === undefined) continue
+      context.put(
+        'setlistEntry',
+        recordOf(
+          'setlistEntry',
+          {
+            setlistId,
+            position: maxPos + 1 + i,
+            arrangementId: entry.arrangement.id,
+            keyOverride: null,
+            capoOverride: null,
+            notes: null,
+            arrangementName: entry.arrangement.name,
+            songTitle: entry.song.title,
+          },
+          envelope(context, newId()),
+        ),
+      )
+    }
+
+    return { kind: 'added', setlistId, addedCount: resolved.length, skippedCount }
   })
 }
 

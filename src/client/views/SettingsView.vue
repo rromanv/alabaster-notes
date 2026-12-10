@@ -1,18 +1,21 @@
 <script setup lang="ts">
+import { ChevronRight, Info, Monitor, Moon, SlidersHorizontal, Sun, WifiOff } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import AccountSection from '@/components/AccountSection.vue'
 import BackupSection from '@/components/backup/BackupSection.vue'
-import SyncSection from '@/components/sync/SyncSection.vue'
 import ReadinessNotice from '@/components/ReadinessNotice.vue'
 import SignOutDialog from '@/components/SignOutDialog.vue'
 import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
 import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
+import SyncSection from '@/components/sync/SyncSection.vue'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { t } from '@/copy/en'
-import { NOTICES } from '@/legal/notices.generated'
+import type { AppTheme } from '@/db/library/preferences'
 import { noticeLabel } from '@/legal/label'
+import { NOTICES } from '@/legal/notices.generated'
+import { useAppTheme } from '@/lib/theme'
 import { formatAppVersion } from '@/lib/version'
 import { usePreference } from '@/library/use-preference'
 import { settingsReadinessView, type RecoveryAction } from '@/readiness/copy-map'
@@ -32,6 +35,7 @@ const { signals, onSongbookAction, onStorageAction } = useSongbookNotices(() => 
 const view = computed(() =>
   settingsReadinessView(readiness.readiness, readiness.online, signals.value),
 )
+const appTheme = useAppTheme()
 const instrument = usePreference('instrument')
 const versionLine = formatAppVersion(__APP_VERSION__, __GIT_SHA__, __DEPLOY_CHANNEL__)
 const buildLine = __BUILD_ID__
@@ -46,6 +50,13 @@ function onAppAction(action: RecoveryAction): void {
   else void readiness.retryShell()
 }
 
+function onAppearanceChange(value: unknown): void {
+  if (readiness.resuming) return
+  if (value === 'system' || value === 'light' || value === 'dark') {
+    void appTheme.set(value satisfies AppTheme)
+  }
+}
+
 function onInstrumentChange(value: unknown): void {
   if (readiness.resuming) return
   if (value === 'guitar' || value === 'piano') {
@@ -55,40 +66,58 @@ function onInstrumentChange(value: unknown): void {
 </script>
 
 <template>
-  <section aria-labelledby="settings-heading" class="mx-auto max-w-3xl">
-    <h1 id="settings-heading" tabindex="-1" class="text-2xl font-semibold tracking-tight">
+  <section aria-labelledby="settings-heading" class="mx-auto flex max-w-3xl flex-col gap-6">
+    <h1 id="settings-heading" tabindex="-1" class="text-xl font-semibold tracking-tight">
       {{ t('nav.settings') }}
     </h1>
 
-    <AccountSection
-      @switch="switching = true"
-      @sign-out="signingOut = true"
-      @remove-local="
-        () => {
-          account.removedNotice = null
-          account.removeDialogOpen = true
-        }
-      "
-    />
-    <SignOutDialog v-model:open="signingOut" />
-
-    <SyncSection />
-
-    <BackupSection />
-
     <section
-      v-if="library.session !== null"
       aria-labelledby="preferences-heading"
       :inert="readiness.resuming"
-      class="mt-8 flex flex-col gap-3"
+      class="flex flex-col gap-2"
       data-testid="settings-preferences"
     >
-      <h2 id="preferences-heading" class="text-lg font-semibold">
-        {{ t('settings.preferencesHeading') }}
+      <h2 id="preferences-heading" class="flex items-center gap-2 text-sm font-semibold">
+        <SlidersHorizontal class="size-4 text-muted-foreground" aria-hidden="true" />
+        <span>{{ t('settings.preferencesHeading') }}</span>
       </h2>
-      <div class="flex flex-col gap-2 rounded-lg border bg-card p-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex flex-col gap-0.5">
+      <div class="divide-y divide-border rounded-xl border bg-card">
+        <div class="flex flex-wrap items-center justify-between gap-3 p-4">
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span id="settings-appearance-label" class="text-sm font-medium">
+              {{ t('settings.appearance') }}
+            </span>
+            <p class="text-sm text-muted-foreground">{{ t('settings.appearanceHelp') }}</p>
+          </div>
+          <ToggleGroup
+            type="single"
+            variant="filter"
+            :disabled="readiness.resuming"
+            :model-value="appTheme.value.value"
+            aria-labelledby="settings-appearance-label"
+            data-testid="settings-appearance"
+            @update:model-value="onAppearanceChange"
+          >
+            <ToggleGroupItem value="system" data-testid="settings-appearance-system">
+              <Monitor class="size-4" aria-hidden="true" />
+              <span>{{ t('perform.theme.system') }}</span>
+            </ToggleGroupItem>
+            <ToggleGroupItem value="light" data-testid="settings-appearance-light">
+              <Sun class="size-4" aria-hidden="true" />
+              <span>{{ t('perform.theme.light') }}</span>
+            </ToggleGroupItem>
+            <ToggleGroupItem value="dark" data-testid="settings-appearance-dark">
+              <Moon class="size-4" aria-hidden="true" />
+              <span>{{ t('perform.theme.dark') }}</span>
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+
+        <div
+          v-if="library.session !== null"
+          class="flex flex-wrap items-center justify-between gap-3 p-4"
+        >
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
             <span id="settings-instrument-label" class="text-sm font-medium">
               {{ t('palette.instrument') }}
             </span>
@@ -114,9 +143,16 @@ function onInstrumentChange(value: unknown): void {
       </div>
     </section>
 
-    <section aria-labelledby="offline-heading" class="mt-8">
-      <h2 id="offline-heading" class="text-lg font-semibold">{{ t('settings.offlineHeading') }}</h2>
-      <div class="mt-3 flex flex-col gap-3" data-testid="offline-readiness" :data-view="view.kind">
+    <SyncSection />
+
+    <BackupSection />
+
+    <section aria-labelledby="offline-heading" class="flex flex-col gap-2">
+      <h2 id="offline-heading" class="flex items-center gap-2 text-sm font-semibold">
+        <WifiOff class="size-4 text-muted-foreground" aria-hidden="true" />
+        <span>{{ t('settings.offlineHeading') }}</span>
+      </h2>
+      <div class="flex flex-col gap-3" data-testid="offline-readiness" :data-view="view.kind">
         <StorageErrorNotice
           v-if="view.kind === 'storage-error'"
           :entry="view.entry"
@@ -125,46 +161,86 @@ function onInstrumentChange(value: unknown): void {
         <ReadinessNotice
           v-else-if="view.kind === 'overall'"
           :entry="view.entry"
+          class="rounded-xl"
           data-testid="overall-line"
         />
         <template v-else>
           <ReadinessNotice
             :entry="view.songbook"
+            class="rounded-xl"
             data-testid="songbook-line"
             @action="onSongbookAction"
           />
-          <ReadinessNotice :entry="view.app" data-testid="app-line" @action="onAppAction" />
+          <ReadinessNotice
+            :entry="view.app"
+            class="rounded-xl"
+            data-testid="app-line"
+            @action="onAppAction"
+          />
         </template>
       </div>
       <SwitchAccountDialog v-model:open="switching" />
     </section>
 
-    <section aria-labelledby="about-heading" class="mt-8">
-      <h2 id="about-heading" class="text-lg font-semibold">{{ t('settings.aboutHeading') }}</h2>
-      <dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
-        <dt class="text-muted-foreground">{{ t('settings.version') }}</dt>
-        <dd data-testid="app-version" class="font-mono text-sm break-all">{{ versionLine }}</dd>
-        <dt class="text-muted-foreground">{{ t('settings.build') }}</dt>
-        <dd data-testid="app-build" class="font-mono text-sm break-all">{{ buildLine }}</dd>
-      </dl>
-      <section
-        aria-labelledby="open-source-heading"
-        class="mt-6 flex flex-col gap-3"
-        data-testid="open-source"
-      >
-        <h3 id="open-source-heading" class="font-semibold">{{ t('settings.openSource') }}</h3>
-        <p class="text-muted-foreground">{{ t('settings.openSourceBody') }}</p>
-        <ul class="flex flex-col gap-1" data-testid="notices">
-          <li v-for="notice in NOTICES" :key="notice.id">
-            <RouterLink
-              :to="{ name: 'license', params: { package: notice.id } }"
-              class="inline-flex min-h-11 items-center underline"
-            >
-              {{ noticeLabel(notice) }}
-            </RouterLink>
-          </li>
-        </ul>
-      </section>
+    <AccountSection
+      @switch="switching = true"
+      @sign-out="signingOut = true"
+      @remove-local="
+        () => {
+          account.removedNotice = null
+          account.removeDialogOpen = true
+        }
+      "
+    />
+    <SignOutDialog v-model:open="signingOut" />
+
+    <section aria-labelledby="about-heading" class="flex flex-col gap-2">
+      <h2 id="about-heading" class="flex items-center gap-2 text-sm font-semibold">
+        <Info class="size-4 text-muted-foreground" aria-hidden="true" />
+        <span>{{ t('settings.aboutHeading') }}</span>
+      </h2>
+      <div class="divide-y divide-border rounded-xl border bg-card">
+        <dl class="divide-y divide-border">
+          <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3">
+            <dt class="text-sm text-muted-foreground">{{ t('settings.version') }}</dt>
+            <dd data-testid="app-version" class="font-mono text-sm tabular-nums break-all">
+              {{ versionLine }}
+            </dd>
+          </div>
+          <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3">
+            <dt class="text-sm text-muted-foreground">{{ t('settings.build') }}</dt>
+            <dd data-testid="app-build" class="font-mono text-sm tabular-nums break-all">
+              {{ buildLine }}
+            </dd>
+          </div>
+        </dl>
+
+        <section
+          aria-labelledby="open-source-heading"
+          class="flex flex-col gap-3 p-4"
+          data-testid="open-source"
+        >
+          <div class="flex flex-col gap-0.5">
+            <h3 id="open-source-heading" class="text-sm font-semibold">
+              {{ t('settings.openSource') }}
+            </h3>
+            <p class="text-sm text-muted-foreground">{{ t('settings.openSourceBody') }}</p>
+          </div>
+          <ul class="grid grid-cols-1 gap-1 sm:grid-cols-2" data-testid="notices">
+            <li v-for="notice in NOTICES" :key="notice.id">
+              <RouterLink
+                :to="{ name: 'license', params: { package: notice.id } }"
+                class="flex min-h-11 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm transition-colors hover:bg-raised"
+              >
+                <span class="min-w-0 break-words underline decoration-border underline-offset-4">
+                  {{ noticeLabel(notice) }}
+                </span>
+                <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </RouterLink>
+            </li>
+          </ul>
+        </section>
+      </div>
     </section>
   </section>
 </template>

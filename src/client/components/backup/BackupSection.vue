@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { HardDriveDownload } from '@lucide/vue'
 import { computed, ref, useTemplateRef } from 'vue'
 
 import LiveRegion from '@/components/LiveRegion.vue'
@@ -103,23 +104,27 @@ function onRestored(): void {
     v-if="library.session !== null"
     aria-labelledby="backup-heading"
     :inert="readiness.resuming"
-    class="mt-8 flex flex-col gap-3"
+    class="flex flex-col gap-2"
     data-testid="backup-section"
   >
-    <h2 id="backup-heading" tabindex="-1" class="text-lg font-semibold">
-      {{ t('backup.heading') }}
+    <h2 id="backup-heading" tabindex="-1" class="flex items-center gap-2 text-sm font-semibold">
+      <HardDriveDownload class="size-4 text-muted-foreground" aria-hidden="true" />
+      <span>{{ t('backup.heading') }}</span>
     </h2>
-    <div class="flex flex-col gap-4 rounded-lg border bg-card p-4">
-      <div class="flex flex-col gap-1">
-        <p class="font-medium">{{ t('backup.reminder.headline') }}</p>
+    <div class="divide-y divide-border rounded-xl border bg-card">
+      <div class="flex flex-col gap-1 p-4">
+        <p class="text-sm font-medium">{{ t('backup.reminder.headline') }}</p>
         <p class="text-sm leading-relaxed text-muted-foreground">
           {{ t('backup.reminder.body') }}
         </p>
-        <p class="text-sm text-muted-foreground" data-testid="backup-last-exported">
+        <p
+          class="pt-1 text-xs text-muted-foreground tabular-nums"
+          data-testid="backup-last-exported"
+        >
           {{ lastBackupLine }}
         </p>
       </div>
-      <div class="flex flex-col gap-3">
+      <div class="flex flex-col gap-3 p-4">
         <ExportPanel
           ref="exportPanel"
           :label="t('backup.exportAction')"
@@ -146,8 +151,8 @@ function onRestored(): void {
             {{ t('backup.restoreAction') }}
           </Button>
         </div>
+        <LiveRegion :text="restoredAnnouncement" data-testid="backup-restored-status" />
       </div>
-      <LiveRegion :text="restoredAnnouncement" data-testid="backup-restored-status" />
     </div>
     <BackupRestoreDialog v-model:open="restoring" @restored="onRestored" />
   </section>

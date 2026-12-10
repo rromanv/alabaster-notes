@@ -15,6 +15,10 @@ export const LIMITS = {
   chartSource: 60_000,
 } as const
 
+/** Maximum entries allowed inside a ZIP bundle (1 manifest + up to 249 charts). */
+export const MAX_ZIP_ENTRIES = 250
+export const MAX_SETLIST_ENTRIES = MAX_ZIP_ENTRIES - 1
+
 /**
  * Trims `text` to at most `max` UTF-16 code units without splitting a character: a trailing lone
  * high surrogate is dropped, so a name built from an emoji title still validates (MR F30).

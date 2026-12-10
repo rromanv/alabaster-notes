@@ -17,10 +17,12 @@ export type PerfFontSize = (typeof PERF_FONT_SIZES)[number]
 export type PerfLineSpacing = 'compact' | 'normal' | 'relaxed'
 export type PerfChordColor = 'default' | 'accent' | 'high-contrast'
 export type PerfContrast = 'standard' | 'high'
+export type AppTheme = 'system' | 'light' | 'dark'
 export type PerfTheme = 'system' | 'light' | 'dark'
 export type PerfDisplay = 'chordsAndLyrics' | 'lyricsOnly'
 
 export interface PreferenceValues {
+  'app.theme': AppTheme
   instrument: 'guitar' | 'piano'
   'editor.mode': 'visual' | 'source'
   'perf.fontSize': PerfFontSize
@@ -40,6 +42,7 @@ export type PreferenceValue<K extends PreferenceKey> = PreferenceValues[K]
 
 /** Portable device preferences included in full backups (never includes `backup.lastExportedAt`). */
 export const BACKUP_PREFERENCE_KEYS = [
+  'app.theme',
   'instrument',
   'editor.mode',
   'perf.fontSize',
@@ -63,6 +66,7 @@ const FontSizeSchema = z
 export const PREFERENCE_SCHEMAS: {
   readonly [K in PreferenceKey]: z.ZodType<PreferenceValues[K]>
 } = {
+  'app.theme': z.enum(['system', 'light', 'dark']),
   instrument: z.enum(['guitar', 'piano']),
   'editor.mode': z.enum(['visual', 'source']),
   'perf.fontSize': FontSizeSchema,
@@ -77,6 +81,7 @@ export const PREFERENCE_SCHEMAS: {
 }
 
 export const PREFERENCE_DEFAULTS: Readonly<PreferenceValues> = {
+  'app.theme': 'system',
   instrument: 'guitar',
   'editor.mode': 'visual',
   'perf.fontSize': 18,
@@ -90,17 +95,24 @@ export const PREFERENCE_DEFAULTS: Readonly<PreferenceValues> = {
   'backup.lastExportedAt': null,
 }
 
+export async function readStoredPreference<K extends PreferenceKey>(
+  db: Dexie,
+  libraryId: string,
+  key: K,
+): Promise<PreferenceValue<K> | null> {
+  const schema: z.ZodType<PreferenceValues[K]> = PREFERENCE_SCHEMAS[key]
+  const record = await libraryTables(db).preferences.get(key)
+  if (record?.libraryId !== libraryId) return null
+  const parsed = schema.safeParse(record.value)
+  return parsed.success ? parsed.data : null
+}
+
 export async function readPreference<K extends PreferenceKey>(
   db: Dexie,
   libraryId: string,
   key: K,
 ): Promise<PreferenceValue<K>> {
-  const schema: z.ZodType<PreferenceValues[K]> = PREFERENCE_SCHEMAS[key]
-  const fallback = PREFERENCE_DEFAULTS[key]
-  const record = await libraryTables(db).preferences.get(key)
-  if (record?.libraryId !== libraryId) return fallback
-  const parsed = schema.safeParse(record.value)
-  return parsed.success ? parsed.data : fallback
+  return (await readStoredPreference(db, libraryId, key)) ?? PREFERENCE_DEFAULTS[key]
 }
 
 /** Saves one preference under the same identity check and account lock as every library write. */

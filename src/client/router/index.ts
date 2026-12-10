@@ -3,12 +3,29 @@ import {
   createRouter,
   createWebHistory,
   START_LOCATION,
+  type LocationQuery,
   type Router,
   type RouterHistory,
 } from 'vue-router'
 
 import { documentTitle, type CopyKey } from '@/copy/en'
 import { focusHeading, requestHeadingFocus } from '@/lib/route-focus'
+
+export interface SongListOrigin {
+  readonly name: 'library' | 'drafts'
+  readonly fullPath: string
+  readonly query: LocationQuery
+}
+
+let songListOrigin: SongListOrigin | null = null
+
+export function getSongListOrigin(): SongListOrigin | null {
+  return songListOrigin
+}
+
+export function resetSongListOrigin(): void {
+  songListOrigin = null
+}
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -78,6 +95,7 @@ export function createStandaloneWebHistory(base?: string): RouterHistory {
 export function createAppRouter(
   history: RouterHistory = isStandalonePwa() ? createStandaloneWebHistory() : createWebHistory(),
 ): Router {
+  resetSongListOrigin()
   const router = createRouter({
     history,
     routes: [
@@ -171,6 +189,15 @@ export function createAppRouter(
 
   router.afterEach((to, from, failure) => {
     if (failure !== undefined) return
+    // Track the most recent Library/Drafts location (including filter query changes) before the
+    // same-path early return so SongView Back restores filters under both tab and standalone history.
+    if (to.name === 'library' || to.name === 'drafts') {
+      songListOrigin = {
+        name: to.name,
+        fullPath: to.fullPath,
+        query: { ...to.query },
+      }
+    }
     // A query change (search, filters, another arrangement) stays on the same screen: its title
     // and focus stay as they are (MR F27).
     if (from !== START_LOCATION && to.path === from.path) return

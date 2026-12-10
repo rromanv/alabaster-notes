@@ -1,205 +1,197 @@
-# Milestone D — MVP Stabilization & Private Release Gate (`v0.5.1`)
+# Slice E0 — Visual Revamp, Compact Lists, Swipe Actions, Bulk Management & Song/Chart View (`v1.1.0`)
 
-**Revision:** Rev 3 (incorporates Plan Gate Round 1 `AM1`–`AM10` and Round 2 `AM11`–`AM16` from Opus 5.5, Neon, and Grok 4.7)  
-**Branch:** `feat/milestone-d-stabilization` (from `main` @ `effb527`)  
-**Target Version:** `0.5.1` (`package.json`, Settings → About `v0.5.1-preview.<sha>` on preview; `v1.0.0` reserved until owner approves all Milestone D `[Human Gate]`s)  
-**PRD Coverage:** Milestone D (`PRD.md §9`), MVP Release Acceptance Checklist (`PRD.md §10`, automated items + explicit `[Human Gate]` handoff for items #3–#6, #8–#9, #22–#23), Non-Functional Requirements (`PRD.md §7`), and complete P0 traceability matrix (§4)  
-**Authoritative References:** `PRD.md`, `AGENTS.md`, `COPY.md`
-
----
-
-## 1. Scope & Explicit Non-Goals
-
-### In Scope
-
-1. **Eliminate Recurring `main` CI Flakes (`AM1`, `AM11`, `AM12`):**
-   - **E2E Flake #1 — `tests/e2e/layout-a11y.spec.ts:107` (`/api/me net::ERR_ABORTED`):** Because `data-state="setup-incomplete"` derives only from shell/database/library readiness and does not wait on `GET /api/me`, navigating away aborts in-flight `/api/me` requests. Fix by arming `const meFinished = page.waitForEvent('requestfinished', (req) => new URL(req.url()).pathname === '/api/me')` **before** every full-page `page.goto` (both the initial warmup `page.goto('/library')` at line 111 and every `page.goto` inside the `SCREENS` loop at line 114) and awaiting `meFinished` before leaving each screen or closing the session. Keep `expect(session.failedRequests).toEqual([])` strictly unchanged; never suppress `ERR_ABORTED` or add Playwright retries (`retries: 0` stays).
-   - **E2E Flake #2 — `tests/e2e/setlists-performance.spec.ts:293` (`app-build` stays `BUILD_A.id` after `perf-exit` → `update-refresh`):** Clicking `perf-exit` unmounts `performance-view` before Tab 2's async `performingLock.release()` finishes releasing `alabaster-performing` in Chromium's LockManager IPC (and symmetrically, mounting `performance-view` precedes async `performingLock.acquire()`). Fix by polling `navigator.locks.query()` to assert `alabaster-performing` is **held** before Tab 1's first `update-refresh` click and **released** (plus `tab2` off `/perform/`) before Tab 1's second `update-refresh` click; update the stale `'v0.1.0'` test title; and bump `DEFAULT_CONTROLLER_TIMEOUT_MS` (`src/client/pwa/apply-update.ts:49`, `2_000` → `5_000`) to prevent slow-CI activation timeouts.
-   - **Vitest Flake #3 — `tests/component/runtime.test.ts:313` (superseded `pageshow` leaves `resuming === true`):** Real production race in `src/client/bootstrap/runner.ts:1018-1023`: an aborted `#run(signal, trigger)` does not check `isAborted(signal)` before calling `#drainPendingDeletionsLocked()` or `await this.refresh()`, allowing an aborted run from an earlier `pageshow` to bump `this.#generation` and supersede a newer `pageshow`'s `verifyCurrentOwnership()` refresh. Fix by guarding `if (isAborted(signal)) return` both before `#drainPendingDeletionsLocked()` and before `await this.refresh()` in `runner.ts`.
-   - **Vitest Flake #4 — `tests/unit/sync/sync.test.ts:778` (`AM15a`, `expected null to be 140000`):** Hardcoded `await new Promise((r) => setTimeout(r, 40))` races under CI CPU load before `fake-indexeddb` finishes the `performance-ended` pull. Fix by replacing the `40 ms` sleep with deterministic `vi.waitFor(...)` polling `state.lastSyncedAt === nowMs && state.syncPhase === 'idle'`.
-   - **Verification:** Run `--repeat-each=20` on `tests/e2e/layout-a11y.spec.ts` and `tests/e2e/setlists-performance.spec.ts`, plus 20 consecutive runs of `tests/component/runtime.test.ts` and `tests/unit/sync/sync.test.ts`, recording results; require final SHA CI to run and pass the WebKit step (never skipped).
-
-2. **OnSong Bracketed `Key: [X]` Normalization & Real-World Public-Domain Corpus (`AM2`, `AM3`):**
-   - **Single shared OnSong key helper (`IMP-01`, `IMP-02`):** Add one exported helper `normalizeOnSongKeyValue(raw: string): string | null` in `src/client/import/detect.ts` used by `hasHeaderShape`, `isOnSongHeader`, and `headerDirective` in `src/client/import/convert.ts`:
-     - Trims `raw`; if wrapped in a single outer bracket pair `/^\[([^\[\]]*)\]$/`, trims the inner text; otherwise uses trimmed `raw`.
-     - Returns the normalized key **only** when `KEY_VALUE.test(candidate)` passes (preserving unicode accidentals `♯`/`♭` and internal spacing like `Bb m` / `E♭ minor`, while rejecting `Key: [of my heart]`, `Key: [G] major lift`, `Key: of [G]`, `Key: [G][C]`, `Key: [[G]]`, `Key: [G`).
-     - Emits `{key: <normalized>}` only when valid; anything else stays verbatim with `headerValue`. Never strips brackets from body lines or other header names.
-     - Unit tests in `tests/unit/import/import.test.ts` cover all valid forms (`[G]`, `[ G ]`, `[Dm]`, `[F♯m]`, `[Bb m]`, `[E♭ minor]`), every false positive above, and pin the expected `.txt` detection side effect when a `.txt` file carries `Key: [G]` plus inline chords (now detected as `onsong`).
-   - **Public-domain English & Spanish test corpus (`tests/fixtures/chordpro/public-domain/` + `SOURCES.md`):**
-     - 12 verified pre-1929 public-domain hymns & spirituals (8 English, 4 Spanish — **both** original works and Spanish translations published before 1929, e.g., 19th-century *Himnario* translations by Juan B. Cabrera / Thomas M. Westrup / Federico Fliedner) with chords authored fresh for this repo:
-       - Covers standard ChordPro, short directives (`{t:}`, `{st:}`, `{soc}`/`{eoc}`, `{c:}`), `{chorus}` recall, `{comment}`/`{ci}`/`{cb}`/`{highlight}`, missing header directives (no `{title}`, `{artist}`, `{key}`), lyrics outside sections, `#` comments, OnSong headers with `Key: [G]`/`Key: [D]`, chords-over-lyrics `.txt`, lyrics-only `.txt`, mid-song `{key:}` modulation, `{capo:}` hint, slash & extended chords, Spanish `¡`/`¿` & uppercase/lowercase accented characters (`Á É Í Ó Ú Ñ Ü`) with mid-word chords on accented syllables, `{start_of_tab}`/`{start_of_grid}`, `x_*`/`{meta:}` unknown directives, `{image src="https://example.invalid/pic.jpg"}`, HTML-like lyrics, CRLF, and UTF-8 BOM.
-     - `tests/fixtures/chordpro/public-domain/SOURCES.md` documents every fixture's filename, title, author/composer with dates, translator with dates (for Spanish), first publication year, source edition/hymnal, public-domain basis, and states that chord arrangements were written for this repository.
-   - **Full-pipeline corpus regression (`tests/unit/music/corpus-regression.test.ts`):**
-     - Verifies `SOURCES.md` and the fixture directory match 1:1.
-     - Runs every fixture through `detectFormat` → `convert` → `parseChart` → `layoutChart` (all 12 transpositions, capo 0–7, lyrics-only) → Visual/Source projection round-trip via `project()` and `blocksText()` from `src/client/editor/visual/project.ts` (verifying safe unsupported-directive fallback where applicable without loading Tiptap) → guitar & piano adapter validation → plain-text export, asserting zero crashes, preserved text/unknown directives, and zero network fetches.
-
-3. **Automated P0 Stabilization E2E Suite (`tests/e2e/milestone-d.spec.ts` + `tests/e2e/milestone-d-webkit.spec.ts`, `AM4`–`AM6`, `AM13`–`AM15`):**
-   - Each `describe` block in `tests/e2e/milestone-d.spec.ts` uses its own isolated `startWranglerDev` instance so server writes in one suite never affect `enrollAlice` (`150` songs) in another.
-   - **MD-1 — Offline Backup Export → Fresh-Install Restore, Merge Union & Unsafe Archive Rejection (`BAK-03`, `BAK-04`, `PRD §10 #19`, `AM13`):**
-     - Enroll Alice on Profile A, switch offline (`setOffline(true)`), create new MD-1 songs (including a song with 2 arrangements and tags), create a multi-entry setlist with explicit key/capo overrides & entry notes, and export a full backup `.zip` offline. Never reconnect Profile A and assert zero `/api/sync/push` requests in `proxy.requests(...)`.
-     - **Fresh install (empty target):** Launch a dedicated unseeded `startWranglerDev` instance (only `seed-local.sql`, no `seed-content.sql`) so Alice's fresh Profile B starts with **0 songs** (assert empty library before going offline). Switch Profile B offline, restore the exported `.zip` (on an empty songbook, Merge/Replace choice is hidden and restore runs directly), and assert exact song count, exact arrangement source text, metadata, tags, setlist order, and entry key/capo/notes overrides.
-     - **Non-empty Merge:** Enroll Bob (`seed-content.sql` gives Bob 12 distinct songs) on Profile C, switch offline, restore Alice's backup `.zip` using **Merge With Songbook**, and assert the union contains both Bob's untouched existing songs and Alice's restored songs/setlists.
-     - **Unsafe archives:** Attempt offline restore of:
-       1. A non-`.zip` file (`notes.txt`) → throws `ZipError('notZip')` inside `readHardenedZip` → renders `t('backup.restore.error.notZip')`.
-       2. A corrupted `.zip` file (`corrupt.zip`) → throws `ZipError('corrupted')` → `BackupError('corrupted')` → renders `t('backup.restoreRejected')`.
-       3. A valid exported backup `.zip` modified to add a `../evil.chordpro` zip-slip entry → throws `ZipError('unsafePath')` inside `readHardenedZip` → `parseBackupBytes` maps to `BackupError('unsafePath')` → renders `t('backup.restoreRejected')`.
-       Assert an unchanged IndexedDB snapshot (exact entity counts & outbox count) after every rejection.
-     - Tighten `tests/unit/backup/backup.test.ts:736` (`zipSlip.file('../evil.txt', 'nope')`) from `.toBeInstanceOf(BackupError)` to `.toMatchObject({ name: 'BackupError', code: 'unsafePath' })`.
-   - **MD-2 — Quota Exhaustion (`429`), Service Outage (`503`), and Stale-Device Deletion Non-Resurrection (`SYN-06`, `SYN-07`, `PRD §10 #16–#17`, `AM15`):**
-     - Dedicated `beforeEach` resetting `proxy.mode`, `proxy.overrides`, and `proxy.faults = []`; explicit per-test timeout (`120_000 ms`).
-     - **Quota (`429`) & Outage (`503`) recovery:** Enroll Alice on Profile A, create a brand-new offline song, arm `proxy.fault(...)` on `/api/sync/push` returning JSON error envelopes (`RATE_LIMITED` 429 with `Retry-After: 5` for 3 attempts — exhausting `MAX_ATTEMPTS = 3` and persisting `nextRetryAt` — then repeat for `SERVICE_UNAVAILABLE` 503 with `Retry-After: 4` for 3 attempts). Reconnect and assert: Settings → Sync enters `data-sync-status="paused"` with `t('sync.paused')` (zero raw `429`/`503`), `sync-now-button` is disabled during cooldown and proxy request timestamps confirm zero premature pushes before cooldown elapses, IndexedDB outbox retains the edit, Performance Mode opens cleanly and fires zero `/api/*` requests; once faults are cleared and the real cooldown window elapses (`sync-now-button` re-enables), triggering sync converges to `t('sync.upToDate')`.
-     - **Stale-device deletion non-resurrection:** Create two brand-new songs (`Delete Conflict Song` and `Clean Delete Song`, never mutating `seed-content.sql` rows) on Device A and sync so Device A and Device B both hold rev 1. Take Device B offline and edit `Delete Conflict Song`'s song details (title/notes, producing server `'deleted'` conflict; keep `Clean Delete Song` unedited). Delete both songs on Device A and sync Device A (assert both absent on A). Reconnect Device B:
-       - Assert `Clean Delete Song` disappears cleanly from Device B via tombstone pull.
-       - Assert `Delete Conflict Song` surfaces the recoverable remote-deleted conflict (`sync.conflict.remoteDeletedHeadline`), Device A still lacks the song even after Sync Now (never silently resurrected), and clicking **Keep Deleted** (`conflict-keep-deleted`) on Device B tombstones B's copy and clears its outbox row.
-   - **MD-3 — Responsive Layout, Touch Targets, Missing-Header & Untrusted-Chart Safety, Zero CSP/Network Leaks & WCAG 2.2 AA Sweep (`PRD §7`, `PRD §10 #21`, `AM15`):**
-     - Split into three independent tests — iPhone (`390×844`, `touch: true`), iPad (`820×1180`, `touch: true`), and Mac (`1280×800`) — each with explicit timeout `180_000 ms`.
-     - Exact test sequence per viewport: enroll Alice online, switch offline (`setOffline(true)`), import two fixtures offline — (a) a headerless chart `headerless-hymn.chordpro` (no `{title}`, `{artist}`, `{key}`, `{tempo}`, `{time}`, `{copyright}`, and all song-level detail fields left empty so `hasExtraDetails === false`; expected `<h1>` title from filename stem `"headerless-hymn"`) and (b) an untrusted-directive chart (`{image src="https://example.invalid/pic.jpg"}` + HTML-like lyrics `<script>alert(1)</script>`) — then sweep every enrolled screen completely offline: `/library`, `/drafts`, `/songs/:id` (both imported charts), `/import`, `/setlists`, `/setlists/:id`, `/perform/...` (`light`, `dark`, and `dark + high-contrast`), and `/settings` (Account, Sync, Backup).
-     - Assert across every visited screen and both `light` and `dark` color schemes:
-       - Zero serious/critical `axe-core` violations (bundled locally, works offline).
-       - Zero horizontal overflow (`document.documentElement.scrollWidth <= viewport.width`).
-       - All visible interactive targets (`a[href], button, summary`, plus checkbox/radio wrapping labels) `>= 44×44 CSS px` — if any enrolled component fails, fix the UI component itself rather than narrowing the assertion.
-       - Zero CSP violations (`session.violations()`) and zero external network requests (`context.on('request')` allowlisting same-origin only after enrollment).
-       - Headerless chart DOM checks: `SongView` shows `<h1>` `"headerless-hymn"`, renders `Last edited …` instead of empty `summaryLine`, omits `toggle-details` (`hasExtraDetails === false`), renders chart body cleanly; `PerformanceView` renders `perf-title`, omits `perf-key-summary`, and allows semitone transposition.
-       - Untrusted chart DOM checks: zero `<img>` or `<script>` nodes inside `[data-testid="chart"]` (escaped plain text only) and zero requests to `example.invalid`.
-   - **MD-4 (`tests/e2e/milestone-d-webkit.spec.ts`, tagged `@webkit`):**
-     - Separate file so `--grep @webkit` never starts MD-1/MD-2/MD-3 Wrangler instances. Single persistent WebKit context on `390×844` (`touch: true`), zero Chromium-only CDP calls.
-     - Exercises offline Setlist → Performance Mode (transposition, light + dark/high-contrast `axe-core`, zero overflow, zero CSP violations) and `BackupRestoreDialog` (valid backup preview, `.txt` → `t('backup.restore.error.notZip')`, corrupted `.zip` → `t('backup.restoreRejected')`).
-     - Wired into `.github/workflows/ci.yml`: `pnpm exec playwright test tests/e2e/editor.spec.ts tests/e2e/milestone-d-webkit.spec.ts --grep @webkit` (runs in CI; local host runs Chromium).
-
-4. **Representative 5,000-Song Benchmark & MVP Boundary Verification (`AM8`, `AM9`):**
-   - **Representative 5,000-song benchmark (`tests/component/library-benchmark.test.ts`):**
-     - Build 5,000 songs using realistic multi-section ~2.5–3.5 KB charts cycled/varied from the public-domain corpus, matching `PRD.md §7` text-first sizing.
-     - Measure & assert (noting jsdom/Node benchmark environment; physical-device measurement stays in `[Human Gate]` §I): (a) full DOM typed search (`< 1,000 ms`), (b) warmed-up median-of-5 **index query** (`< 300 ms`), and (c) warmed-up median-of-5 **typical chart render** through `ChartView` on `amazing-grace.chordpro` (~3 KB, after warming lazy `@/music`, `< 250 ms`), logging all measured medians.
-   - **MVP boundary test (`tests/unit/build/mvp-boundaries.test.ts`):**
-     - Reuses `checkDeployConfig` from `scripts/check-deploy-config.ts`, and verifies `PRD §10 #20`: no forbidden P1/P2 packages (`tesseract.js`, `pdfjs-dist`, `chordsheetjs`) in `package.json` or `pnpm-lock.yaml`, no R2/KV/Durable Objects bindings in `wrangler.json`, no `navigator.bluetooth` / `requestMIDIAccess` in `src/client/`, and no permanent scan/blob object stores in `tests/fixtures/db/library-v1.stores.json`.
-   - **Dynamic SemVer E2E assertions:** Update `tests/e2e/backup-restore.spec.ts:69` and `tests/e2e/sync.spec.ts:85` to read `package.json` dynamically, and bump `package.json` to `0.5.1`.
-
-5. **NodeNext-Clean Physical-Device Test-Pack Generator (`scripts/generate-test-pack.ts`, `AM7`, `AM14`):**
-   - Imports **only** `node:*`, `jszip`, and `.ts`-suffixed script modules (100% compatible with `tsconfig.node.json` NodeNext and Node TS stripping; zero `@/` or extensionless `src/` imports). Every `zip.file(...)` call passes `{ createFolders: false }` (mirroring `buildHardenedZipBlob` so JSZip never emits deflated empty directory entries rejected by `readHardenedZip`).
-   - Exports pure in-memory builders (`buildPublicDomainChartsZip()`, `buildManifestArrangementsZip()`, `buildRepresentativeBackupZip(songCount = 5000)`). Direct CLI execution (`pnpm test-packs` in `package.json`) writes three gitignored files into `.test-packs/` (added to `.gitignore`; never written during `pnpm test`):
-     1. `.test-packs/public-domain-charts.zip` — all 12 real-world mixed-format public-domain charts (`.chordpro`, `.cho`, `.onsong`, `.txt`), no partial manifest, testing mixed-format ZIP import cleanly.
-     2. `.test-packs/public-domain-arrangements.zip` — pure root-level `.chordpro` multi-arrangement pack (including two arrangements of *Amazing Grace* and two arrangements of *¡Santo! ¡Santo! ¡Santo!*) paired 1:1 with a valid `charts.json` (`kind: 'chordpro'`), zero unlisted or mixed-extension files.
-     3. `.test-packs/representative-5000-backup.zip` — valid C2 `alabaster-backup` v1 ZIP with deterministic UUIDs, exactly 5,000 songs × 1 arrangement each (`5,001` entries, strictly under `maxEntries: 10_000`), ~2.5–3.5 KB chart bodies (well under `64 MiB` expanded, `32 MiB` archive, `16 MiB` manifest; zero chart text inside `backup.json`), tags, and 10 setlists.
-   - **`tests/unit/build/test-pack.test.ts`:**
-     - Validates both `buildPublicDomainChartsZip()` and `buildManifestArrangementsZip()` through `readFiles` asserting zero `kind: 'rejected'` entries and multi-arrangement manifest group linking.
-     - Validates `buildRepresentativeBackupZip(5000)` through `parseBackupBytes` + `buildBackupRestorePlan` asserting `songs === 5000`, `entries <= BACKUP_ZIP_LIMITS.maxEntries`, `archiveBytes <= maxArchiveBytes`, `expandedBytes <= maxExpandedBytes`, `manifestBytes <= MAX_BACKUP_MANIFEST_BYTES`.
-     - Validates `buildRepresentativeBackupZip(50)` through the full pipeline `parseBackupBytes` → `buildBackupRestorePlan` → `restoreBackup` into `fake-indexeddb`, asserting exact restored entity counts.
-
-6. **Milestone D Physical-Device Playbook & Documentation (`docs/device-verification.md`, `README.md`, `AM10`, `AM16`):**
-   - Retitle `docs/device-verification.md` to `# Device verification — [Human Gate] checklists` (keeping existing sections A–H intact).
-   - Add **Section I — Milestone D Physical MVP Release Gate (`[Human Gate]` — Pending)**:
-     - Explicit rollup of every outstanding prior gate (`A2` in `docs/cloudflare-access-setup.md`, `A3` repeat, `MR`, and `E`/`F`/`G`/`H` in `docs/device-verification.md`), all explicitly **Pending**.
-     - 1:1 checklist covering all 8 `PRD §10` Human Gates (`#3, #4, #5, #6, #8, #9, #22, #23`), including live Access denial/revocation, Gmail (Google/Passkey/OTP) & non-Google (OTP/Passkey) account mapping, installed PWA offline cold launch, physical usability & accessibility (VoiceOver, Dynamic Type, safe areas, Wake Lock, auto-scroll), and measured cold launch (`< 3 s`), search (`< 300 ms`), and chart open (`< 250 ms`).
-     - Safe preview-only protocol for `representative-5000-backup.zip`: **ONLY** on preview (`v0.5.1-preview.<sha>`, DB `alabaster-notes-preview` / `b8396471-…`), on a **dedicated allowlisted test account** (never **Replace Songbook** on the owner's real library), export a backup first, stay in airplane mode during local 5,000-song benchmarks (or restore on ONE device only if testing sync — never restore identical IDs across multiple synced devices), record Cloudflare Workers/D1/Access free-tier usage before & after, and follow the explicit cleanup procedure afterward.
-     - Exact agent-side preview verification wording: *"Automated pre-handoff check verifies only via unauthenticated `curl -i` that preview routes (`/`, `/sw.js`, `/manifest.webmanifest`, `/apple-touch-icon-180x180.png`, `/api/me`, `/api/devices`, `/api/sync/snapshot`) return Cloudflare Access redirects/blocks and never serve app HTML, assets, or JSON; all authenticated Access, passkey, OTP, and physical-device checks remain Pending."*
-     - Explicit owner sign-off block gating `v1.0.0` production release.
-   - `README.md` and the PR summary are authored by **Gemini 4 Neon** (this session, per `AGENTS.md`), updating the slices summary (`v0.3.1`–`v0.5.1`), `pnpm test-packs`, Playwright WebKit instructions, and docs index, and explicitly recording in the PR summary that preview deployment of this unmerged Milestone D branch was authorized by the owner to execute the pending `[Human Gate]` checks.
-
-### Explicit Non-Goals
-- No P1/P2 features (no OCR/scanning, Bluetooth pedals, Nashville numbers, print/PDF views, Spanish UI, local app lock, shared libraries, or `open-setlist` features).
-- No new runtime dependencies, no D1 schema migrations, no Dexie schema bump.
-- **No autonomous merge to `main` and no production deployment:** Milestone D contains release-blocking `[Human Gate]` items. Per `PRD.md §9–§10`, `AGENTS.md`, and owner instruction, we open the PR, verify CI green (including WebKit), deploy the Milestone D branch to **preview** (`DEPLOY_CHANNEL=preview`) with unauthenticated `curl -i` Access-interception verification only, and hand off all authenticated Access and physical-device `[Human Gate]` checks as **Pending**.
+**Status:** Approved (Rev 4 — unanimous Plan Council PASS: Grok 4.7 9/10, Gemini 4 Neon 10/10, Claude Opus 5.5 9/10)
+**Branch:** `feat/e0-visual-revamp` (from `main` @ `6223323`)
+**Target Version:** `1.1.0` (`package.json`, Settings → About `v1.1.0-preview.<sha>` on preview)
+**D1 / Sync Schema Migrations:** None (client-only slice; reuses existing D1 sync API and Dexie v1 tables + indexes including `setlistEntries.arrangementId`)
+**New npm Dependencies:** None (uses already-installed `reka-ui@2.12.0` + `@floating-ui/*`, `@lucide/vue`, Tailwind CSS v4)
 
 ---
 
-## 2. File Inventory & Boundaries
+## 1. Acceptance Criteria & Detailed Design
+
+### E0-01 — Hybrid Integrated Accent Bridge Theme & Performance Mode Parity (`main.css`, `index.html`, `vite.config.ts`)
+
+1. **Strict Literal 3-Number `oklch(L C H)` App & Performance Tokens:** Every base color token inside the single `:root { ... }` (Light) and single `@media (prefers-color-scheme: dark) { :root { ... } }` (Dark) blocks BEFORE the single `@theme inline { ... }` block (consolidating the default `--perf-chord-*` literals there and removing duplicate lines 285–296), PLUS all 5 Performance Mode override blocks, is authored as an explicit literal 3-number `oklch(L C H)` value (no hex, no alpha slash syntax, no `var(...)` aliases on tested base tokens). All tinted pill/badge backgrounds in Light/Dark (`--key-pill`, `--section-chorus-bg`, `--section-bridge-bg`) use **`color-mix(in oklab, ...)`** (Cartesian OKLab interpolation — never polar `in oklch` with `oklch(1 0 0)` which shifts warm light tints toward pink!) and are modeled identically in OKLab inside `tests/unit/build/styles.test.ts`, while the 3 high-contrast Performance blocks use literal monochrome `oklch(L C H)` values for `--raised`, `--key-pill`, and `--section-*-bg`.
+2. **Exact Verified OKLCH Token Specification (WCAG 2.2 AA `>= 4.5:1` Text, `>= 3:1` Non-Text):**
+   - **Light Mode (Option 2 Base + Warm Gold Bridge):**
+     - `--background`: `oklch(0.9808 0.0079 73.75)` (`#FCF8F3`)
+     - `--foreground`, `--card-foreground`, `--popover-foreground`, `--secondary-foreground`, `--accent-foreground`: `oklch(0.2198 0.0104 39.29)` (`#1F1917`, 16.42:1 on `background`, 14.85:1 on `raised`)
+     - `--card`, `--popover`: `oklch(1 0 0)` (`#FFFFFF`)
+     - `--raised`, `--secondary`, `--muted`, `--accent`: `oklch(0.9471 0.0138 67.66)` (`#F4ECE4`)
+     - `--muted-foreground`: `oklch(0.4748 0.0196 46.34)` (`#665953`, 6.73:1 on `card`)
+     - `--primary`: `oklch(0.5371 0.1434 40.3)` (`#B04A22` Terracotta), `--primary-foreground`: `oklch(1 0 0)` (`#FFFFFF`, 5.46:1)
+     - `--chord`: `oklch(0.5023 0.1226 48.14)` (`#9A4A18`, 6.24:1 on `card`)
+     - `--key-pill`: `color-mix(in oklab, var(--chord) 10%, var(--card))`; `--key-pill-fg`: `oklch(0.4512 0.1125 47.41)` (`#863E12`, 6.68:1 on `card` tint, 5.77:1 on `raised` tint)
+     - `--bridge`: `oklch(0.7507 0.1295 79.85)` (`#D9A441` Warm Gold — decorative Bridge rail, active star fill, status dot)
+     - `--bridge-text`, `--section-bridge-fg`: `oklch(0.4937 0.102 71.26)` (`#85560B` — 6.30:1 on `#FFFFFF`, ≥ 5.6:1 on 14% OKLab gold tint over `card`, ≥ 5.1:1 on `raised`; also used as the active light-mode Favorite star outline stroke alongside `#D9A441` fill so non-text star contrast exceeds WCAG 1.4.11's 3:1 requirement)
+     - `--section-chorus-fg`: `oklch(0.4823 0.1336 40.11)` (`#9A3D18`, ≥ 5.9:1 on 10% OKLab primary tint over `card`)
+     - `--section-chorus-rail`: `oklch(0.5371 0.1434 40.3)` (`#B04A22`)
+     - `--section-bridge-rail`: `oklch(0.7507 0.1295 79.85)` (`#D9A441`)
+     - `--section-verse-fg`: `oklch(0.4071 0.018 50.46)` (`#524741`, ≥ 7.6:1 on `raised`)
+     - `--section-verse-rail`: `oklch(0.6636 0.0186 61.82)` (`#9C9188`)
+     - `--destructive`: `oklch(0.5003 0.1821 29.51)` (`#B42318`), `--destructive-foreground`: `oklch(1 0 0)` (`#FFFFFF`, 6.58:1)
+     - `--border`, `--input`: `oklch(0.8941 0.0192 67.58)` (`#E5DACF`), `--ring`: `oklch(0.5023 0.1226 48.14)` (`#9A4A18`)
+   - **Dark Mode (Option 1 Base + Terracotta Bridge):**
+     - `--background`: `oklch(0.1838 0.0052 67.5)` (`#141210`)
+     - `--foreground`, `--card-foreground`, `--popover-foreground`, `--secondary-foreground`, `--accent-foreground`: `oklch(0.9596 0.0091 78.28)` (`#F5F1EB`, 16.61:1 on `background`)
+     - `--card`, `--popover`: `oklch(0.2158 0.0075 67.42)` (`#1C1916`)
+     - `--raised`, `--secondary`, `--muted`, `--accent`: `oklch(0.255 0.0095 67.38)` (`#26221E`)
+     - `--muted-foreground`: `oklch(0.7514 0.0168 73.63)` (`#B5ADA3`, 7.89:1 on `card`)
+     - `--primary`: `oklch(0.7507 0.1295 79.85)` (`#D9A441` Warm Gold — also used for Dark active star stroke + fill, 7.78:1 on `card`), `--primary-foreground`: `oklch(0.1838 0.0052 67.5)` (`#141210`, 8.31:1)
+     - `--chord`, `--key-pill-fg`, `--section-bridge-fg`: `oklch(0.7995 0.1284 78.73)` (`#EAB354`, 9.23:1 on `card`, ~7.0:1 on 14%–16% OKLab gold tint)
+     - `--key-pill`: `color-mix(in oklab, var(--chord) 16%, var(--card))`
+     - `--bridge`, `--bridge-text`, `--section-chorus-rail`: `oklch(0.7143 0.1208 47.24)` (`#E08A5E`, 6.64:1 on `card`)
+     - `--section-chorus-fg`: `oklch(0.7799 0.1076 47.82)` (`#F0A27A`, 6.74:1 on 16% OKLab bridge tint over `card`)
+     - `--section-bridge-rail`: `oklch(0.7507 0.1295 79.85)` (`#D9A441`)
+     - `--section-verse-fg`: `oklch(0.8571 0.0128 75.35)` (`#D5CFC7`, ≥ 8.7:1 on 14% OKLab muted tint)
+     - `--section-verse-rail`: `oklch(0.5669 0.0168 70.74)` (`#7D756C`)
+     - `--destructive`: `oklch(0.6975 0.1586 26.5)` (`#F07167`), `--destructive-foreground`: `oklch(0.1838 0.0052 67.5)` (`#141210`, 6.46:1)
+     - `--border`: `oklch(0.2927 0.0115 67.35)` (`#302B26`), `--input`: `oklch(0.328 0.012 67.35)`, `--ring`: `oklch(0.7507 0.1295 79.85)` (`#D9A441`)
+   - **`@theme inline` Mappings:** Map `--color-raised`, `--color-chord`, `--color-key-pill`, `--color-key-pill-fg`, `--color-bridge`, `--color-bridge-text`, `--color-section-chorus-fg`, `--color-section-chorus-rail`, `--color-section-bridge-fg`, `--color-section-bridge-rail`, `--color-section-verse-fg`, `--color-section-verse-rail` alongside all existing `--color-*` tokens, and assert these mappings in `styles.test.ts`.
+3. **Complete Performance Mode Token & Chord-Color Parity (All 7 Contexts):**
+   - Apply one truthful chord-color mapping matching the UI labels in `en.ts:807-808` (`Neutral`, `Warm`, `High contrast`) across **all 7 blocks** (`:root` default light, `@media (prefers-color-scheme: dark)` default dark, `html[data-perf-theme='light']`, `html[data-perf-theme='dark']`, and the 3 `html[data-perf-contrast='high']` blocks):
+     - **`--perf-chord-default` ("Neutral"):** literal `oklch(L C H)` matching `--foreground` (chroma `<= 0.02`: light `oklch(0.2198 0.0104 39.29)`, dark `oklch(0.9596 0.0091 78.28)`, high-contrast light `oklch(0 0 0)` with high-contrast light `--foreground: oklch(0 0 0)` aligned, high-contrast dark `oklch(1 0 0)`).
+     - **`--perf-chord-accent` ("Warm"):** literal `oklch(L C H)` warm amber/terracotta (light `oklch(0.5023 0.1226 48.14)` `#9A4A18`, dark `oklch(0.7995 0.1284 78.73)` `#EAB354`, high-contrast light `oklch(0.42 0.14 45)`, high-contrast dark `oklch(0.86 0.14 75)`).
+     - **`--perf-chord-contrast` ("High contrast"):** keep the distinct high-contrast blue/cyan literals across all 7 blocks (light `oklch(0.38 0.18 255)`, dark `oklch(0.82 0.15 225)`, high-contrast light `oklch(0.32 0.19 255)`, high-contrast dark `oklch(0.86 0.15 220)`).
+   - `html[data-perf-theme='light']` and `html[data-perf-theme='dark']` replace ALL base stone tokens (`--background`, `--foreground`, `--primary`, `--muted-foreground`, `--border`, `--input`, etc. — removing alpha-slash syntax) with the Light/Dark Hybrid triplets verbatim and the same OKLab `--key-pill` / `--section-*-bg` tints, AND the 3 high-contrast Performance override blocks declare every semantic token (`--raised`, `--chord`, `--key-pill`, `--key-pill-fg`, `--bridge`, `--bridge-text`, `--section-*-bg`, `--section-*-fg`, `--section-*-rail`) as literal monochrome `oklch(L C H)` while the 3 `--perf-chord-*` options remain distinct. `styles.test.ts` asserts base-token equality between `:root`/dark `@media` and `data-perf-theme='light'`/`'dark'`.
+   - Performance Mode keeps unified full-border tinted section cards (with tighter horizontal padding `px-3 py-3 sm:px-4` when `props.performance === true` so 24–32 px stage fonts preserve line width on 390 px iPhones). Visual Editor `.ce-chord-label` adopts `var(--chord)` and renders matching tonal section cards for both explicit and `{comment}` section headings.
+4. **Reduced Motion, Focus Suppression, HTML & Manifest:**
+   - Add `[data-slot='popover-content']` to `@media (prefers-reduced-motion: reduce)` alongside dialog/alert-dialog/dropdown-menu and assert it in `styles.test.ts`.
+   - Suppress programmatic focus outlines strictly on `:focus` (`:is(h1, h2, h3, main, [data-programmatic-focus])[tabindex='-1']:focus { outline: none; outline-offset: 0; box-shadow: none; }`, dropping the `:focus-visible` rule), and add `data-programmatic-focus` on `ImportView.vue:1378` and `song-count`.
+   - Update `index.html` `<meta name="theme-color">` (`#FCF8F3` light, `#141210` dark) and `vite.config.ts` single manifest values (`theme_color: '#141210'`, `background_color: '#FCF8F3'`).
+   - Hide duplicate native WebKit search cancel button (`input[type='search']::-webkit-search-cancel-button { -webkit-appearance: none; }`).
+
+### E0-02 — Slim 2-Row Library / Drafts Header, Portaled Filters Popover & Favorites Control
+
+1. **Row 1 (View Header, outside `<LibraryGate>` preserving existing `listSongs.length > 0` / `hasDrafts` guards so empty-library CTAs never duplicate link names):**
+   - `LibraryView.vue`: `<h1 id="library-heading" tabindex="-1" class="text-xl font-semibold tracking-tight">Library</h1>` + compact action links (`v-if="library.session !== null && library.listSongs.length > 0"`):
+     - `New Song`: `<RouterLink :to="{ name: 'song-new' }" :aria-label="t('action.newSong')"><Plus aria-hidden="true" /><span class="sm:hidden">{{ t('action.newShort') }}</span><span class="hidden sm:inline">{{ t('action.newSong') }}</span></RouterLink>` (`"New"` is a substring of `"New Song"` — WCAG 2.5.3 compliant, preserves `link` named `t('action.newSong')`).
+     - `Import Charts`: icon-only `<Download>` on `<sm` with `:aria-label="t('action.importCharts')"` and `<span class="hidden sm:inline">{{ t('action.importCharts') }}</span>` on `sm+` (`min-h-11 min-w-11`).
+   - `DraftsView.vue`: compact `<h1 id="drafts-heading" tabindex="-1" class="text-xl font-semibold tracking-tight">Drafts</h1>` + `Start a Draft` (`v-if="library.session !== null && hasDrafts"`).
+2. **Row 2 (Inside `SongList.vue`):**
+   - Inline search bar: `<label for="library-search" class="sr-only">{{ t('library.search.label') }}</label>`, `<Input id="library-search" type="search" data-testid="library-search" :placeholder="t('library.search.placeholder')" ...>`, leading `<Search>` icon, and custom clear `<Button size="icon">` (`min-h-11 min-w-11`) when `search !== ''`.
+   - Quick **Favorites** `<Toggle>` (`data-testid="filter-favorites"`, `size="icon"`, `min-h-11 min-w-11`, `:model-value="query.favorites"`, `:aria-label="t('library.filter.favorites')"` — sole Favorites filter control, avoiding duplicate accessible names when the Filters popover is open!).
+   - **Filters & Sort Popover (`src/client/components/ui/popover/`):**
+     - Portaled via Reka UI `PopoverPortal` (`z-50`, `collisionPadding={12}`, `data-slot="popover-content"`, explicit `w-80 max-w-[calc(100vw-1.5rem)]` so Reka's `min-width: max-content` wrapper never overflows 390 px, `:inert="readiness.resuming"`, Escape & outside-click close returning focus to trigger, no focus trap).
+     - Trigger `<Button data-testid="filters-trigger" class="min-h-11 ...">` whose accessible name includes active filter count when `activeFilterCount > 0` (`sort !== 'title'`, `props.locked === undefined && status !== 'active'`, `language !== null`, `tags.length > 0`).
+     - Inside popover: Sort (`#library-sort`), Show/Status (`#library-status`, `data-testid="filter-status"`, omitted when `props.locked === 'drafts'`), Language (`#library-language`, when `languages.length > 0`), and Tags `<ToggleGroup>` (`[data-testid="tag-check"]`, every `ToggleGroupItem` uses `wrap-anywhere break-words whitespace-normal text-left`).
+3. **Active Filter Chips & Slim Meta Bar:**
+   - Removable `min-h-11` active chips below Row 2 when `favorites`, non-default `status`, `language`, or `tags` are active (each wrapping safely with `wrap-anywhere`).
+   - Slim meta row directly above the list card:
+     - `<p data-testid="song-count" tabindex="-1" data-programmatic-focus aria-live="polite" aria-atomic="true">{{ countLine }}</p>` (**STRICTLY `countLine` only**, preserving all ~18 exact `toHaveText('N songs')` assertions!).
+     - Sibling `<span class="text-xs text-muted-foreground">{{ sortLabel }}</span>`.
+     - Right-aligned `Select` (`t('library.select')`) when not selecting; when `selecting === true`, ALWAYS render `Select all ({count})` (`format('library.selectAll', { count: results.value.length })`) and `Done` (`t('library.selectDone')`, keeping existing key used!) even when `selected.size === 0` (preserving `B2-2` & `B2-3`!).
+
+### E0-03 — Compact `@container` Song & Setlist Rows (44×44 Compliant, Zero Clipping)
+
+1. **Valid List Structure (`<ul> > <li>`):** `SongRow.vue` keeps `<li data-testid="song-row" :data-song="song.id" class="border-b last:border-b-0">` as the direct child of `<ul>`; `<SwipeRow>` renders **inside** the `<li>`.
+2. **Row Geometry (~60–66 px on 390 px iPhone — cutting height nearly in half from ~120 px while guaranteeing `>= 44×44 px` bounding boxes and zero text clipping):**
+   - Inside `SwipeRow`'s foreground (`@container flex items-center gap-2 px-3 py-1`):
+     - Selection Checkbox (`v-if="selecting"`): `<label class="relative z-10 flex size-11 shrink-0 items-center justify-center"><Checkbox ... /></label>` (MR-5 `(2,2)` corner click passes cleanly).
+     - Middle content column (`relative flex min-w-0 flex-1 flex-col justify-center`):
+       - Line 1 (`flex items-center gap-2`): optional subtle 7 px Draft/Archived status dot (`aria-hidden="true"`) + `<RouterLink :to="{ name: 'song', params: { songId: song.id } }" class="inline-flex min-h-11 min-w-11 flex-1 items-center font-medium leading-snug wrap-anywhere break-words after:absolute after:inset-0 hover:underline">{{ song.title }}</RouterLink>` — own `<a>` bounding box is strictly `>= 44×44 px`, `textContent` is strictly `song.title` (`MR-1`, `MR-8`, `/^headerless-hymn$/` intact!), `after:absolute after:inset-0` extends tap hit area over Line 2, and `wrap-anywhere break-words` prevents clipping (`MR-10`).
+       - Line 2 (`-mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pb-1 text-xs text-muted-foreground`): optional `alternateTitle` (`wrap-anywhere`), `artist`, Draft/Archived `<Badge>`, tag `<Badge>`s (`wrap-anywhere`, zero `truncate`), and compact `Last edited {date}` shown when `sort === 'recent'` or when no artist/tags/badges exist.
+     - Right side (`relative z-10 flex shrink-0 items-center gap-1`):
+       - Monospace **Key pill** (`v-if="summary?.key"`, `<span class="rounded-md bg-key-pill px-2 py-0.5 font-mono text-xs font-semibold text-key-pill-fg" data-testid="song-key-pill">{{ summary.key }}</span>`).
+       - Favorite `<Toggle size="icon">` (`size-11`, **sole `[aria-pressed]` control in the row**; active star uses explicit SVG stroke `--bridge-text` `#85560B` + fill `--bridge` `#D9A441` in Light mode, and stroke + fill `--primary` `#D9A441` in Dark mode — never relying solely on `currentColor` for light Warm Gold!).
+3. **`SetlistsView.vue` Rows:** Valid `<ul> > <li data-testid="setlist-row">` with `<SwipeRow>` inside `<li>`, compact 2-line layout keeping the setlist title `<RouterLink>` **first in DOM order** inside `setlist-row` (`setlists-performance.spec.ts:86`, `milestone-d.spec.ts:289,859`, `milestone-d-webkit.spec.ts:73` select `locator('a').first()`), `date · N songs` + Archived badge, visible quick-Perform `<RouterLink data-testid="setlist-quick-perform">` (`v-if="item.entryCount > 0"`), plus `<ConfirmDialog>` (reusing `setlist.confirmDelete.*`) and `<LiveRegion role="alert">` + polite status `<LiveRegion>`.
+
+### E0-04 — Edge-Safe Touch `SwipeRow.vue` & Full Non-Swipe Parity
+
+1. **Gesture Mechanics (`src/client/components/ui/SwipeRow.vue`):**
+   - Renders inside `<li>`; outer container uses `relative overflow-x-clip`.
+   - Foreground uses `touch-action: pan-y` and CSSOM object `:style="{ transform: offset === 0 ? undefined : \`translate3d(${offset}px, 0, 0)\` }"` (CSP `style-src 'self'` safe).
+   - **Touch/pen pointer policy (`e.pointerType !== 'mouse'`):** avoids breaking desktop mouse selection/link drag; E2E swipe tests dispatch synthetic touch `PointerEvent`s (`pointerType: 'touch'`, compatible across both Chromium and WebKit). Wrap `setPointerCapture` and `releasePointerCapture` in `try { ... } catch {}` so synthetic `PointerEvent`s without an active browser pointer never throw `NotFoundError`.
+   - **Viewport edge deadzones:** Ignore starts within `28 px` of either viewport edge (`e.clientX < 28 || e.clientX > window.innerWidth - 28`).
+   - **Target & direction guard:** Ignore starts on `input, select, textarea, [role="dialog"]` or horizontally scrollable `<pre>` elements. Acquire capture only **after** locking horizontal direction (`|dx| > 12` and `|dx| > |dy| * 1.5`). Reset cleanly to `0` on `pointercancel` or `window` `blur`.
+   - **Click suppression:** Capture-phase `@click.capture` cancels synthetic clicks after drag release AND cancels foreground clicks on an already-open row (closing the drawer instead of navigating).
+   - **Single open row & focus safety:** Coordinated via `openSwipeId`; auto-closes on scroll, outside pointerdown, `Escape`, or `disabled === true` (`selecting`). Move focus back to the row's primary link before unmounting an open drawer if focus is inside that drawer.
+   - **Lazy `min-h-11` drawers:** Rendered strictly via `v-if="revealed === 'left'"` / `v-if="revealed === 'right'"`; every button is `min-h-11 min-w-11` with explicit `aria-label`; swipe Favorite is a plain `<button type="button">` (not `aria-pressed`). Instant snap under `prefers-reduced-motion: reduce`.
+2. **Exact Swipe Actions & Non-Swipe Parity:**
+   - **Songs:** Swipe Right → Favorite + Add to Setlist; Swipe Left → Archive (opens `ConfirmDialog`) / Restore (immediate) + Delete (opens destructive `ConfirmDialog`). Non-swipe parity: Favorite toggle on row; Add to Setlist / Archive / Restore / Delete in Select bulk bar and `SongView` menu.
+   - **Setlists:** Swipe Right (`rightEnabled = item.entryCount > 0`) → Perform; Swipe Left → Archive (opens `ConfirmDialog`) / Restore (immediate) + Delete (opens destructive `ConfirmDialog`). Non-swipe parity: quick-Perform link on row (`entryCount > 0`), Archive/Restore and Delete in `SetlistDetailView`.
+
+### E0-05 — Atomic Bulk Dexie Writes, `BulkActionBar.vue`, `AddToSetlistDialog.vue` & `BulkTagDialog.vue`
+
+1. **Atomic Single-Transaction Dexie Operations (`runWrite`):**
+   - **Shared `SET-04` snapshot helper (`snapshotEntryNames` in `operations.ts`):** Given a live `song` and its live `arrangements`, queries `context.liveBy('setlistEntry', 'arrangementId', arr.id)` (existing Dexie v1 `arrangementId` index) and `context.put('setlistEntry', ...)` whenever `entry.arrangementName !== arr.name || entry.songTitle !== song.title` (or either is empty) so setlists always show current missing names after deletion (`SET-04`). Reused by both single `deleteSong` and bulk `deleteSongs`. **Never removes `setlistEntry` rows.**
+   - `deleteSongs(deps, songIds: readonly string[]): Promise<WriteResult<{ deletedCount: number; skippedCount: number }>>` (`operations.ts`):
+     - Deduplicates `songIds`, skips missing/foreign/deleted IDs via `context.get('song', id)`, snapshots `setlistEntry` names via `snapshotEntryNames`, removes children (`arrangement`, `songTag`) **before** parent `song` (FIFO outbox order), returns `{ deletedCount, skippedCount }`.
+   - `setSongsFlag(deps, songIds: readonly string[], flag: 'isFavorite' | 'isArchived', value: boolean): Promise<WriteResult<{ updatedCount: number; skippedCount: number }>>` (`operations.ts`):
+     - Strictly `'isFavorite' | 'isArchived'` (no bulk `isDraft`). Deduplicates IDs, skips missing/foreign/deleted songs, AND skips no-op rows where `(song[flag] === 1) === value` (proper `Flag` `0 | 1` comparison — zero wasted outbox ops or false conflicts!).
+   - `addTagToSongs(deps, songIds: readonly string[], rawLabel: string): Promise<WriteResult<{ taggedCount: number; skippedCount: number }>>` (`operations.ts`):
+     - Trims `rawLabel`; if `trimmed.length === 0 || trimmed.length > LIMITS.tag` (`60`), returns `context.invalid()`. Deduplicates IDs, resolves live in-library songs via `context.get('song', id)` BEFORE creating any `TagRecord` (if 0 live songs remain, returns `{ taggedCount: 0, skippedCount }` with zero orphan tag). Uses one local `created = new Map<string, TagRecord>()` inside `runWrite`, skips already-linked songs, and calls `context.touch(song)` **only** when a new `songTag` row is written.
+   - `addSongsToSetlist(deps, input: { target: { kind: 'existing'; setlistId: string } | { kind: 'new'; name: string; date?: string | null; notes?: string | null }; items: readonly { songId: string; arrangementId?: string }[] }): Promise<WriteResult<AddSongsToSetlistOutcome>>` (`setlist-operations.ts`), where `AddSongsToSetlistOutcome` is `{ kind: 'added'; setlistId: string; addedCount: number; skippedCount: number } | { kind: 'empty'; skippedCount: number } | { kind: 'limit-exceeded'; max: number }`:
+     - Runs in **one atomic `runWrite`**. For `target.kind === 'new'`, validates `name` (`1..LIMITS.setlistName`), `date`, and `notes` identically to `createSetlist` (`context.invalid()` on bad input).
+     - Resolves each item in list order (`arrangementId` verified live for `songId` when provided, else primary live arrangement via `byCreation` from `live.ts:120`; deliberate duplicates allowed per `SET-02`).
+     - If `resolved.length === 0`, returns `{ kind: 'empty', skippedCount }` immediately WITHOUT creating a `'new'` setlist.
+     - Checks `existingLiveEntries.length + resolved.length > MAX_SETLIST_ENTRIES` (`MAX_ZIP_ENTRIES - 1 = 249`, keeping setlist bundle file counts within `MAX_ZIP_ENTRIES = 250`; bundle byte limits still apply at export time) BEFORE writing anything and returns `{ kind: 'limit-exceeded', max: 249 }` cleanly.
+     - Queues `context.put('setlist', ...)` (if `'new'`) **before** appending entries at `position = maxPos + 1 + i` with `arrangementName` and `songTitle` snapshotted identically to `addSetlistEntry`.
+2. **`BulkActionBar.vue`, `ExportPanel` & Dialog UX (`SongList.vue`):**
+   - In-tree `[data-testid="batch-export"]` with both `<ExportPanel>` buttons stays rendered inside the selection region when `selecting && selected.size > 0` (`B2-2`, `B2-3`, `MR-6`, `library-ui.test.ts:709-711`).
+   - In-tree sticky `BulkActionBar.vue` (`data-testid="bulk-action-bar"`, `fixed inset-x-0 bottom-[calc(3.5rem+1px+env(safe-area-inset-bottom))] z-20 md:sticky md:bottom-4`, `flex flex-wrap items-center gap-2`, zero horizontal overflow). Because `html` is the document scrollport (`main` has no overflow), set `html:has([data-testid='bulk-action-bar']) { scroll-padding-bottom: calc(16rem + env(safe-area-inset-bottom)); }` (and `md:` `scroll-padding-bottom: 7.5rem`) in `main.css` alongside matching bottom padding on the song list while `selecting` so Tab-focusing a row near the bottom is never obscured by a wrapped 2–3-row bar + the 56 px + 1 px tab bar (WCAG 2.4.11; verified in E2E).
+   - Actions disabled at `selected.size === 0`: **Add to Setlist**, **Add Tag**, **Favorite** (sets all selected `true`; switches to **Unfavorite** if all selected are already favorites), **Archive** (`ConfirmDialog`) / **Restore** (immediate), **Delete** (destructive `ConfirmDialog` naming snapshotted count, noting setlists will show missing entries per `SET-04`, and suggesting exporting a backup first when count ≥ 25).
+   - Both new dialogs (`AddToSetlistDialog.vue`, `BulkTagDialog.vue`) include the `readiness.resuming` guard (matching `ConfirmDialog.vue:42`), capture a snapshot of `[...selected.value]` on open, and validate inline (`aria-invalid` + error focus).
+   - Polite `<LiveRegion>` announces truthful post-write counts ONLY after `result.kind === 'ok'`; failed writes preserve `selecting` & `selected` and announce via `role="alert"`; after successful bulk delete/archive emptying the selection or list, focus moves to `song-count` (`tabindex="-1" data-programmatic-focus`) or `#library-heading`.
+   - `SongView.vue` gates **Add to Setlist** in `song-menu` on `arrangement !== null` and passes `[{ songId: song.id, arrangementId: arrangement.id }]` to `AddToSetlistDialog` (`SET-03`).
+
+### E0-06, E0-07 & E0-08 — `SongView.vue`, `SongMapRibbon.vue` & `ChartView.vue` (No Bottom Playback Bar)
+
+1. **`SongView.vue` Responsive Musical Header & Reliable Back Navigation (`E0-06`):**
+   - **Top 44 px utility row:** `<Button type="button" variant="ghost" class="min-h-11 ...">` with `<ArrowLeft aria-hidden="true" />` and `{{ t('action.back') }}` (`'Back'`, no literal `←` for VoiceOver, never matching `MR-8`'s `getByRole('link', { name: t('nav.library') })`!).
+   - **List-origin Back tracking (`src/client/router/index.ts`):** Record the last visited list screen (`library` or `drafts`, with its `fullPath` & `query`) in `router.afterEach` (in a small exported reactive/module helper `getSongListOrigin()` / `resetSongListOrigin()` for tests). Clicking **Back** calls `router.back()` **only** when `typeof window.history.state?.back === 'string' && window.history.state.back === origin.fullPath`; otherwise calls `router.push(origin ?? { name: 'library' })`. This guarantees 1-click return in BOTH browser tabs (even after `Song → Edit Chart → Done` `replace` chains!) AND installed iOS Home Screen PWAs under `createStandaloneWebHistory` (where `history.state.back` is always `null`), and falls back cleanly to Library on deep links. Covered by dedicated unit/component tests (Library → Song → Edit Chart → Done → Back; Drafts → Song → Back; both under `createStandaloneWebHistory`; deep-link fallback).
+   - Right-side action group (`Perform`, `Edit Chart`, Favorite `<Toggle>`, `More` menu `song-more` → `song-menu` with `Add to Setlist`).
+   - **Full-width title block below:** `<h1 id="song-heading" ref="headingElement" tabindex="-1">` + optional `alternateTitle` + Artist subtitle (`wrap-anywhere`).
+   - **Inline Metadata Pill Strip:** Key pill (`--key-pill-fg` on `--key-pill`), Capo hint pill (`v-if="layout?.capoHint != null && layout.capoHint > 0"`), BPM pill, Time pill, `<Badge data-testid="song-status">`, Arrangement `<NativeSelect>` (`v-if="arrangements.length > 1"`), and `toggle-details` button (`v-if="hasExtraDetails"`). Headerless songs retain `Last edited` with zero `toggle-details` (`milestone-d.spec.ts:795-796`).
+   - **Zero bottom playback bar.**
+2. **Shared Pure Section Helper & `SongMapRibbon.vue` Mounted in `SongView.vue` (`E0-07`):**
+   - Extract `HEADINGS`, `sectionHeading({ kind, label })` (preserving `Object.hasOwn(HEADINGS, ...)` prototype safety!), and EN/ES abbreviation helper `buildSongMap(blocks)` into pure `src/client/library/section-map.ts` (zero `@/music` value import — shared by both `ChartView.vue` and `SongView.vue` so cards and chips can never drift!).
+   - `SongMapRibbon.vue` mounts directly in `SongView.vue` inside `<nav :aria-label="t('song.sectionMap')">` only when `entries.length >= 2` (never inside `ChartView`, Editor Preview, or Performance Mode).
+   - Uses `flex flex-nowrap overflow-x-auto whitespace-nowrap gap-1` with `shrink-0` chip buttons (`min-h-11 min-w-11` outer hit box wrapping a sleek inner color-coded pill). Abbreviations: `intro` → `I`, `verse`/`estrofa` → `V` (`V1`, `V2` when numbered or repeated), `pre-chorus`/`prechorus`/`pre-coro` → `PC`, `chorus`/`coro` → `C`, `bridge`/`puente` → `B`, `instrumental`/`interlude`/`solo` → `Inst`, `outro`/`ending`/`final` → `O`, custom labels → trimmed short code (≤ 5 chars). Each chip has a Label-in-Name `aria-label` (`"V1, Verse 1"`, `"C, Chorus (2)"`) and `aria-current="location"` driven by clicking a chip and an `IntersectionObserver` tracking the visible section heading.
+   - Clicking a chip looks up target via `document.getElementById(\`${sectionIdPrefix}-${blockIndex}\`)`, calls `el.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' })`, and moves focus to its `<h3>` via `h3.focus({ preventScroll: true })` so smooth scrolling is never cancelled!
+3. **`ChartView.vue` & Visual Editor Unified Full-Border Tinted Section Cards (`E0-08`):**
+   - `ChartView.vue` accepts optional `sectionIdPrefix?: string` prop (generated via Vue `useId()` in `SongView.vue` only) and expands EN/ES `{comment: Intro}` / `{comment: Verse 1}` headings via presentation-only `expandDisplaySections()`.
+   - **Strict gating on `sectionHeading(block) !== null`:** Named/typed sections render as uniform 1 px `rounded-xl border` cards (`px-3.5 py-3` standard, `px-3 py-3 sm:px-4` when `props.performance === true`) with `scroll-mt-[calc(1rem+env(safe-area-inset-top))]` and `:id="sectionIdPrefix ? \`${sectionIdPrefix}-${blockIndex}\` : undefined"`. Unknown kinds (`{start_of_part}`, `{start_of_constructor}`) and headerless blocks stay borderless and unbadged (`chart-view.test.ts:13-23`).
+   - Single `<h3>` badge pill styled uppercase via CSS `uppercase` ONLY (preserving exact DOM text like `'Verse 1'` for `chart-view.test.ts:17`), with `tabindex="-1" data-programmatic-focus`:
+     - `chorus` → `--section-chorus-surface` + `--section-chorus-border` + `--section-chorus-fg` on `--section-chorus-bg`.
+     - `bridge` → `--section-bridge-surface` + `--section-bridge-border` + `--section-bridge-fg` on `--section-bridge-bg`.
+     - `verse` → `bg-card` + `border-border` + `--section-verse-fg` on `--section-verse-bg`.
+     - `intro` / `outro` / `instrumental` / `tab` / `grid` / custom labeled → `bg-card` + `border-border` + muted pill.
+   - Visual Editor renders matching tonal `.ce-card` ProseMirror decorations (`section-cards.ts`) for both `{start_of_...}` and body-bearing `{comment}` sections, keeps common worship metadata (`ccli`, `flow`, `bpm`, etc.) locked as `meta` (`hasCustom = false`), and `SectionsPanel` supports managing comment-style sections alongside explicit blocks.
+   - Chords (`[data-testid="chart-chord"]`) use `font-semibold text-chord` (`[data-perf-chart]` overrides via `--perf-chord-color`), preserving `min-h-lh` (`B2-6`) and all existing `data-testid`s.
+
+---
+
+## 2. File Inventory & Verification Matrix
 
 | File | Action | Purpose |
 | --- | --- | --- |
-| `package.json` | Edit | Bump version to `0.5.1`; add `"test-packs": "node scripts/generate-test-pack.ts"` |
-| `.gitignore` | Edit | Ignore `.test-packs/` |
-| `src/client/import/detect.ts` | Edit | Export `normalizeOnSongKeyValue` and wire into `hasHeaderShape` / `isOnSongHeader` |
-| `src/client/import/convert.ts` | Edit | Use `normalizeOnSongKeyValue` in `headerDirective` |
-| `src/client/bootstrap/runner.ts` | Edit | Guard `isAborted(signal)` before `#drainPendingDeletionsLocked()` and `refresh()` inside `#run()` (`AM12`) |
-| `src/client/components/library/SongList.vue` | Edit | Cancel search debounce on route leave/update and flush pending `search.value` inside `update()` so filter/sort changes never drop typed search text |
-| `src/client/pwa/apply-update.ts` | Edit | Increase `DEFAULT_CONTROLLER_TIMEOUT_MS` (`2_000` → `5_000`) for slow CI worker activation |
-| `src/client/views/PerformanceView.vue` | Edit | Fix WCAG 2.2 AA `scrollable-region-focusable` on `perf-scroll-area` (`role="region"`, `:aria-label`, `tabindex="0"`, focus ring) uncovered by MD-3 |
-| `tests/e2e/support/access-proxy.ts` | Edit | Add `at: number` timestamp to `ProxyEntry` for deterministic MD-2 `Retry-After` gap verification |
-| `tests/e2e/layout-a11y.spec.ts` | Edit | Await `/api/me` `requestfinished` on warmup + every loop `page.goto` (`AM11`) |
-| `tests/e2e/setlists-performance.spec.ts` | Edit | Assert `alabaster-performing` Web Lock held before 1st Refresh & released before 2nd Refresh (`AM11`); tidy `'v0.1.0'` test title |
-| `tests/unit/sync/sync.test.ts` | Edit | Replace brittle `setTimeout(40)` with `vi.waitFor` in AM15a test (`AM12`) |
-| `tests/e2e/backup-restore.spec.ts` | Edit | Read version dynamically from `package.json` |
-| `tests/e2e/sync.spec.ts` | Edit | Read version dynamically from `package.json` |
-| `tests/unit/backup/backup.test.ts` | Edit | Tighten zip-slip assertion (`../evil.txt`) to `code: 'unsafePath'` (`AM13`) |
-| `tests/unit/bootstrap/runner.test.ts` | Edit | Deterministic regression test proving an aborted `#run()` never drains or calls `refresh()` (`AM12`) |
-| `tests/unit/import/import.test.ts` | Edit | Exhaustive OnSong `Key: [X]` positive, negative, unicode & `.txt` side-effect tests (`AM2`) |
-| `tests/fixtures/chordpro/public-domain/*` | Add (12 charts + `SOURCES.md`) | Verified pre-1929 public-domain English & Spanish corpus + provenance ledger with source editions (`AM3`) |
-| `tests/unit/music/corpus-regression.test.ts` | Add | Full-pipeline corpus regression (`project()`/`blocksText()`) + 1:1 `SOURCES.md` check (`AM3`) |
-| `tests/unit/build/mvp-boundaries.test.ts` | Add | Automated `PRD §10 #20` boundary checks reusing `checkDeployConfig` (`AM9`) |
-| `tests/unit/build/test-pack.test.ts` | Add | Validates all 3 generated packs via `readFiles`, `parseBackupBytes` → `buildBackupRestorePlan` → `restoreBackup` (`AM7`, `AM14`) |
-| `tests/component/library-benchmark.test.ts` | Edit | Realistic ~3 KB corpus charts + median-of-5 index query (`< 300 ms`) & `ChartView` render (`< 250 ms`) (`AM8`) |
-| `tests/component/library-ui.test.ts` | Edit | Regression tests pinning `SongList.vue` search-debounce cancellation on route leave/reset and search-flush on rapid filter/sort changes |
-| `tests/e2e/milestone-d.spec.ts` | Add | Isolated-Wrangler MD-1 (fresh install, merge union, bad ZIPs), MD-2 (`429`/`503` + stale deletion), MD-3 (3-viewport responsive/44px/a11y/CSP/headerless/untrusted sweep) |
-| `tests/e2e/milestone-d-webkit.spec.ts` | Add | Standalone `@webkit` offline Setlist/Performance/Backup smoke (`AM6`) |
-| `.github/workflows/ci.yml` | Edit | Add `tests/e2e/milestone-d-webkit.spec.ts` to WebKit CI command (`AM6`) and set `NODE_OPTIONS: --max-old-space-size=4096` on the `pnpm lint` step |
-| `eslint.config.ts` | Edit | Ignore `.test-packs/**` in `globalIgnores` |
-| `scripts/generate-test-pack.ts` | Add | NodeNext-clean CLI (`{ createFolders: false }`) & pure builders for `.test-packs/` (`AM7`, `AM14`) |
-| `docs/device-verification.md` | Edit | Retitle & add Section I — Milestone D Physical MVP Release Gate (`AM10`, `AM16`) |
-| `README.md` | Edit | Gemini 4 Neon update for `v0.3.1`–`v0.5.1`, `pnpm test-packs`, WebKit Playwright & docs index (`AM10`, `AM16`) |
+| `PRD.md` & `PLAN.md` | Edit | P1 roadmap v1.4 (`E0`–`G1`), Hybrid theme spec, Rev 4 E0 plan |
+| `package.json`, `index.html`, `vite.config.ts` | Edit | Bump `1.0.0` → `1.1.0`; theme-color meta tags & manifest `#141210` / `#FCF8F3` |
+| `src/client/styles/main.css` | Edit | Strict literal 3-number OKLCH Hybrid tokens (Light, Dark, + all 7 Performance Mode chord/theme/high-contrast blocks), `@theme inline` mappings, `--bridge-text`, `--section-bridge-fg`, `--section-chorus-fg`, `--section-verse-fg`, `--key-pill-fg`, `[data-slot='popover-content']` reduced motion, `:focus`-only `[data-programmatic-focus]`, search cancel reset, `.ce-chord-label` `var(--chord)` |
+| `src/client/components/ui/popover/` | Create | Portaled Reka UI `Popover` (`z-50`, `collisionPadding`, `data-slot="popover-content"`, `:inert`, Escape/outside close) |
+| `src/client/components/ui/SwipeRow.vue` | Create | Inside-`<li>` `overflow-x-clip` touch swipe wrapper (`touch-action: pan-y`, 28 px L/R deadzones, post-lock `try/catch` capture, click suppression, lazy `min-h-11` drawers, focus restoration) |
+| `src/client/db/library/operations.ts` | Edit | Shared `snapshotEntryNames` (`SET-04`, used by `deleteSong` + `deleteSongs`), atomic `deleteSongs`, `setSongsFlag` (`Flag` `0 \| 1` no-op skip), `addTagToSongs` |
+| `src/client/db/library/setlist-operations.ts` | Edit | Atomic `addSongsToSetlist` (`existing` or `new` target, explicit union outcome, `byCreation` primary arrangement or explicit `arrangementId`, `MAX_SETLIST_ENTRIES = 249` cap, setlist queued before entries) |
+| `src/client/components/library/AddToSetlistDialog.vue`, `BulkTagDialog.vue`, `BulkActionBar.vue` | Create | Multi-song Setlist picker/inline creator (`readiness.resuming` guard), validated bulk tag dialog, sticky in-tree bulk action bar |
+| `src/client/components/library/SongList.vue` & `SongRow.vue` | Edit | Compact 2-row header, Row 2 sole Favorites toggle + Filters Popover (`w-80`) + active chips, preserved `song-count` (`tabindex="-1" data-programmatic-focus`), `Select all`, `library.selectDone`, in-tree `batch-export`, compact `min-h-11` stretched-link rows inside `SwipeRow` with explicit light/dark star stroke+fill |
+| `src/client/views/LibraryView.vue`, `DraftsView.vue`, `SetlistsView.vue`, `ImportView.vue` | Edit | Slimmer headers preserving existing empty-state guards & link accessible names; `SetlistsView` compact rows + `SwipeRow` (Perform gated on `entryCount > 0`) + `ConfirmDialog` + `LiveRegion`; `data-programmatic-focus` on `ImportView` |
+| `src/client/library/section-map.ts` & `src/client/components/music/SongMapRibbon.vue` | Create | Shared `sectionHeading()` + EN/ES abbreviation helper + `<nav>` Song Map ribbon with `IntersectionObserver` `aria-current` and `focus({ preventScroll: true })` (zero `@/music` value import) |
+| `src/client/router/index.ts` & `src/client/views/SongView.vue` & `src/client/components/music/ChartView.vue` | Edit | `router.afterEach` list-origin tracker (`library`/`drafts` + query) for 1-click `Back` across browser tabs & `createStandaloneWebHistory`; `SongView` mobile-safe 2-row header with `<ArrowLeft />` `Back` button + metadata/capo pills + `SongMapRibbon` + `Add to Setlist` (`arrangement.id`); `ChartView` left-accented section cards (`sectionHeading(block) !== null`), CSS-only `uppercase` `<h3>`, `sectionIdPrefix`, `text-chord`, `min-h-lh` |
+| `src/client/layouts/AppShell.vue` & `src/client/copy/en.ts` | Edit | Hybrid surface/active-nav polish; new `proposed` copy keys (`action.back`, `action.newShort`, `song.sectionMap`, etc., reusing `library.filter.favorites` and `library.selectDone`) |
+| `tests/unit/build/styles.test.ts` | Edit | Assert OKLCH AA contrast (`>= 4.5:1`) for Light, Dark, all 7 Performance Mode contexts (including all 3 `--perf-chord-*` colors + Neutral chroma `<= 0.02`, base-token equality with `data-perf-theme='light'/'dark'`), `color-mix(in oklab, ...)` blended badges, light star outline (`>= 3:1`), `@theme inline` mappings, and `[data-slot='popover-content']` reduced motion |
+| `tests/unit/db/bulk-operations.test.ts` & `tests/unit/library/section-map.test.ts` | Create | Atomic bulk Dexie/outbox tests (`SET-04` snapshots, stale/foreign IDs, no-op skip, open conflicts, 249-entry cap, ≥250-song scale) & EN/ES section-map tests |
+| `tests/component/library-ui.test.ts`, `mr-fixes.test.ts`, `editor-ui.test.ts`, `tests/component/music/chart-view.test.ts`, `setlists-performance-ui.test.ts` | Edit | Retarget affected assertions cleanly (popover `#library-sort` / tags, Favorites toggle, split metadata pills at `library-ui.test.ts:62` and `editor-ui.test.ts:2449`) with equal/stricter assertions + new SwipeRow, BulkActionBar, SetlistsView swipe & SongMapRibbon component tests |
+| `tests/e2e/mr-a11y.spec.ts` & `tests/e2e/e0-visual-revamp.spec.ts` | Edit / Create | Update `MR-10` to open Filters popover and scan `'main *, [data-slot="popover-content"] *'` keeping count 2 & `scrollWidth <= 390`; add `e0-visual-revamp.spec.ts` testing compact header/row heights, touch `PointerEvent` swipe actions (Chromium + WebKit compatible), bulk bar non-obscuration of last row, bulk delete/tag/setlist, Song Map jump, and Light + Dark axe + 44×44 sweeps |
+| **Must-pass-unchanged E2E suites** | Verify | `layout-a11y.spec.ts`, `library.spec.ts` (`B2-1`–`B2-6`), `mr-a11y.spec.ts` (`MR-1`–`MR-9`), `milestone-d.spec.ts` (`MD-1`–`MD-3`), `milestone-d-webkit.spec.ts` (`MD-4`), `sync.spec.ts`, `backup-restore.spec.ts`, `setlists-performance.spec.ts`, `editor.spec.ts`, `enrollment.spec.ts` |
+| `docs/device-verification.md` & `README.md` | Edit | Add Section J (`[Human Gate] E0` physical iPhone/iPad swipe, edge-back, Hybrid Light/Dark visual, Song Map & VoiceOver checklist) and `v1.1.0` README notes |
 
 ---
 
 ## 3. Verification & Delivery Gates
 
-1. Local verification on exact final commit:
-   - `pnpm typecheck`
-   - `pnpm lint`
-   - `pnpm format:check`
-   - `pnpm test`
-   - `pnpm build`
-   - `pnpm check:deploy-config`
-   - `pnpm check:migrations`
-   - `pnpm test:e2e`
-   - Stability loops:
-     - `pnpm exec playwright test tests/e2e/layout-a11y.spec.ts tests/e2e/setlists-performance.spec.ts --repeat-each=20`
-     - 20 consecutive Vitest runs of `tests/component/runtime.test.ts` and `tests/unit/sync/sync.test.ts`
-   - `pnpm test-packs` (verify `.test-packs/` generates cleanly for owner preview testing)
-2. PR Council review (non-Sol/non-Astra panel per owner direction: `claude-opus-5-5`, `gemini-4-neon`, `grok-4.7` at `xhigh`) passing (`>= 9/10`, zero blocking findings) on the exact final SHA.
-3. Push `feat/milestone-d-stabilization`, open PR with populated §4 evidence matrix and Pending `[Human Gate]` checklist, wait for GitHub Actions CI green (confirming Chromium E2E and WebKit E2E both run and pass).
-4. Deploy **preview** (`unset CLOUDFLARE_ENV && DEPLOY_CHANNEL=preview pnpm build && pnpm check:deploy-config && pnpm exec wrangler deploy -c wrangler.json --env=preview`), run unauthenticated `curl -i` checks confirming Cloudflare Access redirects/blocks on all preview routes (`docs/device-verification.md` A.3), and hand off all `[Human Gate]` checks as **Pending** (no merge to `main`, no production deployment).
-
----
-
-## 4. P0 Requirement & `PRD §10` Evidence Matrix
-
-### 4.1 `PRD §10` MVP Release Acceptance Checklist (23 Items)
-
-| # | `PRD §10` Criterion | Verification Source | Status |
-| --- | --- | --- | --- |
-| 1 | Local mock auth gated by `ENVIRONMENT=local` + `ALLOW_MOCK_AUTH=true`; prod/preview reject mock headers, missing/invalid JWTs, cross-library access | `tests/worker/local-mock.test.ts`, `tests/worker/api.test.ts`, `tests/unit/server/access-jwt.test.ts`, `tests/unit/server/deploy-config.test.ts`, `scripts/check-deploy-config.ts` | Automated |
-| 2 | CI frozen-lockfile installs, committed Drizzle/D1 migrations, shared Zod contracts, HTTP error mapping, bounded retries, per-op receipts, outbox retention | `.github/workflows/ci.yml`, `pnpm check:migrations`, `tests/worker/migrations.test.ts`, `tests/worker/upgrade.test.ts`, `tests/unit/shared/schemas.test.ts`, `tests/unit/api/http.test.ts`, `tests/worker/sync.test.ts`, `tests/unit/sync/sync.test.ts` | Automated |
-| 3 | Live Cloudflare Access dashboard, IdPs, exact-email allowlist, protected routes, free-tier settings | `docs/cloudflare-access-setup.md` (`[Human Gate] A2`), `docs/device-verification.md` §I | **Pending `[Human Gate]`** |
-| 4 | Unauthorized email (incl. another Gmail) blocked from assets & API; no unprotected preview URL bypass | `docs/cloudflare-access-setup.md`, `docs/device-verification.md` §I (automated unauth `curl -i` check verifies redirects only) | **Pending `[Human Gate]`** |
-| 5 | Approved Gmail (Google/Passkey/OTP) & non-Google (OTP/Passkey) resolve to same library without duplication | `docs/device-verification.md` §B.7 & §I (automated identity mapping in `tests/worker/a3-api.test.ts`) | **Pending `[Human Gate]`** |
-| 6 | Passkey sign-in & recovery on installed iPhone/iPad/Mac web apps; session revocation & user removal | `docs/device-verification.md` §B.6–B.7, §C & §I | **Pending `[Human Gate]`** |
-| 7 | Switching accounts cannot reveal or sync another user's local library or pending edits | `tests/e2e/enrollment.spec.ts` (E7–E10), `tests/e2e/library.spec.ts` (B2-5), `tests/unit/bootstrap/account.test.ts`, `tests/unit/db/live-reads.test.ts` | Automated |
-| 8 | Approved user installs, enrolls, and synchronizes on physical iPhone, iPad, and Mac | `docs/device-verification.md` §B, §C, §H & §I | **Pending `[Human Gate]`** |
-| 9 | Enrolled physical devices cold-launch after app closure in airplane mode with no valid online session | `docs/device-verification.md` §B.5–B.6, §C & §I (automated browser smoke in `tests/e2e/offline.spec.ts`, `tests/e2e/enrollment.spec.ts`) | **Pending `[Human Gate]`** |
-| 10 | All downloaded charts searchable & renderable offline, including never-previously-opened charts | `tests/e2e/library.spec.ts` (B2-1, B2-3), `tests/e2e/enrollment.spec.ts`, `tests/component/library-benchmark.test.ts` | Automated |
-| 11 | Compose, edit, import text, transpose, change capo, create setlists, export backups offline | `tests/e2e/library.spec.ts`, `tests/e2e/editor.spec.ts`, `tests/e2e/setlists-performance.spec.ts`, `tests/e2e/backup-restore.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-1) | Automated |
-| 12 | Visual/Source/Preview round-trips supported ChordPro without losing chords, lyrics, section order, or metadata | `tests/unit/editor/visual-editor.test.ts`, `tests/unit/editor/visual-property.test.ts`, `tests/unit/editor/project.test.ts`, `tests/e2e/editor.spec.ts`, **new** `tests/unit/music/corpus-regression.test.ts` | Automated |
-| 13 | Music tests validate all 12 transpositions, slash bass, capo mapping, representative guitar/piano chord tones | `tests/unit/music/transpose.test.ts`, `tests/unit/music/transpose-source.test.ts`, `tests/unit/music/guitar.test.ts`, `tests/unit/music/piano.test.ts`, `tests/unit/music/layout.test.ts`, **new** `tests/unit/music/corpus-regression.test.ts` | Automated |
-| 14 | Setlist key and capo overrides do not modify source arrangement | `tests/unit/setlists/setlists.test.ts`, `tests/e2e/setlists-performance.spec.ts` (#1, #2) | Automated |
-| 15 | Foreground reconnect sync propagates offline changes between devices without duplication | `tests/e2e/sync.spec.ts`, `tests/unit/sync/sync.test.ts`, `tests/worker/sync.test.ts` | Automated |
-| 16 | Concurrent edits preserve both versions; deletions do not silently resurrect from stale devices | `tests/e2e/sync.spec.ts`, `tests/worker/sync.test.ts`, `tests/unit/sync/sync.test.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-2) | Automated |
-| 17 | Failed login, offline network, quota exhaustion, or service outage never block local performance or erase pending edits | `tests/e2e/sync.spec.ts` (401 + perf), `tests/e2e/setlists-performance.spec.ts`, `tests/unit/server/d1-outage.test.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-2 `429`/`503`) | Automated |
-| 18 | Updates never force reload during performance; data survives successful upgrade | `tests/e2e/updates.spec.ts`, `tests/e2e/setlists-performance.spec.ts` (#3, stabilized via `AM11`) | Automated |
-| 19 | Full backup restores into fresh local database; malformed or oversized imports fail safely | `tests/unit/backup/backup.test.ts` (`AM13`), `tests/e2e/backup-restore.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-1), **new** `tests/unit/build/test-pack.test.ts` | Automated |
-| 20 | No permanent scan storage, required paid API, object storage, or Bluetooth pedal dependency in MVP | `scripts/verify-build.ts`, `scripts/check-deploy-config.ts`, **new** `tests/unit/build/mvp-boundaries.test.ts` | Automated |
-| 21 | Automated accessibility, responsive layout, and representative-library performance tests pass | `tests/e2e/layout-a11y.spec.ts` (`AM11`), `tests/e2e/mr-a11y.spec.ts`, `tests/e2e/editor.spec.ts` (`@webkit`), **new** `tests/e2e/milestone-d.spec.ts` (MD-3), **new** `tests/e2e/milestone-d-webkit.spec.ts` (MD-4 `@webkit`), **updated** `tests/component/library-benchmark.test.ts` | Automated |
-| 22 | Owner reviews physical-device usability, accessibility, wake-lock/auto-scroll, measured cold launch, and deployed free-tier consumption with representative library | `docs/device-verification.md` §E–§I + `.test-packs/representative-5000-backup.zip` (`pnpm test-packs`) | **Pending `[Human Gate]`** |
-| 23 | Owner confirms all release-blocking human checks and approves private MVP release | `docs/device-verification.md` §I sign-off table | **Pending `[Human Gate]`** |
-
-### 4.2 Functional P0 Requirement Traceability (`PRD §4`)
-
-| Area | P0 IDs | Primary Automated Evidence | Human Gate Companion |
-| --- | --- | --- | --- |
-| Access & Enrollment | `AUTH-01`–`06`, `AUTH-08`–`11` | `tests/worker/{api,a3-api,local-mock,bootstrap}.test.ts`, `tests/unit/server/{access-jwt,jwks,config,deploy-config,same-origin}.test.ts`, `tests/unit/bootstrap/{account,remove-local,runner}.test.ts`, `tests/e2e/{api-local,enrollment,backup-restore}.spec.ts` | `docs/cloudflare-access-setup.md`, `docs/device-verification.md` §A–§D, §G, §I |
-| Song Library | `LIB-01`–`06` | `tests/unit/db/{library-writes,live-reads,data-rules}.test.ts`, `tests/unit/library/{search,song-form}.test.ts`, `tests/component/{library-ui,songs-now,library-benchmark}.test.ts`, `tests/e2e/{library,mr-a11y}.spec.ts` | `docs/device-verification.md` §I (B2 gate passed Dec 5, 2026) |
-| Import | `IMP-01`–`04` | `tests/unit/import/import.test.ts`, `tests/component/{import-hardening,mr-fixes,library-ui}.test.ts`, `tests/e2e/library.spec.ts`, **new** `tests/unit/music/corpus-regression.test.ts`, **new** `tests/unit/build/test-pack.test.ts` | `docs/device-verification.md` §I (`.test-packs/public-domain-*.zip`) |
-| Songwriting Editor | `EDT-01`–`09` | `tests/unit/editor/{autosave,chords,history,project,sections,source-editor,unsaved,visual-editor,visual-property}.test.ts`, `tests/component/editor-ui.test.ts`, `tests/e2e/editor.spec.ts` (Chromium + WebKit) | `docs/device-verification.md` §E, §I |
-| Music Engine | `MUS-01`–`07` | `tests/unit/music/{parse,parse-oracle,chord-symbol,transpose,transpose-source,layout,guitar,piano,suggestions,light,lines,tag,differences}.test.ts`, `tests/component/music/{chart-view,diagrams}.test.ts`, **new** `tests/unit/music/corpus-regression.test.ts` | `docs/device-verification.md` §E, §F, §I |
-| Setlists | `SET-01`–`05` | `tests/unit/setlists/setlists.test.ts`, `tests/component/setlists-performance-ui.test.ts`, `tests/e2e/setlists-performance.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-1, MD-3) | `docs/device-verification.md` §F, §I |
-| Performance Mode | `PERF-01`–`08` | `tests/unit/performance/controllers.test.ts`, `tests/component/setlists-performance-ui.test.ts`, `tests/e2e/setlists-performance.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-2, MD-3), **new** `tests/e2e/milestone-d-webkit.spec.ts` | `docs/device-verification.md` §F, §I |
-| Offline & Sync | `OFF-01`–`05`, `SYN-01`–`07` | `tests/unit/sw/{install,routing,guard}.test.ts`, `tests/unit/readiness/*.test.ts`, `tests/unit/sync/sync.test.ts` (`AM12`), `tests/worker/sync.test.ts`, `tests/component/{readiness-ui,sync-ui,runtime,page-lifecycle}.test.ts` (`AM12`), `tests/e2e/{offline,eviction,updates,sync}.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-2) | `docs/device-verification.md` §B–§D, §H, §I |
-| Backup & Export | `BAK-01`–`05` | `tests/unit/export/export.test.ts`, `tests/unit/backup/backup.test.ts`, `tests/component/backup-auth-ui.test.ts`, `tests/e2e/backup-restore.spec.ts`, **new** `tests/e2e/milestone-d.spec.ts` (MD-1), **new** `tests/unit/build/test-pack.test.ts` | `docs/device-verification.md` §G, §I |
+1. **Plan Council Gate (Rev 4):** Unanimous PASS (`>= 9/10`, zero blocking findings) from Claude Opus 5.5, Gemini 4 Neon, and Grok 4.7 (`xhigh`).
+2. **Local Verification (on final SHA):** `pnpm format:check`, `pnpm typecheck`, `NODE_OPTIONS=--max-old-space-size=4096 pnpm lint`, `pnpm test`, `pnpm build`, `pnpm check:deploy-config`, `pnpm check:migrations`, and full `pnpm test:e2e`.
+3. **CI & PR Council Gate:** Push `feat/e0-visual-revamp`, open PR (zero AI attribution), confirm 100% green GitHub Actions CI (Chromium + WebKit), and achieve unanimous PR Council PASS bound to the exact final SHA.
+4. **Preview Deploy & `[Human Gate] E0` Handback:** Deploy preview (`DEPLOY_CHANNEL=preview`, `--env=preview`), verify unauthenticated `curl -i` Access `302` redirects on all 8 paths, and hand off for physical iPhone/iPad verification before any merge to `main` or production deploy.

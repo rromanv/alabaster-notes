@@ -134,4 +134,125 @@ describe('sections', () => {
     expect(moveSection(broken, 0, 1)).toEqual({ ok: false, reason: 'malformed' })
     expect(addSection(broken, 'verse', 'Verse 2', null)).toEqual({ ok: false, reason: 'malformed' })
   })
+
+  it('lists, renames, duplicates, moves, and deletes comment-style sections alongside explicit blocks', () => {
+    const mixed = [
+      '{title: Battle Belongs}',
+      '{c: Intro}',
+      '[G]  [C2]',
+      '',
+      '{c: Verse 1}',
+      '[G]When all I see',
+      '',
+      '{start_of_chorus: Chorus}',
+      '[C2]So when I fight',
+      '{end_of_chorus}',
+      '',
+      '{c: Bridge}',
+      '[C2]Almighty fortress',
+    ].join('\n')
+    const list = readSections(mixed)
+    expect(list.malformed).toBe(false)
+    expect(list.rows.map((row) => [row.origin, row.kind, row.label, row.whole])).toEqual([
+      ['comment', 'intro', 'Intro', true],
+      ['comment', 'verse', 'Verse 1', true],
+      ['block', 'chorus', 'Chorus', true],
+      ['comment', 'bridge', 'Bridge', true],
+    ])
+
+    // Rename comment heading in place; reject non-section labels on comment headings.
+    expect(ok(renameSection(mixed, 1, 'Verse 2'))).toBe(
+      mixed.replace('{c: Verse 1}', '{c: Verse 2}'),
+    )
+    expect(renameSection(mixed, 1, 'Not A Section Label')).toEqual({ ok: false, reason: 'name' })
+
+    // Duplicate and move comment sections cleanly, and round-trip moves.
+    const dup = ok(duplicateSection(mixed, 0))
+    expect(readSections(dup).rows.map((row) => row.label)).toEqual([
+      'Intro',
+      'Intro',
+      'Verse 1',
+      'Chorus',
+      'Bridge',
+    ])
+    const moved = ok(moveSection(mixed, 2, -1))
+    expect(readSections(moved).rows.map((row) => row.label)).toEqual([
+      'Intro',
+      'Chorus',
+      'Verse 1',
+      'Bridge',
+    ])
+    expect(ok(moveSection(moved, 1, 1))).toBe(mixed)
+
+    // Delete comment section cleanly.
+    const deleted = ok(deleteSection(mixed, 3))
+    expect(readSections(deleted).rows.map((row) => row.label)).toEqual([
+      'Intro',
+      'Verse 1',
+      'Chorus',
+    ])
+
+    // Refuse moving a comment section above non-blank loose text between sections.
+    const withLoose = [
+      '{start_of_verse: Verse 1}',
+      '[G]One',
+      '{end_of_verse}',
+      '',
+      'Loose lyric line',
+      '',
+      '{c: Bridge}',
+      '[C]Two',
+    ].join('\n')
+    expect(moveSection(withLoose, 1, -1)).toEqual({ ok: false, reason: 'looseLines' })
+
+    // Refuse moving a comment section down past an explicit block followed by trailing loose text / {chorus}.
+    const withTrailing = [
+      '{title: Song}',
+      '',
+      '{c: Verse 1}',
+      '[G]First verse line',
+      '',
+      '{start_of_chorus: Chorus}',
+      '[C]Chorus line',
+      '{end_of_chorus}',
+      '',
+      '{chorus}',
+    ].join('\n')
+    expect(moveSection(withTrailing, 0, 1)).toEqual({ ok: false, reason: 'looseLines' })
+    expect(moveSection(withTrailing, 1, -1)).toEqual({ ok: false, reason: 'looseLines' })
+
+    // Swapping across a bodyless comment cue between sections is safe and round-trips.
+    const withCueBetween = [
+      '{start_of_verse: Verse 1}',
+      '[G]One',
+      '{end_of_verse}',
+      '',
+      '{c: Chorus}',
+      '',
+      '{c: Bridge}',
+      '[C]Two',
+    ].join('\n')
+    const swappedCue = ok(moveSection(withCueBetween, 1, -1))
+    expect(readSections(swappedCue).rows.map((row) => row.label)).toEqual(['Bridge', 'Verse 1'])
+    expect(ok(moveSection(swappedCue, 0, 1))).toBe(withCueBetween)
+
+    // Deleting an explicit block directly under a bodyless comment heading still succeeds.
+    const underBodyless = [
+      '{c: Verse 1}',
+      '{start_of_verse}',
+      'a',
+      '{end_of_verse}',
+      '[G] ending',
+    ].join('\n')
+    expect(ok(deleteSection(underBodyless, 0))).toBe('{c: Verse 1}\n[G] ending')
+
+    const underChorusCue = [
+      '{c: Chorus}',
+      '{start_of_verse: Verse 1}',
+      'a',
+      '{end_of_verse}',
+      'x',
+    ].join('\n')
+    expect(ok(deleteSection(underChorusCue, 0))).toBe('{c: Chorus}\nx')
+  })
 })

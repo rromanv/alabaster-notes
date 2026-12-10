@@ -147,8 +147,8 @@ export default defineConfig({
         display: 'standalone',
         lang: 'en',
         dir: 'ltr',
-        theme_color: '#1c1917',
-        background_color: '#fafaf9',
+        theme_color: '#141210',
+        background_color: '#FCF8F3',
         icons: [
           { src: '/pwa-64x64.png', sizes: '64x64', type: 'image/png' },
           { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },

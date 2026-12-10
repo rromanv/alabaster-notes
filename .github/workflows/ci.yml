@@ -39,10 +39,10 @@ jobs:
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
-      # B3 PLAN.md §18 AM14 & Milestone D AM6: mobile/accessibility editor, performance and backup
-      # specs again on WebKit, the engine Safari uses. Adds evidence; never replaces Human Gates.
+      # B3 PLAN.md §18 AM14, Milestone D AM6 & E0: mobile/accessibility editor, performance, backup,
+      # and E0 swipe/bulk-bar specs again on WebKit, the engine Safari uses. Adds evidence; never replaces Human Gates.
       - run: pnpm exec playwright install --with-deps webkit
-      - run: pnpm exec playwright test tests/e2e/editor.spec.ts tests/e2e/milestone-d-webkit.spec.ts --grep @webkit
+      - run: pnpm exec playwright test tests/e2e/editor.spec.ts tests/e2e/milestone-d-webkit.spec.ts tests/e2e/e0-visual-revamp.spec.ts --grep @webkit
         env:
           E2E_BROWSER: webkit
 
