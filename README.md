@@ -205,6 +205,14 @@ Slice E1 brings hands-free stage navigation, instant chord references, and per-s
 - **Smart page turns & Bluetooth foot pedals:** Page Up and Page Down advance with ~15% visual overlap and line-boundary snapping so chord-and-lyric lines aren’t sliced in half or skipped. Pair any keyboard-mode Bluetooth page-turner pedal (such as AirTurn, PageFlip, Donner, or iRig BlueTurn) in your device’s Bluetooth settings, then pick a preset (**Standard**, **Up & Down Arrows**, **2-Button Arrows**) or assign custom keys—with held-key repeat and switch-bounce protection—in **Settings → Preferences → Foot pedal & keys** or **Performance Mode → Display → Foot pedal & keys**.
 - **Per-song text size, timed auto-scroll & setlist runtime:** Adjust text size for **This song** or **All songs** and tune scroll speed per song—saved locally on this device so each screen keeps its own reading comfort without altering your charts. Add an optional **Duration** (`{duration}`) in **Edit Details** (shown in Song View, Setlist Detail, and **Setlist Order**) to pace **Timed** auto-scroll automatically to songs 30 seconds or longer and see truthful full or partial setlist runtimes. Physical iPhone, iPad, and Mac hardware verification is tracked in section L of [`docs/device-verification.md`](docs/device-verification.md).
 
+## What Slice E2 adds (`v1.3.0`)
+
+Slice E2 brings quiet stage timing and an offline instrument tuner directly into Performance Mode and Song View—with zero external audio files, zero new dependencies, and zero cloud traffic:
+
+- **Visual BPM pulse strip & 1-bar count-in:** Performance Mode reads each chart’s `{tempo}` and `{time}` directives (including dotted-quarter feel for compound worship meters like `6/8`, `9/8`, and `12/8`) to drive a drift-free beat pulse strip with clear visual beat hierarchy across Light, Dark, and High Contrast themes. Tap **Start 1-bar count-in** to lead directly into beat 1, or adjust session BPM and meter in the **Tempo & Meter** popover without changing your chart.
+- **Optional audible sine click with graceful silent fallback:** Click sound always starts **off** on stage to prevent accidental PA output. Turn it on when rehearsing or running in-ears for clean synthesized sine clicks—if browser audio isn’t available or is interrupted, the visual pulse keeps running silently with a calm notice.
+- **Built-in offline chromatic & instrument tuner:** Open **Tuner** from Performance Mode’s timing strip or **Song View → More actions → Tuner** to tune completely offline with **Chromatic**, **Guitar**, **Bass**, **Ukulele**, and **Violin** presets, auto-detected or tap-locked strings, and a live cents gauge. Microphone audio stays strictly in memory on your device—it is never recorded, stored, or sent anywhere, and the microphone releases immediately when you stop, close the tuner, or leave the app. Physical iPhone, iPad, and Mac hardware verification (`[Human Gate] E2`) is tracked in section M of [`docs/device-verification.md`](docs/device-verification.md).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -278,7 +286,7 @@ pnpm exec playwright install webkit
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the active slice (Slice E1)
+- `PLAN.md` — approved technical implementation plan for the active slice (Slice E2)
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, and Slice E1 in §L)
+- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, and Slice E2 in §M)

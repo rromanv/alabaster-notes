@@ -491,6 +491,215 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(page.getByTestId('perf-end-of-setlist')).toBeVisible()
     expect(await session.violations()).toEqual([])
   })
+
+  test('2c. Slice E2 offline BPM pulse strip, 1-bar count-in, silent fallback, synthetic-waveform tuner & responsive/axe checks @webkit', async () => {
+    test.setTimeout(120_000)
+
+    session = await launch(profile)
+    await enrollAlice(session.page, proxy.origin)
+    await session.close()
+
+    session = await launch(profile, {
+      offline: true,
+      viewport: { width: 390, height: 844 },
+      touch: true,
+    })
+    const { page } = session
+
+    // Inject controllable Web Audio (for deterministic silent-fallback & synthetic tuner waveforms)
+    await page.addInitScript(() => {
+      type E2TestState = {
+        mode: 'blocked' | 'tuner'
+        freqHz: number
+        stoppedTracks: number
+      }
+      const state: E2TestState = { mode: 'blocked', freqHz: 82.407, stoppedTracks: 0 }
+      ;(window as unknown as { __e2Audio: E2TestState }).__e2Audio = state
+
+      class MockAudioContext {
+        state = state.mode === 'blocked' ? 'suspended' : 'running'
+        sampleRate = 48_000
+        currentTime = 0
+        destination = {}
+        resume() {
+          if (state.mode === 'blocked') {
+            return Promise.reject(new Error('autoplay-blocked'))
+          }
+          this.state = 'running'
+          return Promise.resolve()
+        }
+        close() {
+          this.state = 'closed'
+          return Promise.resolve()
+        }
+        createMediaStreamSource() {
+          return { connect: () => undefined, disconnect: () => undefined }
+        }
+        createAnalyser() {
+          return {
+            fftSize: 4096,
+            smoothingTimeConstant: 0,
+            disconnect: () => undefined,
+            getFloatTimeDomainData(target: Float32Array) {
+              const f = state.freqHz
+              const sr = 48_000
+              for (let i = 0; i < target.length; i++) {
+                const tSec = i / sr
+                target[i] =
+                  0.35 *
+                  (Math.sin(2 * Math.PI * f * tSec) + 0.55 * Math.sin(2 * Math.PI * f * 2 * tSec))
+              }
+            },
+          }
+        }
+      }
+
+      Object.defineProperty(window, 'AudioContext', {
+        value: MockAudioContext,
+        configurable: true,
+        writable: true,
+      })
+
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: {
+          getUserMedia: () =>
+            Promise.resolve({
+              getTracks: () => [
+                {
+                  stop: () => {
+                    state.stoppedTracks += 1
+                  },
+                  addEventListener: () => undefined,
+                  removeEventListener: () => undefined,
+                },
+              ],
+            }),
+        },
+        configurable: true,
+      })
+    })
+
+    await page.clock.install()
+    await page.goto(`${proxy.origin}/perform/song/${ALICE_SONG_1}`)
+    await expect(page.getByTestId('perf-timing-strip')).toBeVisible()
+
+    const checkViewportTargetsAndOverflow = async (width: number) => {
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+        .toBeLessThanOrEqual(width)
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const els = document.querySelectorAll<HTMLElement>(
+              '[data-testid="perf-timing-strip"] button, [data-testid="perf-timing-popover"] button, [data-testid="tuner-dialog"] button',
+            )
+            const bad: string[] = []
+            for (const el of els) {
+              const style = getComputedStyle(el)
+              if (style.display === 'none' || style.visibility === 'hidden') continue
+              const box = el.getBoundingClientRect()
+              if (box.width === 0 || box.height === 0) continue
+              if (box.width < 43.5 || box.height < 43.5) {
+                bad.push(
+                  `${el.getAttribute('data-testid') ?? el.textContent.trim()}: ${Math.round(box.width)}x${Math.round(box.height)}`,
+                )
+              }
+            }
+            return bad
+          }),
+        )
+        .toEqual([])
+    }
+
+    // Set 120 BPM & 12/8 meter via popover and verify 390 px overflow + 44x44 targets during 1-bar count-in
+    await page.getByTestId('perf-timing-trigger').click()
+    await expect(page.getByTestId('perf-timing-popover')).toBeVisible()
+    await checkViewportTargetsAndOverflow(390)
+    await page.getByTestId('perf-meter-12-8').click()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('perf-timing-popover')).toHaveCount(0)
+    await expect(page.getByTestId('perf-beat-pip')).toHaveCount(12)
+
+    // Switch back to 4/4 for deterministic 4-beat count-in & advance with page.clock (zero real sleeps)
+    await page.getByTestId('perf-timing-trigger').click()
+    await page.getByTestId('perf-meter-4-4').click()
+    await page.keyboard.press('Escape')
+
+    await page.clock.pauseAt(Date.now())
+    await page.getByTestId('perf-count-in').click()
+    await expect(page.getByTestId('perf-count-in-badge')).toHaveText(
+      format('perform.timing.countInProgress', { beat: 1, total: 4 }),
+    )
+    await checkViewportTargetsAndOverflow(390)
+
+    // Toggle audible click ON while AudioContext is blocked -> graceful silent fallback notice while visual count-in advances
+    const triggerText = (await page.getByTestId('perf-timing-trigger').textContent()) ?? ''
+    const activeBpm = Number.parseInt(triggerText, 10)
+    expect(activeBpm).toBeGreaterThanOrEqual(20)
+    const oneBeatMs = Math.round(60_000 / activeBpm)
+
+    await page.getByTestId('perf-click-toggle').click()
+    await expect(page.getByTestId('perf-audio-fallback')).toBeVisible()
+    await page.clock.runFor(oneBeatMs + 40)
+    await expect(page.getByTestId('perf-count-in-badge')).toHaveText(
+      format('perform.timing.countInProgress', { beat: 2, total: 4 }),
+    )
+
+    // Verify 820 px tablet and 1280 px desktop fit cleanly with zero overflow
+    await page.setViewportSize({ width: 820, height: 1180 })
+    await checkViewportTargetsAndOverflow(820)
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await checkViewportTargetsAndOverflow(1280)
+    await page.setViewportSize({ width: 390, height: 844 })
+
+    // Switch mock audio to tuner mode, open offline Tuner, verify synthetic Guitar E2 + sharp A4 pitch detection & clean track stop
+    await page.evaluate(() => {
+      ;(window as unknown as { __e2Audio: { mode: string; freqHz: number } }).__e2Audio.mode =
+        'tuner'
+    })
+    await page.getByTestId('perf-open-tuner').click()
+    await expect(page.getByTestId('tuner-dialog')).toBeVisible()
+    await checkViewportTargetsAndOverflow(390)
+    await page.getByTestId('tuner-preset-guitar').click()
+    await page.getByTestId('tuner-toggle').click()
+    await page.clock.runFor(120)
+    await expect(page.getByTestId('tuner-note')).toHaveText('E2')
+    await expect(page.getByTestId('tuner-direction')).toHaveText(t('tuner.inTune'))
+    await expect(page.getByTestId('tuner-needle')).toBeVisible()
+
+    // Switch to Chromatic and feed sharp A4 (+18 cents)
+    await page.getByTestId('tuner-preset-chromatic').click()
+    await page.evaluate(() => {
+      ;(window as unknown as { __e2Audio: { freqHz: number } }).__e2Audio.freqHz =
+        440 * 2 ** (18 / 1200)
+    })
+    await page.clock.runFor(120)
+    await expect(page.getByTestId('tuner-note')).toHaveText('A4')
+    await expect(page.getByTestId('tuner-direction')).toHaveText(t('tuner.tuneDown'))
+
+    // Resume virtual clock before axe-core (axe uses setTimeout internally)
+    await page.clock.resume()
+
+    // Light mode axe scan with Tuner open
+    expect(await seriousAxeViolations(page, 'e2-tuner-light')).toEqual([])
+
+    // Close Tuner -> microphone track stopped cleanly
+    await page.getByTestId('tuner-close').click()
+    await expect(page.getByTestId('tuner-dialog')).toHaveCount(0)
+    const stoppedCount = await page.evaluate(
+      () => (window as unknown as { __e2Audio: { stoppedTracks: number } }).__e2Audio.stoppedTracks,
+    )
+    expect(stoppedCount).toBeGreaterThanOrEqual(1)
+
+    // Dark high-contrast axe scan with timing strip active
+    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-theme-dark').click()
+    await page.getByTestId('perf-contrast-high').click()
+    await page.getByRole('button', { name: t('action.done') }).click()
+    expect(await seriousAxeViolations(page, 'e2-timing-dark-high-contrast')).toEqual([])
+
+    expect(await session.violations()).toEqual([])
+  })
 })
 
 test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility', () => {

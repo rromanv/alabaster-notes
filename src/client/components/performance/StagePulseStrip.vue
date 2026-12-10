@@ -188,9 +188,7 @@ function onMeterChange(value: unknown): void {
                   variant="outline"
                   class="size-11 px-0 text-xs font-medium tabular-nums"
                   :disabled="props.disabled || props.bpm <= MIN_BPM"
-                  :aria-label="
-                    format('perform.timing.decreaseBpmBy', { step: Math.abs(item.delta) })
-                  "
+                  :aria-label="format('perform.timing.stepBpm', { delta: item.label })"
                   :data-testid="`perf-bpm-${item.delta}`"
                   @click="emit('adjustBpm', item.delta)"
                 >
@@ -209,7 +207,7 @@ function onMeterChange(value: unknown): void {
                   variant="outline"
                   class="size-11 px-0 text-xs font-medium tabular-nums"
                   :disabled="props.disabled || props.bpm >= MAX_BPM"
-                  :aria-label="format('perform.timing.increaseBpmBy', { step: item.delta })"
+                  :aria-label="format('perform.timing.stepBpm', { delta: item.label })"
                   :data-testid="`perf-bpm-+${item.delta}`"
                   @click="emit('adjustBpm', item.delta)"
                 >
