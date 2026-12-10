@@ -84,7 +84,12 @@ export async function libraryApp(
   items: readonly SnapshotItem[],
   path = '/library',
   /** Mount inside the real AppShell (which remounts screens per library) instead of a bare view. */
-  options: { shell?: boolean; settle?: boolean; history?: RouterHistory } = {},
+  options: {
+    shell?: boolean
+    settle?: boolean
+    history?: RouterHistory
+    provide?: Record<PropertyKey, unknown>
+  } = {},
 ): Promise<LibraryApp> {
   const enrolled = await enrolledLibrary(items)
   const { access } = await enrolled.connection()
@@ -112,12 +117,15 @@ export async function libraryApp(
   await router.isReady()
   const wrapper = mount(options.shell === true ? AppShell : { template: '<RouterView />' }, {
     attachTo: document.body,
-    global: { plugins: [pinia, router] },
+    global: {
+      plugins: [pinia, router],
+      ...(options.provide === undefined ? {} : { provide: options.provide }),
+    },
   })
   const settle = async (): Promise<void> => {
-    for (let round = 0; round < 8; round += 1) {
+    for (let round = 0; round < 16; round += 1) {
       await flushPromises()
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setTimeout(resolve, 0))
     }
   }
   if (options.settle !== false) await settle()

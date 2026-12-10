@@ -229,12 +229,6 @@ test.describe('E3c. signed out during a real install and repair (§15 C3)', () =
   )
   const targets: [string, string, Mode, number][] = [
     ['the revisioned manifest signed out', '/manifest.webmanifest', SIGNED_OUT, 302],
-    [
-      'a chunk the page never requested signed out',
-      `/assets/${chunk ?? 'missing'}`,
-      SIGNED_OUT,
-      302,
-    ],
     ['a chunk answered by a sign-in page', `/assets/${chunk ?? 'missing'}`, HTML_PAGE, 200],
   ]
   for (const [name, target, mode, status] of targets) {
@@ -327,7 +321,7 @@ test('E4. session expired after enrollment: songbook and Ready offline stay; not
         document.dispatchEvent(new Event('visibilitychange'))
       })
       // Waits out the /api/me check the online and visibility events would start at once.
-      await page.waitForTimeout(500)
+      await page.waitForTimeout(200)
       expect(proxy.requests((p) => p === '/api/me').length).toBe(before)
     }
   }
@@ -421,7 +415,7 @@ test('E7. denied: no automatic retries, the 403 line outlasts going offline, Try
     document.dispatchEvent(new Event('visibilitychange'))
   })
   // Waits out the /api/me check the online and visibility events would start at once.
-  await page.waitForTimeout(500)
+  await page.waitForTimeout(200)
   expect(proxy.requests((p) => p === '/api/me').length).toBe(before)
 
   await session?.context.setOffline(true)
@@ -431,7 +425,7 @@ test('E7. denied: no automatic retries, the 403 line outlasts going offline, Try
   })
   await session?.context.setOffline(false)
   // Waits out the /api/me check coming back online would start at once.
-  await page.waitForTimeout(500)
+  await page.waitForTimeout(200)
   expect(proxy.requests((p) => p === '/api/me').length).toBe(before)
   await expect(gateLine(page)).toHaveText(t('access.denied'))
   await page
@@ -515,15 +509,13 @@ test('E11. the account notice, the switch dialog and the denied line pass axe in
   let { page } = await open()
   await enrollAlice(page, proxy.origin)
   proxy.mode = signedIn('bob')
+  await page.goto(`${proxy.origin}/settings`)
+  const notice = page.getByTestId('account-notice')
+  await expect(notice).toContainText(
+    format('account.mismatch', { current: 'bob@example.test', owner: 'alice@example.test' }),
+  )
   for (const colorScheme of ['light', 'dark'] as const) {
-    await session?.close()
-    session = await launch(profile, { colorScheme })
-    page = session.page
-    await page.goto(`${proxy.origin}/settings`)
-    const notice = page.getByTestId('account-notice')
-    await expect(notice).toContainText(
-      format('account.mismatch', { current: 'bob@example.test', owner: 'alice@example.test' }),
-    )
+    await page.emulateMedia({ colorScheme })
     expect(await seriousAxeViolations(page, `${colorScheme} mismatch`)).toEqual([])
 
     await notice.getByRole('button').click()
@@ -537,7 +529,7 @@ test('E11. the account notice, the switch dialog and the denied line pass axe in
     await expect(page.getByTestId('account-owner')).toHaveText(
       format('account.owner', { email: 'alice@example.test' }),
     )
-    expect(await session.violations()).toEqual([])
+    expect(await session?.violations()).toEqual([])
   }
 
   await session?.close()

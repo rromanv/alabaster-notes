@@ -463,14 +463,15 @@ test.describe('Milestone D — MD-2: quota/outage resilience (429/503) & stale-d
       .outbox
     expect(outboxBefore).toBeGreaterThan(0)
 
-    // Arm 3× 429 RATE_LIMITED (Retry-After: 5) followed by 3× 503 SERVICE_UNAVAILABLE (Retry-After: 4) on /api/sync/push.
+    // Arm 3× 429 RATE_LIMITED (Retry-After: 2) followed by 3× 503 SERVICE_UNAVAILABLE (Retry-After: 1) on /api/sync/push.
+    // Both strictly override the 5 s / 10 s default cooldowns while proving Retry-After gaps end-to-end.
     proxy.fault(
       (p) => p.startsWith('/api/sync/push'),
       () => ({
         status: 429,
         headers: {
           'content-type': 'application/json; charset=utf-8',
-          'retry-after': '5',
+          'retry-after': '2',
           'cache-control': 'no-store',
         },
         body: envelopeBody('RATE_LIMITED', 'Too many requests'),
@@ -483,7 +484,7 @@ test.describe('Milestone D — MD-2: quota/outage resilience (429/503) & stale-d
         status: 503,
         headers: {
           'content-type': 'application/json; charset=utf-8',
-          'retry-after': '4',
+          'retry-after': '1',
           'cache-control': 'no-store',
         },
         body: envelopeBody('SERVICE_UNAVAILABLE', 'Temporarily unavailable'),
@@ -496,7 +497,7 @@ test.describe('Milestone D — MD-2: quota/outage resilience (429/503) & stale-d
 
     // After 3× 429 attempts, Settings -> Sync enters paused with truthful COPY.md text (never raw 429/503).
     await expect(page.getByTestId('sync-section')).toHaveAttribute('data-sync-status', 'paused', {
-      timeout: 25_000,
+      timeout: 20_000,
     })
     await expect(page.getByTestId('sync-status-line')).toHaveText(t('sync.paused'))
     await expect(page.getByTestId('sync-section')).not.toContainText('429')
@@ -518,14 +519,14 @@ test.describe('Milestone D — MD-2: quota/outage resilience (429/503) & stale-d
     await page.getByTestId('perform-song').click()
     await expect(page.getByTestId('performance-view')).toBeVisible()
     const apiBeforePerf = proxy.requests((p) => p.startsWith('/api/')).length
-    await page.waitForTimeout(800)
+    await expect(page.getByTestId('perf-title')).toHaveText('MD2 Quota Song')
     expect(proxy.requests((p) => p.startsWith('/api/')).length).toBe(apiBeforePerf)
     await page.getByTestId('perf-exit').click()
 
     // Return to Settings: automatic retry-timer hits the 3× 503 faults, respects Retry-After, then converges cleanly!
     await openSettings(page)
     await expect(page.getByTestId('sync-status-line')).toHaveText(t('sync.upToDate'), {
-      timeout: 45_000,
+      timeout: 25_000,
     })
 
     // Confirm both 429 and 503 legs executed and respected their Retry-After gaps on /api/sync/push.
@@ -540,12 +541,12 @@ test.describe('Milestone D — MD-2: quota/outage resilience (429/503) & stale-d
     const first503 = pushes503[0]
     expect(last429).toBeDefined()
     expect(first503).toBeDefined()
-    expect((first503?.at ?? 0) - (last429?.at ?? 0)).toBeGreaterThanOrEqual(4_900)
+    expect((first503?.at ?? 0) - (last429?.at ?? 0)).toBeGreaterThanOrEqual(1_900)
     const last503 = pushes503.at(-1)
     const first200 = pushes200[0]
     expect(last503).toBeDefined()
     expect(first200).toBeDefined()
-    expect((first200?.at ?? 0) - (last503?.at ?? 0)).toBeGreaterThanOrEqual(3_900)
+    expect((first200?.at ?? 0) - (last503?.at ?? 0)).toBeGreaterThanOrEqual(900)
 
     const outboxAfter = (await readDatabase(page, `alabaster-library-${ALICE_LIBRARY}`))?.counts
       .outbox
@@ -728,144 +729,166 @@ test.describe('Milestone D — MD-3: multi-viewport responsive, touch-target, a1
     await removeProfile(profile)
   })
 
-  for (const vp of [
-    { name: 'iPhone', width: 390, height: 844, touch: true },
-    { name: 'iPad', width: 820, height: 1180, touch: true },
-    { name: 'Mac', width: 1280, height: 800, touch: false },
-  ] as const) {
-    test(`${vp.name} (${vp.width}×${vp.height}): all enrolled P0 screens pass a11y, 44×44 targets, overflow, headerless display & CSP/network isolation`, async () => {
-      test.setTimeout(180_000)
-      session = await launch(profile, {
-        viewport: { width: vp.width, height: vp.height },
-        touch: vp.touch,
-      })
-      const { page, context } = session
-
-      await enrollAlice(page, proxy.origin)
-      // Go completely offline BEFORE importing or sweeping so zero /api/me races can occur.
-      await context.setOffline(true)
-
-      const externalRequests: string[] = []
-      context.on('request', (req) => {
-        const url = new URL(req.url())
-        if (url.origin !== proxy.origin) externalRequests.push(req.url())
-      })
-
-      // Import headerless-hymn.chordpro & joyful-joyful.chordpro offline.
-      const [headerlessBytes, joyfulBytes] = await Promise.all([
-        readFile(resolve(CORPUS_DIR, 'headerless-hymn.chordpro')),
-        readFile(resolve(CORPUS_DIR, 'joyful-joyful.chordpro')),
-      ])
-
-      await page.getByRole('link', { name: t('action.importCharts') }).click()
-      await expect(page.getByTestId('import-view')).toBeVisible()
-      await assertResponsiveAndClean(page, `${vp.name} /import`, vp.width)
-
-      await page.getByTestId('import-files').setInputFiles([
-        { name: 'headerless-hymn.chordpro', mimeType: 'text/plain', buffer: headerlessBytes },
-        { name: 'joyful-joyful.chordpro', mimeType: 'text/plain', buffer: joyfulBytes },
-      ])
-      await expect(page.getByTestId('import-commit')).toBeEnabled({ timeout: 15_000 })
-      await page.getByTestId('import-commit').click()
-      await expect(page.getByTestId('import-done')).toBeVisible({ timeout: 15_000 })
-
-      // Sweep /library & /drafts
-      await page
-        .getByRole('link', { name: t('nav.library') })
-        .first()
-        .click()
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Library')
-      await assertResponsiveAndClean(page, `${vp.name} /library`, vp.width)
-
-      await page
-        .getByRole('link', { name: t('nav.drafts') })
-        .first()
-        .click()
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Drafts')
-      await assertResponsiveAndClean(page, `${vp.name} /drafts`, vp.width)
-
-      // Sweep /songs/:id on headerless-hymn.chordpro (zero header directives, hasExtraDetails === false)
-      await page
-        .getByRole('link', { name: t('nav.library') })
-        .first()
-        .click()
-      await page.getByRole('searchbox').fill('headerless-hymn')
-      await page.getByRole('link', { name: /^headerless-hymn$/ }).click()
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText('headerless-hymn')
-      await expect(page.getByTestId('song-view')).toContainText('Last edited')
-      await expect(page.getByTestId('toggle-details')).toHaveCount(0)
-      await expect(page.getByTestId('chart')).toContainText('mighty')
-      await expect(page.getByTestId('chart')).toContainText('fortress')
-      await assertResponsiveAndClean(page, `${vp.name} /songs (headerless)`, vp.width)
-
-      // Verify PerformanceView on the headerless chart: perf-title present, perf-key-summary absent, +/- transpose changes chords!
-      await page.getByTestId('perform-song').click()
-      await expect(page.getByTestId('perf-title')).toHaveText('headerless-hymn')
-      await expect(page.getByTestId('perf-key-summary')).toHaveCount(0)
-      const firstRealChord = page
-        .locator('[data-testid="chart-chord"][data-chord-status="ok"]')
-        .first()
-      const firstChordBefore = await firstRealChord.innerText()
-      expect(firstChordBefore).toBe('C')
-      await page.getByTestId('perf-open-key').click()
-      await page.getByTestId('perf-transpose-up').click()
-      await page.getByRole('button', { name: t('action.done') }).click()
-      await expect(page.getByRole('dialog')).toHaveCount(0)
-      await expect(firstRealChord).not.toHaveText(firstChordBefore)
-      await assertResponsiveAndClean(page, `${vp.name} /perform (light/dark)`, vp.width)
-
-      // Check light + high-contrast and dark + high-contrast in PerformanceView (all 4 contrast modes)
-      await page.getByTestId('perf-open-display').click()
-      await page.getByTestId('perf-theme-light').click()
-      await page.getByTestId('perf-contrast-high').click()
-      await page.getByRole('button', { name: t('action.done') }).click()
-      await expect(page.getByRole('dialog')).toHaveCount(0)
-      expect(await seriousAxeViolations(page, `${vp.name} /perform (light high-contrast)`)).toEqual(
-        [],
-      )
-
-      await page.getByTestId('perf-open-display').click()
-      await page.getByTestId('perf-theme-dark').click()
-      await page.getByTestId('perf-contrast-high').click()
-      await page.getByRole('button', { name: t('action.done') }).click()
-      await expect(page.getByRole('dialog')).toHaveCount(0)
-      expect(await seriousAxeViolations(page, `${vp.name} /perform (dark high-contrast)`)).toEqual(
-        [],
-      )
-      await page.getByTestId('perf-exit').click()
-
-      // Sweep /songs/:id on joyful-joyful.chordpro ({image src="https://example.invalid/..."} + <script> text)
-      await page
-        .getByRole('link', { name: t('nav.library') })
-        .first()
-        .click()
-      await page.getByRole('searchbox').fill('Joyful, Joyful')
-      await page.getByRole('link', { name: /Joyful, Joyful, We Adore Thee/ }).click()
-      await expect(page.getByTestId('chart')).toBeVisible()
-      await expect(page.getByTestId('chart')).toContainText('<script>alert(1)</script>')
-      expect(
-        await page.locator('[data-testid="chart"] img, [data-testid="chart"] script').count(),
-      ).toBe(0)
-      await assertResponsiveAndClean(page, `${vp.name} /songs (untrusted chart)`, vp.width)
-
-      // Sweep /setlists & /setlists/:id
-      await page
-        .getByRole('link', { name: t('nav.setlists') })
-        .first()
-        .click()
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Setlists')
-      await assertResponsiveAndClean(page, `${vp.name} /setlists`, vp.width)
-
-      await page.getByTestId('setlist-row').first().locator('a').first().click()
-      await expect(page.getByTestId('setlist-entry-row').first()).toBeVisible()
-      await assertResponsiveAndClean(page, `${vp.name} /setlists/:id`, vp.width)
-
-      // Sweep /settings (Account, Sync, Backup)
-      await openSettings(page)
-      await assertResponsiveAndClean(page, `${vp.name} /settings`, vp.width)
-
-      expect(externalRequests).toEqual([])
-      expect(await session.violations()).toEqual([])
+  test('iPhone (390×844), iPad (820×1180) & Mac (1280×800): all enrolled P0 screens pass a11y, 44×44 targets, overflow, headerless display & CSP/network isolation', async () => {
+    test.setTimeout(180_000)
+    session = await launch(profile, {
+      viewport: { width: 390, height: 844 },
+      touch: true,
     })
-  }
+    const { page, context } = session
+
+    await enrollAlice(page, proxy.origin)
+    // Go completely offline BEFORE importing or sweeping so zero /api/me races can occur.
+    await context.setOffline(true)
+
+    const externalRequests: string[] = []
+    context.on('request', (req) => {
+      const url = new URL(req.url())
+      if (url.origin !== proxy.origin) externalRequests.push(req.url())
+    })
+
+    // Import headerless-hymn.chordpro & joyful-joyful.chordpro offline.
+    const [headerlessBytes, joyfulBytes] = await Promise.all([
+      readFile(resolve(CORPUS_DIR, 'headerless-hymn.chordpro')),
+      readFile(resolve(CORPUS_DIR, 'joyful-joyful.chordpro')),
+    ])
+
+    await page.getByRole('link', { name: t('action.importCharts') }).click()
+    await expect(page.getByTestId('import-view')).toBeVisible()
+    await assertResponsiveAndClean(page, 'iPhone /import', 390)
+
+    await page.getByTestId('import-files').setInputFiles([
+      { name: 'headerless-hymn.chordpro', mimeType: 'text/plain', buffer: headerlessBytes },
+      { name: 'joyful-joyful.chordpro', mimeType: 'text/plain', buffer: joyfulBytes },
+    ])
+    await expect(page.getByTestId('import-commit')).toBeEnabled({ timeout: 15_000 })
+    await page.getByTestId('import-commit').click()
+    await expect(page.getByTestId('import-done')).toBeVisible({ timeout: 15_000 })
+
+    // Sweep /library & /drafts (full light/dark axe + 44×44 + overflow at iPhone)
+    await page
+      .getByRole('link', { name: t('nav.library') })
+      .first()
+      .click()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Library')
+    await assertResponsiveAndClean(page, 'iPhone /library', 390)
+
+    await page
+      .getByRole('link', { name: t('nav.drafts') })
+      .first()
+      .click()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Drafts')
+    await assertResponsiveAndClean(page, 'iPhone /drafts', 390)
+
+    // Sweep /songs/:id on headerless-hymn.chordpro (zero header directives, hasExtraDetails === false)
+    await page
+      .getByRole('link', { name: t('nav.library') })
+      .first()
+      .click()
+    await page.getByRole('searchbox').fill('headerless-hymn')
+    await page.getByRole('link', { name: /^headerless-hymn$/ }).click()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('headerless-hymn')
+    await expect(page.getByTestId('song-view')).toContainText('Last edited')
+    await expect(page.getByTestId('toggle-details')).toHaveCount(0)
+    await expect(page.getByTestId('chart')).toContainText('mighty')
+    await expect(page.getByTestId('chart')).toContainText('fortress')
+    const headerlessUrl = page.url()
+    await assertResponsiveAndClean(page, 'iPhone /songs (headerless)', 390)
+
+    // Verify PerformanceView on the headerless chart: perf-title present, perf-key-summary absent, +/- transpose changes chords!
+    await page.getByTestId('perform-song').click()
+    await expect(page.getByTestId('perf-title')).toHaveText('headerless-hymn')
+    await expect(page.getByTestId('perf-key-summary')).toHaveCount(0)
+    const firstRealChord = page
+      .locator('[data-testid="chart-chord"][data-chord-status="ok"]')
+      .first()
+    const firstChordBefore = await firstRealChord.innerText()
+    expect(firstChordBefore).toBe('C')
+    await page.getByTestId('perf-open-key').click()
+    await page.getByTestId('perf-transpose-up').click()
+    await page.getByRole('button', { name: t('action.done') }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(firstRealChord).not.toHaveText(firstChordBefore)
+    const performUrl = page.url()
+    await assertResponsiveAndClean(page, 'iPhone /perform (light/dark)', 390)
+
+    // Check light + high-contrast and dark + high-contrast in PerformanceView (all 4 contrast modes)
+    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-theme-light').click()
+    await page.getByTestId('perf-contrast-high').click()
+    await page.getByRole('button', { name: t('action.done') }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(await seriousAxeViolations(page, 'iPhone /perform (light high-contrast)')).toEqual([])
+
+    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-theme-dark').click()
+    await page.getByTestId('perf-contrast-high').click()
+    await page.getByRole('button', { name: t('action.done') }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(await seriousAxeViolations(page, 'iPhone /perform (dark high-contrast)')).toEqual([])
+    await page.getByTestId('perf-exit').click()
+
+    // Sweep /songs/:id on joyful-joyful.chordpro ({image src="https://example.invalid/..."} + <script> text)
+    await page
+      .getByRole('link', { name: t('nav.library') })
+      .first()
+      .click()
+    await page.getByRole('searchbox').fill('Joyful, Joyful')
+    await page.getByRole('link', { name: /Joyful, Joyful, We Adore Thee/ }).click()
+    await expect(page.getByTestId('chart')).toBeVisible()
+    await expect(page.getByTestId('chart')).toContainText('<script>alert(1)</script>')
+    expect(
+      await page.locator('[data-testid="chart"] img, [data-testid="chart"] script').count(),
+    ).toBe(0)
+    await assertResponsiveAndClean(page, 'iPhone /songs (untrusted chart)', 390)
+
+    // Sweep /setlists & /setlists/:id
+    await page
+      .getByRole('link', { name: t('nav.setlists') })
+      .first()
+      .click()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Setlists')
+    await assertResponsiveAndClean(page, 'iPhone /setlists', 390)
+
+    await page.getByTestId('setlist-row').first().locator('a').first().click()
+    await expect(page.getByTestId('setlist-entry-row').first()).toBeVisible()
+    const setlistDetailUrl = page.url()
+    await assertResponsiveAndClean(page, 'iPhone /setlists/:id', 390)
+
+    // Sweep /settings (Account, Sync, Backup)
+    await openSettings(page)
+    await assertResponsiveAndClean(page, 'iPhone /settings', 390)
+
+    // Verify responsive overflow + 44×44 targets across iPad (820×1180) and Mac (1280×800) on all P0 screens
+    // without repeating identical DOM axe scans or re-enrolling 150 songs.
+    const checkViewportBounds = async (label: string, width: number): Promise<void> => {
+      const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
+      expect(scrollWidth, `${label} horizontal overflow`).toBeLessThanOrEqual(width)
+      expect(await targetsAtLeast44(page), `${label} <44×44 targets`).toEqual([])
+    }
+
+    for (const vp of [
+      { name: 'iPad', width: 820, height: 1180 },
+      { name: 'Mac', width: 1280, height: 800 },
+    ] as const) {
+      await page.setViewportSize({ width: vp.width, height: vp.height })
+      for (const [url, readySelector] of [
+        [`${proxy.origin}/import`, '[data-testid="import-view"]'],
+        [`${proxy.origin}/library`, '[data-testid="song-row"]'],
+        [`${proxy.origin}/drafts`, 'h1'],
+        [headerlessUrl, '[data-testid="chart"]'],
+        [performUrl, '[data-testid="performance-view"]'],
+        [`${proxy.origin}/setlists`, '[data-testid="setlist-row"]'],
+        [setlistDetailUrl, '[data-testid="setlist-entry-row"]'],
+        [`${proxy.origin}/settings`, '[data-testid="settings-appearance"]'],
+      ] as const) {
+        await page.goto(url)
+        await expect(page.locator(readySelector).first()).toBeVisible()
+        await checkViewportBounds(`${vp.name} ${new URL(url).pathname}`, vp.width)
+      }
+    }
+
+    expect(externalRequests).toEqual([])
+    expect(await session.violations()).toEqual([])
+  })
 })

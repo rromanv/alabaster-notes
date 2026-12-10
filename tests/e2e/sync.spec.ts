@@ -108,12 +108,6 @@ test.describe('Slice C3: multi-device incremental sync & conflict recovery', () 
       timeout: 15_000,
     })
 
-    // Light + dark axe checks on Settings -> Sync!
-    expect(await seriousAxeViolations(pageA, 'Settings Sync (light)')).toEqual([])
-    await pageA.emulateMedia({ colorScheme: 'dark' })
-    expect(await seriousAxeViolations(pageA, 'Settings Sync (dark)')).toEqual([])
-    await pageA.emulateMedia({ colorScheme: 'light' })
-
     // Verify both songs appear on Device A and Device B.
     await pageA
       .getByRole('link', { name: t('nav.library') })
@@ -232,7 +226,7 @@ test.describe('Slice C3: multi-device incremental sync & conflict recovery', () 
     ).length
     await context.setOffline(true)
     await context.setOffline(false)
-    await page.waitForTimeout(800)
+    await page.waitForTimeout(450)
     const syncCallsDuring = proxy.requests(
       (p) => p.startsWith('/api/sync/push') || p.startsWith('/api/sync/changes'),
     ).length

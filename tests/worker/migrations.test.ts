@@ -5,25 +5,12 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { startWorker, type TestWorker } from './support/harness'
-import { MIGRATION_FILES, wrangler } from './support/paths'
+import { MIGRATION_FILES, queryLocalD1, wrangler } from './support/paths'
 import { currentRun } from './support/run'
 
-/** Rows from `wrangler d1 execute --json`. */
+/** Read-only query directly against Wrangler's local D1 SQLite file via `node:sqlite`. */
 function query<T>(dir: string, sql: string): T[] {
-  const { stdout } = wrangler([
-    'd1',
-    'execute',
-    'DB',
-    '--local',
-    '--env=',
-    '--persist-to',
-    dir,
-    '--json',
-    '--command',
-    sql,
-  ])
-  const parsed = JSON.parse(stdout) as { results: T[] }[]
-  return parsed[0]?.results ?? []
+  return queryLocalD1<T>(dir, sql)
 }
 
 describe('migrations applied by the Wrangler CLI (PLAN.md §10.4)', () => {

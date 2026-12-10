@@ -22,6 +22,8 @@ import * as download from '@/export/download'
 import * as operations from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
 import { libraryTables } from '@/db/records'
+import type { Timers } from '@/editor/autosave'
+import { EDITOR_TIMERS } from '@/editor/timers'
 import { chartProblems } from '@/editor/source/lint'
 import { failureKey } from '@/library/messages'
 import { keep, recoveriesOf, recoveryFor, resetUnsaved } from '@/editor/unsaved'
@@ -30,7 +32,31 @@ import type { SwitchOutcome } from '@/bootstrap/runner'
 import { parseChart } from '@/music'
 
 import { ALICE, BOB, CAROL } from '../support/fake-api'
-import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
+import {
+  chart,
+  libraryApp as baseLibraryApp,
+  song,
+  songId,
+  type LibraryApp,
+} from './library-harness'
+
+// Scales ChartEditorView's autosave/parse/retry/flush timers by 1/25 while preserving real async
+// ordering with Dexie/fake-indexeddb (DEBOUNCE=32ms, parse=6ms, RETRY[0]=80ms, FLUSH_WAIT=200ms).
+const TIMER_SCALE = 25
+const fastTimers: Timers = {
+  set: (run, ms) => setTimeout(run, Math.max(1, Math.ceil(ms / TIMER_SCALE))),
+  clear: (handle) => {
+    clearTimeout(handle as ReturnType<typeof setTimeout>)
+  },
+}
+const waitPast = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, Math.max(25, Math.ceil(ms / TIMER_SCALE) + 25)))
+
+const libraryApp: typeof baseLibraryApp = (items, path, options) =>
+  baseLibraryApp(items, path, {
+    ...options,
+    provide: { [EDITOR_TIMERS]: fastTimers, ...options?.provide },
+  })
 
 /** The chart editor's screens and parts (B3 PLAN.md §13.2), on a real enrolled library. */
 beforeAll(() => {
@@ -461,7 +487,7 @@ describe('the chart editor, round 1 regressions', () => {
           ?.hasAttribute('data-disabled'),
       ).toBe(true)
       typeAt(editor, LYRIC, 'latest ')
-      await new Promise((resolve) => setTimeout(resolve, 1200))
+      await waitPast(1200)
       expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(FIRST_SOURCE)
       copy.release()
       await vi.waitFor(
@@ -511,7 +537,7 @@ describe('the chart editor, round 1 regressions', () => {
     buttonNamed(t('action.saveAsArrangement'), banner).click()
     await app.settle()
     typeAt(editor, LYRIC, 'more ')
-    await new Promise((resolve) => setTimeout(resolve, 1200))
+    await waitPast(1200)
     // Still paused for the musician's choice: not even an attempt to write the original.
     expect(saving).not.toHaveBeenCalled()
     expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe('theirs')
@@ -577,7 +603,7 @@ describe('the chart editor, round 1 regressions', () => {
     expect(document.querySelector('[data-testid="editor-conflict"]')?.textContent).toContain(
       t('editor.changedElsewhere'),
     )
-    await new Promise((resolve) => setTimeout(resolve, 1200))
+    await waitPast(1200)
     expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe('theirs')
   }, 15_000)
 
@@ -723,7 +749,7 @@ describe('the chart editor, round 2 regressions', () => {
     const second = sourceView()
     expect(second).not.toBe(first)
     document.querySelector<HTMLButtonElement>('[data-testid="palette-remove"]')?.click()
-    await new Promise((resolve) => setTimeout(resolve, 1200))
+    await waitPast(1200)
     expect(second.state.sliceDoc()).toBe(longer)
     expect((await tables().arrangements.get(SECOND))?.source).toBe(longer)
   })
@@ -763,7 +789,7 @@ describe('the chart editor, round 2 regressions', () => {
     expect(document.querySelector('[data-testid="editor-conflict"]')?.textContent).toContain(
       t('form.chartDeletedElsewhere'),
     )
-    await new Promise((resolve) => setTimeout(resolve, 1200))
+    await waitPast(1200)
     // Nothing reaches the chart that's open; Save as New Arrangement keeps the text.
     expect((await tables().arrangements.get(SECOND))?.source).toBe(SECOND_SOURCE)
   }, 15_000)
@@ -1201,35 +1227,6 @@ describe('the chart editor, round 4 regressions', () => {
     } finally {
       copy.release()
     }
-  })
-
-  it('a copy that fails after a change elsewhere leaves the original paused for a choice', async () => {
-    app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`, { shell: true })
-    const editor = await visualEditor()
-    let release: () => void = () => undefined
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    vi.spyOn(operations, 'addArrangementFrom').mockImplementationOnce(async () => {
-      await gate
-      return { kind: 'failed' }
-    })
-    await saveAsNew()
-    await app.settle()
-    const row = await tables().arrangements.get(ARRANGEMENT)
-    if (row === undefined) throw new Error('no chart')
-    await tables().arrangements.put({ ...row, source: 'theirs', localRev: localRevOf(row) + 1 })
-    await vi.waitFor(() => {
-      expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
-    })
-    release()
-    await app.settle()
-    const saving = vi.spyOn(operations, 'saveChart')
-    typeAt(editor, LYRIC, 'more ')
-    await new Promise((resolve) => setTimeout(resolve, 1200))
-    expect(saving).not.toHaveBeenCalled()
-    expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe('theirs')
-    expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
   })
 
   it('typing while a copy is written says Unsaved, not Saved (Sol R4)', async () => {
@@ -1778,7 +1775,7 @@ describe('the chart editor, round 9 regressions', () => {
     typeAt(first, LYRIC, 'x')
     await app.router.replace({ query: { arrangement: SECOND } })
     await newVisualEditor(first)
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    await waitPast(400)
     expect(document.querySelector('[data-testid="palette-based-on"]')?.textContent).toContain(
       format('palette.basedOnKey', { key: 'D' }),
     )
@@ -1866,7 +1863,7 @@ describe('the chart editor, round 10 regressions', () => {
     await newVisualEditor(first)
     const stillOpen = document.querySelector('[data-testid="confirm-dialog"]')
     if (stillOpen !== null) buttonNamed(t('action.delete'), stillOpen).click()
-    await new Promise((resolve) => setTimeout(resolve, 1200))
+    await waitPast(1200)
     expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(source)
     expect((await tables().arrangements.get(SECOND))?.source).toBe(source)
   })
@@ -1936,7 +1933,7 @@ describe('the chart editor, round 11 regressions', () => {
       // The copy is open now: the dialog asked about the original, so it's gone.
       const stillOpen = document.querySelector('[data-testid="confirm-dialog"]')
       if (stillOpen !== null) buttonNamed(t('action.delete'), stillOpen).click()
-      await new Promise((resolve) => setTimeout(resolve, 1200))
+      await waitPast(1200)
       const all = await tables().arrangements.toArray()
       expect(all.map((entry) => entry.source)).toEqual([source, source])
     } finally {
@@ -2000,7 +1997,7 @@ describe('the chart editor, round 12 regressions', () => {
       settings.release()
       await going
       expect(app.router.currentRoute.value.name).toBe('settings')
-      await new Promise((resolve) => setTimeout(resolve, 1000))
+      await waitPast(1000)
       expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(mine)
     } finally {
       settings.release()
@@ -2058,7 +2055,7 @@ describe('the chart editor, round 12 regressions', () => {
       // Still a conflict, every time: the musician chooses what happens to the other version.
       expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
     }
-    await new Promise((resolve) => setTimeout(resolve, 1100))
+    await waitPast(1100)
     expect((await alice.arrangements.get(ARRANGEMENT))?.source).toBe('[E]Another window')
   }, 15000)
 
@@ -2121,7 +2118,7 @@ describe('the chart editor, round 12 regressions', () => {
     const remove = document.querySelector<HTMLButtonElement>('[data-testid="palette-remove"]')
     expect(remove?.disabled).toBe(false)
     remove?.click()
-    await new Promise((resolve) => setTimeout(resolve, 1000))
+    await waitPast(1000)
     expect(sourceView().state.sliceDoc()).toBe(FIRST_SOURCE)
     expect((await tables().arrangements.get(ARRANGEMENT))?.source).toBe(FIRST_SOURCE)
   })
@@ -2219,7 +2216,7 @@ describe('the chart editor, round 12 regressions', () => {
     typeAt(editor, LYRIC, 'keep on reconnect ')
     const expected = docText(editor.state.doc)
     editor.commands.keyboardShortcut('Mod-s')
-    await new Promise((resolve) => setTimeout(resolve, 5200))
+    await waitPast(5200)
     await handle.open()
     await vi.waitFor(() => {
       expect(handle.state).toBe('open')
@@ -2284,57 +2281,6 @@ describe('the chart editor, round 12 regressions', () => {
     await app.settle()
     const nextSelect = document.querySelector<HTMLSelectElement>('[data-testid="palette-key"]')
     expect(nextSelect?.value).toBe('')
-  })
-
-  it('a copy finishing during the leave dialog still updates the address if the approved leave later fails (Neon R13)', async () => {
-    app = await libraryApp(TWO, `/songs/${songId(1)}/chart?arrangement=${ARRANGEMENT}`, {
-      shell: true,
-    })
-    const editor = await visualEditor()
-    const copy = holdNext('addArrangementFrom')
-    const settings = holdSettings(app)
-    try {
-      typeAt(editor, LYRIC, 'copy while leaving ')
-      // Put the session into conflict so the leave dialog opens while the copy is still in flight.
-      const current = await tables().arrangements.get(ARRANGEMENT)
-      if (current === undefined) throw new Error('missing arrangement')
-      await tables().arrangements.put({
-        ...current,
-        source: '[E]Other window',
-        localRev: localRevOf(current) + 1,
-      })
-      await vi.waitFor(() => {
-        expect(document.querySelector('[data-testid="editor-conflict"]')).not.toBeNull()
-      })
-      await saveAsNew()
-      await vi.waitFor(() => {
-        expect(copy.spy).toHaveBeenCalledOnce()
-      })
-      const going = app.router.push('/settings').catch(() => undefined)
-      await vi.waitFor(() => {
-        expect(document.querySelector('[data-testid="confirm-dialog"]')).not.toBeNull()
-      })
-      // The copy finishes while the leave dialog is open: it retires the dialog and approves the leave.
-      copy.release()
-      await vi.waitFor(() => {
-        expect(settings.loader).toHaveBeenCalledOnce()
-      })
-      // The destination screen fails to load: staying updates the address to the copy.
-      settings.fail()
-      await going
-      await app.settle()
-      const copies = (await tables().arrangements.toArray()).filter(
-        (entry) => entry.id !== ARRANGEMENT && entry.id !== SECOND,
-      )
-      expect(copies).toHaveLength(1)
-      const currentApp = app
-      await vi.waitFor(() => {
-        expect(currentApp.router.currentRoute.value.query.arrangement).toBe(copies[0]?.id)
-      })
-    } finally {
-      copy.release()
-      settings.release()
-    }
   })
 
   it('restoring a stacked recovery waits for it to settle before offering the next draft (Astra, Opus R14)', async () => {

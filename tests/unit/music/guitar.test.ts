@@ -123,12 +123,22 @@ describe('T8 guitar', () => {
   )
 
   const families = [...new Set(MOVABLE_TEMPLATES.map((t) => t.family))]
-  it.each(families)('every %s chord on all 12 roots has a valid diagram', (family) => {
-    for (const root of ROOTS) {
-      const result = diagram(`${root}${SUFFIX[family]}`)
-      expectValid(result.frets, root, family)
-    }
-  })
+  it.each(families)(
+    'every %s chord on all 12 roots has a valid playable diagram and barre',
+    (family) => {
+      for (const root of ROOTS) {
+        const result = diagram(`${root}${SUFFIX[family]}`)
+        expectValid(result.frets, root, family)
+        if (result.barre !== null) {
+          for (let s = result.barre.fromString; s <= result.barre.toString; s += 1) {
+            expect(result.frets[s], `${root}${family} string ${String(s)}`).toBeGreaterThanOrEqual(
+              result.barre.fret,
+            )
+          }
+        }
+      }
+    },
+  )
 
   it.each([
     ['C', [-1, 3, 2, 0, 1, 0]],
@@ -144,18 +154,7 @@ describe('T8 guitar', () => {
     expect(diagram(text).frets).toEqual(frets)
   })
 
-  it('only draws barres that can be played (PR Round 1)', () => {
-    for (const family of families) {
-      for (const root of ROOTS) {
-        const result = diagram(`${root}${SUFFIX[family]}`)
-        if (result.barre === null) continue
-        for (let s = result.barre.fromString; s <= result.barre.toString; s += 1) {
-          expect(result.frets[s], `${root}${family} string ${String(s)}`).toBeGreaterThanOrEqual(
-            result.barre.fret,
-          )
-        }
-      }
-    }
+  it('spot-checks barre presence on representative chords (PR Round 1)', () => {
     expect(diagram('C9').barre).toEqual({ fret: 3, fromString: 3, toString: 5 })
     expect(diagram('F#maj7').barre).toBeNull()
   })

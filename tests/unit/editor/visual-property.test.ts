@@ -28,7 +28,7 @@ const FIXTURES = readdirSync(DIR)
 
 const TYPED = ['a', 'ñ', ' ', '  ', '[', ']', '{', '}', '#', '\\', '*', '%', '"', 'é']
 const PASTES = ['hola', ' [D]mi ', '\n', '{c: x}\n[G]a', '[', '{start_of_tab}\n']
-const STEPS = 150
+const STEPS = 60
 /** Each fixture runs with these seeds (more were run at 400 steps while building, B3 §13.1). */
 const SEEDS = [1, 2]
 

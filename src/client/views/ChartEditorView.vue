@@ -4,6 +4,7 @@ import { useEventListener, useMediaQuery, useOnline, useTitle } from '@vueuse/co
 import {
   computed,
   defineAsyncComponent,
+  inject,
   nextTick,
   onBeforeUnmount,
   ref,
@@ -48,7 +49,8 @@ import type { LibrarySession } from '@/db/library/access'
 import { addArrangementFrom, saveChart, type ChartTarget } from '@/db/library/operations'
 import { readArrangement, readSong } from '@/db/library/live'
 import { localRevOf } from '@/db/library/records'
-import { Autosave, type AutosaveState } from '@/editor/autosave'
+import { Autosave, type AutosaveState, type Timers } from '@/editor/autosave'
+import { EDITOR_TIMERS } from '@/editor/timers'
 import { chordsInSong, keyAt, paletteLists } from '@/editor/chords'
 import { chartCopy } from '@/editor/export'
 import { EditorSession } from '@/editor/session'
@@ -212,12 +214,20 @@ let navigating = false
 let deferredCopy: string | null = null
 let sessions = 0
 
+const nativeTimers: Timers = {
+  set: (run: () => void, ms: number): unknown => setTimeout(run, ms),
+  clear: (handle: unknown): void => {
+    clearTimeout(handle as ReturnType<typeof setTimeout>)
+  },
+}
+const timers = inject(EDITOR_TIMERS, nativeTimers)
+
 const parsed = shallowRef<ParsedChart>(parseChart(''))
-let parseTimer: ReturnType<typeof setTimeout> | null = null
+let parseTimer: unknown = null
 function scheduleParse(next: string): void {
   cancelParse()
   const bound = binding.value
-  parseTimer = setTimeout(() => {
+  parseTimer = timers.set(() => {
     parseTimer = null
     // Only for the session that asked, still showing that text (Sol R9): never another chart's.
     if (bound !== null && binding.value === bound && bound.session.text === next) {
@@ -226,7 +236,7 @@ function scheduleParse(next: string): void {
   }, 150)
 }
 function cancelParse(): void {
-  if (parseTimer !== null) clearTimeout(parseTimer)
+  if (parseTimer !== null) timers.clear(parseTimer)
   parseTimer = null
 }
 const layout = computed(() => layoutChart(parsed.value, {}))
@@ -283,13 +293,6 @@ function unavailableReason(source: string): CopyKey {
   return parseChart(source).issues.some((issue) => issue.code === 'tooLarge')
     ? 'editor.visualTooLong'
     : 'editor.visualUnavailable'
-}
-
-const timers = {
-  set: (run: () => void, ms: number): unknown => setTimeout(run, ms),
-  clear: (handle: unknown): void => {
-    clearTimeout(handle as ReturnType<typeof setTimeout>)
-  },
 }
 
 function exportCopy(): Promise<void> {

@@ -1,11 +1,18 @@
+import { cpus } from 'node:os'
+
 import { defineConfig } from '@playwright/test'
 
-// Every spec launches its own persistent Chromium context against the static server in
-// tests/e2e/support, so tests run serially and share no browser state.
+const isWebKit = process.env.E2E_BROWSER === 'webkit'
+const localWorkers = Math.min(4, Math.max(2, Math.floor(cpus().length / 2)))
+
+// File-level parallelism (`fullyParallel: false`): each spec isolates its own Wrangler persist dir,
+// ports, Access proxy, and persistent browser profile while preserving sequential test order inside
+// stateful specs. `milestone-d-webkit.spec.ts` duplicates Chromium MD-1/MD-3 and runs on WebKit only.
 export default defineConfig({
   testDir: 'tests/e2e',
+  testIgnore: isWebKit ? [] : ['**/milestone-d-webkit.spec.ts'],
   fullyParallel: false,
-  workers: 1,
+  workers: process.env.CI ? 2 : localWorkers,
   retries: 0,
   forbidOnly: Boolean(process.env.CI),
   timeout: 90_000,

@@ -585,13 +585,15 @@ for (const device of [
       expect(box.height).toBeGreaterThanOrEqual(44)
       expect(Math.abs(box.top - (toolbarBoxes[0]?.top ?? box.top))).toBeLessThanOrEqual(2)
     }
-    await page.setViewportSize({ width: 320, height: 700 })
-    for (const mode of ['mode-visual', 'mode-source', 'mode-preview']) {
-      await page.getByTestId(mode).tap()
-      const overflow = await page.evaluate(
-        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      )
-      expect(overflow, mode).toBeLessThanOrEqual(0)
+    if (device.name === 'iPhone') {
+      await page.setViewportSize({ width: 320, height: 700 })
+      for (const mode of ['mode-visual', 'mode-source', 'mode-preview']) {
+        await page.getByTestId(mode).tap()
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        )
+        expect(overflow, mode).toBeLessThanOrEqual(0)
+      }
     }
   })
 }
@@ -640,10 +642,14 @@ test('B3-8. chord labels on a dense line never overlap and start at their anchor
   for (const box of boxes) expect(Math.abs(box.left - box.anchor)).toBeLessThanOrEqual(1)
 })
 
-for (const colorScheme of ['light', 'dark'] as const) {
-  test(`B3-9. accessibility in ${colorScheme}: Visual, Source with a diagnostic, and Preview @webkit`, async () => {
-    const page = await enrolledOffline({ colorScheme })
-    await openEditor(page, 9)
+test('B3-9. accessibility in light and dark: Visual, Source with a diagnostic, and Preview @webkit', async () => {
+  const page = await enrolledOffline({ colorScheme: 'light' })
+  await openEditor(page, 9)
+  await expect(visual(page)).toBeVisible()
+
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    await page.getByTestId('mode-visual').click()
     await expect(visual(page)).toBeVisible()
     expect(await seriousAxeViolations(page, `visual ${colorScheme}`)).toEqual([])
     await page.getByTestId('editor-more').click()
@@ -651,30 +657,34 @@ for (const colorScheme of ['light', 'dark'] as const) {
     expect(await seriousAxeViolations(page, `editor menu ${colorScheme}`)).toEqual([])
     await page.keyboard.press('Escape')
     await page.getByTestId('mode-source').click()
-    await sourceContent(page).click()
-    await page.keyboard.press('ControlOrMeta+End')
-    await page.keyboard.type('\n{key: Q}')
-    await expect(page.getByTestId('source-issues')).toContainText(t('lint.invalidKey'))
-    // The underline is the override, not CodeMirror's background image, which CSP would block.
-    const underline = page.locator('[data-testid="source-editor"] .cm-lintRange-warning').first()
-    await expect(underline).toBeVisible()
-    expect(
-      await underline.evaluate((element) => {
-        const style = getComputedStyle(element)
-        return [style.backgroundImage, style.textDecorationLine, style.textDecorationStyle]
-      }),
-    ).toEqual(['none', 'underline', 'wavy'])
-    // CodeMirror's own styles reached its shadow root (a constructed stylesheet, §4.1).
-    const display = await page
-      .locator('[data-testid="source-editor"] .cm-editor')
-      .evaluate((element) => getComputedStyle(element).display)
-    expect(display).toBe('flex')
+    if (colorScheme === 'light') {
+      await sourceContent(page).click()
+      await page.keyboard.press('ControlOrMeta+End')
+      await page.keyboard.type('\n{key: Q}')
+      await expect(page.getByTestId('source-issues')).toContainText(t('lint.invalidKey'))
+      // The underline is the override, not CodeMirror's background image, which CSP would block.
+      const underline = page.locator('[data-testid="source-editor"] .cm-lintRange-warning').first()
+      await expect(underline).toBeVisible()
+      expect(
+        await underline.evaluate((element) => {
+          const style = getComputedStyle(element)
+          return [style.backgroundImage, style.textDecorationLine, style.textDecorationStyle]
+        }),
+      ).toEqual(['none', 'underline', 'wavy'])
+      // CodeMirror's own styles reached its shadow root (a constructed stylesheet, §4.1).
+      const display = await page
+        .locator('[data-testid="source-editor"] .cm-editor')
+        .evaluate((element) => getComputedStyle(element).display)
+      expect(display).toBe('flex')
+    } else {
+      await expect(page.getByTestId('source-issues')).toContainText(t('lint.invalidKey'))
+    }
     expect(await seriousAxeViolations(page, `source ${colorScheme}`)).toEqual([])
     await page.getByTestId('mode-preview').click()
     expect(await seriousAxeViolations(page, `preview ${colorScheme}`)).toEqual([])
-    test.info().annotations.push({ type: 'engine', description: ENGINE })
-  })
-}
+  }
+  test.info().annotations.push({ type: 'engine', description: ENGINE })
+})
 
 test('B3-10. the clipboard carries plain ChordPro text only', async () => {
   const page = await enrolledOffline()
@@ -713,20 +723,21 @@ test('B3-10. the clipboard carries plain ChordPro text only', async () => {
   expect(await storedSource(page, arrangementOf(10))).toBe(text)
 })
 
-for (const size of [
-  { name: 'wide', viewport: { width: 1280, height: 900 }, fontSize: null },
-  { name: 'narrow', viewport: { width: 390, height: 844 }, fontSize: null },
-  // A larger default font moves Tailwind's 64rem breakpoint past 1100 px: the layout and the
-  // palette's placement must agree on it (Opus R2).
-  { name: 'large default font', viewport: { width: 1100, height: 800 }, fontSize: 20 },
-]) {
-  test(`B3-11. ${size.name}: [ in Visual opens the palette's chord field, and Enter inserts`, async () => {
-    const page = await enrolledOffline({ viewport: size.viewport })
-    if (size.fontSize !== null) {
-      const cdp = await page.context().newCDPSession(page)
+test("B3-11. wide, narrow & large default font: [ in Visual opens the palette's chord field, and Enter inserts", async () => {
+  const page = await enrolledOffline({ viewport: { width: 1280, height: 900 } })
+  const cdp = await page.context().newCDPSession(page)
+  for (const [index, size] of [
+    { song: 5, viewport: { width: 1280, height: 900 }, fontSize: 16 },
+    { song: 6, viewport: { width: 390, height: 844 }, fontSize: 16 },
+    // A larger default font moves Tailwind's 64rem breakpoint past 1100 px: the layout and the
+    // palette's placement must agree on it (Opus R2).
+    { song: 11, viewport: { width: 1100, height: 800 }, fontSize: 20 },
+  ].entries()) {
+    await page.setViewportSize(size.viewport)
+    if (index > 0 || size.fontSize !== 16) {
       await cdp.send('Page.setFontSizes', { fontSizes: { standard: size.fontSize } })
     }
-    await openEditor(page, 5)
+    await openEditor(page, size.song)
     const lyric = visual(page).locator('.ce-lyric').first()
     await lyric.click()
     await caretAfter(lyric, 'Amaz', 'Amazing')
@@ -739,11 +750,11 @@ for (const size of [
     // Typing immediately after inserting a chord continues right after the chord, never at the top.
     await page.keyboard.type('!')
     await savedState(page)
-    expect(await storedSource(page, arrangementOf(5))).toBe(
-      seeded(5).replace('Amazing', 'Amaz[Am]!ing'),
+    expect(await storedSource(page, arrangementOf(size.song))).toBe(
+      seeded(size.song).replace('Amazing', 'Amaz[Am]!ing'),
     )
-  })
-}
+  }
+})
 
 test('B3-12. while a confirmed switch waits on the network, the chart takes nothing and a second Switch waits', async () => {
   session = await launch(profile)
@@ -773,8 +784,6 @@ test('B3-12. while a confirmed switch waits on the network, the chart takes noth
     await page.keyboard.press('Enter')
     await page.keyboard.press('Shift+Enter')
     await page.keyboard.type('x')
-    await page.waitForTimeout(1500)
-    expect(await storedSource(page, arrangementOf(1))).toBe(seeded(1))
     expect(await content.evaluate((element) => element.textContent)).toBe(
       seeded(1).replaceAll('\n', ''),
     )
@@ -786,8 +795,12 @@ test('B3-12. while a confirmed switch waits on the network, the chart takes noth
     await content.click()
     await page.keyboard.press('Control+End')
     await page.keyboard.press('Enter')
-    await page.waitForTimeout(1500)
+    // Single negative wait past DEBOUNCE_MS (800 ms) verifying neither locked attempt persisted.
+    await page.waitForTimeout(950)
     expect(await storedSource(page, arrangementOf(1))).toBe(seeded(1))
+    expect(await content.evaluate((element) => element.textContent)).toBe(
+      seeded(1).replaceAll('\n', ''),
+    )
   } finally {
     release()
   }
