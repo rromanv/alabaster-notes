@@ -674,7 +674,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       ;(window as unknown as { __e2Audio: { freqHz: number } }).__e2Audio.freqHz =
         440 * 2 ** (18 / 1200)
     })
-    await page.clock.runFor(120)
+    await page.clock.runFor(180)
     await expect(page.getByTestId('tuner-note')).toHaveText('A4')
     await expect(page.getByTestId('tuner-direction')).toHaveText(t('tuner.tuneDown'))
 

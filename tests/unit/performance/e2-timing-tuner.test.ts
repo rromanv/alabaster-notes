@@ -64,7 +64,7 @@ class FakeAudioContext implements MetronomeAudioContextLike {
   state = 'running'
   currentTime = 0
   readonly destination = { id: 'dest' }
-  readonly outputLatency = 0
+  outputLatency = 0
   readonly oscillators: FakeOscRecord[] = []
   resumeCalls = 0
   closeCalls = 0
@@ -490,6 +490,86 @@ describe('StageMetronome (drift-free scheduler, compound meters, count-in & sile
     expect(blocked.snapshot.currentBeat?.stepIndex).toBe(1)
     blocked.dispose()
   })
+
+  it('handles WebKit state flip before statechange without bursting beats, avoids outputLatency double-clicks, and recreates closed AudioContext on retry', () => {
+    // 1. WebKit sets ctx.state = 'interrupted' before dispatching 'statechange' -> zero 16-beat jump
+    const host = new FakeSchedulerHost()
+    let activeCtx = new FakeAudioContext()
+    let createdCount = 0
+    const metronome = new StageMetronome({
+      createAudioContext: () => {
+        createdCount++
+        activeCtx = new FakeAudioContext()
+        return activeCtx
+      },
+      audioSessionHost: null,
+      nowMs: () => host.nowMs,
+      setIntervalFn: host.setInterval,
+      clearIntervalFn: host.clearInterval,
+      setTimeoutFn: host.setTimeout,
+      clearTimeoutFn: host.clearTimeout,
+      requestFrame: host.requestFrame,
+      cancelFrame: host.cancelFrame,
+      doc: null,
+      win: null,
+    })
+
+    metronome.setBpm(120)
+    metronome.setClickEnabled(true)
+    metronome.start()
+    host.advance(1100, activeCtx, 25) // ~beat 3 (seq 3)
+    const seqBefore = metronome.snapshot.currentBeat?.stepSeq ?? 0
+    expect(seqBefore).toBeGreaterThanOrEqual(2)
+
+    // Mutate state WITHOUT firing 'statechange' and advance one 25 ms scheduler tick
+    activeCtx.state = 'interrupted'
+    host.advance(25, undefined, 25)
+    expect(metronome.snapshot.audioStatus).toBe('silent-fallback')
+    expect((metronome.snapshot.currentBeat?.stepSeq ?? 0) - seqBefore).toBeLessThanOrEqual(1)
+
+    // 2. Closed AudioContext is replaced cleanly on retryAudio()
+    activeCtx.state = 'closed'
+    metronome.retryAudio()
+    expect(createdCount).toBe(2)
+    expect(metronome.snapshot.audioStatus).toBe('ready')
+    metronome.stop()
+    metronome.dispose()
+
+    // 3. Non-zero outputLatency: mid-bar meter change never re-schedules an already-started click or adds latency drift
+    const latHost = new FakeSchedulerHost()
+    const latCtx = new FakeAudioContext()
+    latCtx.outputLatency = 0.05 // 50 ms output latency
+    const latMetro = new StageMetronome({
+      createAudioContext: () => latCtx,
+      audioSessionHost: null,
+      nowMs: () => latHost.nowMs,
+      setIntervalFn: latHost.setInterval,
+      clearIntervalFn: latHost.clearInterval,
+      setTimeoutFn: latHost.setTimeout,
+      clearTimeoutFn: latHost.clearTimeout,
+      requestFrame: latHost.requestFrame,
+      cancelFrame: latHost.cancelFrame,
+      doc: null,
+      win: null,
+    })
+    latMetro.setBpm(120)
+    latMetro.setClickEnabled(true)
+    latMetro.start() // beat 1 scheduled at 0.0s, visual target at 0.05s
+    latHost.advance(520, latCtx, 10) // beat 2 scheduled at 0.50s (already sounding!), targetAudioSec 0.55s (> 0.52 + 0.015)
+    const sig34 = parseTimeSignature('3/4')
+    expect(sig34).not.toBeNull()
+    if (sig34 !== null) {
+      latMetro.setTimeSignature(sig34)
+    }
+    latHost.advance(520, latCtx, 10) // advance past t=1.0s
+    const scheduledTimes = latCtx.oscillators.map((o) => o.startedAt)
+    // Expect beat 1 (~0.0), beat 2 (~0.5), beat 3 (~1.0) — no duplicate at 0.52 and no +0.05 latency drift at 1.05
+    expect(scheduledTimes).toHaveLength(3)
+    expect(scheduledTimes[0]).toBeCloseTo(0.0, 2)
+    expect(scheduledTimes[1]).toBeCloseTo(0.5, 2)
+    expect(scheduledTimes[2]).toBeCloseTo(1.0, 2)
+    latMetro.dispose()
+  })
 })
 
 describe('Pitch detection & instrument presets (synthetic waveforms, zero dependencies)', () => {
@@ -614,7 +694,8 @@ describe('Pitch detection & instrument presets (synthetic waveforms, zero depend
     expect(flatE2.gaugeCents).toBe(-50)
     expect(flatE2.direction).toBe('flat')
 
-    // PitchSmoother smooths jitter, holds briefly on silence, and resets cleanly on large string jump
+    // PitchSmoother smooths jitter, holds briefly on silence, rejects single-frame octave glitches,
+    // and flushes cleanly after two consecutive agreeing frames on a new string
     const smoother = new PitchSmoother({ windowSize: 5, holdMs: 500 })
     expect(smoother.push(440.2, 0)).toBeCloseTo(440.2, 2)
     expect(smoother.push(439.8, 50)).toBeCloseTo(440.2, 2)
@@ -622,7 +703,10 @@ describe('Pitch detection & instrument presets (synthetic waveforms, zero depend
     expect(smoother.push(null, 400)).toBeCloseTo(440.0, 2) // held within 500 ms
     expect(smoother.push(null, 700)).toBeNull() // expired
     expect(smoother.push(82.41, 800)).toBeCloseTo(82.41, 2)
-    expect(smoother.push(329.63, 850)).toBeCloseTo(329.63, 2) // > 200 cents jump flushes history
+    expect(smoother.push(164.82, 850)).toBeCloseTo(82.41, 2) // single-frame octave glitch rejected
+    expect(smoother.push(82.41, 900)).toBeCloseTo(82.41, 2)
+    expect(smoother.push(329.63, 950)).toBeCloseTo(82.41, 2) // frame 1 of real string jump waits
+    expect(smoother.push(329.63, 1000)).toBeCloseTo(329.63, 2) // frame 2 confirms and flushes history
   })
 })
 
@@ -666,6 +750,7 @@ describe('TunerController (strictly in-memory lifecycle, privacy & race protecti
       ctx.state = 'closed'
       return Promise.resolve()
     })
+    const ctxStateListeners = new Set<EventListener>()
     const ctx: TunerAudioContextLike & { state: string } = {
       state: initialState,
       sampleRate: 48_000,
@@ -673,6 +758,12 @@ describe('TunerController (strictly in-memory lifecycle, privacy & race protecti
       close: closeSpy,
       createMediaStreamSource: () => source,
       createAnalyser: () => analyser,
+      addEventListener: (type, fn) => {
+        if (type === 'statechange') ctxStateListeners.add(fn)
+      },
+      removeEventListener: (type, fn) => {
+        if (type === 'statechange') ctxStateListeners.delete(fn)
+      },
     }
     return {
       host,
@@ -687,6 +778,10 @@ describe('TunerController (strictly in-memory lifecycle, privacy & race protecti
       getLastBuffer: () => lastTargetBuffer,
       fireTrackEnded: () => {
         for (const fn of trackListeners) fn(new Event('ended'))
+      },
+      fireCtxState: (nextState: string) => {
+        ctx.state = nextState
+        for (const fn of ctxStateListeners) fn(new Event('statechange'))
       },
     }
   }
@@ -746,12 +841,20 @@ describe('TunerController (strictly in-memory lifecycle, privacy & race protecti
     expect(controller.snapshot.status).toBe('error')
     expect(env.stopSpy).toHaveBeenCalledTimes(2)
 
+    // Re-start and verify AudioContext 'suspended' interruption (older WebKit) releases hardware
+    env.ctx.state = 'running'
+    await controller.start()
+    expect(controller.snapshot.status).toBe('listening')
+    env.fireCtxState('suspended')
+    expect(controller.snapshot.status).toBe('error')
+    expect(env.stopSpy).toHaveBeenCalledTimes(3)
+
     // Re-start and verify visibilitychange hidden stops immediately
     env.ctx.state = 'running'
     await controller.start()
     fakeDoc.setHidden(true)
     expect(controller.snapshot.status).toBe('idle')
-    expect(env.stopSpy).toHaveBeenCalledTimes(3)
+    expect(env.stopSpy).toHaveBeenCalledTimes(4)
     controller.dispose()
   })
 

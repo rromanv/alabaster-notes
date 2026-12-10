@@ -133,13 +133,14 @@ export function evaluateTunerReading(
     }
   }
 
+  const refScale = referenceA4Hz / DEFAULT_REFERENCE_A4_HZ
   let target: TunerStringTarget | undefined =
     lockedStringId === null ? undefined : preset.strings.find((item) => item.id === lockedStringId)
 
   if (target === undefined) {
     let bestDist = Number.POSITIVE_INFINITY
     for (const candidate of preset.strings) {
-      const dist = Math.abs(1200 * Math.log2(frequencyHz / candidate.frequencyHz))
+      const dist = Math.abs(1200 * Math.log2(frequencyHz / (candidate.frequencyHz * refScale)))
       if (dist < bestDist) {
         bestDist = dist
         target = candidate
@@ -162,7 +163,9 @@ export function evaluateTunerReading(
     }
   }
 
-  const rawCents = Math.round(1200 * Math.log2(frequencyHz / chosen.frequencyHz))
+  const scaledFreq = chosen.frequencyHz * refScale
+  const resolvedTarget = refScale === 1 ? chosen : { ...chosen, frequencyHz: scaledFreq }
+  const rawCents = Math.round(1200 * Math.log2(frequencyHz / scaledFreq))
   const direction: TuningDirection =
     Math.abs(rawCents) <= IN_TUNE_CENTS_THRESHOLD ? 'in-tune' : rawCents < 0 ? 'flat' : 'sharp'
 
@@ -171,7 +174,7 @@ export function evaluateTunerReading(
     octave: chosen.octave,
     noteLabel: chosen.label,
     frequencyHz,
-    targetString: chosen,
+    targetString: resolvedTarget,
     cents: rawCents,
     gaugeCents: Math.max(-50, Math.min(50, rawCents)),
     direction,

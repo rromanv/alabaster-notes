@@ -188,6 +188,7 @@ export class PitchSmoother {
   #samples: number[] = []
   #lastValidFreq: number | null = null
   #lastValidAtMs = 0
+  #pendingJumpFreq: number | null = null
 
   constructor(options?: { readonly windowSize?: number; readonly holdMs?: number }) {
     this.#windowSize = Math.max(1, options?.windowSize ?? 5)
@@ -196,10 +197,24 @@ export class PitchSmoother {
 
   push(frequencyHz: number | null, nowMs: number): number | null {
     if (frequencyHz !== null && Number.isFinite(frequencyHz) && frequencyHz > 0) {
-      // Flush stale history when jumping sharply (> ~2 semitones) so tuning a new string responds fast.
+      // Require two consecutive agreeing frames (> 200 cents away) before flushing history so
+      // single-frame octave glitches are ignored while real string changes still snap quickly.
       if (this.#lastValidFreq !== null) {
         const jumpCents = Math.abs(1200 * Math.log2(frequencyHz / this.#lastValidFreq))
-        if (jumpCents > 200) this.#samples = []
+        if (jumpCents > 200) {
+          if (
+            this.#pendingJumpFreq !== null &&
+            Math.abs(1200 * Math.log2(frequencyHz / this.#pendingJumpFreq)) <= 200
+          ) {
+            this.#samples = [this.#pendingJumpFreq]
+            this.#pendingJumpFreq = null
+          } else {
+            this.#pendingJumpFreq = frequencyHz
+            return this.#lastValidFreq
+          }
+        } else {
+          this.#pendingJumpFreq = null
+        }
       }
       this.#samples.push(frequencyHz)
       if (this.#samples.length > this.#windowSize) {
@@ -212,6 +227,7 @@ export class PitchSmoother {
       return median
     }
 
+    this.#pendingJumpFreq = null
     if (this.#lastValidFreq !== null && nowMs - this.#lastValidAtMs <= this.#holdMs) {
       return this.#lastValidFreq
     }
@@ -223,5 +239,6 @@ export class PitchSmoother {
     this.#samples = []
     this.#lastValidFreq = null
     this.#lastValidAtMs = 0
+    this.#pendingJumpFreq = null
   }
 }

@@ -573,6 +573,7 @@ function onRetryAudio(): void {
 function onOpenTuner(): void {
   if (readiness.resuming) return
   metronome.stop()
+  metronome.resetAudioContext()
   timingOpen.value = false
   activeChord.value = null
   tunerOpen.value = true

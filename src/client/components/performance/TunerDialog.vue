@@ -284,7 +284,16 @@ function onCloseAutoFocus(event: Event): void {
               stroke-width="1"
             />
             <!-- Center ±5 cent sweet-spot band -->
-            <rect x="136.6" y="18" width="26.8" height="14" rx="3" fill="var(--key-pill)" />
+            <rect
+              x="136.6"
+              y="18"
+              width="26.8"
+              height="14"
+              rx="3"
+              fill="var(--key-pill)"
+              stroke="var(--border)"
+              stroke-width="1"
+            />
             <line
               x1="150"
               y1="14"
@@ -347,10 +356,15 @@ function onCloseAutoFocus(event: Event): void {
 
         <!-- Instrument string targets (hidden in Chromatic mode) -->
         <div v-if="activePreset.strings.length > 0" class="flex flex-col gap-1.5">
-          <span class="text-xs font-medium text-muted-foreground">
+          <span id="tuner-strings-label" class="text-xs font-medium text-muted-foreground">
             {{ t('tuner.stringsLabel') }}
           </span>
-          <div class="flex flex-wrap gap-1.5" data-testid="tuner-strings">
+          <div
+            role="group"
+            aria-labelledby="tuner-strings-label"
+            class="flex flex-wrap gap-1.5"
+            data-testid="tuner-strings"
+          >
             <Button
               v-for="str in activePreset.strings"
               :key="str.id"

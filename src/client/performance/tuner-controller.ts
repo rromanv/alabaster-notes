@@ -382,7 +382,7 @@ export class TunerController {
     const onCtxState: EventListener = () => {
       if (gen !== this.#sessionGen || this.#disposed) return
       const state: string = ctx.state
-      if (state === 'interrupted' || state === 'closed') {
+      if (state === 'interrupted' || state === 'suspended' || state === 'closed') {
         this.#sessionGen++
         this.#teardownHardware()
         this.#smoother.reset()

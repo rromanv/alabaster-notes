@@ -84,6 +84,7 @@ export interface StageMetronomeOptions {
 
 interface QueuedVisualBeat {
   readonly beat: MetronomeBeatEvent
+  readonly scheduledAtSec: number
   readonly targetAudioSec: number
 }
 
@@ -389,6 +390,9 @@ export class StageMetronome {
 
   #unlockAudio(): void {
     const opId = ++this.#audioOpId
+    if (this.#ctx !== null && this.#ctx.state === 'closed') {
+      this.#closeContext()
+    }
     if (this.#ctx === null) {
       let created: MetronomeAudioContextLike | null = null
       try {
@@ -529,16 +533,26 @@ export class StageMetronome {
     const nowMs = this.#nowMs()
     const currentAudioSec = ctx?.currentTime ?? 0
 
-    // Discard any events already shown or past; roll back to the earliest unshown queued step.
+    // Any queued beat whose audio already began sounding advances visual state once rather than
+    // rolling back and re-scheduling; roll back master state to the earliest future audio step.
     const unshown = this.#visualQueue.filter((entry) => entry.beat.stepSeq > this.#lastEmittedSeq)
-    const firstUnshown = unshown[0]
-    if (firstUnshown !== undefined) {
-      const b = firstUnshown.beat
+    let firstFuture: QueuedVisualBeat | undefined
+    for (const entry of unshown) {
+      if (entry.scheduledAtSec <= currentAudioSec) {
+        this.#lastEmittedSeq = entry.beat.stepSeq
+        this.#currentBeat = entry.beat
+      } else if (firstFuture === undefined) {
+        firstFuture = entry
+      }
+    }
+
+    if (firstFuture !== undefined) {
+      const b = firstFuture.beat
       this.#stepIndex = b.stepIndex
       this.#barIndex = b.barIndex
       this.#inCountIn = b.isCountIn
       this.#nextStepSeq = b.stepSeq
-      const deltaMs = Math.max(0, (firstUnshown.targetAudioSec - currentAudioSec) * 1000)
+      const deltaMs = Math.max(0, (firstFuture.scheduledAtSec - currentAudioSec) * 1000)
       this.#nextStepMonoMs = nowMs + deltaMs
     } else {
       const deltaMs = Math.max(0, (this.#nextStepAudioSec - currentAudioSec) * 1000)
@@ -596,7 +610,11 @@ export class StageMetronome {
           typeof this.#ctx.outputLatency === 'number' && Number.isFinite(this.#ctx.outputLatency)
             ? Math.max(0, this.#ctx.outputLatency)
             : 0
-        this.#visualQueue.push({ beat, targetAudioSec: scheduledAt + latency })
+        this.#visualQueue.push({
+          beat,
+          scheduledAtSec: scheduledAt,
+          targetAudioSec: scheduledAt + latency,
+        })
         this.#nextStepAudioSec += stepSec
         if (this.#clickEnabled && !this.#scheduleOscillator(this.#ctx, beat, scheduledAt)) {
           this.#audioStatus = 'silent-fallback'
@@ -608,6 +626,17 @@ export class StageMetronome {
         guard++
       }
       return
+    }
+
+    // WebKit can flip ctx.state (e.g. 'interrupted') before dispatching 'statechange'; hand off
+    // cleanly before running the monotonic loop so a stale #nextStepMonoMs never bursts ahead.
+    if (this.#clockMode === 'audio') {
+      this.#stopActiveNodes()
+      this.#switchAudioToMonotonic()
+      if (this.#clickEnabled) {
+        this.#audioStatus = 'silent-fallback'
+      }
+      this.#emit()
     }
 
     // Monotonic drift-free clock (visual-only or silent fallback).
