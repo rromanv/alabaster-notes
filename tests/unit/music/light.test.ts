@@ -6,10 +6,15 @@ import { describe, expect, it } from 'vitest'
 
 import { parseChart } from '@/music'
 import {
+  DEFAULT_BPM,
+  DEFAULT_TIME_SIGNATURE,
   formatDuration,
   lyricsOf,
   parseDurationSeconds,
+  parseTempoBpm,
+  parseTimeSignature,
   readHeader,
+  resolveChartTiming,
   updateDirectives,
   type DirectiveChange,
 } from '@/music/light'
@@ -91,6 +96,46 @@ describe('readHeader', () => {
     expect(formatDuration(270)).toBe('4:30')
     expect(formatDuration(45)).toBe('0:45')
     expect(formatDuration(3930)).toBe('1:05:30')
+  })
+
+  it('parses {tempo} and {time} including compound worship meters and resolves chart timing', () => {
+    expect(parseTempoBpm('76')).toBe(76)
+    expect(parseTempoBpm('72 bpm')).toBe(72)
+    expect(parseTempoBpm('120.6 BPM')).toBe(121)
+    expect(parseTempoBpm('Slow')).toBeNull()
+    expect(parseTempoBpm('0')).toBeNull()
+    expect(parseTempoBpm('400')).toBeNull()
+
+    expect(parseTimeSignature('4/4')).toMatchObject({
+      beatsPerBar: 4,
+      stepsPerBar: 4,
+      subdivisionsPerBeat: 1,
+      isCompound: false,
+      label: '4/4',
+    })
+    expect(parseTimeSignature('C')).toEqual(DEFAULT_TIME_SIGNATURE)
+    expect(parseTimeSignature('6/8')).toMatchObject({
+      beatsPerBar: 2,
+      stepsPerBar: 6,
+      subdivisionsPerBeat: 3,
+      isCompound: true,
+      label: '6/8',
+    })
+    expect(parseTimeSignature('12/8')).toMatchObject({
+      beatsPerBar: 4,
+      stepsPerBar: 12,
+      subdivisionsPerBeat: 3,
+      isCompound: true,
+    })
+    expect(parseTimeSignature('4/3')).toBeNull()
+
+    expect(resolveChartTiming({ tempo: 'Slow', time: null })).toEqual({
+      bpm: DEFAULT_BPM,
+      hasChartTempo: false,
+      rawTempo: 'Slow',
+      timeSignature: DEFAULT_TIME_SIGNATURE,
+      hasChartTime: false,
+    })
   })
 })
 

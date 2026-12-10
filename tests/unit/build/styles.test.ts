@@ -232,6 +232,7 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + app dark + all 7 Perfo
     expect(contrast(ring, bg)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(chord, card)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(chord, bg)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(chord, raised)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(chord, chorusSurface)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(chord, bridgeSurface)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(keyPillFg, keyPill)).toBeGreaterThanOrEqual(4.5)

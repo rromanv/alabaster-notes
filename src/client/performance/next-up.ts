@@ -1,5 +1,5 @@
 import type { ResolvedSetlistEntry } from '@/db/library/live'
-import { isKeyValue, KEY_VALUE, readHeader } from '@/music/light'
+import { isKeyValue, KEY_VALUE, parseTempoBpm, readHeader } from '@/music/light'
 import { missingArrangementName } from '@/setlists/use-setlists'
 
 export interface NextUpInfo {
@@ -13,7 +13,6 @@ export interface NextUpInfo {
   readonly status: ResolvedSetlistEntry['status']
 }
 
-const BPM_ONLY_RE = /^\d{1,3}$/
 const CHROMA_BY_LETTER: Readonly<Record<string, number>> = {
   C: 0,
   D: 2,
@@ -108,8 +107,10 @@ export function buildNextUpInfo(
     header === null ? null : resolveNextUpKey(header.key, nextEntry.entry.keyOverride)
   const rawCapo = options.capoApplicable ? (nextEntry.entry.capoOverride ?? 0) : 0
   const effectiveCapo = Math.min(11, Math.max(0, rawCapo))
-  const tempo = header?.tempo?.trim() || null
-  const tempoIsBpm = tempo !== null && BPM_ONLY_RE.test(tempo)
+  const rawTempo = header?.tempo?.trim() || null
+  const parsedBpm = parseTempoBpm(rawTempo)
+  const tempo = parsedBpm !== null ? String(parsedBpm) : rawTempo
+  const tempoIsBpm = parsedBpm !== null
   const cue = nextEntry.entry.notes?.trim() || null
 
   return {
