@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 
+import BrandMark from '@/components/BrandMark.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
 import RecoveryNotice from '@/components/RecoveryNotice.vue'
 import { Alert } from '@/components/ui/alert'
@@ -245,9 +246,15 @@ function dismissUpdate(): void {
       data-testid="sidebar"
       class="sticky top-0 hidden h-dvh shrink-0 flex-col gap-1 border-r bg-background pt-[calc(1rem+env(safe-area-inset-top))] pr-3 pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] md:flex md:w-20 lg:w-60"
     >
-      <p class="hidden px-3 pb-3 text-base font-semibold tracking-tight lg:block">
-        {{ t('app.name') }}
-      </p>
+      <div
+        class="flex items-center justify-center gap-2.5 px-2 pb-3 lg:justify-start lg:px-3"
+        data-testid="sidebar-brand"
+      >
+        <BrandMark class="size-7 shrink-0" />
+        <p class="hidden text-base font-semibold tracking-tight lg:block">
+          {{ t('app.name') }}
+        </p>
+      </div>
       <RouterLink
         v-for="item in navItems"
         :key="item.to"

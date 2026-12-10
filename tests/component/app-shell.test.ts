@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { documentTitle, t } from '@/copy/en'
 import AppShell from '@/layouts/AppShell.vue'
+import { applyAppTheme } from '@/lib/theme'
 import { createAppRouter, createStandaloneWebHistory, isStandalonePwa } from '@/router'
 
 import { mountWithApp, type Mounted } from './mount'
@@ -71,6 +72,60 @@ describe('AppShell', () => {
     expect(notice.text()).toContain(t('recovery.chunkFailed'))
     await notice.get('button').trigger('click')
     expect(mounted.services.calls).toEqual(['reload'])
+  })
+
+  it('renders the adaptive BrandMark in the sidebar and Settings About card', async () => {
+    mounted = await mountWithApp(AppShell, '/settings')
+    const sidebarBrand = mounted.wrapper.get('[data-testid="sidebar-brand"]')
+    expect(sidebarBrand.find('[data-testid="brand-mark"]').exists()).toBe(true)
+    expect(sidebarBrand.text()).toContain(t('app.name'))
+
+    const aboutBrand = mounted.wrapper.get('[data-testid="about-brand"]')
+    expect(aboutBrand.find('[data-testid="brand-mark"]').exists()).toBe(true)
+    expect(aboutBrand.text()).toContain(t('app.name'))
+    expect(aboutBrand.text()).toContain(t('app.tagline'))
+  })
+
+  it('syncs both theme-color metas and adaptive SVG favicon links across light, dark, and system themes', () => {
+    document.head.innerHTML = `
+      <meta name="theme-color" content="#FCF8F3" media="(prefers-color-scheme: light)" />
+      <meta name="theme-color" content="#141210" media="(prefers-color-scheme: dark)" />
+      <link rel="icon" href="/icon-light.svg" type="image/svg+xml" media="(prefers-color-scheme: light)" data-theme-icon="light" />
+      <link rel="icon" href="/icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)" data-theme-icon="dark" />
+    `
+    try {
+      applyAppTheme('dark')
+      expect(document.documentElement.dataset.theme).toBe('dark')
+      const darkMetas = [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')]
+      expect(darkMetas.map((m) => [m.content, m.getAttribute('media')])).toEqual([
+        ['#141210', null],
+        ['#141210', null],
+      ])
+      const darkIcons = [...document.querySelectorAll<HTMLLinkElement>('link[data-theme-icon]')]
+      expect(darkIcons.map((l) => [l.getAttribute('href'), l.getAttribute('media')])).toEqual([
+        ['/icon-dark.svg', null],
+        ['/icon-dark.svg', null],
+      ])
+
+      applyAppTheme('light')
+      expect(document.documentElement.dataset.theme).toBe('light')
+      const lightIcons = [...document.querySelectorAll<HTMLLinkElement>('link[data-theme-icon]')]
+      expect(lightIcons.map((l) => [l.getAttribute('href'), l.getAttribute('media')])).toEqual([
+        ['/icon-light.svg', null],
+        ['/icon-light.svg', null],
+      ])
+
+      applyAppTheme('system')
+      expect(document.documentElement.dataset.theme).toBeUndefined()
+      const systemIcons = [...document.querySelectorAll<HTMLLinkElement>('link[data-theme-icon]')]
+      expect(systemIcons.map((l) => [l.getAttribute('href'), l.getAttribute('media')])).toEqual([
+        ['/icon-light.svg', '(prefers-color-scheme: light)'],
+        ['/icon-dark.svg', '(prefers-color-scheme: dark)'],
+      ])
+    } finally {
+      delete document.documentElement.dataset.theme
+      document.head.innerHTML = ''
+    }
   })
 })
 

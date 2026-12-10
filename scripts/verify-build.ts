@@ -16,8 +16,10 @@ import {
   isForeignUrl,
 } from './html-checks.ts'
 
-// `_headers` is Cloudflare static-asset configuration (PLAN.md §7), never served or precached.
+// `_headers` is Cloudflare config; `splash/**` PNGs are cached natively by iOS SpringBoard.
 const NOT_PRECACHED = new Set(['sw.js', 'robots.txt', '_headers'])
+const isNotPrecached = (file: string): boolean =>
+  NOT_PRECACHED.has(file) || file.startsWith('splash/')
 // Minifiers may emit the define as a "", '' or `` string literal.
 const BUILD_ID_LITERAL = /["'`](\d{14}-[0-9a-f]{8})["'`]/g
 const MANIFEST_START = '[{"integrity":"sha384-'
@@ -77,7 +79,7 @@ async function verifyManifestEntries(dist: string, files: string[], sw: string):
   if (manifest === null) return
   const expected = new Map<string, Entry>()
   for (const file of files) {
-    if (NOT_PRECACHED.has(file)) continue
+    if (isNotPrecached(file)) continue
     const bytes = await readFile(join(dist, file))
     const url = file === 'index.html' ? '/' : `/${file}`
     const revision = file.startsWith('assets/') ? null : digest('md5', bytes, 'hex')

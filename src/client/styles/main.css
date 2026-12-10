@@ -816,3 +816,45 @@ html[data-perf-contrast='high'][data-perf-theme='system'][data-theme='dark'] {
 [data-perf-chart] [data-testid='chart-chord']:not([data-chord-status='annotation']) {
   color: var(--perf-chord-color, var(--perf-chord-default));
 }
+
+.boot-splash {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 2rem;
+  background-color: var(--background);
+  color: var(--foreground);
+  text-align: center;
+}
+
+.boot-splash-mark {
+  display: block;
+  width: 5rem;
+  height: 5rem;
+  border-radius: 1.125rem;
+}
+
+.boot-splash-name {
+  margin: 0.25rem 0 0;
+  font-size: 1.375rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.boot-splash-rule {
+  width: 2rem;
+  height: 2px;
+  border-radius: 9999px;
+  background-color: var(--bridge);
+}
+
+.boot-splash-tagline {
+  margin: 0;
+  font-size: 0.875rem;
+  font-style: italic;
+  color: var(--muted-foreground);
+}
