@@ -1,16 +1,25 @@
 import type { Dexie } from 'dexie'
 import { z } from 'zod'
 
+import {
+  DEFAULT_PEDAL_BINDINGS,
+  PEDAL_ACTIONS,
+  deduplicatePedalBindings,
+  normalizeStoredPedalKey,
+  type PedalAction,
+  type PedalBindings,
+} from '@/performance/pedals'
+
 import { libraryTables } from '../records'
 
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
 import { checkIdentity, failureOf, type WriteResult } from './writes'
 
 /**
- * Device preferences (B3 PLAN.md §6.4, C1 PLAN.md §2.2, MUS-07, PERF-03): kept in the library's
- * own `preferences` table, so each songbook on each device has its own, and never written into a
- * chart. They aren't synced entities, so a write has no outbox entry. Every value is checked when
- * read; anything else reads as the default.
+ * Device preferences (B3 PLAN.md §6.4, C1 PLAN.md §2.2, E1 PLAN.md §3.5–3.6, MUS-07, PERF-03):
+ * kept in the library's own `preferences` table, so each songbook on each device has its own,
+ * and never written into a chart. They aren't synced entities, so a write has no outbox entry.
+ * Every value is checked when read; anything else reads as the default.
  */
 export const PERF_FONT_SIZES = [14, 16, 18, 20, 22, 24, 26, 28, 30, 32] as const
 export type PerfFontSize = (typeof PERF_FONT_SIZES)[number]
@@ -20,6 +29,18 @@ export type PerfContrast = 'standard' | 'high'
 export type AppTheme = 'system' | 'light' | 'dark'
 export type PerfTheme = 'system' | 'light' | 'dark'
 export type PerfDisplay = 'chordsAndLyrics' | 'lyricsOnly'
+export type PerfSongScrollMode = 'manual' | 'duration'
+
+export interface SongStageOverride {
+  readonly fontSize?: PerfFontSize
+  readonly scrollSpeed?: number
+  readonly scrollMode?: PerfSongScrollMode
+  readonly updatedAt: number
+}
+
+export type SongStageOverrides = Readonly<Record<string, SongStageOverride>>
+
+export const MAX_SONG_STAGE_OVERRIDES = 500
 
 export interface PreferenceValues {
   'app.theme': AppTheme
@@ -33,6 +54,10 @@ export interface PreferenceValues {
   'perf.display': PerfDisplay
   'perf.scrollSpeed': number
   'perf.swipeNav': boolean
+  /** Device-local Bluetooth HID pedal bindings (E1 PERF-10; excluded from backup ZIPs). */
+  'perf.pedalBindings': PedalBindings
+  /** Device-local per-song zoom & scroll overrides (E1; excluded from backup ZIPs). */
+  'perf.songOverrides': SongStageOverrides
   /** Device-local epoch ms of last browser backup handoff (C2 BAK-05; excluded from backup ZIPs). */
   'backup.lastExportedAt': number | null
 }
@@ -40,7 +65,10 @@ export interface PreferenceValues {
 export type PreferenceKey = keyof PreferenceValues
 export type PreferenceValue<K extends PreferenceKey> = PreferenceValues[K]
 
-/** Portable device preferences included in full backups (never includes `backup.lastExportedAt`). */
+/**
+ * Portable device preferences included in full backups (never includes device-specific keys
+ * `backup.lastExportedAt`, `perf.pedalBindings`, or `perf.songOverrides`).
+ */
 export const BACKUP_PREFERENCE_KEYS = [
   'app.theme',
   'instrument',
@@ -53,7 +81,10 @@ export const BACKUP_PREFERENCE_KEYS = [
   'perf.display',
   'perf.scrollSpeed',
   'perf.swipeNav',
-] as const satisfies readonly Exclude<PreferenceKey, 'backup.lastExportedAt'>[]
+] as const satisfies readonly Exclude<
+  PreferenceKey,
+  'backup.lastExportedAt' | 'perf.pedalBindings' | 'perf.songOverrides'
+>[]
 
 export type BackupPreferenceKey = (typeof BACKUP_PREFERENCE_KEYS)[number]
 export type BackupPreferences = Partial<{ [K in BackupPreferenceKey]: PreferenceValues[K] }>
@@ -62,6 +93,102 @@ const FontSizeSchema = z
   .number()
   .int()
   .refine((n): n is PerfFontSize => (PERF_FONT_SIZES as readonly number[]).includes(n))
+
+const ScrollSpeedSchema = z.number().int().min(1).max(10)
+
+const PedalBindingsSchema: z.ZodType<PedalBindings> = z
+  .record(z.string(), z.unknown())
+  .transform((raw) => {
+    const partial: Partial<Record<PedalAction, string | null>> = {}
+    for (const action of PEDAL_ACTIONS) {
+      if (!Object.hasOwn(raw, action)) continue
+      const entry = raw[action]
+      if (entry === null) {
+        partial[action] = null
+      } else if (typeof entry === 'string') {
+        const normalized = normalizeStoredPedalKey(entry)
+        if (normalized !== null) partial[action] = normalized
+      }
+    }
+    return deduplicatePedalBindings(partial)
+  })
+
+const SongStageOverrideEntrySchema = z
+  .object({
+    fontSize: FontSizeSchema.optional(),
+    scrollSpeed: ScrollSpeedSchema.optional(),
+    scrollMode: z.enum(['manual', 'duration']).optional(),
+    updatedAt: z.number().int().nonnegative(),
+  })
+  .strict()
+  .refine(
+    (entry) =>
+      entry.fontSize !== undefined ||
+      entry.scrollSpeed !== undefined ||
+      entry.scrollMode !== undefined,
+  )
+
+const SongStageOverridesSchema: z.ZodType<SongStageOverrides> = z
+  .record(z.string(), z.unknown())
+  .transform((raw) => {
+    const out: Record<string, SongStageOverride> = {}
+    for (const [songId, value] of Object.entries(raw)) {
+      if (songId.trim() === '' || songId === '__proto__' || songId === 'constructor') continue
+      const parsed = SongStageOverrideEntrySchema.safeParse(value)
+      if (parsed.success) out[songId] = parsed.data
+    }
+    return pruneSongStageOverrides(out)
+  })
+
+/** Evicts oldest entries beyond `MAX_SONG_STAGE_OVERRIDES` so the preference record stays bounded. */
+export function pruneSongStageOverrides(map: SongStageOverrides): SongStageOverrides {
+  const entries = Object.entries(map)
+  if (entries.length <= MAX_SONG_STAGE_OVERRIDES) return map
+  entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+  return Object.fromEntries(entries.slice(0, MAX_SONG_STAGE_OVERRIDES))
+}
+
+export interface SongStageOverridePatch {
+  readonly fontSize?: PerfFontSize | null
+  readonly scrollSpeed?: number | null
+  readonly scrollMode?: PerfSongScrollMode | null
+}
+
+/**
+ * Applies a partial patch for one song's device-local stage settings, dropping empty entries
+ * and pruning beyond `MAX_SONG_STAGE_OVERRIDES`. Passing `null` for `patch` clears the song.
+ */
+export function setSongStageOverride(
+  current: SongStageOverrides,
+  songId: string,
+  patch: SongStageOverridePatch | null,
+  now: number = Date.now(),
+): SongStageOverrides {
+  if (patch === null) {
+    return Object.fromEntries(Object.entries(current).filter(([id]) => id !== songId))
+  }
+  const existing = current[songId]
+  const fontSize =
+    patch.fontSize === undefined ? existing?.fontSize : (patch.fontSize ?? undefined)
+  const scrollSpeed =
+    patch.scrollSpeed === undefined ? existing?.scrollSpeed : (patch.scrollSpeed ?? undefined)
+  const scrollMode =
+    patch.scrollMode === undefined ? existing?.scrollMode : (patch.scrollMode ?? undefined)
+
+  if (fontSize === undefined && scrollSpeed === undefined && scrollMode === undefined) {
+    return Object.fromEntries(Object.entries(current).filter(([id]) => id !== songId))
+  }
+
+  return pruneSongStageOverrides({
+    ...current,
+    [songId]: {
+      ...(fontSize === undefined ? {} : { fontSize }),
+      ...(scrollSpeed === undefined ? {} : { scrollSpeed }),
+      ...(scrollMode === undefined ? {} : { scrollMode }),
+      updatedAt: Math.max(0, Math.round(now)),
+    },
+  })
+}
 
 export const PREFERENCE_SCHEMAS: {
   readonly [K in PreferenceKey]: z.ZodType<PreferenceValues[K]>
@@ -75,8 +202,10 @@ export const PREFERENCE_SCHEMAS: {
   'perf.contrast': z.enum(['standard', 'high']),
   'perf.theme': z.enum(['system', 'light', 'dark']),
   'perf.display': z.enum(['chordsAndLyrics', 'lyricsOnly']),
-  'perf.scrollSpeed': z.number().int().min(1).max(10),
+  'perf.scrollSpeed': ScrollSpeedSchema,
   'perf.swipeNav': z.boolean(),
+  'perf.pedalBindings': PedalBindingsSchema,
+  'perf.songOverrides': SongStageOverridesSchema,
   'backup.lastExportedAt': z.number().int().nonnegative().nullable(),
 }
 
@@ -92,6 +221,8 @@ export const PREFERENCE_DEFAULTS: Readonly<PreferenceValues> = {
   'perf.display': 'chordsAndLyrics',
   'perf.scrollSpeed': 3,
   'perf.swipeNav': true,
+  'perf.pedalBindings': DEFAULT_PEDAL_BINDINGS,
+  'perf.songOverrides': {},
   'backup.lastExportedAt': null,
 }
 

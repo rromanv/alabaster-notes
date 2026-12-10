@@ -50,7 +50,16 @@ export interface Projection {
 export const BOM = '\uFEFF'
 
 /** Directives Edit Details edits (B2 `EditableField`); the first key change is handled apart. */
-const DETAILS = new Set(['title', 'artist', 'composer', 'tempo', 'time', 'copyright', 'language'])
+const DETAILS = new Set([
+  'title',
+  'artist',
+  'composer',
+  'tempo',
+  'time',
+  'duration',
+  'copyright',
+  'language',
+])
 
 /**
  * Common song-header metadata directives emitted by SongSelect, OnSong, and Planning Center

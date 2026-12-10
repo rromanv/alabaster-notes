@@ -5,7 +5,14 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { parseChart } from '@/music'
-import { lyricsOf, readHeader, updateDirectives, type DirectiveChange } from '@/music/light'
+import {
+  formatDuration,
+  lyricsOf,
+  parseDurationSeconds,
+  readHeader,
+  updateDirectives,
+  type DirectiveChange,
+} from '@/music/light'
 
 import { fixture, fixtureNames } from './support'
 
@@ -20,7 +27,7 @@ function edit(source: string, ...changes: DirectiveChange[]): string {
 describe('readHeader', () => {
   it('reads the first value of single fields and every value of list fields', () => {
     const header = readHeader(
-      '{title: Luz}\n{t: Second}\n{artist: Ana}\n{meta: artist Beto}\n{composer: C}\n{key: G}\n{tempo: 76}\n{time: 4/4}\n{copyright: 2026 Ana}\n{meta: language es}\n[G]Luz\n{key: A}',
+      '{title: Luz}\n{t: Second}\n{artist: Ana}\n{meta: artist Beto}\n{composer: C}\n{key: G}\n{tempo: 76}\n{time: 4/4}\n{duration: 4:30}\n{copyright: 2026 Ana}\n{meta: language es}\n[G]Luz\n{key: A}',
     )
     expect(header).toEqual({
       title: 'Luz',
@@ -31,6 +38,7 @@ describe('readHeader', () => {
       key: 'G',
       tempo: '76',
       time: '4/4',
+      duration: '4:30',
       copyright: '2026 Ana',
       language: 'es',
     })
@@ -63,9 +71,26 @@ describe('readHeader', () => {
     expect(header.composers).toEqual(metadata.composer)
     expect(header.tempo).toBe(metadata.tempo)
     expect(header.time).toBe(metadata.time)
+    expect(header.duration).toBe(metadata.duration[0] ?? null)
     expect(header.copyright).toBe(metadata.copyright[0] ?? null)
     expect(header.language).toBe(metadata.language)
     if (metadata.key !== null) expect(header.key).not.toBeNull()
+  })
+
+  it('parses and formats {duration} values in M:SS, H:MM:SS, and integer seconds', () => {
+    expect(parseDurationSeconds('4:30')).toBe(270)
+    expect(parseDurationSeconds('0:45')).toBe(45)
+    expect(parseDurationSeconds('1:05:30')).toBe(3930)
+    expect(parseDurationSeconds('270')).toBe(270)
+    expect(parseDurationSeconds('0:00')).toBeNull()
+    expect(parseDurationSeconds('0')).toBeNull()
+    expect(parseDurationSeconds('4:65')).toBeNull()
+    expect(parseDurationSeconds('-10')).toBeNull()
+    expect(parseDurationSeconds('slow')).toBeNull()
+    expect(parseDurationSeconds('99999')).toBeNull()
+    expect(formatDuration(270)).toBe('4:30')
+    expect(formatDuration(45)).toBe('0:45')
+    expect(formatDuration(3930)).toBe('1:05:30')
   })
 })
 

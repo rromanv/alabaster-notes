@@ -31,6 +31,9 @@ export interface AutoScrollerDeps {
 }
 
 const MAX_DT_MS = 100
+export const MIN_DURATION_SCROLL_SECONDS = 30
+const MIN_DERIVED_PX_PER_SEC = 2
+const MAX_DERIVED_PX_PER_SEC = 400
 const MANUAL_SCROLL_KEYS = new Set([
   'ArrowUp',
   'ArrowDown',
@@ -46,6 +49,39 @@ export function speedToPxPerSec(speed: number): number {
   return SPEED_PX_PER_SEC[clamped - 1] ?? 30
 }
 
+/**
+ * Derives a smooth scroll speed (px/s) from scrollable distance and `{duration}` seconds.
+ * Values below `MIN_DURATION_SCROLL_SECONDS` or non-scrollable charts return `0`.
+ */
+export function durationToPxPerSec(maxScrollTop: number, durationSeconds: number): number {
+  if (
+    !Number.isFinite(maxScrollTop) ||
+    !Number.isFinite(durationSeconds) ||
+    maxScrollTop <= 0 ||
+    durationSeconds < MIN_DURATION_SCROLL_SECONDS
+  ) {
+    return 0
+  }
+  return Math.min(MAX_DERIVED_PX_PER_SEC, Math.max(MIN_DERIVED_PX_PER_SEC, maxScrollTop / durationSeconds))
+}
+
+/** Finds the closest manual speed step (`1..10`) for a given px/s rate. */
+export function nearestSpeedStep(pxPerSec: number): number {
+  if (!Number.isFinite(pxPerSec) || pxPerSec <= 0) return 3
+  let bestStep = 1
+  let bestDiff = Math.abs((SPEED_PX_PER_SEC[0] ?? 12) - pxPerSec)
+  for (let i = 1; i < SPEED_PX_PER_SEC.length; i += 1) {
+    const rate = SPEED_PX_PER_SEC[i]
+    if (rate === undefined) continue
+    const diff = Math.abs(rate - pxPerSec)
+    if (diff < bestDiff) {
+      bestDiff = diff
+      bestStep = i + 1
+    }
+  }
+  return bestStep
+}
+
 export class AutoScroller {
   readonly #raf: (cb: (now: number) => void) => number
   readonly #cancelRaf: (id: number) => void
@@ -57,6 +93,7 @@ export class AutoScroller {
 
   #target: ScrollableElement | null = null
   #speed = 3
+  #durationSeconds: number | null = null
   #running = false
   #frameId: number | null = null
   #lastTimestamp: number | null = null
@@ -147,6 +184,19 @@ export class AutoScroller {
     return this.#speed
   }
 
+  get durationSeconds(): number | null {
+    return this.#durationSeconds
+  }
+
+  currentPxPerSec(): number {
+    if (this.#durationSeconds !== null) {
+      if (this.#target === null) return speedToPxPerSec(this.#speed)
+      const maxTop = Math.max(0, this.#target.scrollHeight - this.#target.clientHeight)
+      return durationToPxPerSec(maxTop, this.#durationSeconds)
+    }
+    return speedToPxPerSec(this.#speed)
+  }
+
   subscribe(listener: (running: boolean) => void): () => void {
     this.#listeners.add(listener)
     return () => this.#listeners.delete(listener)
@@ -177,6 +227,13 @@ export class AutoScroller {
 
   setSpeed(speed: number): void {
     this.#speed = Math.min(10, Math.max(1, Math.round(speed)))
+  }
+
+  setDurationSeconds(seconds: number | null): void {
+    this.#durationSeconds =
+      seconds !== null && Number.isFinite(seconds) && seconds >= MIN_DURATION_SCROLL_SECONDS
+        ? seconds
+        : null
   }
 
   start(): void {
@@ -259,6 +316,10 @@ export class AutoScroller {
 
   #tick(now: number): void {
     if (!this.#running || this.#target === null) return
+    if (this.#atBottom(this.#target)) {
+      this.pause()
+      return
+    }
     if (this.#lastTimestamp === null) {
       this.#lastTimestamp = now
       this.#schedule()
@@ -266,11 +327,19 @@ export class AutoScroller {
     }
     const dt = Math.min(MAX_DT_MS, Math.max(0, now - this.#lastTimestamp))
     this.#lastTimestamp = now
-    const delta = (speedToPxPerSec(this.#speed) * dt) / 1000 + this.#carry
+    const maxTop = Math.max(0, this.#target.scrollHeight - this.#target.clientHeight)
+    const rate =
+      this.#durationSeconds !== null
+        ? durationToPxPerSec(maxTop, this.#durationSeconds)
+        : speedToPxPerSec(this.#speed)
+    if (rate <= 0) {
+      this.pause()
+      return
+    }
+    const delta = (rate * dt) / 1000 + this.#carry
     const whole = Math.floor(delta)
     this.#carry = delta - whole
     if (whole > 0) {
-      const maxTop = Math.max(0, this.#target.scrollHeight - this.#target.clientHeight)
       const nextTop = Math.min(maxTop, this.#target.scrollTop + whole)
       this.#lastProgrammaticTop = nextTop
       this.#target.scrollTop = nextTop
