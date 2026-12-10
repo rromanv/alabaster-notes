@@ -625,7 +625,8 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByTestId('perf-meter-4-4').click()
     await page.keyboard.press('Escape')
 
-    await page.clock.pauseAt(Date.now())
+    const pageNow = await page.evaluate(() => Date.now())
+    await page.clock.pauseAt(pageNow + 5_000)
     await page.getByTestId('perf-count-in').click()
     await expect(page.getByTestId('perf-count-in-badge')).toHaveText(
       format('perform.timing.countInProgress', { beat: 1, total: 4 }),

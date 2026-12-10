@@ -345,17 +345,17 @@ Run on **preview** (`v1.3.0-preview.<sha>` in **Settings → About**) on physica
 
 1. **iOS Safari Audio Unlock, Audible Sine Click & Silent Switch:**
    - Open Performance Mode on songs with `{tempo}` and `{time}` directives (including `4/4` and compound `6/8`).
-   - Confirm audible click defaults **OFF** when entering Performance Mode; tap the **Click** toggle ON and confirm crisp audible sine clicks on the 1-bar count-in and steady beats (and that `6/8` feels like natural dotted-quarter beats rather than slow eighth-notes).
+   - Confirm audible click defaults **OFF** when entering Performance Mode; tap the click sound toggle (**Turn click sound on**) and confirm crisp audible sine clicks on the 1-bar count-in and steady beats (and that `6/8` feels like natural dotted-quarter beats rather than slow eighth-notes).
    - Toggle the physical iPhone/iPad silent/ring switch to confirm `audioSession` playback behavior and check the calm silent-switch reminder inside the **Tempo & Meter** popover.
    - Lock the screen or switch apps while the pulse is running; confirm the pulse stops cleanly with zero background audio, then restarts cleanly on tap when returning.
 2. **Stage Visual BPM Pulse & Drift Check:**
-   - Run the visual BPM pulse and 1-bar count-in (e.g., `72 BPM · 4/4` and `66 BPM · 6/8`) for 1–2 minutes alongside a reference metronome on physical iPhone/iPad; confirm zero audible/visual drift and smooth mid-bar Click ON/OFF transitions without skipped or doubled beats.
+   - Run the visual BPM pulse and 1-bar count-in (e.g., `72 · 4/4` and `66 · 6/8`) for 1–2 minutes alongside a reference metronome on physical iPhone/iPad; confirm zero audible/visual drift and smooth mid-bar click toggling without skipped or doubled beats.
    - Check beat-pip hierarchy (downbeat, secondary accent, regular beat, and hollow inactive baseline) across Light, Dark, and High Contrast Performance themes, and with iOS **Reduce Motion** enabled.
 3. **Physical Microphone Permission, Real-Instrument Tuning & Post-Mic Audio Routing:**
-   - Open the offline **Tuner** from both Performance Mode and **Song View → More actions → Tuner** in airplane mode.
+   - Open the offline **Tuner** from both Performance Mode and **Song View → More song actions → Tuner** in airplane mode.
    - Tap **Start Tuner**, allow microphone access, and tune a real guitar, bass, ukulele, or violin (or reference tone) across **Chromatic** and instrument presets (both Auto string detection and tap-to-lock string).
    - Confirm steady cents-gauge tracking (including immediately on first permission grant), verify the orange iOS microphone indicator disappears immediately upon tapping **Stop Tuner**, closing the dialog, or switching apps, and verify denying microphone permission displays calm recovery guidance.
-   - Immediately after closing the Tuner, turn **Click** ON in Performance Mode and confirm normal speaker volume (not stuck on low-volume earpiece routing).
+   - Immediately after closing the Tuner, turn click sound ON in Performance Mode and confirm normal speaker volume (not stuck on low-volume earpiece routing).
 4. **Responsive Stage Fit (iPhone Portrait/Landscape & iPad):**
    - Confirm Performance Mode header, timing strip (including during 1-bar count-in and `12/8`), **Tempo & Meter** popover, **Tuner** dialog (including scrolling cleanly on landscape iPhone), chart, and footer fit with zero horizontal overflow and comfortable 44×44 touch targets.
 

@@ -1215,6 +1215,7 @@ export const proposed = {
     'That key can’t be assigned. Try a pedal button, arrow, or letter key.',
   'perform.pedals.presetApplied': 'Applied {preset} preset.',
   'perform.pedals.resetDone': 'Restored default pedal keys.',
+  // Slice E2: Stage timing & offline tuner.
   'perform.timing.region': 'Stage timing and tuner',
   'perform.timing.startPulse': 'Start beat pulse',
   'perform.timing.stopPulse': 'Stop beat pulse',
@@ -1229,7 +1230,7 @@ export const proposed = {
   'perform.timing.stepBpm': '{delta} BPM',
   'perform.timing.meterLabel': 'Time signature',
   'perform.timing.sourceChart': 'From this chart.',
-  'perform.timing.sourceDefault': 'This chart has no tempo — using {bpm} BPM.',
+  'perform.timing.sourceDefault': 'No BPM set on this chart — using {bpm} BPM.',
   'perform.timing.sourceSession': 'Adjusted for this session only. Your chart stays untouched.',
   'perform.timing.resetToChart': 'Reset to Chart',
   'perform.timing.silentSwitchHint': 'No sound? Check your device volume or silent switch.',
@@ -1268,7 +1269,8 @@ export const proposed = {
     'Microphone access was blocked. Allow microphone access in your browser or device settings, then try again.',
   'tuner.error.noDevice': 'No microphone was found on this device.',
   'tuner.error.unavailable': 'Microphone tuning isn’t available in this browser.',
-  'tuner.error.generic': 'Microphone couldn’t stay active. Tap Start Tuner to try again.',
+  'tuner.error.generic':
+    'Microphone couldn’t start or was interrupted. Tap Start Tuner to try again.',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const
