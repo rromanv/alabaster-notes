@@ -65,6 +65,7 @@ async function enrolled(options: Parameters<typeof launch>[1] = {}): Promise<Pag
     format('library.count.other', { count: ALICE_SONGS }),
     { timeout: 30_000 },
   )
+  await session.context.setOffline(true)
   return page
 }
 

@@ -137,6 +137,15 @@ async function storeElsewhere(source: string, suffix = '8', name = 'Original'): 
   })
 }
 
+async function waitForFilesRead(current: LibraryApp): Promise<void> {
+  await vi.waitFor(() => {
+    expect(
+      current.wrapper.get('[data-testid="import-files"]').attributes('aria-busy'),
+    ).toBeUndefined()
+  })
+  await current.settle()
+}
+
 describe('issue #11: bounded fresh songbook check under continuous library.lists churn', () => {
   it('resolves Import in bounded reads when library.lists keeps changing mid-read', async () => {
     app = await libraryApp([song(1), chart(1, 1, '[G]Existing')], '/import')
@@ -313,7 +322,7 @@ describe('issue #11: bounded fresh songbook check under continuous library.lists
     const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
     Object.defineProperty(input.element, 'files', { value: [picked], configurable: true })
     await input.trigger('change')
-    await current.settle()
+    await waitForFilesRead(current)
 
     // Skip Original and Remove Skipped -> removedGroupEvidence keeps Original while Bridge promotes to New.
     const cards = current.wrapper.findAll('[data-testid="import-card"]')
@@ -430,7 +439,7 @@ describe('issue #11: bounded fresh songbook check under continuous library.lists
     const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
     Object.defineProperty(input.element, 'files', { value: [picked], configurable: true })
     await input.trigger('change')
-    await current.settle()
+    await waitForFilesRead(current)
 
     const read = current.library.songsNow.bind(current.library)
     let calls = 0

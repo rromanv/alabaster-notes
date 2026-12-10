@@ -54,7 +54,7 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
+      - run: pnpm exec vitest run --maxWorkers=2
 
   e2e-chromium:
     name: E2E Chromium (${{ matrix.shard }}/2)

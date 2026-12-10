@@ -124,6 +124,15 @@ function buttonNamed(name: string): HTMLButtonElement {
   )
 }
 
+async function waitForFilesRead(target: LibraryApp): Promise<void> {
+  await vi.waitFor(() => {
+    expect(
+      target.wrapper.get('[data-testid="import-files"]').attributes('aria-busy'),
+    ).toBeUndefined()
+  })
+  await target.settle()
+}
+
 describe('the search index fails where it happens (F3)', () => {
   it('a failed read on the open songbook marks it unavailable; search stays on titles', async () => {
     faults.pageRead = { until: Promise.resolve() }
@@ -211,7 +220,7 @@ describe('Import keeps what it has when the songbook can’t be read (F4)', () =
     })
     Object.defineProperty(input.element, 'files', { value: [bad, good], configurable: true })
     await input.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
     expect(app.wrapper.get('[data-testid="import-rejected"]').text()).toContain(
       format('import.reject.unreadable', { name: 'broken.chordpro' }),
     )
@@ -451,7 +460,7 @@ describe('round 1 review fixes (PR #10)', () => {
     const bad = new File(['x'], 'notes.pdf', { type: 'application/pdf' })
     Object.defineProperty(input.element, 'files', { value: [bad], configurable: true })
     await input.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
     expect(region.getAttribute('aria-labelledby')).toBe('rejected-heading')
     expect(document.getElementById('rejected-heading')).not.toBeNull()
   })
@@ -1124,7 +1133,7 @@ describe('multi-file ZIP chart import in ImportView', () => {
     Object.defineProperty(input.element, 'files', { value: [picked], configurable: true })
 
     await input.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
 
     const cards = app.wrapper.findAll('[data-testid="import-card"]')
     expect(cards).toHaveLength(2)
@@ -1159,13 +1168,13 @@ describe('multi-file ZIP chart import in ImportView', () => {
     const firstBatch = Array.from({ length: 98 }, (_, i) => makeDupFile(i))
     Object.defineProperty(input.element, 'files', { value: firstBatch, configurable: true })
     await input.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
     expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(98)
 
     const secondBatch = Array.from({ length: 5 }, (_, i) => makeDupFile(98 + i))
     Object.defineProperty(input.element, 'files', { value: secondBatch, configurable: true })
     await input.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
     expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(100)
     expect(app.wrapper.findAll('[data-testid="import-rejected"] li')).toHaveLength(3)
 
@@ -1198,7 +1207,7 @@ describe('multi-file ZIP chart import in ImportView', () => {
     })
     Object.defineProperty(input.element, 'files', { value: [manyPdfsFile], configurable: true })
     await input.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
     const summaryRows = app.wrapper.findAll('[data-testid="import-rejected"] li')
     expect(summaryRows).toHaveLength(MAX_REJECTION_ITEMS + 1)
     expect(summaryRows.at(-1)?.text()).toBe(
@@ -1224,7 +1233,7 @@ describe('multi-file ZIP chart import in ImportView', () => {
         configurable: true,
       })
       await input.trigger('change')
-      await app.settle()
+      await waitForFilesRead(app)
       const loadRows = app.wrapper.findAll('[data-testid="import-rejected"] li')
       expect(loadRows).toHaveLength(MAX_REJECTION_ITEMS + 1)
       expect(loadRows.at(-1)?.text()).toBe(
@@ -1257,7 +1266,7 @@ describe('multi-file ZIP chart import in ImportView', () => {
     Object.defineProperty(input.element, 'files', { value: [picked], configurable: true })
 
     await input.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
 
     let cards = app.wrapper.findAll('[data-testid="import-card"]')
     expect(cards).toHaveLength(2)
@@ -1326,7 +1335,7 @@ describe('multi-file ZIP chart import in ImportView', () => {
     Object.defineProperty(freshFile, 'arrayBuffer', { value: () => Promise.resolve(freshBytes) })
     Object.defineProperty(input.element, 'files', { value: [freshFile], configurable: true })
     await input.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
 
     cards = app.wrapper.findAll('[data-testid="import-card"]')
     expect(cards.map((c) => c.attributes('data-choice'))).toEqual(['new', 'arrangement'])
@@ -1367,7 +1376,7 @@ describe('multi-file ZIP chart import in ImportView', () => {
       configurable: true,
     })
     await emptyInput.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
     const looseCards = app.wrapper.findAll('[data-testid="import-card"]')
     expect(looseCards).toHaveLength(2)
     const arrRadio = must(
@@ -1409,7 +1418,7 @@ describe('multi-file ZIP chart import in ImportView', () => {
     Object.defineProperty(matchedFile, 'arrayBuffer', { value: () => Promise.resolve(matchedBuf) })
     Object.defineProperty(emptyInput.element, 'files', { value: [matchedFile], configurable: true })
     await emptyInput.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
 
     let matchedCards = app.wrapper.findAll('[data-testid="import-card"]')
     expect(matchedCards.map((c) => c.attributes('data-choice'))).toEqual(['skip', 'arrangement'])
@@ -1455,7 +1464,7 @@ describe('multi-file ZIP chart import in ImportView', () => {
     Object.defineProperty(graceFile, 'arrayBuffer', { value: () => Promise.resolve(graceBuf) })
     Object.defineProperty(input.element, 'files', { value: [graceFile], configurable: true })
     await input.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
 
     let cards = app.wrapper.findAll('[data-testid="import-card"]')
     expect(cards.map((c) => c.attributes('data-choice'))).toEqual(['skip', 'arrangement'])
@@ -1504,7 +1513,7 @@ describe('multi-file ZIP chart import in ImportView', () => {
       configurable: true,
     })
     await input.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
     cards = app.wrapper.findAll('[data-testid="import-card"]')
     // Link Beta to Alpha, then switch Beta to Skip, switch Alpha to Skip, then re-pick Add as an arrangement on Beta!
     const betaArrRadio = must(
@@ -1549,7 +1558,7 @@ describe('multi-file ZIP chart import in ImportView', () => {
       configurable: true,
     })
     await input.trigger('change')
-    await app.settle()
+    await waitForFilesRead(app)
     const hugeCard = must(app.wrapper.findAll('[data-testid="import-card"]')[0])
     expect(hugeCard.get('[data-testid="import-too-large"]').text()).toBe(t('import.flag.tooLarge'))
     expect(app.wrapper.get('[data-testid="import-commit"]').attributes('aria-disabled')).toBe(
