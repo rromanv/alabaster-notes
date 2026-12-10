@@ -39,6 +39,8 @@ import PerformancePedalDialog from '@/components/performance/PerformancePedalDia
 import PerformanceSectionDrawer from '@/components/performance/PerformanceSectionDrawer.vue'
 import PerformanceSongJumpDialog from '@/components/performance/PerformanceSongJumpDialog.vue'
 import SaveTransposedDialog from '@/components/performance/SaveTransposedDialog.vue'
+import StagePulseStrip from '@/components/performance/StagePulseStrip.vue'
+import TunerDialog from '@/components/performance/TunerDialog.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -60,7 +62,14 @@ import { useSongDetail } from '@/library/use-song'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { cn } from '@/lib/utils'
 import type { ChartLayout, DisplayChord, ParsedChart } from '@/music'
-import { formatDuration, parseDurationSeconds, readHeader } from '@/music/light'
+import {
+  clampBpm,
+  formatDuration,
+  parseDurationSeconds,
+  readHeader,
+  resolveChartTiming,
+  type TimeSignature,
+} from '@/music/light'
 import {
   AutoScroller,
   MIN_DURATION_SCROLL_SECONDS,
@@ -71,6 +80,7 @@ import {
   type ChordDiagramSelection,
 } from '@/performance/chord-selection'
 import type { ResolvedPerformanceDisplay } from '@/performance/key-state'
+import { StageMetronome, type MetronomeSnapshot } from '@/performance/metronome'
 import { buildNextUpInfo } from '@/performance/next-up'
 import { computePageTurnTarget, createPedalGate, measureLineBounds } from '@/performance/page-turn'
 import { actionForPedalKey, normalizePedalKey, type PedalBindings } from '@/performance/pedals'
@@ -189,6 +199,7 @@ const scrollSpeed = usePreference('perf.scrollSpeed', { debounceMs: 250 })
 const swipeNav = usePreference('perf.swipeNav')
 const pedalBindings = usePreference('perf.pedalBindings')
 const songOverrides = usePreference('perf.songOverrides', { debounceMs: 250 })
+const tunerPreset = usePreference('perf.tunerPreset')
 
 const activeSongId = computed(() => currentSong.value?.id ?? null)
 const currentSongOverride = computed(() =>
@@ -222,6 +233,8 @@ const wakeLockState = ref<WakeLockState>('idle')
 const wakeLockDismissed = ref(false)
 const autoScroller = new AutoScroller()
 const scrolling = ref(false)
+const metronome = new StageMetronome()
+const metronomeState = ref<MetronomeSnapshot>(metronome.snapshot)
 const scrollAreaRef = useTemplateRef<HTMLElement>('scrollAreaRef')
 const pedalGate = createPedalGate()
 let pendingPageTarget: { readonly top: number; readonly expiresAt: number } | null = null
@@ -237,6 +250,9 @@ const unsubWake = wakeLock.subscribe((next) => {
 })
 const unsubScroll = autoScroller.subscribe((next) => {
   scrolling.value = next
+})
+const unsubMetronome = metronome.subscribe((next) => {
+  metronomeState.value = next
 })
 
 watch(scrollAreaRef, (el) => {
@@ -297,9 +313,11 @@ onBeforeUnmount(() => {
   unmounted = true
   unsubWake()
   unsubScroll()
+  unsubMetronome()
   pedalGate.reset()
   clearPendingScrollTargets()
   autoScroller.dispose()
+  metronome.dispose()
   void wakeLock.stop()
   // AM15a: Broadcast `performance-ended` strictly AFTER the shared Web Lock settles and releases.
   void performingLock.release().then(() => {
@@ -333,13 +351,17 @@ watch(activeSessionKey, () => {
   sessionKey.value = undefined
   sessionSemitones.value = 0
   sessionCapo.value = null
+  sessionBpm.value = null
+  sessionTimeSignature.value = null
   pendingRebase.value = null
   applyMessage.value = null
   activeChord.value = null
+  timingOpen.value = false
   sectionsOpen.value = false
   clearPendingScrollTargets()
   pedalGate.reset()
   autoScroller.reset()
+  metronome.stop()
   if (scrollAreaRef.value !== null) scrollAreaRef.value.scrollTop = 0
 })
 
@@ -442,6 +464,8 @@ const jumpOpen = ref(false)
 const sectionsOpen = ref(false)
 const pedalsOpen = ref(false)
 const saveOpen = ref(false)
+const tunerOpen = ref(false)
+const timingOpen = ref(false)
 const savingArrangement = ref(false)
 const saveError = ref<string | null>(null)
 const activeSectionBlockIndex = ref(-1)
@@ -454,16 +478,105 @@ const anyDialogOpen = computed(
     jumpOpen.value ||
     sectionsOpen.value ||
     pedalsOpen.value ||
-    saveOpen.value,
+    saveOpen.value ||
+    tunerOpen.value,
 )
 
 watch(anyDialogOpen, (open) => {
+  if (open) {
+    activeChord.value = null
+    timingOpen.value = false
+  }
+})
+
+watch(timingOpen, (open) => {
   if (open) activeChord.value = null
+})
+
+watch(tunerOpen, (open, prev) => {
+  if (!open && prev) {
+    metronome.resetAudioContext()
+  }
 })
 
 watch(layout, () => {
   activeChord.value = null
 })
+
+// Stage Timing ({tempo}/{time} driven pulse, click & 1-bar count-in, E2) -----------------------
+const chartTiming = computed(() => {
+  if (currentArrangement.value === null) {
+    return resolveChartTiming({ tempo: null, time: null })
+  }
+  const parsedMeta = parsedChart.value?.metadata
+  if (parsedMeta !== undefined) {
+    return resolveChartTiming({ tempo: parsedMeta.tempo, time: parsedMeta.time })
+  }
+  const header = readHeader(currentArrangement.value.source)
+  return resolveChartTiming({ tempo: header.tempo, time: header.time })
+})
+const sessionBpm = ref<number | null>(null)
+const sessionTimeSignature = ref<TimeSignature | null>(null)
+const activeBpm = computed(() => sessionBpm.value ?? chartTiming.value.bpm)
+const activeTimeSignature = computed(
+  () => sessionTimeSignature.value ?? chartTiming.value.timeSignature,
+)
+const isTimingOverridden = computed(
+  () => sessionBpm.value !== null || sessionTimeSignature.value !== null,
+)
+
+watch(
+  [activeBpm, activeTimeSignature],
+  ([bpm, sig]) => {
+    metronome.setBpm(bpm)
+    metronome.setTimeSignature(sig)
+  },
+  { immediate: true },
+)
+
+function onAdjustBpm(delta: number): void {
+  if (readiness.resuming) return
+  sessionBpm.value = clampBpm(activeBpm.value + delta)
+}
+
+function onSelectMeter(sig: TimeSignature): void {
+  if (readiness.resuming) return
+  sessionTimeSignature.value = sig
+}
+
+function onResetTiming(): void {
+  if (readiness.resuming) return
+  sessionBpm.value = null
+  sessionTimeSignature.value = null
+}
+
+function onTogglePulse(): void {
+  if (readiness.resuming) return
+  metronome.toggle()
+}
+
+function onStartCountIn(): void {
+  if (readiness.resuming) return
+  metronome.startCountIn()
+}
+
+function onToggleClick(): void {
+  if (readiness.resuming) return
+  metronome.setClickEnabled(!metronomeState.value.clickEnabled)
+}
+
+function onRetryAudio(): void {
+  if (readiness.resuming) return
+  metronome.retryAudio()
+}
+
+function onOpenTuner(): void {
+  if (readiness.resuming) return
+  metronome.stop()
+  timingOpen.value = false
+  activeChord.value = null
+  tunerOpen.value = true
+}
 
 const songMapEntries = computed(() =>
   layout.value === null ? [] : buildSongMap(layout.value.blocks),
@@ -562,6 +675,7 @@ function onSelectChord(payload: {
   readonly mark: DisplayChord
   readonly anchor: HTMLElement
 }): void {
+  timingOpen.value = false
   if (activeChord.value?.anchor === payload.anchor) {
     activeChord.value = null
     return
@@ -962,6 +1076,7 @@ useEventListener(
     if (!decision.allowed) return
 
     activeChord.value = null
+    timingOpen.value = false
     switch (action) {
       case 'pageDown':
         pageScroll(1)
@@ -1106,6 +1221,30 @@ const missingEntryName = computed(() =>
         </Button>
       </div>
     </header>
+
+    <!-- Stage Timing BPM Pulse Strip & Offline Tuner Bar (Slice E2) -->
+    <StagePulseStrip
+      v-if="lockState === 'granted' && layout !== null"
+      :bpm="activeBpm"
+      :time-signature="activeTimeSignature"
+      :has-chart-tempo="chartTiming.hasChartTempo"
+      :is-overridden="isTimingOverridden"
+      :running="metronomeState.running"
+      :click-enabled="metronomeState.clickEnabled"
+      :audio-status="metronomeState.audioStatus"
+      :current-beat="metronomeState.currentBeat"
+      :timing-open="timingOpen"
+      :disabled="readiness.resuming"
+      @update:timing-open="(val) => (timingOpen = val)"
+      @toggle-pulse="onTogglePulse"
+      @start-count-in="onStartCountIn"
+      @toggle-click="onToggleClick"
+      @retry-audio="onRetryAudio"
+      @adjust-bpm="onAdjustBpm"
+      @select-meter="onSelectMeter"
+      @reset-timing="onResetTiming"
+      @open-tuner="onOpenTuner"
+    />
 
     <!-- Non-disruptive Wake Lock Unavailable Banner (PERF-06, COPY.md) -->
     <div
@@ -1614,6 +1753,12 @@ const missingEntryName = computed(() =>
       :saving="savingArrangement"
       :error="saveError"
       @confirm="onConfirmSaveTransposed"
+    />
+
+    <TunerDialog
+      v-model:open="tunerOpen"
+      :preset="tunerPreset.value.value"
+      @update:preset="(p) => void tunerPreset.set(p)"
     />
   </div>
 </template>
