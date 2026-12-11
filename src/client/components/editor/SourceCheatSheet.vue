@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { format, t, type CopyKey } from '@/copy'
+import { t, type CopyKey } from '@/copy'
 
 import type { SourceSnippet } from './SourceToolbar.vue'
 
@@ -158,7 +158,6 @@ const GROUPS: readonly CheatSheetGroup[] = [
             <button
               type="button"
               :disabled="disabled"
-              :aria-label="format('editor.cheatSheet.insertAria', { example: item.example })"
               :data-testid="`cheat-sheet-insert-${item.id}`"
               class="flex min-h-11 w-full flex-col items-start justify-center gap-0.5 rounded-lg border border-transparent px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
               @pointerdown.prevent

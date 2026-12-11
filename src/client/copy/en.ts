@@ -1515,8 +1515,10 @@ export const proposed = {
   'editor.sourceToolbar.chorusLabel': 'Insert chorus block',
   'editor.sourceToolbar.bridge': 'Bridge',
   'editor.sourceToolbar.bridgeLabel': 'Insert bridge block',
-  'editor.sourceToolbar.comment': 'Insert performance note',
-  'editor.sourceToolbar.harmony': 'Insert vocal cue',
+  'editor.sourceToolbar.comment': 'Note',
+  'editor.sourceToolbar.commentLabel': 'Insert performance note',
+  'editor.sourceToolbar.harmony': 'Vocal',
+  'editor.sourceToolbar.harmonyLabel': 'Insert vocal cue',
   'editor.sourceToolbar.cheatSheet': 'Guide',
   'editor.sourceToolbar.cheatSheetLabel': 'Toggle ChordPro quick guide',
   'editor.cheatSheet.title': 'ChordPro quick guide',
@@ -1539,7 +1541,6 @@ export const proposed = {
   'editor.cheatSheet.item.comment': 'Performance note or band cue',
   'editor.cheatSheet.item.harmony': 'Vocal harmony or backing cue',
   'editor.cheatSheet.item.define': 'Custom guitar chord shape',
-  'editor.cheatSheet.insertAria': 'Insert {example}',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const

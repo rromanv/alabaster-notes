@@ -1540,8 +1540,10 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'editor.sourceToolbar.chorusLabel': 'Insertar bloque de coro',
   'editor.sourceToolbar.bridge': 'Puente',
   'editor.sourceToolbar.bridgeLabel': 'Insertar bloque de puente',
-  'editor.sourceToolbar.comment': 'Insertar nota de interpretación',
-  'editor.sourceToolbar.harmony': 'Insertar indicación vocal',
+  'editor.sourceToolbar.comment': 'Nota',
+  'editor.sourceToolbar.commentLabel': 'Insertar nota de interpretación',
+  'editor.sourceToolbar.harmony': 'Vocal',
+  'editor.sourceToolbar.harmonyLabel': 'Insertar indicación vocal',
   'editor.sourceToolbar.cheatSheet': 'Guía',
   'editor.sourceToolbar.cheatSheetLabel': 'Mostrar u ocultar guía rápida de ChordPro',
   'editor.cheatSheet.title': 'Guía rápida de ChordPro',
@@ -1564,7 +1566,6 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'editor.cheatSheet.item.comment': 'Nota de interpretación o indicación',
   'editor.cheatSheet.item.harmony': 'Armonía vocal o coro de apoyo',
   'editor.cheatSheet.item.define': 'Posición personalizada de guitarra',
-  'editor.cheatSheet.insertAria': 'Insertar {example}',
 }
 
 export const catalog: Record<CopyKey, string> = { ...approved, ...proposed }

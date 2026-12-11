@@ -17,6 +17,7 @@ import { convert } from '@/import/convert'
 import { classifyLine, detectFormat, normalizeOnSongKeyValue } from '@/import/detect'
 import {
   decodeText,
+  MAX_FILE_BYTES,
   MAX_IMPORT_ZIPS,
   MAX_REJECTION_ITEMS,
   MAX_SOURCE_BYTES,
@@ -68,7 +69,7 @@ describe('reading files', () => {
   it('rejects what it can’t import, by name, with one reason each', async () => {
     const results = await readFiles([
       file('scan.pdf', '%PDF'),
-      file('utf16.txt', new Uint8Array([0xff, 0xfe, 0x41, 0x00])),
+      file('utf16-odd.txt', new Uint8Array([0xff, 0xfe, 0x41])),
       file('nul.txt', new Uint8Array([0x41, 0x00, 0x42])),
       file('bad.txt', new Uint8Array([0xc3, 0x28])),
       file('blank.cho', '\uFEFF  \n'),
@@ -759,7 +760,7 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
       { name: nfdName, text: '[G]Sin titulo en header' },
       { name: 'Sunday/scan.pdf', text: '%PDF-1.7' },
       { name: 'Sunday/nested.zip', text: 'PK\x03\x04' },
-      { name: 'Sunday/huge.txt', text: 'a'.repeat(MAX_SOURCE_BYTES + 100) },
+      { name: 'Sunday/huge.txt', text: 'a'.repeat(MAX_FILE_BYTES + 100) },
       { name: 'Sunday/z-over-cap.cho', text: '[C]Over the limit' },
     ])
     const mixedBytes = new Uint8Array(await mixedBlob.arrayBuffer())
@@ -1549,5 +1550,124 @@ describe('OnSong bracketed Key: [X] normalization (Milestone D AM2)', () => {
     // A .txt file with Key: [G] and inline chords is now recognised as OnSong rather than ChordPro.
     const txtWithBracketKey = `Key: [G]\n\n[G]Amazing [C]grace`
     expect(detectFormat(txtWithBracketKey, '.txt')).toBe('onsong')
+  })
+})
+
+describe('Slice E7 importer upgrades (UTF-16, {new_song} split, HTML entity cleanup)', () => {
+  const encodeUtf16 = (text: string, endian: 'le' | 'be', bom: boolean): Uint8Array => {
+    const out = new Uint8Array((bom ? 2 : 0) + text.length * 2)
+    let offset = 0
+    if (bom) {
+      out[0] = endian === 'le' ? 0xff : 0xfe
+      out[1] = endian === 'le' ? 0xfe : 0xff
+      offset = 2
+    }
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i)
+      if (endian === 'le') {
+        out[offset + i * 2] = code & 0xff
+        out[offset + i * 2 + 1] = code >> 8
+      } else {
+        out[offset + i * 2] = code >> 8
+        out[offset + i * 2 + 1] = code & 0xff
+      }
+    }
+    return out
+  }
+
+  it('decodes UTF-16 LE/BE with BOM and clean BOM-less UTF-16 while still rejecting binary blobs', async () => {
+    const sample = '{title: Morning}\n[G]Light'
+    const results = await readFiles([
+      file('le-bom.cho', encodeUtf16(sample, 'le', true)),
+      file('be-bom.cho', encodeUtf16(sample, 'be', true)),
+      file('le-nobom.txt', encodeUtf16(sample, 'le', false)),
+      file(
+        'binary.txt',
+        new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]),
+      ),
+    ])
+
+    expect(results[0]).toMatchObject({ kind: 'text', text: sample })
+    expect(results[1]).toMatchObject({ kind: 'text', text: sample })
+    expect(results[2]).toMatchObject({ kind: 'text', text: sample })
+    expect(results[3]).toEqual({ kind: 'rejected', name: 'binary.txt', reason: 'unreadable' })
+  })
+
+  it('splits {new_song}/{ns} multi-song loose files and non-manifest ZIP entries without double-counting slots', async () => {
+    const songbook = [
+      '{new_song}',
+      '{title: First Song}',
+      '[G]Line one',
+      '{ns}',
+      '# {new_song} inside comment stays intact',
+      '{title: Second Song}',
+      '{start_of_tab}',
+      '{new_song} inside literal tab stays intact',
+      '{end_of_tab}',
+      '[C]Line two',
+      '{new_song}',
+      '   ',
+    ].join('\n')
+
+    const loose = await readFiles([file('book.cho', songbook)])
+    expect(loose).toHaveLength(2)
+    expect(loose[0]).toMatchObject({ kind: 'text', name: 'book.cho (#1)' })
+    expect(loose[1]).toMatchObject({ kind: 'text', name: 'book.cho (#2)' })
+    if (loose[1]?.kind === 'text') {
+      expect(loose[1].text).toContain('# {new_song} inside comment stays intact')
+      expect(loose[1].text).toContain('{new_song} inside literal tab stays intact')
+    }
+
+    // Empty-only `{new_song}` input rejects cleanly as empty.
+    const emptyOnly = await readFiles([file('markers.cho', '{new_song}\n\n{ns}\n')])
+    expect(emptyOnly).toEqual([{ kind: 'rejected', name: 'markers.cho', reason: 'empty' }])
+
+    // Non-manifest ZIP entry > MAX_SOURCE_BYTES (2 songs of ~40 KB each) succeeds under 256 KiB cap
+    // and consumes exact per-segment slots without double-counting.
+    const partA = `{title: Big A}\n${'a'.repeat(40_000)}`
+    const partB = `{title: Big B}\n${'b'.repeat(40_000)}`
+    const zipBlob = await buildHardenedZipBlob([
+      { name: 'book.cho', text: `${partA}\n{new_song}\n${partB}` },
+      { name: 'extra.cho', text: '{title: Extra}\n[G]Hi' },
+    ])
+    const zipBytes = new Uint8Array(await zipBlob.arrayBuffer())
+    const zipResults = await readFiles([file('bundle.zip', zipBytes)], { maxItems: 2 })
+    const texts = zipResults.filter((r) => r.kind === 'text')
+    const rejected = zipResults.filter((r) => r.kind === 'rejected')
+    expect(texts).toHaveLength(2)
+    expect(rejected).toEqual([
+      { kind: 'rejected', name: 'bundle.zip / extra.cho', reason: 'tooMany' },
+    ])
+  })
+
+  it('cleans HTML entities in a single pass, leaves CR/LF and ChordPro brackets undecoded, and skips charts.json round-trips', () => {
+    const raw =
+      '{title: Lord &amp; King}\n' +
+      '{artist: Canci&oacute;n &amp;lt;Test}\n' +
+      '[G]I&#39;m here&#146;s &#10; &#123;safe&#125; &#91;C&#93;\n'
+
+    const converted = convert(raw, 'chordpro')
+    expect(converted.source).toContain('{title: Lord & King}')
+    expect(converted.source).toContain('{artist: Canción &lt;Test}')
+    expect(converted.source).toContain("[G]I'm here’s &#10; &#123;safe&#125; &#91;C&#93;")
+    expect(converted.flags).toContainEqual({ line: 1, code: 'entitiesCleaned' })
+
+    // Clean ChordPro remains untouched with zero entitiesCleaned flag.
+    const clean = '{title: Clean}\n[G]Grace'
+    const cleanOut = convert(clean, 'chordpro')
+    expect(cleanOut.source).toBe(clean)
+    expect(cleanOut.flags).toEqual([])
+
+    // `charts.json` manifest round-trips stay byte-for-byte untouched.
+    const manifestCandidate = candidateFrom(
+      'k1',
+      'export.zip / song.cho',
+      '.cho',
+      '{title: A &amp; B}\n[G]Hi',
+      { groupKey: 'g1' },
+    )
+    const desc = describeCandidate(manifestCandidate, 'Untitled')
+    expect(desc.source).toBe('{title: A &amp; B}\n[G]Hi')
+    expect(desc.flags).toEqual([])
   })
 })

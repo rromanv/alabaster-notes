@@ -81,16 +81,16 @@ const ITEMS: readonly ToolbarItem[] = [
   },
   {
     id: 'comment',
-    chip: '{c:}',
-    ariaKey: 'editor.sourceToolbar.comment',
-    mono: true,
+    labelKey: 'editor.sourceToolbar.comment',
+    ariaKey: 'editor.sourceToolbar.commentLabel',
+    mono: false,
     snippet: { before: '{comment: ', after: '}' },
   },
   {
     id: 'harmony',
-    chip: '{soh}',
-    ariaKey: 'editor.sourceToolbar.harmony',
-    mono: true,
+    labelKey: 'editor.sourceToolbar.harmony',
+    ariaKey: 'editor.sourceToolbar.harmonyLabel',
+    mono: false,
     snippet: { before: '{soh}', after: '{eoh}' },
   },
 ]
@@ -120,7 +120,8 @@ const ITEMS: readonly ToolbarItem[] = [
       @mousedown.prevent
       @click="emit('insert', item.snippet)"
     >
-      {{ item.labelKey !== undefined ? t(item.labelKey) : item.chip }}
+      <span v-if="item.labelKey !== undefined">{{ t(item.labelKey) }}</span>
+      <span v-else aria-hidden="true">{{ item.chip }}</span>
     </button>
 
     <button

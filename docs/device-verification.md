@@ -470,3 +470,31 @@ Run on **preview** (`v1.7.0-preview.<sha>` in **Settings → About**) across des
 | Q.2 Owner sign-off on Spanish tagline, `tú` voice & natural phrasing across screens | | | Pending |
 | Q.3 Spanish dates, decimal Hz, `ñ` sorting & canonical ChordPro/metadata preservation | | | Pending |
 | Q.4 Mobile (390 px), iPad & desktop Spanish layout fit and `44×44 px` touch targets | | | Pending |
+
+---
+
+## R. Slice E7 — Catalog Quality Audit, Mobile Source Toolbar, Swipe Customization & Importer Polish (`[Human Gate] E7`)
+
+Run on **preview** (`v1.8.0-preview.<sha>` in **Settings → About**) on physical iPhone/iPad (iOS Safari / installed PWA) and desktop (including offline):
+
+1. **iOS Keyboard-Preserving Source Toolbar & Quick Guide:**
+   - Open a long chart in **Source** mode on iPhone/iPad, scroll to the bottom line, and focus the editor to bring up the iOS software keyboard.
+   - Confirm the sticky quick-insert row stays reachable in the viewport; tap `[ ]`, `/`, `#`, `Verse`, `Chorus`, `{c:}`, `{soh}`, and toggle **Guide** to tap an example snippet. Confirm the software keyboard stays open without flickering/dismissing, horizontal scrolling along the toolbar never misfires an insert, text inserts at the caret or wraps selected text cleanly, and **Undo** reverts cleanly.
+2. **Settings Swipe Customization:**
+   - Open **Settings → Preferences → Swipe actions**, customize **Library & Drafts** and **Setlists** swipe right, swipe left, and long-swipe (including assigning **Add tag** / **Duplicate** and turning **Long swipe** off).
+   - Reload offline and confirm custom swipe actions persist on this device, Delete still opens a confirmation dialog, and **Reset to defaults** restores the E0 defaults cleanly.
+3. **Catalog Quality Audit, Spelling Unifier & Backup Round-Trip:**
+   - Open **Settings → Catalog quality** with songs containing inconsistent artist/tag spellings (e.g., `"Hillsong"` vs `"HILLSONG"`, `"Worship"` vs `"WORSHIP"`).
+   - Unify both an artist group and a tag group (including typing a custom spelling), confirm updated songs and tags appear in Library search offline, sync cleanly to a second device without conflicts, and export → restore a full ZIP backup cleanly with zero duplicate-tag error.
+   - Tap a song under **Songs missing a key** or **Songs missing an artist** and verify **Back** returns cleanly to **Catalog Quality**.
+4. **Importer Upgrades & Bilingual Copy (`EN` / `ES`):**
+   - In **Import Charts**, test a `{new_song}` multi-song file or paste, a UTF-16 `.txt`/`.cho` chart, and a chart containing web entities (`&amp;`, `&#39;`, `&oacute;`), verifying clean review cards and truthful review notes.
+   - In **Setlists → Import setlist**, import a Setlist Helper `.csv` and `.html` setlist export, verifying library song matching, key/capo/notes overrides, and atomic setlist creation.
+   - Spot-check all new E7 screens in both **English** and **Español** at 390 px with zero horizontal overflow.
+
+| Check | Device / OS / Browser | Observation | Pass? |
+| --- | --- | --- | --- |
+| R.1 iOS keyboard-preserving sticky Source toolbar, horizontal scroll & inline quick guide | | | Pending |
+| R.2 Settings swipe customization across Library & Setlists, offline persistence & Reset to defaults | | | Pending |
+| R.3 Catalog Quality Audit, atomic artist/tag unification, search, sync & backup export→restore round-trip | | | Pending |
+| R.4 `{new_song}` split, UTF-16, entity cleanup, Setlist Helper CSV/HTML import & EN/ES 390 px layout | | | Pending |
