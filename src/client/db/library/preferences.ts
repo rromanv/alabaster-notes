@@ -9,6 +9,7 @@ import {
   type PedalAction,
   type PedalBindings,
 } from '@/performance/pedals'
+import { TUNER_PRESET_IDS, type TunerPresetId } from '@/performance/tuner-presets'
 
 import { libraryTables } from '../records'
 
@@ -58,6 +59,8 @@ export interface PreferenceValues {
   'perf.pedalBindings': PedalBindings
   /** Device-local per-song zoom & scroll overrides (E1; excluded from backup ZIPs). */
   'perf.songOverrides': SongStageOverrides
+  /** Device-local offline tuner instrument preset (E2; excluded from backup ZIPs). */
+  'perf.tunerPreset': TunerPresetId
   /** Device-local epoch ms of last browser backup handoff (C2 BAK-05; excluded from backup ZIPs). */
   'backup.lastExportedAt': number | null
 }
@@ -67,7 +70,7 @@ export type PreferenceValue<K extends PreferenceKey> = PreferenceValues[K]
 
 /**
  * Portable device preferences included in full backups (never includes device-specific keys
- * `backup.lastExportedAt`, `perf.pedalBindings`, or `perf.songOverrides`).
+ * `backup.lastExportedAt`, `perf.pedalBindings`, `perf.songOverrides`, or `perf.tunerPreset`).
  */
 export const BACKUP_PREFERENCE_KEYS = [
   'app.theme',
@@ -83,7 +86,7 @@ export const BACKUP_PREFERENCE_KEYS = [
   'perf.swipeNav',
 ] as const satisfies readonly Exclude<
   PreferenceKey,
-  'backup.lastExportedAt' | 'perf.pedalBindings' | 'perf.songOverrides'
+  'backup.lastExportedAt' | 'perf.pedalBindings' | 'perf.songOverrides' | 'perf.tunerPreset'
 >[]
 
 export type BackupPreferenceKey = (typeof BACKUP_PREFERENCE_KEYS)[number]
@@ -212,6 +215,7 @@ export const PREFERENCE_SCHEMAS: {
   'perf.swipeNav': z.boolean(),
   'perf.pedalBindings': PedalBindingsSchema,
   'perf.songOverrides': SongStageOverridesSchema,
+  'perf.tunerPreset': z.enum(TUNER_PRESET_IDS),
   'backup.lastExportedAt': z.number().int().nonnegative().nullable(),
 }
 
@@ -229,6 +233,7 @@ export const PREFERENCE_DEFAULTS: Readonly<PreferenceValues> = {
   'perf.swipeNav': true,
   'perf.pedalBindings': DEFAULT_PEDAL_BINDINGS,
   'perf.songOverrides': {},
+  'perf.tunerPreset': 'chromatic',
   'backup.lastExportedAt': null,
 }
 

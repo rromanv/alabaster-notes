@@ -21,14 +21,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t } from '@/copy/en'
 import { deleteSongs, setFlag, setSongsFlag } from '@/db/library/operations'
 import type { AddSongsToSetlistItem } from '@/db/library/setlist-operations'
-import {
-  applyQuery,
-  readQuery,
-  STATUSES,
-  writeQuery,
-  type ListQuery,
-  type Status,
-} from '@/library/filters'
+import { applyQuery, readQuery, STATUSES, writeQuery, type ListQuery } from '@/library/filters'
 import { failureKey, languageName } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
 import { cn } from '@/lib/utils'
@@ -43,12 +36,10 @@ import ExportPanel from './ExportPanel.vue'
 import SongRow from './SongRow.vue'
 
 /**
- * The song list behind Library and Drafts (B2 PLAN.md §6.1, E0-02–E0-05).
+ * The song list behind Library (B2 PLAN.md §6.1, E0-02–E0-05).
  * Search, Favorites quick toggle, and portaled Filters Popover live on one compact row;
  * rows support touch swipe actions and multi-select atomic bulk management.
  */
-const props = defineProps<{ locked?: Status }>()
-
 const PAGE = 100
 const LARGE_DELETE_THRESHOLD = 25
 const library = useLibraryStore()
@@ -57,7 +48,7 @@ const owner = useOwnerSession()
 const route = useRoute()
 const router = useRouter()
 
-const query = computed<ListQuery>(() => readQuery(route.query, props.locked))
+const query = computed<ListQuery>(() => readQuery(route.query))
 const search = ref(query.value.q)
 watch(
   () => query.value.q,
@@ -78,7 +69,7 @@ function update(patch: Partial<ListQuery>): void {
   const pending = typing !== undefined ? { q: search.value } : {}
   clearTyping()
   void router.replace({
-    query: writeQuery({ ...query.value, ...pending, ...patch }, props.locked),
+    query: writeQuery({ ...query.value, ...pending, ...patch }),
   })
 }
 
@@ -92,7 +83,7 @@ function onSearch(value: string): void {
 }
 onBeforeRouteUpdate((to) => {
   clearTyping()
-  const nextQ = readQuery(to.query, props.locked).q
+  const nextQ = readQuery(to.query).q
   if (nextQ !== search.value) search.value = nextQ
 })
 onBeforeRouteLeave(clearTyping)
@@ -119,24 +110,27 @@ const tagIdsOf = (songId: string): readonly string[] => library.tagIdsBySong.get
 
 const hits = computed(() => (query.value.q.trim() === '' ? null : library.search(query.value.q)))
 const results = computed(() => applyQuery(library.listSongs, query.value, tagIdsOf, hits.value))
-/** Songs in this list before any search or filter: decides which empty state is true. */
-const inScope = computed(() =>
-  library.listSongs.filter((song) =>
-    props.locked === 'drafts' ? song.isDraft && !song.isArchived : !song.isArchived,
-  ),
-)
 const filtered = computed(
   () =>
     query.value.favorites ||
     query.value.language !== null ||
     query.value.tags.length > 0 ||
-    (props.locked === undefined && query.value.status !== 'active'),
+    query.value.status !== 'active',
+)
+const emptyDraftsView = computed(
+  () =>
+    query.value.status === 'drafts' &&
+    results.value.length === 0 &&
+    query.value.q.trim() === '' &&
+    !query.value.favorites &&
+    query.value.language === null &&
+    query.value.tags.length === 0,
 )
 
 const activeFilterCount = computed(() => {
   let count = 0
   if (query.value.sort !== 'title') count += 1
-  if (props.locked === undefined && query.value.status !== 'active') count += 1
+  if (query.value.status !== 'active') count += 1
   if (query.value.language !== null) count += 1
   count += query.value.tags.length
   return count
@@ -159,7 +153,7 @@ const activeChips = computed<readonly ActiveChip[]>(() => {
       },
     })
   }
-  if (props.locked === undefined && query.value.status !== 'active') {
+  if (query.value.status !== 'active') {
     const label =
       query.value.status === 'drafts' ? t('library.status.drafts') : t('library.status.archived')
     chips.push({
@@ -196,7 +190,7 @@ const activeChips = computed<readonly ActiveChip[]>(() => {
 function clearFilters(): void {
   update({
     sort: 'title',
-    status: props.locked ?? 'active',
+    status: 'active',
     language: null,
     tags: [],
   })
@@ -215,7 +209,7 @@ const shown = computed(() => results.value.slice(0, limit.value))
 
 const countLine = computed(() => {
   const n = results.value.length
-  if (props.locked === 'drafts')
+  if (query.value.status === 'drafts')
     return n === 1 ? t('drafts.count.one') : format('drafts.count.other', { count: n })
   return n === 1 ? t('library.count.one') : format('library.count.other', { count: n })
 })
@@ -238,8 +232,7 @@ async function onFavorite(songId: string, value: boolean): Promise<void> {
 }
 
 function headingTarget(): HTMLElement | null {
-  const headingId = props.locked === 'drafts' ? 'drafts-heading' : 'library-heading'
-  return document.getElementById(headingId)
+  return document.getElementById('library-heading')
 }
 
 function fallbackFocusTarget(preferHeading = false): HTMLElement | null {
@@ -256,7 +249,7 @@ function rowLinkTarget(songId: string | null): HTMLElement | null {
 
 let restoreToHeadingOnEmpty = false
 watch(
-  () => (props.locked === 'drafts' ? inScope.value.length : library.listSongs.length),
+  () => library.listSongs.length,
   (count) => {
     if (!restoreToHeadingOnEmpty) return
     restoreToHeadingOnEmpty = false
@@ -622,7 +615,7 @@ function clearSearch(): void {
     <LiveRegion :text="statusMessage" class="sr-only" data-testid="song-list-status" />
 
     <EmptyState
-      v-if="inScope.length === 0 && props.locked === 'drafts'"
+      v-if="library.listSongs.length === 0 && query.status === 'drafts'"
       headline="empty.drafts.headline"
       body="empty.drafts.body"
       :icon="NotebookPen"
@@ -753,7 +746,7 @@ function clearSearch(): void {
                 </NativeSelect>
               </Field>
 
-              <Field v-if="props.locked === undefined">
+              <Field>
                 <FieldLabel for="library-status">{{ t('library.filter.status') }}</FieldLabel>
                 <NativeSelect
                   id="library-status"
@@ -917,6 +910,16 @@ function clearSearch(): void {
         <Button type="button" variant="outline" @click="clearSearch">
           {{ t('action.clearSearch') }}
         </Button>
+      </EmptyState>
+      <EmptyState
+        v-else-if="emptyDraftsView"
+        headline="empty.drafts.headline"
+        body="empty.drafts.body"
+        :icon="NotebookPen"
+      >
+        <RouterLink :to="{ name: 'song-new', query: { draft: '1' } }" :class="buttonVariants()">
+          {{ t('action.startDraft') }}
+        </RouterLink>
       </EmptyState>
       <p
         v-else-if="results.length === 0 && filtered"

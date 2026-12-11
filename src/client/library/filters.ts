@@ -35,7 +35,7 @@ const many = (value: unknown): unknown[] =>
   Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]
 
 /** Reads a route query, keeping each valid part and dropping the rest. */
-export function readQuery(raw: Readonly<Record<string, unknown>>, locked?: Status): ListQuery {
+export function readQuery(raw: Readonly<Record<string, unknown>>): ListQuery {
   const pick = <T>(schema: z.ZodType<T>, value: unknown, fallback: T): T => {
     const parsed = schema.safeParse(value)
     return parsed.success ? parsed.data : fallback
@@ -46,19 +46,19 @@ export function readQuery(raw: Readonly<Record<string, unknown>>, locked?: Statu
     favorites: one(raw.fav) === '1',
     language: pick(z.string().min(1).max(35).nullable(), one(raw.lang) ?? null, null),
     tags: many(raw.tag).filter((tag): tag is string => typeof tag === 'string' && tag.length > 0),
-    status: locked ?? pick(z.enum(STATUSES), one(raw.status), 'active'),
+    status: pick(z.enum(STATUSES), one(raw.status), 'active'),
   }
 }
 
 /** The URL query for a list query; defaults are left out. */
-export function writeQuery(query: ListQuery, locked?: Status): Record<string, string | string[]> {
+export function writeQuery(query: ListQuery): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {}
   if (query.q !== '') out.q = query.q
   if (query.sort !== 'title') out.sort = query.sort
   if (query.favorites) out.fav = '1'
   if (query.language !== null) out.lang = query.language
   if (query.tags.length > 0) out.tag = [...query.tags]
-  if (locked === undefined && query.status !== 'active') out.status = query.status
+  if (query.status !== 'active') out.status = query.status
   return out
 }
 

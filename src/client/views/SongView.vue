@@ -13,6 +13,7 @@ import RenameDialog from '@/components/library/RenameDialog.vue'
 import ChartView from '@/components/music/ChartView.vue'
 import ChordDiagramPopover from '@/components/music/ChordDiagramPopover.vue'
 import SongMapRibbon from '@/components/music/SongMapRibbon.vue'
+import TunerDialog from '@/components/performance/TunerDialog.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -228,6 +229,8 @@ const hasExtraDetails = computed(
 const instrument = usePreference('instrument')
 const musicModule = shallowRef<typeof import('@/music') | null>(null)
 const activeChord = shallowRef<ChordDiagramSelection | null>(null)
+const tunerPreset = usePreference('perf.tunerPreset')
+const tunerOpen = ref(false)
 
 // The chart, through the lazily loaded engine.
 const layout = shallowRef<ChartLayout | null>(null)
@@ -696,6 +699,9 @@ function prepareActive() {
                       >
                         {{ t('action.addToSetlist') }}
                       </DropdownMenuItem>
+                      <DropdownMenuItem data-testid="song-open-tuner" @select="tunerOpen = true">
+                        {{ t('tuner.title') }}
+                      </DropdownMenuItem>
                       <DropdownMenuItem @select="toggle('isDraft', song.isDraft !== 1)">
                         {{ song.isDraft === 1 ? t('action.markFinished') : t('action.markDraft') }}
                       </DropdownMenuItem>
@@ -936,6 +942,13 @@ function prepareActive() {
             :destructive="confirmCopy.destructive"
             :return-focus="moreTrigger"
             @confirm="onConfirm"
+          />
+
+          <TunerDialog
+            v-model:open="tunerOpen"
+            :preset="tunerPreset.value.value"
+            :return-focus="moreTrigger"
+            @update:preset="(p) => void tunerPreset.set(p)"
           />
         </article>
       </template>

@@ -4,6 +4,23 @@
  * the Library screen and every save path can use it without loading the full engine.
  */
 export { formatDuration, parseDurationSeconds } from './source/duration'
+export {
+  DEFAULT_BPM,
+  DEFAULT_TIME_SIGNATURE,
+  MAX_BPM,
+  MIN_BPM,
+  STAGE_TIME_SIGNATURES,
+  clampBpm,
+  parseTempoBpm,
+  parseTimeSignature,
+  resolveChartTiming,
+  stepAccentOf,
+  stepDurationSeconds,
+  type ChartTiming,
+  type StepAccent,
+  type TimeSignature,
+  type TimeSignatureDenominator,
+} from './source/timing'
 export { lyricsOf, readHeader, type ChartHeader, type HeaderField } from './source/header'
 export {
   isWritableValue,

@@ -765,7 +765,7 @@ test.describe('Milestone D — MD-3: multi-viewport responsive, touch-target, a1
     await page.getByTestId('import-commit').click()
     await expect(page.getByTestId('import-done')).toBeVisible({ timeout: 15_000 })
 
-    // Sweep /library & /drafts (full light/dark axe + 44×44 + overflow at iPhone)
+    // Sweep /library & /tools (full light/dark axe + 44×44 + overflow at iPhone)
     await page
       .getByRole('link', { name: t('nav.library') })
       .first()
@@ -774,11 +774,11 @@ test.describe('Milestone D — MD-3: multi-viewport responsive, touch-target, a1
     await assertResponsiveAndClean(page, 'iPhone /library', 390)
 
     await page
-      .getByRole('link', { name: t('nav.drafts') })
+      .getByRole('link', { name: t('nav.tools') })
       .first()
       .click()
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Drafts')
-    await assertResponsiveAndClean(page, 'iPhone /drafts', 390)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Tools')
+    await assertResponsiveAndClean(page, 'iPhone /tools', 390)
 
     // Sweep /songs/:id on headerless-hymn.chordpro (zero header directives, hasExtraDetails === false)
     await page
@@ -875,7 +875,7 @@ test.describe('Milestone D — MD-3: multi-viewport responsive, touch-target, a1
       for (const [url, readySelector] of [
         [`${proxy.origin}/import`, '[data-testid="import-view"]'],
         [`${proxy.origin}/library`, '[data-testid="song-row"]'],
-        [`${proxy.origin}/drafts`, 'h1'],
+        [`${proxy.origin}/tools`, '[data-testid="tools-view"]'],
         [headerlessUrl, '[data-testid="chart"]'],
         [performUrl, '[data-testid="performance-view"]'],
         [`${proxy.origin}/setlists`, '[data-testid="setlist-row"]'],

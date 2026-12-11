@@ -30,7 +30,7 @@ describe('AppShell', () => {
       expect(nav.attributes('aria-label')).toBe(t('nav.landmark'))
       expect(nav.findAll('a').map((link) => link.text())).toEqual([
         'Library',
-        'Drafts',
+        'Tools',
         'Setlists',
         'Settings',
       ])
@@ -41,11 +41,11 @@ describe('AppShell', () => {
     mounted = await mountWithApp(AppShell, '/setlists')
     const current = mounted.wrapper.findAll('[aria-current="page"]')
     expect(current.map((link) => link.text())).toEqual(['Setlists', 'Setlists'])
-    await mounted.router.push('/drafts')
+    await mounted.router.push('/tools')
     await flushPromises()
     expect(mounted.wrapper.findAll('[aria-current="page"]').map((link) => link.text())).toEqual([
-      'Drafts',
-      'Drafts',
+      'Tools',
+      'Tools',
     ])
   })
 
@@ -157,7 +157,7 @@ describe('router focus and titles', () => {
 
   it('never repeats the app name in the document title', () => {
     expect(documentTitle('app.name')).toBe('Alabaster Notes')
-    expect(documentTitle('nav.drafts')).toBe('Drafts · Alabaster Notes')
+    expect(documentTitle('nav.tools')).toBe('Tools · Alabaster Notes')
   })
 
   it('detects standalone PWAs and keeps history replaceState-only to disable edge-swipe back/forward', async () => {
@@ -187,9 +187,9 @@ describe('router focus and titles', () => {
       await router.push('/library')
       await router.isReady()
       await router.push('/settings')
-      await router.push('/drafts')
-      expect(router.currentRoute.value.path).toBe('/drafts')
-      expect(window.location.pathname).toBe('/drafts')
+      await router.push('/tools')
+      expect(router.currentRoute.value.path).toBe('/tools')
+      expect(window.location.pathname).toBe('/tools')
       expect(pushSpy).not.toHaveBeenCalled()
       expect(replaceSpy).toHaveBeenCalled()
     } finally {

@@ -162,7 +162,7 @@ describe('filters', () => {
       status: 'archived',
     })
     expect(writeQuery(query)).toEqual({ q: 'luz', fav: '1', tag: ['a'], status: 'archived' })
-    expect(readQuery({ status: 'archived' }, 'drafts').status).toBe('drafts')
+    expect(readQuery({ status: 'drafts' }).status).toBe('drafts')
     expect(writeQuery(DEFAULT_QUERY)).toEqual({})
   })
 })

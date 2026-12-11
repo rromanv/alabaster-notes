@@ -287,6 +287,27 @@ describe('Slice E1 HID pedal bindings, Next Up, and setlist runtime (PERF-10)', 
         ?.effectiveCapo,
     ).toBe(0)
 
+    // "{tempo: 72 bpm}" normalizes cleanly to "72" (avoiding "72 bpm BPM"); descriptive stays raw
+    const suffixedBpm = makeEntry({
+      id: 'e2b',
+      title: 'Doxology',
+      source: '{title: Doxology}\n{tempo: 72 bpm}\n[G]Praise',
+    })
+    expect(
+      buildNextUpInfo(suffixedBpm, { capoApplicable: true, fallbackArrangementName: 'Untitled' }),
+    ).toMatchObject({ tempo: '72', tempoIsBpm: true })
+    const descriptiveTempo = makeEntry({
+      id: 'e2c',
+      title: 'Still',
+      source: '{title: Still}\n{tempo: Slowly}\n[C]Hide',
+    })
+    expect(
+      buildNextUpInfo(descriptiveTempo, {
+        capoApplicable: true,
+        fallbackArrangementName: 'Untitled',
+      }),
+    ).toMatchObject({ tempo: 'Slowly', tempoIsBpm: false })
+
     // Missing entry retains title and status
     const missing = makeEntry({ id: 'e3', title: 'Lost Song', status: 'missing' })
     expect(

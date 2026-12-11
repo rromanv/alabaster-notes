@@ -1,4 +1,4 @@
-import { LibraryBig, ListMusic, NotebookPen, Settings } from '@lucide/vue'
+import { AudioLines, LibraryBig, ListMusic, Settings } from '@lucide/vue'
 import type { Component } from 'vue'
 
 import type { CopyKey } from '@/copy/en'
@@ -23,7 +23,7 @@ export function currentOf(item: NavItem, path: string): 'page' | 'true' | undefi
 /** One list feeds both the sidebar (≥768 px) and the bottom tab bar (PLAN.md §10). */
 export const navItems: readonly NavItem[] = [
   { to: '/library', label: 'nav.library', icon: LibraryBig, match: ['/songs/', '/import'] },
-  { to: '/drafts', label: 'nav.drafts', icon: NotebookPen },
+  { to: '/tools', label: 'nav.tools', icon: AudioLines },
   { to: '/setlists', label: 'nav.setlists', icon: ListMusic, match: ['/setlists/'] },
   { to: '/settings', label: 'nav.settings', icon: Settings },
 ]

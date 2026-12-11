@@ -61,7 +61,7 @@ test('1. offline cold launch: deep links, every destination and reload work with
 
   for (const [name, heading] of [
     ['Library', 'Library'],
-    ['Drafts', 'Drafts'],
+    ['Tools', 'Tools'],
     ['Setlists', 'Setlists'],
     ['Settings', 'Settings'],
   ] as const) {
