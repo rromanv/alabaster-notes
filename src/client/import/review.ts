@@ -217,9 +217,14 @@ export function describe(
   untitled: string,
   resolvedArrangementName?: string,
 ): Described {
+  const isChartsManifestEntry =
+    candidate.groupKey !== undefined ||
+    candidate.suggestedArrangementName !== undefined ||
+    candidate.songTitleHint !== undefined
   const conversion = convert(candidate.original, candidate.format, {
     accepted: candidate.accepted,
     extension: candidate.extension,
+    skipEntityCleanup: isChartsManifestEntry,
   })
   let source = candidate.edited ?? conversion.source
   let invalidEdit = false

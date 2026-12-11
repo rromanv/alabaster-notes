@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { ChevronRight, Info, Monitor, Moon, SlidersHorizontal, Sun, WifiOff } from '@lucide/vue'
+import {
+  ChevronRight,
+  Info,
+  Monitor,
+  Moon,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  WifiOff,
+} from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
@@ -8,11 +17,12 @@ import BrandMark from '@/components/BrandMark.vue'
 import BackupSection from '@/components/backup/BackupSection.vue'
 import PerformancePedalDialog from '@/components/performance/PerformancePedalDialog.vue'
 import ReadinessNotice from '@/components/ReadinessNotice.vue'
+import SwipeActionsDialog from '@/components/settings/SwipeActionsDialog.vue'
 import SignOutDialog from '@/components/SignOutDialog.vue'
 import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
 import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import SyncSection from '@/components/sync/SyncSection.vue'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, isAppLocale, t } from '@/copy'
@@ -21,9 +31,11 @@ import { noticeLabel } from '@/legal/label'
 import { NOTICES } from '@/legal/notices.generated'
 import { useAppLocale } from '@/lib/locale'
 import { useAppTheme } from '@/lib/theme'
+import { cn } from '@/lib/utils'
 import { formatAppVersion } from '@/lib/version'
 import { INSTRUMENT_OPTIONS } from '@/library/instrument-options'
 import { NOTATION_OPTIONS } from '@/library/notation-options'
+import { isDefaultSwipePreferences, type SwipePreferences } from '@/library/swipe-preferences'
 import { usePreference } from '@/library/use-preference'
 import { isInstrumentId, isNotationSystem } from '@/music/light'
 import { formatPedalKey, pedalKeyCopyKey, type PedalBindings } from '@/performance/pedals'
@@ -50,6 +62,8 @@ const instrument = usePreference('instrument')
 const notation = usePreference('notation')
 const pedalBindings = usePreference('perf.pedalBindings')
 const pedalsOpen = ref(false)
+const swipeActions = usePreference('ui.swipeActions')
+const swipeOpen = ref(false)
 const versionLine = formatAppVersion(__APP_VERSION__, __GIT_SHA__, __DEPLOY_CHANNEL__)
 const buildLine = __BUILD_ID__
 
@@ -69,9 +83,20 @@ const pedalSummary = computed(() => {
   return t('perform.pedalsSummaryUnset')
 })
 
+const swipeSummary = computed(() =>
+  isDefaultSwipePreferences(swipeActions.value.value)
+    ? t('settings.swipeActionsSummaryDefault')
+    : t('settings.swipeActionsSummaryCustom'),
+)
+
 function onPedalBindingsChange(next: PedalBindings): void {
   if (readiness.resuming) return
   void pedalBindings.set(next)
+}
+
+function onSwipeActionsChange(next: SwipePreferences): void {
+  if (readiness.resuming) return
+  void swipeActions.set(next)
 }
 
 // The app line reflects what is stored right now, not only what was stored at launch.
@@ -276,6 +301,28 @@ function onNotationChange(value: unknown): void {
             {{ t('perform.pedalsConfigure') }}
           </Button>
         </div>
+
+        <div
+          v-if="library.session !== null"
+          class="flex flex-wrap items-center justify-between gap-3 p-4"
+        >
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span class="text-sm font-medium">{{ t('settings.swipeActions') }}</span>
+            <p class="text-sm text-muted-foreground" data-testid="settings-swipe-summary">
+              {{ swipeSummary }}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            class="min-h-11"
+            :disabled="readiness.resuming"
+            data-testid="settings-open-swipe"
+            @click="swipeOpen = true"
+          >
+            {{ t('settings.swipeActionsConfigure') }}
+          </Button>
+        </div>
       </div>
 
       <PerformancePedalDialog
@@ -284,6 +331,37 @@ function onNotationChange(value: unknown): void {
         :bindings="pedalBindings.value.value"
         @update:bindings="onPedalBindingsChange"
       />
+      <SwipeActionsDialog
+        v-if="library.session !== null"
+        v-model:open="swipeOpen"
+        :preferences="swipeActions.value.value"
+        @update:preferences="onSwipeActionsChange"
+      />
+    </section>
+
+    <section
+      v-if="library.session !== null"
+      aria-labelledby="catalog-quality-heading"
+      :inert="readiness.resuming"
+      class="flex flex-col gap-2"
+      data-testid="settings-catalog-quality"
+    >
+      <h2 id="catalog-quality-heading" class="flex items-center gap-2 text-sm font-semibold">
+        <Sparkles class="size-4 text-muted-foreground" aria-hidden="true" />
+        <span>{{ t('settings.catalogQuality') }}</span>
+      </h2>
+      <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
+        <p class="min-w-0 flex-1 text-sm text-muted-foreground">
+          {{ t('settings.catalogQualityHelp') }}
+        </p>
+        <RouterLink
+          :to="{ name: 'catalog-audit' }"
+          :class="cn(buttonVariants({ variant: 'outline' }), 'min-h-11 shrink-0')"
+          data-testid="settings-open-catalog-audit"
+        >
+          {{ t('settings.catalogQualityOpen') }}
+        </RouterLink>
+      </div>
     </section>
 
     <SyncSection />

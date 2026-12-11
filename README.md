@@ -245,6 +245,15 @@ Slice E6 brings a complete Spanish interface to Alabaster Notes—keeping your s
 - **English & Spanish Language switch (`PRD §5.2`):** Switch the interface between **English** and **Español** directly under **Settings → Preferences** (grouped with **Appearance**, available both before and after signing in). Changes apply immediately across menus, screens, titles, and `<html lang>` without reloading, persist locally per library with per-account isolation, and work offline on cold launch. Your song lyrics, canonical ChordPro source, song language metadata (`en`/`es`), and independent **Chord notation** preference stay untouched.
 - **Localized dates, numbers, sorting & Spanish voice:** Song edit dates, setlist calendar dates, backup/sync timestamps, tuner decimal frequencies (e.g., `440,0 Hz`), counts, foot-pedal key labels, and Spanish `ñ` title/tag sorting adapt automatically to the active language, with calm, plainspoken Spanish phrasing aligned with `COPY.md`. Preview verification (`[Human Gate] E6`) is tracked in section Q of [`docs/device-verification.md`](docs/device-verification.md).
 
+## What Slice E7 adds (`v1.8.0`)
+
+Slice E7 polishes library hygiene, mobile Source editing, touch swipe ergonomics, and chart/setlist importing across English and Spanish—with zero database migrations and zero new dependencies:
+
+- **Catalog quality audit & spelling unifier (`Settings → Catalog quality`):** Scans your library locally to find inconsistent artist and tag spellings (such as `"Hillsong"` vs `"HILLSONG"` or `"Mid-Tempo"` vs `"Mid Tempo"`) alongside active songs missing a musical key or artist. Pick an existing spelling or type your own to unify artists or tags in one atomic local save queued for sync, keeping search and backup restores consistent across devices.
+- **Configurable swipe actions (`Settings → Preferences → Swipe actions`):** Customize swipe right, swipe left, and long-swipe actions independently for **Library & Drafts** (Favorite, Add to setlist, Add tag, Archive/Restore, Delete, or Off) and **Setlists** (Perform, Duplicate, Archive/Restore, Delete, or Off) locally on this device, while keeping confirmation prompts on destructive actions.
+- **Mobile Source editor quick-insert bar & ChordPro quick guide:** Adds a sticky quick-insert row (`[ ]`, `/`, `#`, `{ }`, Verse, Chorus, Bridge, Note, Vocal) to **Source** mode designed to preserve focus and keep the iOS software keyboard open on tap, paired with a collapsible inline ChordPro quick guide where tapping any example inserts it directly at the cursor.
+- **Importer upgrades:** Splits `{new_song}` / `{ns}` multi-song files, archives, and pasted songbooks cleanly into separate review cards; decodes UTF-16 `.txt`/`.cho`/`.chordpro` files; cleans web text symbols (`&amp;`, `&#39;`, `&oacute;`, etc.) in a single pass with a clear review note; and upgrades **Setlists → Import Setlist** to import **Setlist Helper** `.csv` and `.html` setlist exports alongside Alabaster `.zip` bundles, matching songs in your library and preserving key, capo, and note overrides. Preview verification (`[Human Gate] E7`) is tracked in section R of [`docs/device-verification.md`](docs/device-verification.md).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -318,7 +327,7 @@ pnpm exec playwright install webkit
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the active slice (Slice E6)
+- `PLAN.md` — approved technical implementation plan for the active slice (Slice E7)
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, Slice E2 in §M, Slice E3 in §N, Slice E4 in §O, Slice E5 in §P, and Slice E6 in §Q)
+- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, Slice E2 in §M, Slice E3 in §N, Slice E4 in §O, Slice E5 in §P, Slice E6 in §Q, and Slice E7 in §R)

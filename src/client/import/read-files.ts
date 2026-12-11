@@ -6,6 +6,8 @@ import {
 } from '../../shared/charts-manifest'
 import { LIMITS } from '../../shared/limits'
 
+import { splitMultiSong } from './split'
+
 /**
  * Reading import files and multi-file ZIP archives (B2 PLAN.md §7.1, IMP-01, IMP-03).
  * Nothing here executes or renders what it reads. Loose charts and ZIP entries are decoded as
@@ -125,6 +127,66 @@ export function decodeText(bytes: Uint8Array): string | null {
   }
 }
 
+function hasAcceptableControlChars(text: string): boolean {
+  if (text.length === 0) return true
+  let disallowed = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code === 0) return false
+    if (
+      (code >= 0x01 && code <= 0x08) ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f)
+    ) {
+      disallowed += 1
+    }
+  }
+  return disallowed / text.length < 0.02
+}
+
+function tryDecodeUtf16(bytes: Uint8Array, encoding: 'utf-16le' | 'utf-16be'): string | null {
+  if (bytes.length % 2 !== 0) return null
+  try {
+    const decoded = new TextDecoder(encoding, { fatal: true }).decode(bytes)
+    return hasAcceptableControlChars(decoded) ? decoded : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Decodes chart/setlist import files as UTF-16 (LE/BE with BOM or strict BOM-less text heuristic)
+ * or strict UTF-8, while rejecting binary blobs. Backup & Alabaster bundle ZIPs keep `decodeText`.
+ */
+export function decodeImportText(bytes: Uint8Array): string | null {
+  if (bytes.length >= 2) {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return tryDecodeUtf16(bytes.subarray(2), 'utf-16le')
+    }
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return tryDecodeUtf16(bytes.subarray(2), 'utf-16be')
+    }
+  }
+  if (bytes.length >= 4 && bytes.length % 2 === 0 && bytes.includes(0)) {
+    const pairs = bytes.length / 2
+    let evenZeros = 0
+    let oddZeros = 0
+    for (let i = 0; i < bytes.length; i += 2) {
+      if (bytes[i] === 0) evenZeros += 1
+      if (bytes[i + 1] === 0) oddZeros += 1
+    }
+    if (oddZeros / pairs >= 0.8 && evenZeros / pairs < 0.05) {
+      return tryDecodeUtf16(bytes, 'utf-16le')
+    }
+    if (evenZeros / pairs >= 0.8 && oddZeros / pairs < 0.05) {
+      return tryDecodeUtf16(bytes, 'utf-16be')
+    }
+    return null
+  }
+  return decodeText(bytes)
+}
+
 /** Checks a decoded chart against the stored limits (characters and synced bytes). */
 export function fitsLimits(text: string): boolean {
   return text.length <= MAX_CHART_CHARS && new TextEncoder().encode(text).length <= MAX_SOURCE_BYTES
@@ -169,6 +231,7 @@ interface SelectedZipChart {
   readonly displayName: string
   readonly sourceName: string
   readonly extension: ImportExtension
+  readonly isManifestEntry?: boolean
   readonly groupKey?: string
   readonly suggestedArrangementName?: string
   readonly songTitleHint?: string
@@ -472,6 +535,7 @@ export async function readFiles(
               displayName,
               sourceName: basename,
               extension,
+              isManifestEntry: true,
               groupKey: group.groupKey,
               suggestedArrangementName: meta.arrangementName,
               songTitleHint: meta.songTitle,
@@ -488,6 +552,7 @@ export async function readFiles(
         a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
       )
 
+      let selectedNonManifestCount = 0
       for (const entry of sorted) {
         const displayPath = entry.name.normalize('NFC')
         const displayName = `${file.name} / ${displayPath}`
@@ -511,16 +576,18 @@ export async function readFiles(
           pushArchiveRejection(displayName, 'type')
           continue
         }
-        if (processed >= maxItems) {
+        // Keep a pre-extraction selection ceiling so huge archives stop extracting at `maxItems`;
+        // post-split per-segment counting increments `processed` without double-counting.
+        if (processed + selectedNonManifestCount >= maxItems) {
           pushArchiveRejection(displayName, 'tooMany')
           continue
         }
-        processed += 1
-        // Strict UTF-8 decoding keeps byte length unchanged, so header > MAX_SOURCE_BYTES can never fit.
-        if (entry.uncompressedSize > MAX_SOURCE_BYTES) {
+        if (entry.uncompressedSize > MAX_FILE_BYTES) {
+          processed += 1
           pushArchiveRejection(displayName, 'tooLarge')
           continue
         }
+        selectedNonManifestCount += 1
         selected.push({
           rawName: entry.name,
           displayName,
@@ -538,7 +605,7 @@ export async function readFiles(
       let extracted: Map<string, Uint8Array>
       try {
         extracted = await handle.extractSelected(new Set(selected.map((item) => item.rawName)), {
-          maxEntryBytes: MAX_SOURCE_BYTES,
+          maxEntryBytes: selectedNonManifestCount > 0 ? MAX_FILE_BYTES : MAX_SOURCE_BYTES,
           maxExpandedBytes: IMPORT_ZIP_MAX_EXPANDED_BYTES,
         })
       } catch (error: unknown) {
@@ -559,29 +626,82 @@ export async function readFiles(
       const decodedTexts: TextResult[] = []
       for (const item of selected) {
         const bytes = extracted.get(item.rawName) ?? null
-        const text = bytes === null ? null : decodeText(bytes)
+        if (item.isManifestEntry === true) {
+          const text = bytes === null || bytes.length > MAX_SOURCE_BYTES ? null : decodeText(bytes)
+          if (text === null) {
+            if (item.groupKey !== undefined) failedGroupKeys.add(item.groupKey)
+            pushArchiveRejection(
+              item.displayName,
+              bytes !== null && bytes.length > MAX_SOURCE_BYTES ? 'tooLarge' : 'unreadable',
+            )
+          } else if (isEmptyChart(text)) {
+            if (item.groupKey !== undefined) failedGroupKeys.add(item.groupKey)
+            pushArchiveRejection(item.displayName, 'empty')
+          } else if (!fitsLimits(text)) {
+            if (item.groupKey !== undefined) failedGroupKeys.add(item.groupKey)
+            pushArchiveRejection(item.displayName, 'tooLarge')
+          } else {
+            decodedTexts.push({
+              kind: 'text',
+              name: item.displayName,
+              sourceName: item.sourceName,
+              ...(item.groupKey === undefined ? {} : { groupKey: item.groupKey }),
+              ...(item.suggestedArrangementName === undefined
+                ? {}
+                : { suggestedArrangementName: item.suggestedArrangementName }),
+              ...(item.songTitleHint === undefined ? {} : { songTitleHint: item.songTitleHint }),
+              extension: item.extension,
+              text,
+            })
+          }
+          continue
+        }
+
+        const text = bytes === null ? null : decodeImportText(bytes)
         if (text === null) {
-          if (item.groupKey !== undefined) failedGroupKeys.add(item.groupKey)
-          pushArchiveRejection(item.displayName, 'unreadable')
-        } else if (isEmptyChart(text)) {
-          if (item.groupKey !== undefined) failedGroupKeys.add(item.groupKey)
-          pushArchiveRejection(item.displayName, 'empty')
-        } else if (!fitsLimits(text)) {
-          if (item.groupKey !== undefined) failedGroupKeys.add(item.groupKey)
-          pushArchiveRejection(item.displayName, 'tooLarge')
-        } else {
-          decodedTexts.push({
-            kind: 'text',
-            name: item.displayName,
-            sourceName: item.sourceName,
-            ...(item.groupKey === undefined ? {} : { groupKey: item.groupKey }),
-            ...(item.suggestedArrangementName === undefined
-              ? {}
-              : { suggestedArrangementName: item.suggestedArrangementName }),
-            ...(item.songTitleHint === undefined ? {} : { songTitleHint: item.songTitleHint }),
-            extension: item.extension,
-            text,
-          })
+          if (processed >= maxItems) {
+            pushArchiveRejection(item.displayName, 'tooMany')
+          } else {
+            processed += 1
+            pushArchiveRejection(item.displayName, 'unreadable')
+          }
+          continue
+        }
+
+        const { split, segments } = splitMultiSong(text)
+        if (segments.length === 0) {
+          if (processed >= maxItems) {
+            pushArchiveRejection(item.displayName, 'tooMany')
+          } else {
+            processed += 1
+            pushArchiveRejection(item.displayName, 'empty')
+          }
+          continue
+        }
+
+        for (let idx = 0; idx < segments.length; idx += 1) {
+          const segment = segments[idx]
+          if (segment === undefined) continue
+          const segmentName =
+            split && segments.length > 1 ? `${item.displayName} (#${idx + 1})` : item.displayName
+          if (processed >= maxItems) {
+            pushArchiveRejection(segmentName, 'tooMany')
+            continue
+          }
+          processed += 1
+          if (isEmptyChart(segment)) {
+            pushArchiveRejection(segmentName, 'empty')
+          } else if (!fitsLimits(segment)) {
+            pushArchiveRejection(segmentName, 'tooLarge')
+          } else {
+            decodedTexts.push({
+              kind: 'text',
+              name: segmentName,
+              sourceName: item.sourceName,
+              extension: item.extension,
+              text: segment,
+            })
+          }
         }
       }
 
@@ -614,19 +734,20 @@ export async function readFiles(
       continue
     }
 
-    // Loose non-ZIP file (preserves exact existing slot accounting & checks).
+    // Loose non-ZIP file (UTF-16 aware, `{new_song}` multi-song aware, per-segment slot accounting).
     if (processed >= maxItems) {
       pushLooseRejection(file.name, 'tooMany')
       continue
     }
-    processed += 1
     const extension = extensionOf(file.name)
     if (extension === null) {
+      processed += 1
       pushLooseRejection(file.name, 'type')
       continue
     }
     // Checked before reading, so a huge file is never loaded.
     if (file.size > MAX_FILE_BYTES) {
+      processed += 1
       pushLooseRejection(file.name, 'tooLarge')
       continue
     }
@@ -635,15 +756,34 @@ export async function readFiles(
       (buffer) => new Uint8Array(buffer),
       () => null,
     )
-    const text = bytes === null ? null : decodeText(bytes)
+    const text = bytes === null ? null : decodeImportText(bytes)
     if (text === null) {
+      processed += 1
       pushLooseRejection(file.name, 'unreadable')
-    } else if (isEmptyChart(text)) {
+      continue
+    }
+    const { split, segments } = splitMultiSong(text)
+    if (segments.length === 0) {
+      processed += 1
       pushLooseRejection(file.name, 'empty')
-    } else if (!fitsLimits(text)) {
-      pushLooseRejection(file.name, 'tooLarge')
-    } else {
-      results.push({ kind: 'text', name: file.name, extension, text })
+      continue
+    }
+    for (let idx = 0; idx < segments.length; idx += 1) {
+      const segment = segments[idx]
+      if (segment === undefined) continue
+      const segmentName = split && segments.length > 1 ? `${file.name} (#${idx + 1})` : file.name
+      if (processed >= maxItems) {
+        pushLooseRejection(segmentName, 'tooMany')
+        continue
+      }
+      processed += 1
+      if (isEmptyChart(segment)) {
+        pushLooseRejection(segmentName, 'empty')
+      } else if (!fitsLimits(segment)) {
+        pushLooseRejection(segmentName, 'tooLarge')
+      } else {
+        results.push({ kind: 'text', name: segmentName, extension, text: segment })
+      }
     }
   }
 

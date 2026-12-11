@@ -31,7 +31,9 @@ import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import ChordPalette, { type PaletteTarget } from '@/components/editor/ChordPalette.vue'
 import SaveStatus from '@/components/editor/SaveStatus.vue'
 import SectionsPanel from '@/components/editor/SectionsPanel.vue'
+import SourceCheatSheet from '@/components/editor/SourceCheatSheet.vue'
 import SourceIssues from '@/components/editor/SourceIssues.vue'
+import SourceToolbar, { type SourceSnippet } from '@/components/editor/SourceToolbar.vue'
 import ChartView from '@/components/music/ChartView.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -68,6 +70,7 @@ import {
   type OpenEditor,
   type Recovery,
 } from '@/editor/unsaved'
+import { computeCheatSheetMaxHeight, useViewportPin } from '@/editor/use-viewport-pin'
 import type { VisualContext } from '@/editor/visual/commands'
 import type { VisualRefusal } from '@/editor/visual/create'
 import { BOM, project } from '@/editor/visual/project'
@@ -260,11 +263,39 @@ const visualRef = useTemplateRef<{
 }>('visual')
 const sourceRef = useTemplateRef<{
   edit(from: number, to: number, insert: string, cursorAt: number): void
+  insertSnippet(before: string, after?: string, opts?: { readonly block?: boolean }): void
   focusOffset(offset: number): void
   focus(): void
 }>('source')
 const paletteRef = useTemplateRef<{ focusEntry(): Promise<void> }>('palette')
+const editorHeaderRef = useTemplateRef<HTMLElement>('editorHeader')
 const toolbarRef = useTemplateRef<HTMLElement>('toolbar')
+const { state: toolbarPin, sync: syncToolbarPin } = useViewportPin(editorHeaderRef, toolbarRef)
+
+const toolbarPinnedStyle = computed(() =>
+  toolbarPin.value.pinned
+    ? {
+        top: `${toolbarPin.value.top}px`,
+        left: `${toolbarPin.value.left}px`,
+        width: `${toolbarPin.value.width}px`,
+      }
+    : undefined,
+)
+
+const cheatSheetMaxHeight = computed(() =>
+  computeCheatSheetMaxHeight(
+    toolbarPin.value.visualHeight,
+    toolbarRef.value?.offsetHeight ?? toolbarPin.value.slotMinHeight,
+  ),
+)
+
+function sourceScrollMarginTop(): number {
+  return (toolbarRef.value?.offsetHeight ?? 0) + 16
+}
+
+watch([mode, () => binding.value?.key ?? null], () => {
+  void nextTick(syncToolbarPin)
+})
 
 // Binding --------------------------------------------------------------------------------------
 
@@ -817,6 +848,19 @@ function returnToEditor(): void {
   }
 }
 
+const sourceGuideOpen = ref(false)
+watch(
+  () => mode.value,
+  (nextMode) => {
+    if (nextMode !== 'source') sourceGuideOpen.value = false
+  },
+)
+
+function onSourceSnippet(snippet: SourceSnippet): void {
+  if (inert.value || mode.value !== 'source') return
+  sourceRef.value?.insertSnippet(snippet.before, snippet.after, { block: snippet.block })
+}
+
 function insertChord(inner: string): void {
   if (mode.value === 'visual') {
     visualRef.value?.insertChord(inner)
@@ -1217,7 +1261,7 @@ async function chooseArrangement(id: string): Promise<void> {
           </RouterLink>
         </div>
         <div v-else-if="binding !== null" class="flex flex-col gap-3" data-testid="chart-editor">
-          <header class="flex flex-col gap-2">
+          <header ref="editorHeader" class="flex flex-col gap-2">
             <div class="flex items-center justify-between gap-2">
               <div class="min-w-0 flex-1">
                 <h1
@@ -1309,91 +1353,121 @@ async function chooseArrangement(id: string): Promise<void> {
           </header>
 
           <div
+            v-if="toolbarPin.pinned"
+            aria-hidden="true"
+            :style="{ height: `${toolbarPin.slotMinHeight}px` }"
+          />
+
+          <div
             ref="toolbar"
-            role="toolbar"
-            :aria-label="t('editor.toolbar')"
-            class="sticky top-0 z-10 flex flex-wrap items-center gap-1 border-b bg-background py-1.5 sm:gap-2 sm:py-2"
+            :data-viewport-pinned="toolbarPin.pinned ? 'true' : undefined"
+            :style="toolbarPinnedStyle"
+            :class="
+              toolbarPin.pinned
+                ? 'fixed z-30 flex flex-col gap-1 border-b bg-background py-1.5 shadow-sm sm:py-2'
+                : 'sticky top-0 z-10 flex flex-col gap-1 border-b bg-background py-1.5 sm:py-2'
+            "
           >
-            <ToggleGroup
-              type="single"
-              variant="filter"
-              :spacing="0"
-              :aria-label="t('editor.mode.label')"
+            <div
+              role="toolbar"
+              :aria-label="t('editor.toolbar')"
+              class="flex flex-wrap items-center gap-1 sm:gap-2"
+            >
+              <ToggleGroup
+                type="single"
+                variant="filter"
+                :spacing="0"
+                :aria-label="t('editor.mode.label')"
+                :disabled="inert"
+                :model-value="mode"
+                @update:model-value="(value) => typeof value === 'string' && setMode(value as Mode)"
+              >
+                <ToggleGroupItem
+                  value="visual"
+                  class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
+                  data-testid="mode-visual"
+                  >{{ t('editor.mode.visual') }}</ToggleGroupItem
+                >
+                <ToggleGroupItem
+                  value="source"
+                  class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
+                  data-testid="mode-source"
+                  >{{ t('editor.mode.source') }}</ToggleGroupItem
+                >
+                <ToggleGroupItem
+                  value="preview"
+                  class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
+                  data-testid="mode-preview"
+                  >{{ t('editor.mode.preview') }}</ToggleGroupItem
+                >
+              </ToggleGroup>
+              <Button
+                variant="outline"
+                class="size-11 px-0 sm:w-auto sm:px-3"
+                :disabled="inert || !canUndo"
+                :aria-label="t('action.undo')"
+                data-testid="editor-undo"
+                @click="undo"
+              >
+                <Undo2 class="size-4" aria-hidden="true" />
+                <span class="hidden sm:inline">{{ t('action.undo') }}</span>
+              </Button>
+              <Button
+                variant="outline"
+                class="size-11 px-0 sm:w-auto sm:px-3"
+                :disabled="inert || !canRedo"
+                :aria-label="t('action.redo')"
+                data-testid="editor-redo"
+                @click="redo"
+              >
+                <Redo2 class="size-4" aria-hidden="true" />
+                <span class="hidden sm:inline">{{ t('action.redo') }}</span>
+              </Button>
+              <Toggle
+                variant="filter"
+                class="size-11 px-0 sm:w-auto sm:px-3 lg:hidden"
+                :model-value="showChords"
+                :aria-label="t('palette.heading')"
+                data-testid="toggle-chords"
+                @update:model-value="toggleChords"
+              >
+                <Music class="size-4" aria-hidden="true" />
+                <span class="hidden sm:inline">{{ t('palette.heading') }}</span>
+              </Toggle>
+              <Toggle
+                variant="filter"
+                class="size-11 px-0 sm:w-auto sm:px-3 lg:hidden"
+                :model-value="showSections"
+                :aria-label="t('sections.heading')"
+                data-testid="toggle-sections"
+                @update:model-value="toggleSections"
+              >
+                <ListOrdered class="size-4" aria-hidden="true" />
+                <span class="hidden sm:inline">{{ t('sections.heading') }}</span>
+              </Toggle>
+              <Toggle
+                variant="filter"
+                class="hidden lg:inline-flex"
+                :model-value="sideBySide"
+                @update:model-value="(value) => (sideBySide = value)"
+              >
+                {{ t('editor.sideBySide') }}
+              </Toggle>
+            </div>
+            <SourceToolbar
+              v-if="mode === 'source'"
               :disabled="inert"
-              :model-value="mode"
-              @update:model-value="(value) => typeof value === 'string' && setMode(value as Mode)"
-            >
-              <ToggleGroupItem
-                value="visual"
-                class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
-                data-testid="mode-visual"
-                >{{ t('editor.mode.visual') }}</ToggleGroupItem
-              >
-              <ToggleGroupItem
-                value="source"
-                class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
-                data-testid="mode-source"
-                >{{ t('editor.mode.source') }}</ToggleGroupItem
-              >
-              <ToggleGroupItem
-                value="preview"
-                class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
-                data-testid="mode-preview"
-                >{{ t('editor.mode.preview') }}</ToggleGroupItem
-              >
-            </ToggleGroup>
-            <Button
-              variant="outline"
-              class="size-11 px-0 sm:w-auto sm:px-3"
-              :disabled="inert || !canUndo"
-              :aria-label="t('action.undo')"
-              data-testid="editor-undo"
-              @click="undo"
-            >
-              <Undo2 class="size-4" aria-hidden="true" />
-              <span class="hidden sm:inline">{{ t('action.undo') }}</span>
-            </Button>
-            <Button
-              variant="outline"
-              class="size-11 px-0 sm:w-auto sm:px-3"
-              :disabled="inert || !canRedo"
-              :aria-label="t('action.redo')"
-              data-testid="editor-redo"
-              @click="redo"
-            >
-              <Redo2 class="size-4" aria-hidden="true" />
-              <span class="hidden sm:inline">{{ t('action.redo') }}</span>
-            </Button>
-            <Toggle
-              variant="filter"
-              class="size-11 px-0 sm:w-auto sm:px-3 lg:hidden"
-              :model-value="showChords"
-              :aria-label="t('palette.heading')"
-              data-testid="toggle-chords"
-              @update:model-value="toggleChords"
-            >
-              <Music class="size-4" aria-hidden="true" />
-              <span class="hidden sm:inline">{{ t('palette.heading') }}</span>
-            </Toggle>
-            <Toggle
-              variant="filter"
-              class="size-11 px-0 sm:w-auto sm:px-3 lg:hidden"
-              :model-value="showSections"
-              :aria-label="t('sections.heading')"
-              data-testid="toggle-sections"
-              @update:model-value="toggleSections"
-            >
-              <ListOrdered class="size-4" aria-hidden="true" />
-              <span class="hidden sm:inline">{{ t('sections.heading') }}</span>
-            </Toggle>
-            <Toggle
-              variant="filter"
-              class="hidden lg:inline-flex"
-              :model-value="sideBySide"
-              @update:model-value="(value) => (sideBySide = value)"
-            >
-              {{ t('editor.sideBySide') }}
-            </Toggle>
+              :guide-open="sourceGuideOpen"
+              @insert="onSourceSnippet"
+              @toggle-guide="sourceGuideOpen = !sourceGuideOpen"
+            />
+            <SourceCheatSheet
+              v-if="mode === 'source' && sourceGuideOpen"
+              :disabled="inert"
+              :max-height="cheatSheetMaxHeight"
+              class="absolute inset-x-0 top-full z-20 mt-1 shadow-lg"
+              @insert="onSourceSnippet"
+            />
           </div>
 
           <LiveRegion :text="polite" />
@@ -1513,6 +1587,7 @@ async function chooseArrangement(id: string): Promise<void> {
                   :session="binding.session"
                   :inert="inert"
                   :completions="completions"
+                  :scroll-margin-top="sourceScrollMarginTop"
                   @context="(context: SourceContext) => (sourceContext = context)"
                   @save="saveNow"
                   @refused="onSourceRefused"

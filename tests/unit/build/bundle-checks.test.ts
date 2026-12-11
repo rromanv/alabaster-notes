@@ -38,6 +38,7 @@ describe('build checks', () => {
     chunk('assets/PerformanceView.js', ['src/client/views/PerformanceView.vue']),
     chunk('assets/PrintView.js', ['src/client/views/PrintView.vue']),
     chunk('assets/SettingsView.js', ['src/client/views/SettingsView.vue']),
+    chunk('assets/CatalogAuditView.js', ['src/client/views/CatalogAuditView.vue']),
     chunk('assets/ChartEditorView.js', ['src/client/views/ChartEditorView.vue'], {
       dynamicImports: ['assets/visual.js', 'assets/source.js'],
     }),
@@ -100,6 +101,7 @@ describe('build checks', () => {
       chunk('assets/PerformanceView.js', ['src/client/views/PerformanceView.vue']),
       chunk('assets/PrintView.js', ['src/client/views/PrintView.vue']),
       chunk('assets/SettingsView.js', ['src/client/views/SettingsView.vue']),
+      chunk('assets/CatalogAuditView.js', ['src/client/views/CatalogAuditView.vue']),
       chunk('assets/music.js', [PARSER]),
       chunk('assets/jszip.js', [JSZIP]),
       chunk('assets/SongView.js', ['src/client/views/SongView.vue'], {

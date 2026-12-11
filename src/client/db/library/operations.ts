@@ -1,8 +1,10 @@
 import { foldKey, titleKey } from '@/bootstrap/project'
-import { updateDirectives, type DirectiveChange } from '@/music/light'
+import { utf8Bytes } from '@/bootstrap/snapshot'
+import { MAX_ARTIST_LENGTH } from '@/library/catalog-audit'
+import { isWritableValue, readHeader, updateDirectives, type DirectiveChange } from '@/music/light'
 
 import { normalizeArrangementKey } from '../../../shared/charts-manifest'
-import type { EntityBody } from '../../../shared/entities'
+import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityBody } from '../../../shared/entities'
 import { LIMITS } from '../../../shared/limits'
 import type { ArrangementRecord, SongRecord, TagRecord } from '../records'
 
@@ -804,5 +806,229 @@ export function addArrangementFrom(
     context.put('arrangement', created)
     context.touch(song)
     return { arrangementId: created.id, rev: localRevOf(created) + 1 }
+  })
+}
+
+function patchTag(tag: TagRecord, label: string): TagRecord {
+  const body: EntityBody<'tag'> = { ...bodyOf('tag', tag), label }
+  return {
+    ...tag,
+    ...recordOf('tag', body, {
+      id: tag.id,
+      libraryId: tag.libraryId,
+      revision: tag.revision,
+      updatedAt: tag.updatedAt,
+      deletedAt: tag.deletedAt,
+    }),
+  }
+}
+
+export interface UnifyArtistResult {
+  readonly updatedSongCount: number
+  readonly updatedArrangementCount: number
+  readonly skippedCount: number
+}
+
+/** Unifies matching `{artist:}` spellings across live arrangements in one atomic transaction. */
+export function unifyArtistSpelling(
+  deps: WriteDeps,
+  variantSpellings: readonly string[],
+  canonicalRaw: string,
+): Promise<WriteResult<UnifyArtistResult>> {
+  return run(deps, async (context) => {
+    const canonical = canonicalRaw.trim()
+    if (
+      canonical.length === 0 ||
+      canonical.length > MAX_ARTIST_LENGTH ||
+      !isWritableValue(canonical)
+    ) {
+      context.invalid()
+    }
+    const variants = new Set(variantSpellings.map((item) => item.trim()).filter(Boolean))
+    if (variants.size === 0) {
+      return { updatedSongCount: 0, updatedArrangementCount: 0, skippedCount: 0 }
+    }
+
+    const liveSongs = await context.liveAll('song')
+    const songById = new Map(liveSongs.map((song) => [song.id, song]))
+    const liveArrangements = await context.liveAll('arrangement')
+
+    let updatedArrangementCount = 0
+    let skippedCount = 0
+    const touchedSongIds = new Set<string>()
+
+    for (const arrangement of liveArrangements) {
+      if (!songById.has(arrangement.songId)) continue
+      const artists = readHeader(arrangement.source).artists
+      const matchingIndices: number[] = []
+      let hasCanonical = false
+      for (let i = 0; i < artists.length; i += 1) {
+        const value = artists[i]
+        if (value === undefined) continue
+        if (value === canonical) hasCanonical = true
+        if (variants.has(value) && value !== canonical) {
+          matchingIndices.push(i)
+        }
+      }
+      if (matchingIndices.length === 0) continue
+
+      const changes: DirectiveChange[] = []
+      let removeIndices: number[]
+      if (!hasCanonical) {
+        const firstIndex = matchingIndices[0]
+        if (firstIndex !== undefined) {
+          changes.push({ field: 'artist', op: { setAt: firstIndex, value: canonical } })
+        }
+        removeIndices = matchingIndices.slice(1)
+      } else {
+        removeIndices = matchingIndices
+      }
+      for (let i = removeIndices.length - 1; i >= 0; i -= 1) {
+        const idx = removeIndices[i]
+        if (idx !== undefined) {
+          changes.push({ field: 'artist', op: { removeAt: idx } })
+        }
+      }
+
+      const updated = updateDirectives(arrangement.source, changes)
+      if (!updated.ok) {
+        skippedCount += 1
+        continue
+      }
+      if (updated.source === arrangement.source) continue
+
+      const nextRecord: ArrangementRecord = { ...arrangement, source: updated.source }
+      const body = bodyOf('arrangement', nextRecord)
+      const parsed = ENTITY_BODY_SCHEMAS.arrangement.safeParse(body)
+      if (!parsed.success || utf8Bytes(JSON.stringify(body)) > MAX_BODY_BYTES) {
+        skippedCount += 1
+        continue
+      }
+
+      context.put('arrangement', nextRecord)
+      updatedArrangementCount += 1
+      touchedSongIds.add(arrangement.songId)
+    }
+
+    for (const songId of touchedSongIds) {
+      const song = songById.get(songId)
+      if (song !== undefined) context.touch(song)
+    }
+
+    return {
+      updatedSongCount: touchedSongIds.size,
+      updatedArrangementCount,
+      skippedCount,
+    }
+  })
+}
+
+export interface UnifyTagResult {
+  readonly updatedSongCount: number
+  readonly mergedTagCount: number
+  readonly keeperTagId: string | null
+}
+
+/**
+ * Unifies tag spelling variants (and any live tag colliding on `foldKey(canonical)`) into one
+ * canonical keeper tag in one atomic `runWrite` transaction, preserving backup-restore uniqueness.
+ */
+export function unifyTagSpelling(
+  deps: WriteDeps,
+  tagIds: readonly string[],
+  canonicalRaw: string,
+): Promise<WriteResult<UnifyTagResult>> {
+  return run(deps, async (context, newId) => {
+    const canonical = canonicalRaw.trim()
+    if (canonical.length === 0 || canonical.length > LIMITS.tag) context.invalid()
+
+    const canonicalFold = foldKey(canonical)
+    const mergeMap = new Map<string, TagRecord>()
+    for (const id of new Set(tagIds)) {
+      const tag = await context.get('tag', id)
+      if (tag !== undefined && tag.deletedAt === null && tag.libraryId === context.libraryId) {
+        mergeMap.set(tag.id, tag)
+      }
+    }
+    const foldMatches = await context.liveBy('tag', 'normalizedLabel', canonicalFold)
+    for (const tag of foldMatches) {
+      if (tag.libraryId === context.libraryId) mergeMap.set(tag.id, tag)
+    }
+
+    const mergeList = [...mergeMap.values()]
+    if (mergeList.length === 0) {
+      return { updatedSongCount: 0, mergedTagCount: 0, keeperTagId: null }
+    }
+
+    const linksByTag = new Map<string, Awaited<ReturnType<typeof context.liveBy<'songTag'>>>>()
+    for (const tag of mergeList) {
+      linksByTag.set(tag.id, await context.liveBy('songTag', 'tagId', tag.id))
+    }
+
+    const rankOf = (tag: TagRecord): number => {
+      if (tag.label === canonical) return 2
+      if (tag.normalizedLabel === canonicalFold) return 1
+      return 0
+    }
+    mergeList.sort((a, b) => {
+      const rankDiff = rankOf(b) - rankOf(a)
+      if (rankDiff !== 0) return rankDiff
+      const countDiff = (linksByTag.get(b.id)?.length ?? 0) - (linksByTag.get(a.id)?.length ?? 0)
+      if (countDiff !== 0) return countDiff
+      return a.id.localeCompare(b.id)
+    })
+
+    const keeper = mergeList[0]
+    if (keeper === undefined) {
+      return { updatedSongCount: 0, mergedTagCount: 0, keeperTagId: null }
+    }
+    const losers = mergeList.slice(1)
+
+    const liveSongs = await context.liveAll('song')
+    const liveSongById = new Map(liveSongs.map((song) => [song.id, song]))
+
+    const keeperLinks = linksByTag.get(keeper.id) ?? []
+    const keeperSongIds = new Set<string>(
+      keeperLinks.filter((link) => liveSongById.has(link.songId)).map((link) => link.songId),
+    )
+    const touchedSongIds = new Set<string>()
+
+    if (keeper.label !== canonical) {
+      context.put('tag', patchTag(keeper, canonical))
+      for (const songId of keeperSongIds) touchedSongIds.add(songId)
+    }
+
+    for (const loser of losers) {
+      const loserLinks = linksByTag.get(loser.id) ?? []
+      for (const link of loserLinks) {
+        context.remove('songTag', link)
+        if (liveSongById.has(link.songId)) {
+          if (!keeperSongIds.has(link.songId)) {
+            context.put(
+              'songTag',
+              recordOf(
+                'songTag',
+                { songId: link.songId, tagId: keeper.id },
+                envelope(context, newId()),
+              ),
+            )
+            keeperSongIds.add(link.songId)
+          }
+          touchedSongIds.add(link.songId)
+        }
+      }
+      context.remove('tag', loser)
+    }
+
+    for (const songId of touchedSongIds) {
+      const song = liveSongById.get(songId)
+      if (song !== undefined) context.touch(song)
+    }
+
+    return {
+      updatedSongCount: touchedSongIds.size,
+      mergedTagCount: losers.length,
+      keeperTagId: keeper.id,
+    }
   })
 }

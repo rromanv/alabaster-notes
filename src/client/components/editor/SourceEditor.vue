@@ -17,6 +17,7 @@ const props = defineProps<{
   session: EditorSession
   completions: () => CompletionLists
   inert?: boolean
+  scrollMarginTop?: () => number
 }>()
 const emit = defineEmits<{ context: [context: SourceContext]; save: []; refused: [] }>()
 
@@ -40,6 +41,7 @@ onMounted(() => {
     text: props.session.text,
     eol: eolOf(props.session.text),
     label: t('editor.sourceLabel'),
+    scrollMarginTop: props.scrollMarginTop,
     handlers: {
       onChange: (text, kind) => {
         props.session.edit(text, kind)
@@ -83,11 +85,14 @@ defineExpose({
   edit: (from: number, to: number, insert: string, cursorAt: number) => {
     if (!props.inert) editor?.edit(from, to, insert, cursorAt)
   },
+  insertSnippet: (before: string, after?: string, opts?: { readonly block?: boolean }) => {
+    if (!props.inert) editor?.insertSnippet(before, after, opts)
+  },
   focusOffset: (offset: number) => editor?.focusOffset(offset),
   focus: () => {
     if (editor === null) return
+    if (!editor.view.hasFocus) editor.view.focus()
     editor.view.dispatch({ scrollIntoView: true })
-    editor.view.focus()
   },
 })
 </script>

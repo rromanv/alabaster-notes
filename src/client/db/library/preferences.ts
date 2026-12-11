@@ -3,6 +3,12 @@ import { z } from 'zod'
 
 import { APP_LOCALES, type AppLocale } from '@/copy/locale'
 import {
+  DEFAULT_SWIPE_PREFERENCES,
+  normalizeSwipePreferences,
+  parseSwipePreferences,
+  type SwipePreferences,
+} from '@/library/swipe-preferences'
+import {
   INSTRUMENTS,
   NOTATION_SYSTEMS,
   type InstrumentId,
@@ -70,6 +76,8 @@ export interface PreferenceValues {
   'perf.songOverrides': SongStageOverrides
   /** Device-local offline tuner instrument preset (E2; excluded from backup ZIPs). */
   'perf.tunerPreset': TunerPresetId
+  /** Device-local swipe actions across Library and Setlists (E7; excluded from backup ZIPs). */
+  'ui.swipeActions': SwipePreferences
   /** Device-local epoch ms of last browser backup handoff (C2 BAK-05; excluded from backup ZIPs). */
   'backup.lastExportedAt': number | null
 }
@@ -79,7 +87,8 @@ export type PreferenceValue<K extends PreferenceKey> = PreferenceValues[K]
 
 /**
  * Portable device preferences included in full backups (never includes device-specific keys
- * `backup.lastExportedAt`, `perf.pedalBindings`, `perf.songOverrides`, or `perf.tunerPreset`).
+ * `backup.lastExportedAt`, `perf.pedalBindings`, `perf.songOverrides`, `perf.tunerPreset`,
+ * or `ui.swipeActions`).
  */
 export const BACKUP_PREFERENCE_KEYS = [
   'app.theme',
@@ -97,7 +106,11 @@ export const BACKUP_PREFERENCE_KEYS = [
   'perf.swipeNav',
 ] as const satisfies readonly Exclude<
   PreferenceKey,
-  'backup.lastExportedAt' | 'perf.pedalBindings' | 'perf.songOverrides' | 'perf.tunerPreset'
+  | 'backup.lastExportedAt'
+  | 'perf.pedalBindings'
+  | 'perf.songOverrides'
+  | 'perf.tunerPreset'
+  | 'ui.swipeActions'
 >[]
 
 export type BackupPreferenceKey = (typeof BACKUP_PREFERENCE_KEYS)[number]
@@ -210,6 +223,10 @@ export function setSongStageOverride(
   })
 }
 
+const SwipePreferencesSchema: z.ZodType<SwipePreferences> = z
+  .record(z.string(), z.unknown())
+  .transform((raw) => parseSwipePreferences(raw))
+
 export const PREFERENCE_SCHEMAS: {
   readonly [K in PreferenceKey]: z.ZodType<PreferenceValues[K]>
 } = {
@@ -229,6 +246,7 @@ export const PREFERENCE_SCHEMAS: {
   'perf.pedalBindings': PedalBindingsSchema,
   'perf.songOverrides': SongStageOverridesSchema,
   'perf.tunerPreset': z.enum(TUNER_PRESET_IDS),
+  'ui.swipeActions': SwipePreferencesSchema,
   'backup.lastExportedAt': z.number().int().nonnegative().nullable(),
 }
 
@@ -249,6 +267,7 @@ export const PREFERENCE_DEFAULTS: Readonly<PreferenceValues> = {
   'perf.pedalBindings': DEFAULT_PEDAL_BINDINGS,
   'perf.songOverrides': {},
   'perf.tunerPreset': 'chromatic',
+  'ui.swipeActions': DEFAULT_SWIPE_PREFERENCES,
   'backup.lastExportedAt': null,
 }
 
@@ -280,12 +299,16 @@ export async function writePreference<K extends PreferenceKey>(
   value: PreferenceValue<K>,
   now: number = Date.now(),
 ): Promise<WriteResult<void>> {
+  const normalizedValue =
+    key === 'ui.swipeActions'
+      ? (normalizeSwipePreferences(value as SwipePreferences) as PreferenceValue<K>)
+      : value
   const work = async (): Promise<WriteResult<void>> => {
     const db = await checkIdentity(access, session)
     await libraryTables(db).preferences.put({
       key,
       libraryId: session.libraryId,
-      value,
+      value: normalizedValue,
       updatedAt: now,
     })
     return { kind: 'ok', value: undefined }

@@ -25,5 +25,5 @@ export const navItems: readonly NavItem[] = [
   { to: '/library', label: 'nav.library', icon: LibraryBig, match: ['/songs/', '/import'] },
   { to: '/tools', label: 'nav.tools', icon: AudioLines },
   { to: '/setlists', label: 'nav.setlists', icon: ListMusic, match: ['/setlists/'] },
-  { to: '/settings', label: 'nav.settings', icon: Settings },
+  { to: '/settings', label: 'nav.settings', icon: Settings, match: ['/settings/'] },
 ]
