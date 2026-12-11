@@ -8,6 +8,7 @@ import { format, t } from '../../src/client/copy/en.ts'
 import { AccessProxy, signedIn } from './support/access-proxy.ts'
 import {
   checkForUpdate,
+  ENGINE,
   enrollAlice,
   launch,
   newProfile,
@@ -738,9 +739,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     expect(await session.violations()).toEqual([])
   })
 
-  test('2d. Slice E3: offline pure-CSS @media print layouts (Single Transposed Chart, Stage Floor Sheet, Chart Booklet), Dark-to-Light ink & Letter PDF page counts @webkit', async ({
-    browserName,
-  }) => {
+  test('2d. Slice E3: offline pure-CSS @media print layouts (Single Transposed Chart, Stage Floor Sheet, Chart Booklet), Dark-to-Light ink & Letter PDF page counts @webkit', async () => {
     const countPdfPages = (pdf: Buffer): number => {
       const latin1 = pdf.toString('latin1')
       const matches = latin1.match(/\/Type\s*\/Page\b(?!s)/g)
@@ -1060,7 +1059,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     })
     expect(floorPrintMetrics.toolbarDisplay).toBe('none')
     expect(floorPrintMetrics.floorPageDisplay).toBe('block')
-    if (browserName === 'chromium') {
+    if (ENGINE === 'chromium') {
       const floorPdf = await page.pdf({ format: 'Letter', printBackground: true })
       expect(countPdfPages(floorPdf)).toBe(1)
     }
@@ -1107,7 +1106,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
         st.breakBefore === 'page' || st.breakBefore === 'always' || st.pageBreakBefore === 'always',
       ).toBe(true)
     }
-    if (browserName === 'chromium') {
+    if (ENGINE === 'chromium') {
       // TOC (page 1) + Song #2 (page 2) + Song #3 (page 3) = 3 exact Letter pages, zero blank trailing page
       const bookletPdf = await page.pdf({ format: 'Letter', printBackground: true })
       expect(countPdfPages(bookletPdf)).toBe(3)
@@ -1118,7 +1117,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByTestId('print-booklet-toc-toggle').click()
     await expect(page.getByTestId('booklet-toc')).toHaveCount(0)
     await page.emulateMedia({ media: 'print' })
-    if (browserName === 'chromium') {
+    if (ENGINE === 'chromium') {
       const noTocPdf = await page.pdf({ format: 'Letter', printBackground: true })
       expect(countPdfPages(noTocPdf)).toBe(2)
     }
