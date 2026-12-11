@@ -43,9 +43,10 @@ const LIGHT_SCREENS = [
   'PerformanceView',
   'PrintView',
   'SettingsView',
+  'CatalogAuditView',
 ] as const
 /** Screens that must keep JSZip lazy (never in their static import closure, C2 PLAN.md §3). */
-const NO_JSZIP_SCREENS = ['SettingsView', 'ImportView'] as const
+const NO_JSZIP_SCREENS = ['SettingsView', 'ImportView', 'SetlistsView', 'CatalogAuditView'] as const
 const JSZIP_PATTERN = /node_modules\/jszip\//
 /** Screens that load no editor library until an editor opens. */
 const SCREENS = [
@@ -59,6 +60,7 @@ const SCREENS = [
   'PerformanceView',
   'PrintView',
   'SettingsView',
+  'CatalogAuditView',
 ] as const
 
 /** A chunk and every chunk it imports statically (what loads with it). */

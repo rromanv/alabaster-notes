@@ -31,7 +31,9 @@ import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import ChordPalette, { type PaletteTarget } from '@/components/editor/ChordPalette.vue'
 import SaveStatus from '@/components/editor/SaveStatus.vue'
 import SectionsPanel from '@/components/editor/SectionsPanel.vue'
+import SourceCheatSheet from '@/components/editor/SourceCheatSheet.vue'
 import SourceIssues from '@/components/editor/SourceIssues.vue'
+import SourceToolbar, { type SourceSnippet } from '@/components/editor/SourceToolbar.vue'
 import ChartView from '@/components/music/ChartView.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -260,6 +262,7 @@ const visualRef = useTemplateRef<{
 }>('visual')
 const sourceRef = useTemplateRef<{
   edit(from: number, to: number, insert: string, cursorAt: number): void
+  insertSnippet(before: string, after?: string, opts?: { readonly block?: boolean }): void
   focusOffset(offset: number): void
   focus(): void
 }>('source')
@@ -817,6 +820,19 @@ function returnToEditor(): void {
   }
 }
 
+const sourceGuideOpen = ref(false)
+watch(
+  () => mode.value,
+  (nextMode) => {
+    if (nextMode !== 'source') sourceGuideOpen.value = false
+  },
+)
+
+function onSourceSnippet(snippet: SourceSnippet): void {
+  if (inert.value || mode.value !== 'source') return
+  sourceRef.value?.insertSnippet(snippet.before, snippet.after, { block: snippet.block })
+}
+
 function insertChord(inner: string): void {
   if (mode.value === 'visual') {
     visualRef.value?.insertChord(inner)
@@ -1310,90 +1326,101 @@ async function chooseArrangement(id: string): Promise<void> {
 
           <div
             ref="toolbar"
-            role="toolbar"
-            :aria-label="t('editor.toolbar')"
-            class="sticky top-0 z-10 flex flex-wrap items-center gap-1 border-b bg-background py-1.5 sm:gap-2 sm:py-2"
+            class="sticky top-0 z-10 flex flex-col gap-1 border-b bg-background py-1.5 sm:py-2"
           >
-            <ToggleGroup
-              type="single"
-              variant="filter"
-              :spacing="0"
-              :aria-label="t('editor.mode.label')"
+            <div
+              role="toolbar"
+              :aria-label="t('editor.toolbar')"
+              class="flex flex-wrap items-center gap-1 sm:gap-2"
+            >
+              <ToggleGroup
+                type="single"
+                variant="filter"
+                :spacing="0"
+                :aria-label="t('editor.mode.label')"
+                :disabled="inert"
+                :model-value="mode"
+                @update:model-value="(value) => typeof value === 'string' && setMode(value as Mode)"
+              >
+                <ToggleGroupItem
+                  value="visual"
+                  class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
+                  data-testid="mode-visual"
+                  >{{ t('editor.mode.visual') }}</ToggleGroupItem
+                >
+                <ToggleGroupItem
+                  value="source"
+                  class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
+                  data-testid="mode-source"
+                  >{{ t('editor.mode.source') }}</ToggleGroupItem
+                >
+                <ToggleGroupItem
+                  value="preview"
+                  class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
+                  data-testid="mode-preview"
+                  >{{ t('editor.mode.preview') }}</ToggleGroupItem
+                >
+              </ToggleGroup>
+              <Button
+                variant="outline"
+                class="size-11 px-0 sm:w-auto sm:px-3"
+                :disabled="inert || !canUndo"
+                :aria-label="t('action.undo')"
+                data-testid="editor-undo"
+                @click="undo"
+              >
+                <Undo2 class="size-4" aria-hidden="true" />
+                <span class="hidden sm:inline">{{ t('action.undo') }}</span>
+              </Button>
+              <Button
+                variant="outline"
+                class="size-11 px-0 sm:w-auto sm:px-3"
+                :disabled="inert || !canRedo"
+                :aria-label="t('action.redo')"
+                data-testid="editor-redo"
+                @click="redo"
+              >
+                <Redo2 class="size-4" aria-hidden="true" />
+                <span class="hidden sm:inline">{{ t('action.redo') }}</span>
+              </Button>
+              <Toggle
+                variant="filter"
+                class="size-11 px-0 sm:w-auto sm:px-3 lg:hidden"
+                :model-value="showChords"
+                :aria-label="t('palette.heading')"
+                data-testid="toggle-chords"
+                @update:model-value="toggleChords"
+              >
+                <Music class="size-4" aria-hidden="true" />
+                <span class="hidden sm:inline">{{ t('palette.heading') }}</span>
+              </Toggle>
+              <Toggle
+                variant="filter"
+                class="size-11 px-0 sm:w-auto sm:px-3 lg:hidden"
+                :model-value="showSections"
+                :aria-label="t('sections.heading')"
+                data-testid="toggle-sections"
+                @update:model-value="toggleSections"
+              >
+                <ListOrdered class="size-4" aria-hidden="true" />
+                <span class="hidden sm:inline">{{ t('sections.heading') }}</span>
+              </Toggle>
+              <Toggle
+                variant="filter"
+                class="hidden lg:inline-flex"
+                :model-value="sideBySide"
+                @update:model-value="(value) => (sideBySide = value)"
+              >
+                {{ t('editor.sideBySide') }}
+              </Toggle>
+            </div>
+            <SourceToolbar
+              v-if="mode === 'source'"
               :disabled="inert"
-              :model-value="mode"
-              @update:model-value="(value) => typeof value === 'string' && setMode(value as Mode)"
-            >
-              <ToggleGroupItem
-                value="visual"
-                class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
-                data-testid="mode-visual"
-                >{{ t('editor.mode.visual') }}</ToggleGroupItem
-              >
-              <ToggleGroupItem
-                value="source"
-                class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
-                data-testid="mode-source"
-                >{{ t('editor.mode.source') }}</ToggleGroupItem
-              >
-              <ToggleGroupItem
-                value="preview"
-                class="-ml-px px-2 text-xs first:ml-0 sm:px-3 sm:text-sm"
-                data-testid="mode-preview"
-                >{{ t('editor.mode.preview') }}</ToggleGroupItem
-              >
-            </ToggleGroup>
-            <Button
-              variant="outline"
-              class="size-11 px-0 sm:w-auto sm:px-3"
-              :disabled="inert || !canUndo"
-              :aria-label="t('action.undo')"
-              data-testid="editor-undo"
-              @click="undo"
-            >
-              <Undo2 class="size-4" aria-hidden="true" />
-              <span class="hidden sm:inline">{{ t('action.undo') }}</span>
-            </Button>
-            <Button
-              variant="outline"
-              class="size-11 px-0 sm:w-auto sm:px-3"
-              :disabled="inert || !canRedo"
-              :aria-label="t('action.redo')"
-              data-testid="editor-redo"
-              @click="redo"
-            >
-              <Redo2 class="size-4" aria-hidden="true" />
-              <span class="hidden sm:inline">{{ t('action.redo') }}</span>
-            </Button>
-            <Toggle
-              variant="filter"
-              class="size-11 px-0 sm:w-auto sm:px-3 lg:hidden"
-              :model-value="showChords"
-              :aria-label="t('palette.heading')"
-              data-testid="toggle-chords"
-              @update:model-value="toggleChords"
-            >
-              <Music class="size-4" aria-hidden="true" />
-              <span class="hidden sm:inline">{{ t('palette.heading') }}</span>
-            </Toggle>
-            <Toggle
-              variant="filter"
-              class="size-11 px-0 sm:w-auto sm:px-3 lg:hidden"
-              :model-value="showSections"
-              :aria-label="t('sections.heading')"
-              data-testid="toggle-sections"
-              @update:model-value="toggleSections"
-            >
-              <ListOrdered class="size-4" aria-hidden="true" />
-              <span class="hidden sm:inline">{{ t('sections.heading') }}</span>
-            </Toggle>
-            <Toggle
-              variant="filter"
-              class="hidden lg:inline-flex"
-              :model-value="sideBySide"
-              @update:model-value="(value) => (sideBySide = value)"
-            >
-              {{ t('editor.sideBySide') }}
-            </Toggle>
+              :guide-open="sourceGuideOpen"
+              @insert="onSourceSnippet"
+              @toggle-guide="sourceGuideOpen = !sourceGuideOpen"
+            />
           </div>
 
           <LiveRegion :text="polite" />
@@ -1507,6 +1534,11 @@ async function chooseArrangement(id: string): Promise<void> {
                 >
                   {{ chartIssue }}
                 </p>
+                <SourceCheatSheet
+                  v-if="sourceGuideOpen"
+                  :disabled="inert"
+                  @insert="onSourceSnippet"
+                />
                 <SourceEditor
                   ref="source"
                   :key="binding.key"

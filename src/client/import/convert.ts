@@ -1,5 +1,6 @@
 import { isKeyValue, normalizeSolfegeKey, readHeader, scanSource } from '@/music/light'
 
+import { cleanupHtmlEntities } from './cleanup'
 import {
   classifyLine,
   FREE_TEXT_HEADERS,
@@ -15,10 +16,11 @@ import {
 import type { ImportExtension } from './read-files'
 
 /**
- * Text → ChordPro (B2 PLAN.md §7.3, §17 AM1, AM14). A ChordPro file is returned exactly as read.
- * Converted text never loses a character: every input line appears in the output, merged with its
- * chords, as a directive it really is, or exactly as written with a flag for review. Lines that
- * might be a title or an artist are only ever *suggested*; they stay lyrics until accepted.
+ * Text → ChordPro (B2 PLAN.md §7.3, §17 AM1, AM14; E7 PLAN.md §3.4). A clean ChordPro file (and
+ * any Alabaster `charts.json` round-trip) is returned byte for byte; HTML entities are decoded in a
+ * single pass with an informational `entitiesCleaned` flag when present. Converted text never loses
+ * a character: every input line appears in the output, merged with its chords, as a directive it
+ * really is, or exactly as written with a flag for review.
  */
 export type FlagCode =
   | 'checkTitle'
@@ -33,6 +35,7 @@ export type FlagCode =
   | 'headerValue'
   | 'readAsDetails'
   | 'keyNormalized'
+  | 'entitiesCleaned'
 
 export interface Flag {
   /** 1-based line in the original text. */
@@ -52,6 +55,8 @@ export interface ConvertOptions {
   readonly accepted?: ReadonlySet<'title' | 'artist'>
   /** The file's extension; outside `.onsong` files, free-text headers are flagged for a look. */
   readonly extension?: ImportExtension | null
+  /** Skip HTML entity cleanup (used for Alabaster `charts.json` round-trips). */
+  readonly skipEntityCleanup?: boolean
 }
 
 export interface Conversion {
@@ -270,19 +275,29 @@ export function convert(
   format: ImportFormat,
   options: ConvertOptions = {},
 ): Conversion {
+  const cleaned =
+    options.skipEntityCleanup === true
+      ? { text, count: 0, firstLine: null }
+      : cleanupHtmlEntities(text)
+  const entityFlags: readonly Flag[] =
+    cleaned.count > 0 && cleaned.firstLine !== null
+      ? [{ line: cleaned.firstLine, code: 'entitiesCleaned' }]
+      : []
+
   if (format === 'chordpro') {
-    const normalized = normalizeChordProSolfegeKeys(text)
+    const normalized = normalizeChordProSolfegeKeys(cleaned.text)
     const title = titleOf(normalized.source)
     // A chart with no {title} is named from its file: worth a look (§7.3).
     const flags: Flag[] = [
       ...(title === null ? [{ line: 1, code: 'checkTitle' as const }] : []),
+      ...entityFlags,
       ...normalized.flags,
     ]
     return { source: normalized.source, title, suggestions: [], flags }
   }
   const accepted = options.accepted ?? new Set()
-  const lines = linesOf(text)
-  const flags: Flag[] = []
+  const lines = linesOf(cleaned.text)
+  const flags: Flag[] = [...entityFlags]
   const suggestions: Suggestion[] = []
   const header: string[] = []
   const consumed = new Set<number>()

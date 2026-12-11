@@ -24,10 +24,12 @@ import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { compareStrings, format, t, type CopyKey } from '@/copy'
 import { importBatch, type ExpectedStoredCount, type ImportItem } from '@/db/library/operations'
+import { utf8Bytes } from '@/bootstrap/snapshot'
 import {
   decodeText,
   fitsLimits,
   isEmptyChart,
+  MAX_FILE_BYTES,
   MAX_IMPORT_FILES,
   MAX_IMPORT_ZIPS,
   MAX_REJECTION_ITEMS,
@@ -36,6 +38,7 @@ import {
   type RejectedResult,
   type RejectReason,
 } from '@/import/read-files'
+import { splitMultiSong } from '@/import/split'
 import {
   arrangementBodyFits,
   candidateFrom,
@@ -689,24 +692,56 @@ async function onFiles(event: Event): Promise<void> {
 
 async function onPaste(): Promise<void> {
   if (readingFiles.value || importing.value) return
+  if (utf8Bytes(pasted.value) > MAX_FILE_BYTES) {
+    rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'tooLarge' }]
+    return
+  }
   const text = decodeText(new TextEncoder().encode(pasted.value))
   if (text === null || isEmptyChart(text)) return
   if (candidates.length >= MAX_IMPORT_FILES) {
     rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'tooMany' }]
     return
   }
-  if (!fitsLimits(text)) {
-    rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'tooLarge' }]
+  const { split, segments } = splitMultiSong(text)
+  if (segments.length === 0) {
+    rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'empty' }]
+    return
+  }
+  const pasteLabel = t('import.pastedName')
+  const remaining = Math.max(0, MAX_IMPORT_FILES - candidates.length)
+  const pasteRejected: RejectedResult[] = []
+  const validEntries: PendingTextEntry[] = []
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    const segment = segments[idx]
+    if (segment === undefined) continue
+    const label = split && segments.length > 1 ? `${pasteLabel} (#${idx + 1})` : pasteLabel
+    if (validEntries.length >= remaining) {
+      pasteRejected.push({ kind: 'rejected', name: label, reason: 'tooMany' })
+      continue
+    }
+    if (isEmptyChart(segment)) {
+      pasteRejected.push({ kind: 'rejected', name: label, reason: 'empty' })
+      continue
+    }
+    if (!fitsLimits(segment)) {
+      pasteRejected.push({ kind: 'rejected', name: label, reason: 'tooLarge' })
+      continue
+    }
+    validEntries.push({
+      name: split && segments.length > 1 ? label : null,
+      extension: null,
+      text: segment,
+    })
+  }
+  if (validEntries.length === 0) {
+    rejected.value = pasteRejected
     return
   }
   const gen = sessionGeneration
-  const { added, overflow } = await addTexts([{ name: null, extension: null, text }], gen)
+  const { added, overflow } = await addTexts(validEntries, gen)
   if (!isSessionCurrent(gen)) return
-  if (overflow.length > 0) {
-    rejected.value = overflow
-    return
-  }
-  // The pasted text stays in the box unless its card was added.
+  rejected.value = mergeRejections(pasteRejected, overflow)
+  // Clear the paste box whenever at least one song card was added.
   if (added > 0) pasted.value = ''
 }
 

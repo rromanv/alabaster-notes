@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import { format, t } from '@/copy'
@@ -29,9 +30,22 @@ import {
   type ParsedSetlistBundle,
   type SetlistImportPreview,
 } from '@/setlists/bundle'
+import {
+  buildSetlistHelperCommitPlan,
+  isSetlistHelperFilename,
+  parseSetlistHelperFile,
+  previewSetlistHelperImport,
+  SetlistHelperError,
+  type ParsedSetlistHelper,
+  type SetlistHelperPreview,
+  type SetlistHelperRow,
+  type SetlistHelperRowChoice,
+} from '@/setlists/setlist-helper'
 import { readImportSnapshot } from '@/setlists/use-setlists'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
+
+import { LIMITS, MAX_SETLIST_ENTRIES } from '../../../shared/limits'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{
@@ -46,10 +60,19 @@ const owner = useOwnerSession()
 const reading = ref(false)
 const committing = ref(false)
 const errorText = ref<string | null>(null)
-const parsed = shallowRef<ParsedSetlistBundle | null>(null)
 const snapshot = shallowRef<LocalImportSnapshot | null>(null)
+
+// Alabaster `.zip` bundle state
+const parsed = shallowRef<ParsedSetlistBundle | null>(null)
 const preview = shallowRef<SetlistImportPreview | null>(null)
 const choices = ref<Record<string, ConflictChoice>>({})
+
+// Setlist Helper `.csv` / `.html` state
+const helperParsed = shallowRef<ParsedSetlistHelper | null>(null)
+const helperPreview = shallowRef<SetlistHelperPreview | null>(null)
+const helperSetlistName = ref('')
+const helperChoices = ref<Record<number, SetlistHelperRowChoice>>({})
+
 let readGeneration = 0
 
 function reset(): void {
@@ -57,10 +80,14 @@ function reset(): void {
   reading.value = false
   committing.value = false
   errorText.value = null
-  parsed.value = null
   snapshot.value = null
+  parsed.value = null
   preview.value = null
   choices.value = {}
+  helperParsed.value = null
+  helperPreview.value = null
+  helperSetlistName.value = ''
+  helperChoices.value = {}
 }
 
 watch(
@@ -78,11 +105,16 @@ function errorMessageFor(error: unknown): string {
       return t('setlist.import.error.tooLarge')
     }
   }
+  if (error instanceof SetlistHelperError) {
+    if (error.code === 'unsupportedFormat') return t('setlist.import.error.unsupportedFormat')
+    if (error.code === 'tooLarge') return t('setlist.import.error.tooLarge')
+    if (error.code === 'empty') return t('setlist.import.error.empty')
+  }
   return t('setlist.import.error.invalid')
 }
 
 async function refreshPreview(gen: number): Promise<boolean> {
-  if (parsed.value === null) return false
+  if (parsed.value === null && helperParsed.value === null) return false
   const local = await readImportSnapshot(library)
   if (gen !== readGeneration) return false
   if (local === null) {
@@ -90,17 +122,51 @@ async function refreshPreview(gen: number): Promise<boolean> {
     return false
   }
   snapshot.value = local
-  const next = previewSetlistImport(parsed.value, local)
-  preview.value = next
-  const nextChoices: Record<string, ConflictChoice> = {}
-  for (const item of next.items) {
-    if (item.status === 'conflict') {
-      nextChoices[item.bundleArrangementId] =
-        choices.value[item.bundleArrangementId] ?? 'import-as-new'
+
+  if (parsed.value !== null) {
+    const next = previewSetlistImport(parsed.value, local)
+    preview.value = next
+    const nextChoices: Record<string, ConflictChoice> = {}
+    for (const item of next.items) {
+      if (item.status === 'conflict') {
+        nextChoices[item.bundleArrangementId] =
+          choices.value[item.bundleArrangementId] ?? 'import-as-new'
+      }
     }
+    choices.value = nextChoices
+    return true
   }
-  choices.value = nextChoices
-  return true
+
+  if (helperParsed.value !== null) {
+    const next = previewSetlistHelperImport(helperParsed.value, local)
+    helperPreview.value = next
+    if (helperSetlistName.value.trim() === '') {
+      helperSetlistName.value = next.setlistName
+    }
+    const nextChoices: Record<number, SetlistHelperRowChoice> = {}
+    for (const item of next.items) {
+      const existing = helperChoices.value[item.index]
+      if (existing !== undefined) {
+        if (existing.kind === 'reuse' && !next.songOptions.some((s) => s.id === existing.songId)) {
+          nextChoices[item.index] =
+            item.matchedSongId !== null
+              ? { kind: 'reuse', songId: item.matchedSongId }
+              : { kind: 'new-song' }
+        } else {
+          nextChoices[item.index] = existing
+        }
+      } else {
+        nextChoices[item.index] =
+          item.matchedSongId !== null
+            ? { kind: 'reuse', songId: item.matchedSongId }
+            : { kind: 'new-song' }
+      }
+    }
+    helperChoices.value = nextChoices
+    return true
+  }
+
+  return false
 }
 
 async function onFileChange(event: Event): Promise<void> {
@@ -112,10 +178,21 @@ async function onFileChange(event: Event): Promise<void> {
   const gen = readGeneration
   reading.value = true
   try {
-    const bundle = await parseSetlistBundleFile(file)
-    if (gen !== readGeneration) return
-    parsed.value = bundle
-    await refreshPreview(gen)
+    const lower = file.name.toLowerCase()
+    if (lower.endsWith('.zip')) {
+      const bundle = await parseSetlistBundleFile(file)
+      if (gen !== readGeneration) return
+      parsed.value = bundle
+      await refreshPreview(gen)
+    } else if (isSetlistHelperFilename(file.name) !== null) {
+      const parsedHelper = await parseSetlistHelperFile(file, t('setlist.import.title'))
+      if (gen !== readGeneration) return
+      helperParsed.value = parsedHelper
+      helperSetlistName.value = parsedHelper.setlistName
+      await refreshPreview(gen)
+    } else {
+      errorText.value = t('setlist.import.error.unsupportedFormat')
+    }
   } catch (error: unknown) {
     if (gen !== readGeneration) return
     errorText.value = errorMessageFor(error)
@@ -124,16 +201,24 @@ async function onFileChange(event: Event): Promise<void> {
   }
 }
 
-async function onCommit(): Promise<void> {
-  if (
-    parsed.value === null ||
-    snapshot.value === null ||
-    committing.value ||
-    reading.value ||
-    readiness.resuming
-  ) {
-    return
+const helperIncludedCount = computed(() => {
+  if (helperPreview.value === null) return 0
+  return helperPreview.value.items.filter(
+    (item) => (helperChoices.value[item.index]?.kind ?? 'new-song') !== 'skip',
+  ).length
+})
+
+const canCommit = computed(() => {
+  if (reading.value || committing.value || readiness.resuming) return false
+  if (preview.value !== null) return true
+  if (helperPreview.value !== null) {
+    return helperIncludedCount.value > 0 && helperSetlistName.value.trim() !== ''
   }
+  return false
+})
+
+async function onCommit(): Promise<void> {
+  if (!canCommit.value || snapshot.value === null) return
   const deps = owner.deps()
   if (deps === null) {
     errorText.value = t(failureKey('stale'))
@@ -143,13 +228,30 @@ async function onCommit(): Promise<void> {
   committing.value = true
   errorText.value = null
   try {
-    const choiceMap = new Map<string, ConflictChoice>(Object.entries(choices.value))
-    const plan = buildSetlistImportPlan(
-      parsed.value,
-      snapshot.value,
-      choiceMap,
-      t('setlist.importedSuffix'),
-    )
+    const plan =
+      parsed.value !== null
+        ? buildSetlistImportPlan(
+            parsed.value,
+            snapshot.value,
+            new Map<string, ConflictChoice>(Object.entries(choices.value)),
+            t('setlist.importedSuffix'),
+          )
+        : helperParsed.value !== null && helperPreview.value !== null
+          ? buildSetlistHelperCommitPlan(
+              helperParsed.value,
+              helperPreview.value,
+              snapshot.value,
+              new Map<number, SetlistHelperRowChoice>(
+                Object.entries(helperChoices.value).map(([idx, val]) => [Number(idx), val]),
+              ),
+              {
+                setlistName: helperSetlistName.value,
+                defaultArrangementName: t('name.original'),
+              },
+            )
+          : null
+    if (plan === null) return
+
     const result = await importSetlistBundle(deps, plan)
     if (result.kind === 'ok') {
       emit('imported', result.value)
@@ -207,12 +309,40 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
       return t('setlist.import.status.conflict')
   }
 }
+
+function serializeHelperChoice(choice: SetlistHelperRowChoice | undefined): string {
+  if (choice === undefined || choice.kind === 'new-song') return 'new'
+  if (choice.kind === 'skip') return 'skip'
+  return `reuse:${choice.songId}`
+}
+
+function onHelperChoiceUpdate(index: number, raw: string): void {
+  if (raw === 'new') {
+    helperChoices.value = { ...helperChoices.value, [index]: { kind: 'new-song' } }
+  } else if (raw === 'skip') {
+    helperChoices.value = { ...helperChoices.value, [index]: { kind: 'skip' } }
+  } else if (raw.startsWith('reuse:')) {
+    helperChoices.value = {
+      ...helperChoices.value,
+      [index]: { kind: 'reuse', songId: raw.slice('reuse:'.length) },
+    }
+  }
+}
+
+function keyCapoBadge(row: SetlistHelperRow): string | null {
+  if (row.key !== null && row.capo !== null) {
+    return format('setlist.import.keyCapoBadge', { key: row.key, capo: row.capo })
+  }
+  if (row.key !== null) return format('setlist.import.keyBadge', { key: row.key })
+  if (row.capo !== null) return format('setlist.import.capoBadge', { capo: row.capo })
+  return null
+}
 </script>
 
 <template>
   <Dialog :open="props.open" @update:open="onDialogOpenChange">
     <DialogContent
-      class="max-h-[85dvh] flex flex-col"
+      class="flex max-h-[85dvh] flex-col"
       data-testid="setlist-import-dialog"
       @escape-key-down="preventWhileCommitting"
       @pointer-down-outside="preventWhileCommitting"
@@ -232,7 +362,6 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
           <input
             id="setlist-bundle-file"
             type="file"
-            accept=".zip,application/zip"
             :disabled="reading || committing || readiness.resuming"
             class="min-h-11 rounded-md border border-input bg-background px-3 py-2 text-sm disabled:opacity-50"
             data-testid="setlist-import-input"
@@ -301,12 +430,116 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
             </li>
           </ul>
         </div>
+
+        <div
+          v-else-if="helperPreview"
+          class="flex flex-col gap-3"
+          data-testid="setlist-helper-preview"
+        >
+          <div class="flex flex-col gap-2 rounded-lg border bg-card p-3">
+            <Field>
+              <FieldLabel for="setlist-helper-name">{{
+                t('setlist.import.setlistName')
+              }}</FieldLabel>
+              <Input
+                id="setlist-helper-name"
+                v-model="helperSetlistName"
+                :maxlength="LIMITS.setlistName"
+                :disabled="committing || readiness.resuming"
+                class="min-h-11"
+                data-testid="setlist-helper-name"
+              />
+            </Field>
+            <p class="text-sm text-muted-foreground tabular-nums">
+              {{
+                format('setlist.import.helperSummary', {
+                  included: helperIncludedCount,
+                  total: helperPreview.items.length,
+                })
+              }}
+            </p>
+            <p v-if="helperPreview.truncatedCount > 0" class="text-sm text-muted-foreground">
+              {{
+                format('setlist.import.truncated', {
+                  limit: MAX_SETLIST_ENTRIES,
+                  count: helperPreview.truncatedCount,
+                })
+              }}
+            </p>
+          </div>
+
+          <ul class="flex flex-col gap-2">
+            <li
+              v-for="item in helperPreview.items"
+              :key="item.index"
+              class="flex flex-col gap-2 rounded-lg border bg-card p-3"
+              data-testid="setlist-helper-item"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex min-w-0 flex-col gap-0.5">
+                  <span class="font-medium wrap-anywhere">{{ item.row.title }}</span>
+                  <span v-if="item.row.artist" class="text-xs text-muted-foreground wrap-anywhere">
+                    {{ item.row.artist }}
+                  </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <Badge v-if="keyCapoBadge(item.row) !== null" variant="outline" class="font-mono">
+                    {{ keyCapoBadge(item.row) }}
+                  </Badge>
+                  <Badge
+                    :variant="
+                      (helperChoices[item.index]?.kind ?? item.status) === 'reuse'
+                        ? 'secondary'
+                        : 'outline'
+                    "
+                  >
+                    {{
+                      (helperChoices[item.index]?.kind ?? item.status) === 'reuse'
+                        ? t('setlist.import.status.reuse')
+                        : t('setlist.import.status.new')
+                    }}
+                  </Badge>
+                </div>
+              </div>
+
+              <NativeSelect
+                class="min-h-11"
+                :disabled="committing || readiness.resuming"
+                :model-value="serializeHelperChoice(helperChoices[item.index])"
+                :aria-label="format('setlist.import.helperChoice.label', { title: item.row.title })"
+                data-testid="setlist-helper-choice"
+                @update:model-value="(val) => onHelperChoiceUpdate(item.index, String(val))"
+              >
+                <option
+                  v-if="item.matchedSongId !== null && item.matchedSongTitle !== null"
+                  :value="`reuse:${item.matchedSongId}`"
+                >
+                  {{
+                    format('setlist.import.helperChoice.reuse', { title: item.matchedSongTitle })
+                  }}
+                </option>
+                <option value="new">{{ t('setlist.import.helperChoice.new') }}</option>
+                <option
+                  v-for="opt in helperPreview.songOptions.filter(
+                    (song) => song.id !== item.matchedSongId,
+                  )"
+                  :key="opt.id"
+                  :value="`reuse:${opt.id}`"
+                >
+                  {{ format('setlist.import.helperChoice.pick', { title: opt.title }) }}
+                </option>
+                <option value="skip">{{ t('setlist.import.helperChoice.skip') }}</option>
+              </NativeSelect>
+            </li>
+          </ul>
+        </div>
       </div>
 
       <DialogFooter>
         <Button
           type="button"
           variant="outline"
+          class="min-h-11"
           :disabled="committing"
           @click="emit('update:open', false)"
         >
@@ -314,7 +547,8 @@ function statusCopy(status: 'reuse' | 'conflict' | 'attach-to-song' | 'new-song'
         </Button>
         <Button
           type="button"
-          :disabled="preview === null || reading || committing || readiness.resuming"
+          class="min-h-11"
+          :disabled="!canCommit"
           data-testid="setlist-import-confirm"
           @click="onCommit"
         >

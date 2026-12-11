@@ -12,7 +12,7 @@ import { documentTitle, type CopyKey } from '@/copy'
 import { focusHeading, requestHeadingFocus } from '@/lib/route-focus'
 
 export interface SongListOrigin {
-  readonly name: 'library'
+  readonly name: 'library' | 'catalog-audit'
   readonly fullPath: string
   readonly query: LocationQuery
 }
@@ -188,6 +188,12 @@ export function createAppRouter(
         meta: { titleKey: 'nav.settings' },
       },
       {
+        path: '/settings/catalog-audit',
+        name: 'catalog-audit',
+        component: () => import('@/views/CatalogAuditView.vue'),
+        meta: { titleKey: 'audit.title' },
+      },
+      {
         path: '/settings/licenses/:package(.*)',
         name: 'license',
         component: () => import('@/views/LicenseView.vue'),
@@ -204,9 +210,9 @@ export function createAppRouter(
 
   router.afterEach((to, from, failure) => {
     if (failure !== undefined) return
-    // Track the most recent Library location (including filter query changes) before the
-    // same-path early return so SongView Back restores filters under both tab and standalone history.
-    if (to.name === 'library') {
+    // Track the most recent Library or Catalog Audit location before the same-path early return
+    // so SongView Back restores the originating list cleanly under both tab and standalone history.
+    if (to.name === 'library' || to.name === 'catalog-audit') {
       songListOrigin = {
         name: to.name,
         fullPath: to.fullPath,

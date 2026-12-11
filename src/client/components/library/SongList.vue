@@ -24,6 +24,7 @@ import type { AddSongsToSetlistItem } from '@/db/library/setlist-operations'
 import { applyQuery, readQuery, STATUSES, writeQuery, type ListQuery } from '@/library/filters'
 import { failureKey, languageName } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
+import { usePreference } from '@/library/use-preference'
 import { cn } from '@/lib/utils'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
@@ -318,6 +319,8 @@ const setlistNavigating = ref(false)
 
 const tagDialogOpen = ref(false)
 const tagTargetIds = ref<readonly string[]>([])
+const tagReturnSongId = ref<string | null>(null)
+const swipePrefs = usePreference('ui.swipeActions')
 
 const deleteDialogTitle = computed(() => {
   if (deleteSingleTitle.value !== null && deleteTargetIds.value.length === 1) {
@@ -396,7 +399,14 @@ function openSwipeSetlist(songId: string): void {
 
 function openBulkTag(): void {
   if (selected.value.size === 0) return
+  tagReturnSongId.value = null
   tagTargetIds.value = [...selected.value]
+  tagDialogOpen.value = true
+}
+
+function openSwipeTag(songId: string): void {
+  tagReturnSongId.value = songId
+  tagTargetIds.value = [songId]
   tagDialogOpen.value = true
 }
 
@@ -944,10 +954,12 @@ function clearSearch(): void {
           :selecting="selecting"
           :selected="selected.has(song.id)"
           :open-swipe-id="openSwipeId"
+          :swipe-config="swipePrefs.value.value.library"
           @update:open-swipe-id="(id) => (openSwipeId = id)"
           @favorite="(value) => onFavorite(song.id, value)"
           @select="(value) => toggle(song.id, value)"
           @add-to-setlist="openSwipeSetlist(song.id)"
+          @add-tag="openSwipeTag(song.id)"
           @archive="openSwipeArchive(song.id, song.title)"
           @restore="runRestore([song.id], false)"
           @delete="openSwipeDelete(song.id, song.title)"
@@ -990,7 +1002,7 @@ function clearSearch(): void {
       v-model:open="tagDialogOpen"
       :song-ids="tagTargetIds"
       :existing-tags="tags.map((item) => item.label)"
-      :return-focus="() => dialogReturnFocus(null)"
+      :return-focus="() => dialogReturnFocus(tagReturnSongId)"
       @tagged="onBulkTagged"
     />
 

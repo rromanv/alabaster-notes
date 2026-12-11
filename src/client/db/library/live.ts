@@ -303,6 +303,40 @@ export interface LocalImportSnapshot {
   readonly setlistEntries: ReadonlyMap<string, SetlistEntryRecord>
 }
 
+/** Reads every live record needed to audit artist/tag spellings and missing song details. */
+export async function readCatalogAuditSnapshot(
+  db: Dexie,
+  libraryId: string,
+): Promise<{
+  readonly songs: SongRecord[]
+  readonly arrangements: ArrangementRecord[]
+  readonly tags: TagRecord[]
+  readonly songTags: SongTagRecord[]
+}> {
+  const tables = libraryTables(db)
+  return db.transaction(
+    'r',
+    [tables.songs, tables.arrangements, tables.tags, tables.songTags],
+    async () => {
+      const [songs, arrangements, tags, songTags] = await Promise.all([
+        tables.songs
+          .filter((row) => row.libraryId === libraryId && row.deletedAt === null)
+          .toArray(),
+        tables.arrangements
+          .filter((row) => row.libraryId === libraryId && row.deletedAt === null)
+          .toArray(),
+        tables.tags
+          .filter((row) => row.libraryId === libraryId && row.deletedAt === null)
+          .toArray(),
+        tables.songTags
+          .filter((row) => row.libraryId === libraryId && row.deletedAt === null)
+          .toArray(),
+      ])
+      return { songs, arrangements, tags, songTags }
+    },
+  )
+}
+
 /** Reads every record (including tombstones) needed to plan a non-destructive setlist import. */
 export async function readLocalImportSnapshot(db: Dexie): Promise<LocalImportSnapshot> {
   const tables = libraryTables(db)

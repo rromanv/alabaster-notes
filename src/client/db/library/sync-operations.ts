@@ -476,9 +476,25 @@ async function touchParentSongIfNeeded(
   record: RecordOfType[EntityType],
   now: number,
 ): Promise<void> {
+  const tables = libraryTables(db)
+  if (type === 'tag') {
+    const links = await tables.songTags.where('tagId').equals(record.id).toArray()
+    const touched = new Set<string>()
+    for (const link of links) {
+      if (link.deletedAt !== null || touched.has(link.songId)) continue
+      touched.add(link.songId)
+      const song = await tables.songs.get(link.songId)
+      if (song === undefined || song.deletedAt !== null) continue
+      await tables.songs.put({
+        ...song,
+        touchRev: touchRevOf(song) + 1,
+        touchedAt: Math.max(song.touchedAt ?? song.updatedAt, now),
+      })
+    }
+    return
+  }
   if (type !== 'arrangement' && type !== 'songTag') return
   const songId = (record as ArrangementRecord | SongTagRecord).songId
-  const tables = libraryTables(db)
   const song = await tables.songs.get(songId)
   if (song === undefined || song.deletedAt !== null) return
   await tables.songs.put({

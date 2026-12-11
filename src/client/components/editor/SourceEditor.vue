@@ -83,6 +83,9 @@ defineExpose({
   edit: (from: number, to: number, insert: string, cursorAt: number) => {
     if (!props.inert) editor?.edit(from, to, insert, cursorAt)
   },
+  insertSnippet: (before: string, after?: string, opts?: { readonly block?: boolean }) => {
+    if (!props.inert) editor?.insertSnippet(before, after, opts)
+  },
   focusOffset: (offset: number) => editor?.focusOffset(offset),
   focus: () => {
     if (editor === null) return

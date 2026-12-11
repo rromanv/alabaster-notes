@@ -62,6 +62,8 @@ export interface SourceEditor {
   replace(text: string, cursor: number | null): void
   /** Writes a palette change: `insert` over the text span `[from, to)`. */
   edit(from: number, to: number, insert: string, cursorAt: number): void
+  /** Inserts or wraps a snippet at the active selection in one undoable transaction. */
+  insertSnippet(before: string, after?: string, opts?: { readonly block?: boolean }): void
   setReadOnly(readOnly: boolean): void
   focusOffset(offset: number): void
   destroy(): void
@@ -192,6 +194,52 @@ export function createSourceEditor(options: SourceOptions): SourceEditor {
       view.dispatch({
         selection: { anchor: toPos(view.state.doc, cursorAt, eol) },
         scrollIntoView: true,
+      })
+      view.focus()
+    },
+    insertSnippet(before, after = '', opts) {
+      if (view.state.readOnly) return
+      const docText = view.state.sliceDoc()
+      const sel = view.state.selection.main
+      let fromOffset = toOffset(view.state.doc, sel.from, eol)
+      let toOffsetEnd = toOffset(view.state.doc, sel.to, eol)
+      const bomEnd = docText.startsWith('\uFEFF') ? 1 : 0
+      if (fromOffset === 0 && toOffsetEnd === 0 && bomEnd === 1) {
+        fromOffset = 1
+        toOffsetEnd = 1
+      }
+      const normBefore = before.replace(/\n/g, eol)
+      const normAfter = after.replace(/\n/g, eol)
+      let fullBefore = normBefore
+      let fullAfter = normAfter
+      if (opts?.block === true) {
+        const prevChar = fromOffset > bomEnd ? docText[fromOffset - 1] : undefined
+        if (prevChar !== undefined && prevChar !== '\n' && prevChar !== '\r') {
+          fullBefore = eol + fullBefore
+        }
+        const nextChar = toOffsetEnd < docText.length ? docText[toOffsetEnd] : undefined
+        if (nextChar !== undefined && nextChar !== '\n' && nextChar !== '\r') {
+          fullAfter = fullAfter + eol
+        }
+      }
+      const span = range(fromOffset, toOffsetEnd)
+      const selected = docText.slice(fromOffset, toOffsetEnd)
+      const insert = fullBefore + selected + fullAfter
+      const cmLen = (segment: string): number =>
+        eol.length <= 1
+          ? segment.length
+          : segment
+              .split(eol)
+              .reduce((sum, part, idx) => sum + part.length + (idx === 0 ? 0 : 1), 0)
+      const anchor =
+        selected === ''
+          ? span.from + cmLen(fullBefore)
+          : span.from + cmLen(fullBefore) + (span.to - span.from) + cmLen(fullAfter)
+      view.dispatch({
+        changes: { from: span.from, to: span.to, insert },
+        selection: { anchor },
+        scrollIntoView: true,
+        userEvent: 'input.chord',
       })
       view.focus()
     },
