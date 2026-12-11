@@ -214,6 +214,14 @@ Slice E2 brings quiet stage timing and an offline instrument tuner directly into
 - **Built-in offline chromatic & instrument tuner:** Open **Tuner** from Performance Mode’s timing strip, **Song View → More song actions → Tuner**, or the standalone **Tools** tab to tune completely offline with **Chromatic**, **Guitar**, **Bass**, **Ukulele**, and **Violin** presets, auto-detected or tap-locked strings, and a live cents gauge. Microphone audio stays strictly in memory on your device—it is never recorded, stored, or sent anywhere, and the microphone releases immediately when you stop, close the tuner, switch tools, or leave the app.
 - **Standalone Tools tab (`Library · Tools · Setlists · Settings`):** Replaces the separate Drafts tab (drafts remain one tap away under **Library → Filter → Status → Drafts**, and `/drafts` redirects there automatically) with a dedicated **Tools** tab hosting a segmented **Metronome** and **Tuner** so you can practice or tune offline without opening a song or setlist. Physical iPhone, iPad, and Mac hardware verification (`[Human Gate] E2`) is tracked in section M of [`docs/device-verification.md`](docs/device-verification.md).
 
+## What Slice E3 adds (`v1.4.0`)
+
+Slice E3 lets you print clean paper charts and save PDFs directly from your browser—completely offline via CSS `@media print`, with zero PDF libraries, zero new dependencies, and zero cloud traffic:
+
+- **Single Transposed Chart (`Song View → More song actions → Print / Save PDF`):** Preview and print any arrangement in a chosen sounding key and guitar capo (or switch to **Piano** for a capo-free copy) without changing your saved chart. Adjust **Chords & lyrics / Lyrics only**, **1 or 2 columns**, and **Compact / Standard / Large** text size on a crisp light-paper preview that prints dark ink on white paper even when the app is in Dark Mode.
+- **Setlist Stage Floor Sheet (`Setlist → More setlist actions → Print Stage Floor Sheet`):** Large-print, high-contrast standing-distance setlist sheet designed to fit 1 page per set, showing bold track numbers, titles, effective keys and guitar capos, tempo and duration, and optional rehearsal cues and setlist notes. Long setlists split evenly across pages so every song stays readable.
+- **Setlist Chart Booklet (`Setlist → More setlist actions → Print Chart Booklet`):** Prints an optional Page 1 **Table of Contents** (with effective keys, guitar capos, tempo, durations, truthful runtime summary, and missing/archived indicators) followed by each transposed chart starting on its own fresh page with a matching `Setlist · #N of Total` header and zero blank trailing pages. Physical Safari/iOS/Mac print and Save-to-PDF verification (`[Human Gate] E3`) is tracked in section N of [`docs/device-verification.md`](docs/device-verification.md).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -287,7 +295,7 @@ pnpm exec playwright install webkit
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the active slice (Slice E2)
+- `PLAN.md` — approved technical implementation plan for the active slice (Slice E3)
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, and Slice E2 in §M)
+- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, Slice E2 in §M, and Slice E3 in §N)

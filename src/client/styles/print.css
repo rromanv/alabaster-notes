@@ -1,0 +1,428 @@
+@layer theme, base, components, utilities;
+
+/*
+ * Slice E3 — Pure CSS Print & PDF Export Stylesheet (BAK-06).
+ *
+ * Complete 40-token explicit 3-number oklch(L C H) paper-ink contract verified by
+ * tests/unit/build/styles.test.ts (all text/chord/badge contrast >= 4.5:1 AA).
+ * Redeclaring every token on [data-print-paper] and on body inside @media print
+ * prevents dark-mode blended surface tokens or html[data-perf-contrast='high'] rules
+ * from inheriting onto printed pages.
+ */
+
+@layer components {
+  [data-print-paper] {
+    color-scheme: light;
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.18 0 0);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.18 0 0);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.18 0 0);
+    --raised: oklch(0.955 0 0);
+    --primary: oklch(0.42 0.13 40);
+    --primary-foreground: oklch(1 0 0);
+    --secondary: oklch(0.955 0 0);
+    --secondary-foreground: oklch(0.18 0 0);
+    --muted: oklch(0.955 0 0);
+    --muted-foreground: oklch(0.38 0 0);
+    --accent: oklch(0.945 0.012 70);
+    --accent-foreground: oklch(0.18 0 0);
+    --chord: oklch(0.38 0.12 42);
+    --key-pill: oklch(0.955 0.014 55);
+    --key-pill-fg: oklch(0.35 0.11 42);
+    --bridge: oklch(0.72 0.12 78);
+    --bridge-text: oklch(0.4 0.1 70);
+    --star-fill: oklch(0.72 0.12 78);
+    --star-stroke: oklch(0.4 0.1 70);
+    --section-chorus-bg: oklch(0.945 0.02 42);
+    --section-chorus-fg: oklch(0.38 0.13 40);
+    --section-chorus-surface: oklch(1 0 0);
+    --section-chorus-border: oklch(0.72 0 0);
+    --section-bridge-bg: oklch(0.95 0.022 75);
+    --section-bridge-fg: oklch(0.38 0.1 70);
+    --section-bridge-surface: oklch(1 0 0);
+    --section-bridge-border: oklch(0.72 0 0);
+    --section-verse-bg: oklch(0.95 0 0);
+    --section-verse-fg: oklch(0.3 0 0);
+    --destructive: oklch(0.45 0.18 28);
+    --destructive-foreground: oklch(1 0 0);
+    --border: oklch(0.78 0 0);
+    --input: oklch(0.78 0 0);
+    --ring: oklch(0.38 0.12 42);
+    --perf-chord-default: oklch(0.18 0 0);
+    --perf-chord-accent: oklch(0.38 0.12 42);
+    --perf-chord-contrast: oklch(0.32 0.15 255);
+
+    background-color: var(--background);
+    color: var(--foreground);
+  }
+
+  /* Stage Floor Sheet adaptive density tiers (responsive on narrow phones, full pt >= 640px). */
+  [data-floor-tier='xl'] {
+    --floor-title-size: clamp(1.2rem, 5vw, 24pt);
+    --floor-key-size: clamp(1rem, 4.2vw, 20pt);
+    --floor-meta-size: clamp(0.85rem, 3.2vw, 13pt);
+    --floor-cue-size: clamp(0.8rem, 3vw, 11.5pt);
+    --floor-row-pad: 9pt;
+  }
+
+  [data-floor-tier='lg'] {
+    --floor-title-size: clamp(1.1rem, 4.4vw, 19pt);
+    --floor-key-size: clamp(0.95rem, 3.8vw, 16pt);
+    --floor-meta-size: clamp(0.8rem, 3vw, 11.5pt);
+    --floor-cue-size: clamp(0.78rem, 2.8vw, 10.5pt);
+    --floor-row-pad: 6.5pt;
+  }
+
+  [data-floor-tier='md'] {
+    --floor-title-size: clamp(1rem, 3.8vw, 15.5pt);
+    --floor-key-size: clamp(0.875rem, 3.4vw, 13.5pt);
+    --floor-meta-size: clamp(0.75rem, 2.8vw, 10pt);
+    --floor-cue-size: clamp(0.72rem, 2.6vw, 9.5pt);
+    --floor-row-pad: 4.5pt;
+  }
+
+  [data-floor-tier='sm'] {
+    --floor-title-size: clamp(0.95rem, 3.4vw, 12.5pt);
+    --floor-key-size: clamp(0.825rem, 3vw, 11pt);
+    --floor-meta-size: clamp(0.72rem, 2.6vw, 9pt);
+    --floor-cue-size: clamp(0.7rem, 2.4vw, 8.5pt);
+    --floor-row-pad: 3pt;
+  }
+
+  .print-floor-row {
+    padding-block: var(--floor-row-pad, 6pt);
+  }
+
+  .print-floor-number {
+    font-size: var(--floor-title-size, 18pt);
+    line-height: 1.15;
+  }
+
+  .print-floor-title {
+    font-size: var(--floor-title-size, 18pt);
+    line-height: 1.15;
+  }
+
+  .print-floor-key {
+    font-size: var(--floor-key-size, 15pt);
+    line-height: 1.15;
+  }
+
+  .print-floor-meta {
+    font-size: var(--floor-meta-size, 11pt);
+    line-height: 1.25;
+  }
+
+  .print-floor-cue {
+    font-size: var(--floor-cue-size, 10pt);
+    line-height: 1.25;
+  }
+}
+
+/*
+ * Unlayered chart overrides: win cleanly over Tailwind's @layer utilities (`flex flex-col text-base`)
+ * on ChartView's <article data-testid="chart"> across both screen preview and @media print.
+ */
+[data-print-paper] [data-testid='chart'] {
+  display: block;
+}
+
+[data-print-paper] [data-testid='chart'] > section {
+  margin-top: 0;
+  margin-bottom: 0.5rem;
+}
+
+[data-print-paper] [data-testid='chart'] > section:last-child {
+  margin-bottom: 0;
+}
+
+[data-print-paper] [data-testid='chart-section-card'] {
+  padding: 0.5rem 0.65rem;
+  border-radius: 0.5rem;
+}
+
+[data-print-paper] [data-testid='chart-section-card'] > h3 {
+  margin-bottom: 0.25rem;
+}
+
+[data-print-paper] [data-testid='chart-section-card'] > * + * {
+  margin-top: 0.15rem;
+}
+
+[data-print-paper] [data-testid='chart-chord'] {
+  line-height: 1.1;
+  min-height: 1.1em;
+}
+
+[data-print-paper] [data-testid='chart-text'] {
+  line-height: 1.2;
+}
+
+[data-print-paper] [data-testid='chart-notice'] {
+  display: none;
+}
+
+[data-print-paper] [data-testid='chart'] pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: visible;
+}
+
+[data-print-size='compact'] [data-testid='chart'] {
+  font-size: 9.5pt;
+  line-height: 1.2;
+}
+
+[data-print-size='standard'] [data-testid='chart'] {
+  font-size: 11pt;
+  line-height: 1.22;
+}
+
+[data-print-size='large'] [data-testid='chart'] {
+  font-size: 13pt;
+  line-height: 1.25;
+}
+
+/*
+ * Unlayered 2-column CSS Grid spreads: renders side-by-side 2-column spreads across phones,
+ * tablets, desktop, and @media print without CSS `column-count` (which iOS WebKit disables
+ * during paginated print rendering).
+ */
+.print-chart-spread {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 0.625rem;
+  align-items: start;
+}
+
+.print-chart-col {
+  min-width: 0;
+}
+
+[data-print-columns='2'] [data-testid='chart-unit'] {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+[data-print-columns='2'] [data-testid='chart-text'] {
+  white-space: pre-wrap;
+}
+
+@media screen and (max-width: 767px) {
+  [data-print-paper] [data-print-columns='2'][data-print-size='compact'] [data-testid='chart'] {
+    font-size: 7.5pt;
+    line-height: 1.18;
+  }
+
+  [data-print-paper] [data-print-columns='2'][data-print-size='standard'] [data-testid='chart'] {
+    font-size: 8.5pt;
+    line-height: 1.2;
+  }
+
+  [data-print-paper] [data-print-columns='2'][data-print-size='large'] [data-testid='chart'] {
+    font-size: 9.5pt;
+    line-height: 1.22;
+  }
+
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart'] > section {
+    margin-bottom: 0.45rem;
+  }
+
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'] {
+    padding: 0.4rem 0.5rem;
+    border-radius: 0.45rem;
+  }
+
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'] > h3 {
+    margin-bottom: 0.25rem;
+    font-size: 0.625rem;
+  }
+}
+
+@media (min-width: 768px) {
+  .print-chart-spread {
+    column-gap: 6mm;
+  }
+}
+
+@page {
+  margin: 12mm;
+}
+
+@media print {
+  html {
+    color-scheme: light !important;
+    background-color: oklch(1 0 0) !important;
+    color: oklch(0.18 0 0) !important;
+  }
+
+  body,
+  [data-print-paper] {
+    color-scheme: light !important;
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.18 0 0);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.18 0 0);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.18 0 0);
+    --raised: oklch(0.955 0 0);
+    --primary: oklch(0.42 0.13 40);
+    --primary-foreground: oklch(1 0 0);
+    --secondary: oklch(0.955 0 0);
+    --secondary-foreground: oklch(0.18 0 0);
+    --muted: oklch(0.955 0 0);
+    --muted-foreground: oklch(0.38 0 0);
+    --accent: oklch(0.945 0.012 70);
+    --accent-foreground: oklch(0.18 0 0);
+    --chord: oklch(0.38 0.12 42);
+    --key-pill: oklch(0.955 0.014 55);
+    --key-pill-fg: oklch(0.35 0.11 42);
+    --bridge: oklch(0.72 0.12 78);
+    --bridge-text: oklch(0.4 0.1 70);
+    --star-fill: oklch(0.72 0.12 78);
+    --star-stroke: oklch(0.4 0.1 70);
+    --section-chorus-bg: oklch(0.945 0.02 42);
+    --section-chorus-fg: oklch(0.38 0.13 40);
+    --section-chorus-surface: oklch(1 0 0);
+    --section-chorus-border: oklch(0.72 0 0);
+    --section-bridge-bg: oklch(0.95 0.022 75);
+    --section-bridge-fg: oklch(0.38 0.1 70);
+    --section-bridge-surface: oklch(1 0 0);
+    --section-bridge-border: oklch(0.72 0 0);
+    --section-verse-bg: oklch(0.95 0 0);
+    --section-verse-fg: oklch(0.3 0 0);
+    --destructive: oklch(0.45 0.18 28);
+    --destructive-foreground: oklch(1 0 0);
+    --border: oklch(0.78 0 0);
+    --input: oklch(0.78 0 0);
+    --ring: oklch(0.38 0.12 42);
+    --perf-chord-default: oklch(0.18 0 0);
+    --perf-chord-accent: oklch(0.38 0.12 42);
+    --perf-chord-contrast: oklch(0.32 0.15 255);
+
+    background-color: oklch(1 0 0) !important;
+    color: oklch(0.18 0 0) !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* Hide Performance Mode stage bars on direct Cmd+P without hiding chord buttons. */
+  [data-testid='perf-header'],
+  [data-testid='perf-timing-strip'],
+  [data-testid='perf-audio-fallback'],
+  [data-testid='wake-lock-banner'],
+  [data-testid='perf-footer'] {
+    display: none !important;
+  }
+
+  /* Unlock layout & scroll wrappers so multi-page content flows cleanly across paper pages. */
+  [data-testid='app-shell'],
+  main#main,
+  [data-testid='performance-view'],
+  [data-testid='perf-scroll-area'],
+  [data-testid='perf-scroll-area'] > div {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-width: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  [data-print-paper] {
+    max-width: none !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  /* Full standing-distance physical pt sizing for Stage Floor Sheet tiers in print. */
+  [data-floor-tier='xl'] {
+    --floor-title-size: 24pt;
+    --floor-key-size: 20pt;
+    --floor-meta-size: 13pt;
+    --floor-cue-size: 11.5pt;
+    --floor-row-pad: 9.5pt;
+  }
+
+  [data-floor-tier='lg'] {
+    --floor-title-size: 19pt;
+    --floor-key-size: 16pt;
+    --floor-meta-size: 11.5pt;
+    --floor-cue-size: 10.5pt;
+    --floor-row-pad: 6.5pt;
+  }
+
+  [data-floor-tier='md'] {
+    --floor-title-size: 15.5pt;
+    --floor-key-size: 13.5pt;
+    --floor-meta-size: 10pt;
+    --floor-cue-size: 9.5pt;
+    --floor-row-pad: 4.5pt;
+  }
+
+  [data-floor-tier='sm'] {
+    --floor-title-size: 12.5pt;
+    --floor-key-size: 11pt;
+    --floor-meta-size: 9pt;
+    --floor-cue-size: 8.5pt;
+    --floor-row-pad: 3pt;
+  }
+
+  .print-chart-spread {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    column-gap: 6mm !important;
+    align-items: start !important;
+  }
+
+  .print-chart-col {
+    min-width: 0;
+  }
+
+  /* Block pagination for direct Cmd+P charts outside PrintView as well. */
+  [data-testid='chart'] {
+    display: block !important;
+  }
+
+  [data-testid='chart'] > section {
+    margin-top: 0;
+    margin-bottom: 0.5rem;
+  }
+
+  [data-testid='chart'] > section:last-child {
+    margin-bottom: 0;
+  }
+
+  .print-page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  [data-testid='chart-section-card'],
+  [data-testid='chart-lyrics'],
+  [data-testid='floor-sheet-row'],
+  [data-testid='booklet-toc-row'] {
+    -webkit-column-break-inside: avoid;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  h2,
+  h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  [data-testid='chart-section-card'] > h3,
+  [data-print-badge] {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}

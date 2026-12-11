@@ -744,6 +744,18 @@ function prepareActive() {
                       <DropdownMenuSeparator />
                       <DropdownMenuGroup>
                         <DropdownMenuLabel>{{ t('song.group.export') }}</DropdownMenuLabel>
+                        <DropdownMenuItem
+                          data-testid="song-print"
+                          @select="
+                            void router.replace({
+                              name: 'song-print',
+                              params: { songId: song.id },
+                              query: selectedId ? { arrangement: selectedId } : {},
+                            })
+                          "
+                        >
+                          {{ t('print.action.printNow') }}
+                        </DropdownMenuItem>
                         <DropdownMenuItem @select="startExport('chordpro')">
                           {{ t('export.chordpro') }}
                         </DropdownMenuItem>

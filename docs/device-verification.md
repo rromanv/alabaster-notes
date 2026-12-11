@@ -367,3 +367,30 @@ Run on **preview** (`v1.3.0-preview.<sha>` in **Settings → About**) on physica
 | M.3 Offline mic permission, real-instrument tuning, indicator teardown & post-mic speaker routing | | | Pending |
 | M.4 Responsive 390 px / landscape / iPad fit & 44×44 targets | | | Pending |
 
+---
+
+## N. Slice E3 — Print & PDF Export (`[Human Gate] E3`)
+
+Run on **preview** (`v1.4.0-preview.<sha>` in **Settings → About**) on macOS Safari and physical iPhone / iPad (iOS/iPadOS 27 installed Home Screen PWA + Safari)—including offline in airplane mode after setup:
+
+1. **Single Transposed Chart & Dark-to-Light Ink Fidelity (`BAK-06`):**
+   - Switch **Settings → Appearance** to **Dark** (and spot-check direct `Cmd+P` from Performance Mode **Dark + High contrast**).
+   - Open **Song View → More song actions → Print / Save PDF**. Confirm the compact header shows the chart preview immediately (with **Options** collapsed by default), then open **Options**, confirm **Key** (`-`, selector, `+`) stays on one horizontal row, transpose the key, set a **Guitar** capo, toggle **1 column / 2 columns** (confirming 2 columns preview immediately even on iPhone) and **Compact / Standard / Large**, switch print instrument to **Piano** (confirm capo hides), and export via macOS **Print → Save as PDF** or iOS/iPadOS Safari **Print → Share → Save to Files** (from an iOS Home Screen PWA, tap **Open in Safari** — or use **Share Link** / **Copy Link** as fallback — to preserve all print options and print natively in Safari, since iOS standalone PWAs suppress `window.print()`).
+   - Confirm the suggested PDF filename reflects the song title and key/capo, ink prints crisp dark ink on white paper (no dark background or pale gold text), chords remain anchored above words with zero clipped lines, and the original saved arrangement in Song View is untouched.
+2. **Setlist Stage Floor Sheet (1 Page per Set):**
+   - Open **Setlist Detail → More setlist actions → Print Stage Floor Sheet** on a 5–9 song setlist (with **Show cues** and **Show setlist notes** toggled on) and a 12–15 song setlist without cues or notes (or with **Show cues** toggled off).
+   - Print / Save as PDF on US Letter or A4 and confirm each lands cleanly on **1 standing-distance page** with bold track numbers, titles, effective keys/capo, tempo, durations, and (when shown) cues and notes. Confirm a heavier or longer setlist (for example, 12+ cued songs with notes or 16+ songs) splits evenly (`Page 1 of 2`, `Page 2 of 2`) without clipping songs off the page.
+3. **Setlist Chart Booklet (TOC, Pagination & Missing Entries):**
+   - Open **Setlist Detail → More setlist actions → Print Chart Booklet** on a multi-song setlist containing key/capo overrides and at least one archived or missing entry.
+   - Print / Save as PDF and confirm Page 1 **Table of Contents** lists accurate effective keys/capo, BPM/tempo, durations, and truthful runtime total; every chart starts cleanly on a fresh page with matching `Setlist · #N of Total` header; missing entries remain listed in the TOC without emitting blank chart pages; and **zero blank leading or trailing pages** appear with **Include table of contents** both ON and OFF.
+4. **Offline Print & Responsive Preview Fit:**
+   - Enable **Airplane Mode** on iPhone/iPad (installed Home Screen PWA), open Print Preview for Single Chart, Stage Floor Sheet, and Chart Booklet, confirm zero horizontal overflow at 390 px iPhone portrait and iPad viewports (including with **2 columns** selected), comfortable 44×44 touch targets on all toolbar controls, and working native print/PDF export offline.
+
+| Check | Device / OS / Browser | Observation | Pass? |
+| --- | --- | --- | --- |
+| N.1 Single Transposed Chart, Dark-to-Light ink & Save-as-PDF filename | | | Pending |
+| N.2 Stage Floor Sheet 1-page-per-set fit (normal, dense & overflow split) | | | Pending |
+| N.3 Chart Booklet TOC accuracy, 1 chart per page & zero blank pages | | | Pending |
+| N.4 Airplane-mode offline print & 390 px / iPad responsive preview fit | | | Pending |
+
+

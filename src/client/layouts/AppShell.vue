@@ -45,8 +45,10 @@ const songbookKey = computed(() =>
   account.profile === null ? 'none' : `${account.profile.userId}:${account.profile.libraryId}`,
 )
 const isPerformance = computed(() => route.meta.performance === true)
-/** Focused editing or performance hides the mobile bottom tab bar. */
-const hideTabBar = computed(() => route.name === 'song-chart' || isPerformance.value)
+/** Focused editing, print preview, or performance hides the mobile bottom tab bar. */
+const hideTabBar = computed(
+  () => route.name === 'song-chart' || route.meta.print === true || isPerformance.value,
+)
 
 // Non-disruptive Update Ready banner (C1 PERF-08, AM1, AM2): shown strictly outside Performance Mode.
 const dismissedBuildId = ref<string | null>(null)
@@ -235,7 +237,7 @@ function dismissUpdate(): void {
   >
     <a
       href="#main"
-      class="sr-only focus:not-sr-only focus:fixed focus:top-[calc(1rem+env(safe-area-inset-top))] focus:left-[max(1rem,env(safe-area-inset-left))] focus:z-50 focus:inline-flex focus:min-h-11 focus:items-center focus:rounded-md focus:bg-primary focus:px-4 focus:text-primary-foreground"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-[calc(1rem+env(safe-area-inset-top))] focus:left-[max(1rem,env(safe-area-inset-left))] focus:z-50 focus:inline-flex focus:min-h-11 focus:items-center focus:rounded-md focus:bg-primary focus:px-4 focus:text-primary-foreground print:hidden"
     >
       {{ t('a11y.skipToContent') }}
     </a>
@@ -244,7 +246,7 @@ function dismissUpdate(): void {
       v-if="!isPerformance"
       :aria-label="t('nav.landmark')"
       data-testid="sidebar"
-      class="sticky top-0 hidden h-dvh shrink-0 flex-col gap-1 border-r bg-background pt-[calc(1rem+env(safe-area-inset-top))] pr-3 pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] md:flex md:w-20 lg:w-60"
+      class="sticky top-0 hidden h-dvh shrink-0 flex-col gap-1 border-r bg-background pt-[calc(1rem+env(safe-area-inset-top))] pr-3 pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] md:flex md:w-20 lg:w-60 print:hidden"
     >
       <div
         class="flex items-center justify-center gap-2.5 px-2 pb-3 lg:justify-start lg:px-3"
@@ -284,7 +286,7 @@ function dismissUpdate(): void {
       <Alert
         v-if="showUpdateBanner"
         role="status"
-        class="mx-auto mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-3"
+        class="mx-auto mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-3 print:hidden"
         data-testid="update-ready-banner"
       >
         <div class="flex flex-1 flex-col gap-1">
@@ -311,7 +313,7 @@ function dismissUpdate(): void {
       <Alert
         v-if="showConflictBanner"
         role="status"
-        class="mx-auto mb-4 flex max-w-3xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+        class="mx-auto mb-4 flex max-w-3xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between print:hidden"
         data-testid="sync-conflict-banner"
       >
         <div class="flex min-w-0 flex-1 flex-col gap-1">
@@ -350,7 +352,7 @@ function dismissUpdate(): void {
       <Alert
         v-if="showAuthSyncBanner"
         role="status"
-        class="mx-auto mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-3"
+        class="mx-auto mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-3 print:hidden"
         data-testid="sync-auth-banner"
       >
         <p class="min-w-0 flex-1 text-sm leading-relaxed">{{ t('sync.authRequired') }}</p>
@@ -368,7 +370,7 @@ function dismissUpdate(): void {
       <Alert
         v-if="showPausedSyncBanner"
         role="status"
-        class="mx-auto mb-4 flex max-w-3xl items-center justify-between gap-3"
+        class="mx-auto mb-4 flex max-w-3xl items-center justify-between gap-3 print:hidden"
         data-testid="sync-paused-banner"
       >
         <p class="text-sm leading-relaxed">{{ t('sync.paused') }}</p>
@@ -376,7 +378,7 @@ function dismissUpdate(): void {
 
       <RecoveryNotice
         v-if="readiness.recovery === 'chunk-failed' && !isPerformance"
-        class="mx-auto mb-6 max-w-3xl"
+        class="mx-auto mb-6 max-w-3xl print:hidden"
         @reload="readiness.reload()"
       />
 
@@ -414,7 +416,7 @@ function dismissUpdate(): void {
       v-if="!hideTabBar"
       :aria-label="t('nav.landmark')"
       data-testid="tab-bar"
-      class="fixed inset-x-0 bottom-0 z-10 flex border-t bg-background pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] md:hidden"
+      class="fixed inset-x-0 bottom-0 z-10 flex border-t bg-background pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] md:hidden print:hidden"
     >
       <RouterLink
         v-for="item in navItems"

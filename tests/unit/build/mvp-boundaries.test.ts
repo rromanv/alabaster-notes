@@ -3,6 +3,8 @@ import { join, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { NOTICES } from '@/legal/notices.generated'
+
 const ROOT = process.cwd()
 
 const FORBIDDEN_PACKAGES = [
@@ -11,6 +13,17 @@ const FORBIDDEN_PACKAGES = [
   'chordsheetjs',
   '@cloudflare/r2',
   'webmidi',
+] as const
+
+/** Slice E3 (BAK-06): print & PDF export uses pure CSS @media print with zero PDF generation libraries. */
+const FORBIDDEN_PDF_GENERATION_PACKAGES = [
+  'jspdf',
+  'pdfmake',
+  'pdf-lib',
+  'html2pdf.js',
+  'html2canvas',
+  'pdfkit',
+  '@react-pdf/renderer',
 ] as const
 
 const FORBIDDEN_WRANGLER_BINDINGS = [
@@ -69,6 +82,28 @@ describe('MVP boundary & P1/P2 exclusion checks (PRD §10 #20, Milestone D AM9)'
       expect(lockfile.toLowerCase()).not.toContain(`/${forbidden.toLowerCase()}@`)
       expect(lockfile.toLowerCase()).not.toContain(`'${forbidden.toLowerCase()}':`)
       expect(lockfile.toLowerCase()).not.toContain(` ${forbidden.toLowerCase()}:`)
+    }
+  })
+
+  it('ships zero PDF generation runtime libraries in package.json, pnpm-lock.yaml, or notices (BAK-06)', () => {
+    const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>
+      devDependencies?: Record<string, string>
+    }
+    const allDeps = new Set([
+      ...Object.keys(pkg.dependencies ?? {}),
+      ...Object.keys(pkg.devDependencies ?? {}),
+    ])
+    const lockfile = readFileSync(resolve(ROOT, 'pnpm-lock.yaml'), 'utf8').toLowerCase()
+    const noticeNames = new Set(NOTICES.map((entry) => entry.name.toLowerCase()))
+
+    for (const pdfPkg of FORBIDDEN_PDF_GENERATION_PACKAGES) {
+      const lower = pdfPkg.toLowerCase()
+      expect(allDeps.has(pdfPkg)).toBe(false)
+      expect(noticeNames.has(lower)).toBe(false)
+      expect(lockfile).not.toContain(`/${lower}@`)
+      expect(lockfile).not.toContain(`'${lower}':`)
+      expect(lockfile).not.toContain(` ${lower}:`)
     }
   })
 

@@ -31,6 +31,7 @@ declare module 'vue-router' {
   interface RouteMeta {
     titleKey?: CopyKey
     performance?: boolean
+    print?: boolean
   }
 }
 
@@ -131,6 +132,12 @@ export function createAppRouter(
         meta: { titleKey: 'form.editTitle' },
       },
       {
+        path: '/songs/:songId/print',
+        name: 'song-print',
+        component: () => import('@/views/PrintView.vue'),
+        meta: { titleKey: 'print.title', print: true },
+      },
+      {
         path: '/import',
         name: 'import',
         component: () => import('@/views/ImportView.vue'),
@@ -154,6 +161,12 @@ export function createAppRouter(
         name: 'setlist',
         component: () => import('@/views/SetlistDetailView.vue'),
         meta: { titleKey: 'nav.setlists' },
+      },
+      {
+        path: '/setlists/:setlistId/print',
+        name: 'setlist-print',
+        component: () => import('@/views/PrintView.vue'),
+        meta: { titleKey: 'print.title', print: true },
       },
       {
         path: '/perform/song/:songId',
