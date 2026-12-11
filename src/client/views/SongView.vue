@@ -13,7 +13,6 @@ import RenameDialog from '@/components/library/RenameDialog.vue'
 import ChartView from '@/components/music/ChartView.vue'
 import ChordDiagramPopover from '@/components/music/ChordDiagramPopover.vue'
 import SongMapRibbon from '@/components/music/SongMapRibbon.vue'
-import TunerDialog from '@/components/performance/TunerDialog.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -45,7 +44,7 @@ import { resolveConflict } from '@/db/library/sync-operations'
 import type { WriteResult } from '@/db/library/writes'
 import type { ExportKind } from '@/export/batch'
 import { failureKey, languageName } from '@/library/messages'
-import { NOTATION_LABELS, NOTATION_OPTIONS } from '@/library/notation-options'
+import { NOTATION_OPTIONS } from '@/library/notation-options'
 import { buildSongMap } from '@/library/section-map'
 import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
@@ -240,8 +239,6 @@ const notation = usePreference('notation')
 const musicModule = shallowRef<typeof import('@/music') | null>(null)
 const parsedChart = shallowRef<ParsedChart | null>(null)
 const activeChord = shallowRef<ChordDiagramSelection | null>(null)
-const tunerPreset = usePreference('perf.tunerPreset')
-const tunerOpen = ref(false)
 
 // The chart, through the lazily loaded engine.
 watch(
@@ -739,9 +736,6 @@ function prepareActive() {
                       >
                         {{ t('action.addToSetlist') }}
                       </DropdownMenuItem>
-                      <DropdownMenuItem data-testid="song-open-tuner" @select="tunerOpen = true">
-                        {{ t('tuner.title') }}
-                      </DropdownMenuItem>
                       <DropdownMenuItem @select="toggle('isDraft', song.isDraft !== 1)">
                         {{ song.isDraft === 1 ? t('action.markFinished') : t('action.markDraft') }}
                       </DropdownMenuItem>
@@ -802,6 +796,25 @@ function prepareActive() {
                         <DropdownMenuItem @select="startExport('text')">
                           {{ t('export.plainText') }}
                         </DropdownMenuItem>
+                      </DropdownMenuGroup>
+
+                      <DropdownMenuSeparator />
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel>{{ t('settings.notation') }}</DropdownMenuLabel>
+                        <DropdownMenuRadioGroup
+                          :model-value="notation.value.value"
+                          data-testid="song-notation"
+                          @update:model-value="onNotationChange"
+                        >
+                          <DropdownMenuRadioItem
+                            v-for="option in NOTATION_OPTIONS"
+                            :key="option.value"
+                            :value="option.value"
+                            :data-testid="`song-notation-${option.value}`"
+                          >
+                            {{ t(option.labelKey) }}
+                          </DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
                       </DropdownMenuGroup>
                     </template>
                   </DropdownMenuContent>
@@ -941,55 +954,22 @@ function prepareActive() {
             <h2 id="song-chart-heading" class="sr-only">{{ t('song.chart') }}</h2>
             <p v-if="arrangement === null">{{ t('song.noChart') }}</p>
             <template v-else>
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <label
-                  v-if="arrangements.length > 1"
-                  class="flex min-w-0 flex-1 items-center gap-2 sm:max-w-sm"
+              <label
+                v-if="arrangements.length > 1"
+                class="flex min-w-0 items-center gap-2 sm:max-w-sm"
+              >
+                <span class="sr-only">{{ t('song.arrangement') }}</span>
+                <NativeSelect
+                  class="min-h-11 w-full"
+                  :model-value="selectedId ?? undefined"
+                  :aria-label="t('song.arrangement')"
+                  @update:model-value="(id) => id !== undefined && chooseArrangement(id)"
                 >
-                  <span class="sr-only">{{ t('song.arrangement') }}</span>
-                  <NativeSelect
-                    class="min-h-11 w-full"
-                    :model-value="selectedId ?? undefined"
-                    :aria-label="t('song.arrangement')"
-                    @update:model-value="(id) => id !== undefined && chooseArrangement(id)"
-                  >
-                    <option v-for="entry in arrangements" :key="entry.id" :value="entry.id">
-                      {{ entry.name }}
-                    </option>
-                  </NativeSelect>
-                </label>
-                <DropdownMenu>
-                  <DropdownMenuTrigger as-child>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      class="min-h-11 gap-1.5 sm:ml-auto"
-                      :disabled="readiness.resuming"
-                      data-testid="song-notation"
-                    >
-                      <span class="sr-only">{{ t('settings.notation') }}</span>
-                      <span>{{ t(NOTATION_LABELS[notation.value.value]) }}</span>
-                      <ChevronDown class="size-4 text-muted-foreground" aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" data-testid="song-notation-menu">
-                    <DropdownMenuLabel>{{ t('settings.notation') }}</DropdownMenuLabel>
-                    <DropdownMenuRadioGroup
-                      :model-value="notation.value.value"
-                      @update:model-value="onNotationChange"
-                    >
-                      <DropdownMenuRadioItem
-                        v-for="option in NOTATION_OPTIONS"
-                        :key="option.value"
-                        :value="option.value"
-                        :data-testid="`song-notation-${option.value}`"
-                      >
-                        {{ t(option.labelKey) }}
-                      </DropdownMenuRadioItem>
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
+                  <option v-for="entry in arrangements" :key="entry.id" :value="entry.id">
+                    {{ entry.name }}
+                  </option>
+                </NativeSelect>
+              </label>
               <SongMapRibbon
                 v-if="layout && songMapEntries.length >= 2"
                 :entries="songMapEntries"
@@ -1031,13 +1011,6 @@ function prepareActive() {
             :destructive="confirmCopy.destructive"
             :return-focus="moreTrigger"
             @confirm="onConfirm"
-          />
-
-          <TunerDialog
-            v-model:open="tunerOpen"
-            :preset="tunerPreset.value.value"
-            :return-focus="moreTrigger"
-            @update:preset="(p) => void tunerPreset.set(p)"
           />
         </article>
       </template>

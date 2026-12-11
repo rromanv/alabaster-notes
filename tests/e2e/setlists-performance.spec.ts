@@ -1250,10 +1250,10 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(page.getByTestId('chart-vocal-cue').first()).toContainText('BGVs')
     await expect(page.locator('[data-recalled="true"]')).toContainText('Final Chorus')
 
-    // Switch across all 5 notation systems on Song View
+    // Switch across all 5 notation systems from Song View's More menu
     const chords = () => page.getByTestId('chart-chord').allTextContents()
     const pickSongNotation = async (system: string): Promise<void> => {
-      await page.getByTestId('song-notation').click()
+      await page.getByTestId('song-more').click()
       await page.getByTestId(`song-notation-${system}`).click()
     }
     expect(await chords()).toContain('D/F#')

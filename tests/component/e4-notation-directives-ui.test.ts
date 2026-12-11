@@ -137,15 +137,26 @@ describe('Slice E4: notation switcher & directive rendering UI (MUS-10, EDT-11)'
       `/songs/${songId(1)}`,
     )
 
-    await waitForSelector(app.wrapper.element as HTMLElement, "[data-testid='song-notation']")
+    await waitForSelector(app.wrapper.element as HTMLElement, "[data-testid='song-more']")
     await waitForSelector(app.wrapper.element as HTMLElement, "[data-testid='chart-setup-banner']")
 
     const selectSongNotation = async (system: string): Promise<void> => {
-      await app?.wrapper.get('[data-testid="song-notation"]').trigger('click')
+      await app?.wrapper.get('[data-testid="song-more"]').trigger('click')
       const item = await waitForSelector(document.body, `[data-testid='song-notation-${system}']`)
+      expect(item.getAttribute('role')).toBe('menuitemradio')
       item.click()
       await app?.settle()
     }
+
+    await app.wrapper.get('[data-testid="song-more"]').trigger('click')
+    const initialEnglish = await waitForSelector(
+      document.body,
+      "[data-testid='song-notation-english']",
+    )
+    expect(initialEnglish.getAttribute('role')).toBe('menuitemradio')
+    expect(initialEnglish.getAttribute('aria-checked')).toBe('true')
+    await app.wrapper.get('[data-testid="song-more"]').trigger('click')
+    await app.settle()
 
     expect(app.wrapper.get('[data-testid="song-key-pill"]').text()).toBe('G')
     await selectSongNotation('solfege')
