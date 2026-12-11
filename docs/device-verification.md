@@ -400,8 +400,8 @@ Run on **preview** (`v1.4.0-preview.<sha>` in **Settings → About**) on macOS S
 Run on **preview** (`v1.5.0-preview.<sha>` in **Settings → About**) across desktop and mobile/tablet browsers (including offline):
 
 1. **Display Notation Switcher (`MUS-10`):**
-   - Open a song with a key (both major and minor songs, plus slash chords like `D/F#` and `G/B`) and switch **Chord notation** across **English (`C D E`)**, **Solfège (`Do Re Mi`)**, **German (`H`)**, **Nashville (`1 4 5`)**, and **Roman (`I IV V`)** from **Settings → Preferences**, **Song View**, **Performance Mode → Display**, and **Print Preview**.
-   - Confirm chords update live, canonical ChordPro source in the Editor stays English, setlist key overrides stay English, chord diagram popovers show both notation title and canonical sounding chord subtitle (for both Guitar and Piano), and opening a keyless chart in **Nashville** or **Roman** mode displays English chords with a calm fallback notice.
+   - Open a song with a key (both major and minor songs, plus slash chords like `D/F#` and `G/B`) and switch **Chord notation** across **English (`C D E`)**, **Solfège (`Do Re Mi`)**, **German (`H`)**, **Nashville (`1 4 5`)**, and **Roman (`I IV V`)** from **Settings → Preferences**, **Song View**, **Performance Mode → Display**, and **Print Preview → Options** (confirming Print Preview overrides notation for that print session without changing your saved preference).
+   - Confirm chords update live, canonical ChordPro source in the Editor stays English, setlist key overrides stay English, non-English chord diagram popovers show both the notation title and canonical English `Sounds …` subtitle (for both Guitar and Piano), and opening a keyless chart in **Nashville** or **Roman** mode displays English chords with a calm fallback notice.
 2. **Solfège Key Import Normalization:**
    - Import an OnSong chart (`Key: Sol` or `Key: [Lam]`) and a ChordPro chart (`{key: Si bemol}` or `{key: Fa sostenido menor}`).
    - Confirm the Import Review card displays the key-normalization note and saves canonical English `{key: G}`, `{key: Am}`, `{key: Bb}`, or `{key: F#m}` so transposition and notation switching work immediately.
@@ -422,6 +422,3 @@ Run on **preview** (`v1.5.0-preview.<sha>` in **Settings → About**) across des
 | O.3 `{define}` custom diagrams in Song View, Performance & Editor Palette + Source warning | | | Pending |
 | O.4 `{chorus}` recall, pre-lyric setup banner & `{soh}…{eoh}` vocal cues | | | Pending |
 | O.5 Visual ↔ Source round-trip safety with zero spurious custom-formatting warning | | | Pending |
-
-
-

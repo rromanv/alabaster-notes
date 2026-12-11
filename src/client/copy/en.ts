@@ -1363,7 +1363,7 @@ export const proposed = {
   // Slice E4: Notation systems & ChordPro directives (MUS-10, EDT-11)
   'settings.notation': 'Chord notation',
   'settings.notationHelp':
-    'Choose how chords appear on your charts. Your saved charts always stay in English.',
+    'Choose how chords appear on this device. Your saved charts stay untouched.',
   'notation.english': 'English (C D E)',
   'notation.solfege': 'Solfège (Do Re Mi)',
   'notation.german': 'German (H)',
@@ -1381,9 +1381,10 @@ export const proposed = {
   'diagram.popover.soundingOnly': 'Sounds {chord}',
   'editor.role.define': 'Custom chord',
   'editor.role.chorusRecall': 'Chorus recall',
-  'lint.invalidDefine': 'This custom chord definition can’t be read. Check the fret numbers.',
+  'lint.invalidDefine':
+    'This custom chord definition can’t be read. Check the chord name and fret numbers.',
   'import.flag.keyNormalized':
-    'Line {line}: a Solfège key was converted to English so transposition and notation switching work.',
+    'Line {line}: a solfège key was converted to English so transposition and notation switching work.',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const
