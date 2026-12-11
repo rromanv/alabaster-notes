@@ -235,16 +235,19 @@
     line-height: 1.22;
   }
 
-  [data-print-paper] [data-print-columns='2'] [data-testid='chart'] > section {
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart'] > section,
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart'] > aside {
     margin-bottom: 0.45rem;
   }
 
-  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'] {
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'],
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-setup-banner'] {
     padding: 0.4rem 0.5rem;
     border-radius: 0.45rem;
   }
 
-  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'] > h3 {
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'] > h3,
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-setup-banner'] > p:first-child {
     margin-bottom: 0.25rem;
     font-size: 0.625rem;
   }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Check, ChevronDown, Ellipsis, Pencil, Play, Star } from '@lucide/vue'
+import { ArrowLeft, ChevronDown, Ellipsis, Pencil, Play, Star } from '@lucide/vue'
 import { useTitle } from '@vueuse/core'
 import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -23,6 +23,8 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
@@ -972,19 +974,19 @@ function prepareActive() {
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" data-testid="song-notation-menu">
                     <DropdownMenuLabel>{{ t('settings.notation') }}</DropdownMenuLabel>
-                    <DropdownMenuItem
-                      v-for="option in NOTATION_OPTIONS"
-                      :key="option.value"
-                      :data-testid="`song-notation-${option.value}`"
-                      @select="onNotationChange(option.value)"
+                    <DropdownMenuRadioGroup
+                      :model-value="notation.value.value"
+                      @update:model-value="onNotationChange"
                     >
-                      <Check
-                        class="size-4"
-                        :class="notation.value.value === option.value ? 'opacity-100' : 'opacity-0'"
-                        aria-hidden="true"
-                      />
-                      <span>{{ t(option.labelKey) }}</span>
-                    </DropdownMenuItem>
+                      <DropdownMenuRadioItem
+                        v-for="option in NOTATION_OPTIONS"
+                        :key="option.value"
+                        :value="option.value"
+                        :data-testid="`song-notation-${option.value}`"
+                      >
+                        {{ t(option.labelKey) }}
+                      </DropdownMenuRadioItem>
+                    </DropdownMenuRadioGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>

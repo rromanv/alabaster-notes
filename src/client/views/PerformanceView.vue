@@ -446,7 +446,7 @@ const shapeKeyLabel = computed(() => {
   const bundle = engine.value
   const currentLayout = layout.value
   if (bundle === null || currentLayout?.shapeKey == null) return null
-  return bundle.music.formatKeyInNotation(currentLayout.shapeKey, notation.value.value)
+  return bundle.music.formatKey(currentLayout.shapeKey)
 })
 
 const availableKeys = computed<readonly string[]>(() => {

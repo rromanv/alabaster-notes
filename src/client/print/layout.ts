@@ -374,7 +374,7 @@ export function buildSinglePrintQuery(
   if (state.shift !== 0) query.shift = String(((state.shift % 12) + 12) % 12)
   if (state.capo !== null && state.capo > 0) query.capo = String(state.capo)
   query.instrument = state.instrument
-  if (state.notation !== undefined && state.notation !== 'english') query.notation = state.notation
+  if (state.notation !== undefined) query.notation = state.notation
   if (state.display !== 'chordsAndLyrics') query.show = state.display
   if (state.columns !== 1) query.columns = String(state.columns)
   if (state.size !== 'standard') query.size = state.size
@@ -399,7 +399,7 @@ export function buildSetlistPrintQuery(
     mode: state.mode,
     instrument: state.instrument,
   }
-  if (state.notation !== undefined && state.notation !== 'english') query.notation = state.notation
+  if (state.notation !== undefined) query.notation = state.notation
   if (state.mode === 'floor') {
     if (!state.showTiming) query.timing = '0'
     if (!state.showCues) query.cues = '0'

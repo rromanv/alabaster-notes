@@ -78,6 +78,14 @@ describe('Slice E4: notation switcher & directive rendering UI (MUS-10, EDT-11)'
     const keylessLayout = layoutChart(parseChart('[G]No [C]key'), { notation: 'roman' })
     const keylessWrapper = mount(ChartView, { props: { layout: keylessLayout } })
     expect(keylessWrapper.get('[data-testid="chart-notice"]').text()).toContain('Roman numerals')
+
+    const cueWithUnreadable = layoutChart(
+      parseChart('{start_of_chorus}\n{soh: BGVs}\n[G]Halle[lujah\n{eoh}\n{end_of_chorus}'),
+    )
+    const cueWrapper = mount(ChartView, { props: { layout: cueWithUnreadable } })
+    expect(
+      cueWrapper.get('[data-testid="chart-vocal-cue"] [data-testid="chart-unreadable"]').text(),
+    ).toBe('[G]Halle[lujah')
   })
 
   it('renders Custom shape caption for {define} diagrams and builds Guitar/Piano notation popover selections', () => {

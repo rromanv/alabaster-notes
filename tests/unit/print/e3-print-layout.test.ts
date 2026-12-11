@@ -469,6 +469,35 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
       size: 'large',
     })
 
+    const explicitEnglishSingle = buildSinglePrintQuery({
+      arrangementId: null,
+      key: null,
+      shift: 0,
+      capo: null,
+      instrument: 'guitar',
+      notation: 'english',
+      display: 'chordsAndLyrics',
+      columns: 1,
+      size: 'standard',
+    })
+    expect(explicitEnglishSingle.notation).toBe('english')
+    expect(parseSinglePrintQuery(explicitEnglishSingle).notation).toBe('english')
+
+    const explicitEnglishSetlist = buildSetlistPrintQuery({
+      mode: 'floor',
+      instrument: 'guitar',
+      notation: 'english',
+      display: 'chordsAndLyrics',
+      columns: 1,
+      size: 'standard',
+      includeToc: true,
+      showTiming: true,
+      showCues: true,
+      showNotes: true,
+    })
+    expect(explicitEnglishSetlist.notation).toBe('english')
+    expect(parseSetlistPrintQuery(explicitEnglishSetlist).notation).toBe('english')
+
     const setlistQuery = buildSetlistPrintQuery({
       mode: 'booklet',
       instrument: 'piano',

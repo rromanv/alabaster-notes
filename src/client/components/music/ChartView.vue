@@ -153,7 +153,7 @@ const COMMENT_CLASSES = {
           :class="
             cn(
               'mb-2 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-wider uppercase',
-              BADGE_CLASSES[tone],
+              block.kind === 'harmony' ? 'bg-card text-muted-foreground' : BADGE_CLASSES[tone],
             )
           "
         >
@@ -188,6 +188,21 @@ const COMMENT_CLASSES = {
               <p v-else-if="cueLine.kind === 'comment'" :class="COMMENT_CLASSES[cueLine.style]">
                 {{ cueLine.text }}
               </p>
+              <p
+                v-else-if="cueLine.kind === 'chorusRecall'"
+                class="font-semibold text-muted-foreground"
+              >
+                {{ cueLine.label ?? t('chart.chorusRecall') }}
+              </p>
+              <pre
+                v-else-if="cueLine.kind === 'literal'"
+                class="overflow-x-auto font-mono text-sm whitespace-pre"
+                >{{ cueLine.text }}</pre>
+              <pre
+                v-else-if="cueLine.kind === 'unreadable'"
+                class="whitespace-pre-wrap font-sans text-muted-foreground"
+                data-testid="chart-unreadable"
+                >{{ cueLine.text }}</pre>
               <div v-else-if="cueLine.kind === 'spacer'" class="h-3" aria-hidden="true" />
             </template>
           </aside>
