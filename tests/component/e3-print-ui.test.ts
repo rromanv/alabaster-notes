@@ -227,7 +227,7 @@ describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
     expect(app.wrapper.get('[data-testid="print-trigger"]').attributes('disabled')).toBeDefined()
   })
 
-  it('offers Open in Safari (x-safari-https), Share link, and Copy link with full query options in an iOS standalone Home Screen PWA', async () => {
+  it('offers Open in Safari, Share Link, and Copy Link with full query options in an iOS standalone Home Screen PWA', async () => {
     const uaSpy = vi
       .spyOn(window.navigator, 'userAgent', 'get')
       .mockReturnValue(
@@ -270,14 +270,22 @@ describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
 
       await app.wrapper.get('[data-testid="print-share-link"]').trigger('click')
       expect(shareSpy).toHaveBeenCalledTimes(1)
-      expect(shareSpy.mock.calls[0]?.[0]).toMatchObject({
-        title: 'Grace Alone (A · Capo 2) · Alabaster Notes',
-      })
+      const sharedPayload = shareSpy.mock.calls[0]?.[0] as { title?: string; url?: string }
+      expect(sharedPayload.title).toBe('Grace Alone (A · Capo 2) · Alabaster Notes')
+      expect(sharedPayload.url).toContain('key=A')
+      expect(sharedPayload.url).toContain('capo=2')
+      expect(sharedPayload.url).toContain('columns=2')
+      expect(sharedPayload.url).toContain('size=compact')
+      expect(sharedPayload.url?.startsWith('x-safari-')).toBe(false)
 
       await app.wrapper.get('[data-testid="print-copy-link"]').trigger('click')
       await nextTick()
       expect(writeTextSpy).toHaveBeenCalledTimes(1)
+      expect(writeTextSpy).toHaveBeenCalledWith(sharedPayload.url)
       expect(app.wrapper.get('[data-testid="print-copy-link"]').text()).toContain(
+        t('print.action.linkCopied'),
+      )
+      expect(app.wrapper.get('[data-testid="print-copy-status"]').text()).toBe(
         t('print.action.linkCopied'),
       )
     } finally {

@@ -536,6 +536,7 @@ async function onCopyPrintLink(): Promise<void> {
   if (!canPrint.value) return
   try {
     await navigator.clipboard.writeText(safariPrintHref.value)
+    if (unmounted) return
     copiedLink.value = true
     if (copyResetTimer !== null) clearTimeout(copyResetTimer)
     copyResetTimer = setTimeout(() => {
@@ -670,12 +671,15 @@ function onPrintNow(): void {
 
         <div
           v-if="iosStandalonePwa"
-          class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"
+          class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
         >
-          <p class="min-w-0 flex-1" data-testid="print-ios-standalone-hint">
+          <p
+            class="min-w-0 text-xs text-muted-foreground sm:flex-1"
+            data-testid="print-ios-standalone-hint"
+          >
             {{ t('print.iosStandaloneHint') }}
           </p>
-          <div v-if="canPrint" class="flex shrink-0 items-center gap-1.5">
+          <div v-if="canPrint" class="flex shrink-0 flex-wrap items-center gap-1.5">
             <Button
               v-if="canWebShare"
               type="button"
@@ -704,6 +708,11 @@ function onPrintNow(): void {
         </div>
 
         <LiveRegion role="alert" :text="printError" class="text-sm text-destructive" />
+        <LiveRegion
+          :text="copiedLink ? t('print.action.linkCopied') : null"
+          class="sr-only"
+          data-testid="print-copy-status"
+        />
 
         <!-- Collapsible print options panel -->
         <div
