@@ -268,4 +268,41 @@ describe('Setlist Helper CSV/HTML import (E7)', () => {
     expect(zeroArrAfter).toHaveLength(1)
     expect(zeroArrAfter[0]?.source).toContain('{artist: Band Live}')
   })
+
+  it('parses huge whitespace HTML in linear time, clamps header metadata, handles unaliased <th> tables, and rejects blank files as empty', async () => {
+    const pad = ' '.repeat(200_000)
+    const start = performance.now()
+    const bigTable = parseSetlistHelperHtml(
+      `<table><tr><th>Custom Song Col</th><th>Key</th></tr><tr><td>${pad}Grace${pad}\n${pad}</td><td>G</td></tr></table>`,
+      'big.html',
+    )
+    const bigList = parseSetlistHelperHtml(
+      `<ul><li>1. ${pad}Grace${pad}-${pad}Band${pad}</li></ul>`,
+      'big-list.html',
+    )
+    const elapsedMs = performance.now() - start
+    expect(elapsedMs).toBeLessThan(500)
+    expect(bigTable.rows[0]?.title).toBe('Grace')
+    expect(bigTable.rows[0]?.key).toBe('G')
+    expect(bigList.rows[0]?.title).toBe('Grace')
+    expect(bigList.rows[0]?.artist).toBe('Band')
+
+    const longMeta = 'x'.repeat(20_000)
+    const clamped = parseSetlistHelperCsv(
+      `Title,Tempo,Time,Duration\nHuge Meta,${longMeta},${longMeta},${longMeta}\n`,
+      'clamped.csv',
+    )
+    expect((clamped.rows[0]?.tempo ?? '').length).toBeLessThanOrEqual(64)
+    expect((clamped.rows[0]?.time ?? '').length).toBeLessThanOrEqual(64)
+    expect((clamped.rows[0]?.duration ?? '').length).toBeLessThanOrEqual(64)
+
+    const blankBytes = new TextEncoder().encode('   \n\t  ')
+    await expect(
+      parseSetlistHelperFile({
+        name: 'blank.csv',
+        size: blankBytes.byteLength,
+        arrayBuffer: () => Promise.resolve(blankBytes.buffer),
+      }),
+    ).rejects.toMatchObject({ code: 'empty' })
+  })
 })

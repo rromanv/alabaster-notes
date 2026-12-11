@@ -1,5 +1,6 @@
 import { foldKey, titleKey } from '@/bootstrap/project'
 import { utf8Bytes } from '@/bootstrap/snapshot'
+import { MAX_ARTIST_LENGTH } from '@/library/catalog-audit'
 import { isWritableValue, readHeader, updateDirectives, type DirectiveChange } from '@/music/light'
 
 import { normalizeArrangementKey } from '../../../shared/charts-manifest'
@@ -827,8 +828,6 @@ export interface UnifyArtistResult {
   readonly updatedArrangementCount: number
   readonly skippedCount: number
 }
-
-const MAX_ARTIST_LENGTH = 200
 
 /** Unifies matching `{artist:}` spellings across live arrangements in one atomic transaction. */
 export function unifyArtistSpelling(

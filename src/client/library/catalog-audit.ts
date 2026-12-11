@@ -2,6 +2,8 @@ import { titleKey } from '@/bootstrap/project'
 import type { ArrangementRecord, SongRecord, SongTagRecord, TagRecord } from '@/db/records'
 import { readHeader } from '@/music/light'
 
+export const MAX_ARTIST_LENGTH = 200
+
 export interface CatalogAuditSnapshot {
   readonly songs: readonly SongRecord[]
   readonly arrangements: readonly ArrangementRecord[]

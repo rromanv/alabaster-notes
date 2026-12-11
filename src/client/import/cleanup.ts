@@ -134,6 +134,11 @@ export function cleanupHtmlEntities(text: string): EntityCleanupResult {
         decoded = NAMED_ENTITIES[named] ?? null
       }
       if (decoded === null) return match
+      if (decoded === '#') {
+        let i = offset - 1
+        while (i >= 0 && (text[i] === ' ' || text[i] === '\t')) i -= 1
+        if (i < 0 || text[i] === '\n' || text[i] === '\r') return match
+      }
       if (firstOffset === -1) firstOffset = offset
       count += 1
       return decoded

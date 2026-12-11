@@ -202,8 +202,16 @@ describe('catalog-audit & atomic unifier (E7)', () => {
     expect(JSON.stringify(conflicts[0]?.local)).toContain('Hillsong United Worship Team')
 
     // Re-running with no matching non-canonical variants writes zero new outbox rows.
+    const arrOutbox = (await tables.outbox.toArray()).filter(
+      (row) => row.entityType === 'arrangement',
+    )
+    expect(arrOutbox).toHaveLength(3)
+    const arr1Outbox = arrOutbox.find((row) => row.entityId === arr1Before.id)
+    const arr3Outbox = arrOutbox.find((row) => row.entityId === arr3After?.id)
+    expect(JSON.stringify(arr1Outbox?.mutation)).toContain('Hillsong United Worship Team')
+    expect(JSON.stringify(arr3Outbox?.mutation)).toContain('{artist: H}')
     const outboxAfterFirst = await tables.outbox.count()
-    expect(outboxAfterFirst).toBeGreaterThanOrEqual(outboxBefore)
+    expect(outboxAfterFirst).toBe(outboxBefore)
     const noop = await unifyArtistSpelling(
       deps,
       ['Hillsong United Worship Team'],

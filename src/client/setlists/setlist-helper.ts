@@ -132,6 +132,13 @@ function clampText(raw: string, max: number): string {
   return fitUtf16(raw.trim(), max)
 }
 
+const MAX_HEADER_META_LENGTH = 64
+
+function clampOptional(raw: string | undefined, max: number): string | null {
+  const value = normalizeOptionalString(raw?.replace(/[\r\n]+/g, ' '))
+  return value === null ? null : clampText(value, max)
+}
+
 function normalizeRow(fields: {
   readonly title: string
   readonly artist?: string
@@ -145,17 +152,16 @@ function normalizeRow(fields: {
 }): SetlistHelperRow | null {
   const title = clampText(fields.title.replace(/[\r\n]+/g, ' '), LIMITS.title)
   if (title === '') return null
-  const artistRaw = normalizeOptionalString(fields.artist?.replace(/[\r\n]+/g, ' '))
   const notesRaw = normalizeOptionalString(fields.notes)
   const lyricsRaw = normalizeOptionalString(fields.lyrics)
   return {
     title,
-    artist: artistRaw === null ? null : clampText(artistRaw, 200),
+    artist: clampOptional(fields.artist, 200),
     key: normalizeKey(fields.key),
-    tempo: normalizeOptionalString(fields.tempo?.replace(/[\r\n]+/g, ' ')),
-    time: normalizeOptionalString(fields.time?.replace(/[\r\n]+/g, ' ')),
+    tempo: clampOptional(fields.tempo, MAX_HEADER_META_LENGTH),
+    time: clampOptional(fields.time, MAX_HEADER_META_LENGTH),
     capo: normalizeCapo(fields.capo),
-    duration: normalizeOptionalString(fields.duration?.replace(/[\r\n]+/g, ' ')),
+    duration: clampOptional(fields.duration, MAX_HEADER_META_LENGTH),
     notes: notesRaw === null ? null : fitUtf16(notesRaw, LIMITS.entryNotes),
     lyrics: lyricsRaw,
   }
@@ -238,9 +244,11 @@ const HEADER_ALIASES: Readonly<Record<string, CsvColumn>> = {
   name: 'title',
   title: 'title',
   song: 'title',
+  track: 'title',
   'song name': 'title',
   'song title': 'title',
   titulo: 'title',
+  nombre: 'title',
   cancion: 'title',
   artist: 'artist',
   author: 'artist',
@@ -484,22 +492,26 @@ function scanHtmlTokens(html: string): readonly HtmlToken[] {
 }
 
 function cleanExtractedHtmlText(raw: string): string {
-  return cleanupHtmlEntities(raw)
-    .text.replace(/\r\n?/g, '\n')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n[ \t]+/g, '\n')
-    .trim()
+  const lines = cleanupHtmlEntities(raw).text.replace(/\r\n?/g, '\n').split('\n')
+  const out: string[] = []
+  for (const line of lines) {
+    const trimmed = line.replace(/[ \t]+/g, ' ').trim()
+    if (trimmed !== '' || (out.length > 0 && out[out.length - 1] !== '')) {
+      out.push(trimmed)
+    }
+  }
+  while (out.length > 0 && out[out.length - 1] === '') out.pop()
+  return out.join('\n')
 }
 
 function parseListItemLine(text: string): SetlistHelperRow | null {
-  let remaining = text.replace(/^\s*\d+\s*[.):-]\s+/, '').trim()
+  let remaining = text.replace(/\s+/g, ' ').trim()
+  remaining = remaining.replace(/^\d+ ?[.):-] /, '').trim()
   if (remaining === '') return null
 
   let key: string | null = null
   let capo: number | null = null
-  const parenKey = /\(\s*(?:key\s*[:=-]?\s*)?([A-G][#b♯♭]?m?(?:aj7|m7|7)?)\s*\)\s*$/i.exec(
-    remaining,
-  )
+  const parenKey = /\( ?(?:key ?[:=-]? ?)?([A-G][#b♯♭]?m?(?:aj7|m7|7)?) ?\)$/i.exec(remaining)
   if (parenKey?.[1] !== undefined) {
     const candidateKey = normalizeKey(parenKey[1])
     if (candidateKey !== null) {
@@ -507,33 +519,40 @@ function parseListItemLine(text: string): SetlistHelperRow | null {
       remaining = remaining.slice(0, parenKey.index).trim()
     }
   } else {
-    const keyTag = /\bkey\s*[:=-]\s*([^\s,;|)]+)/i.exec(remaining)
+    const keyTag = /\bkey ?[:=-] ?([^\s,;|)]+)/i.exec(remaining)
     if (keyTag?.[1] !== undefined) {
       const candidateKey = normalizeKey(keyTag[1])
       if (candidateKey !== null) {
         key = candidateKey
         remaining =
-          `${remaining.slice(0, keyTag.index)} ${remaining.slice(keyTag.index + keyTag[0].length)}`.trim()
+          `${remaining.slice(0, keyTag.index)} ${remaining.slice(keyTag.index + keyTag[0].length)}`
+            .replace(/\s+/g, ' ')
+            .trim()
       }
     }
   }
 
-  const capoTag = /\bcapo\s*[:=-]?\s*(\d{1,2})\b/i.exec(remaining)
+  const capoTag = /\bcapo ?[:=-]? ?(\d{1,2})\b/i.exec(remaining)
   if (capoTag?.[1] !== undefined) {
     capo = normalizeCapo(capoTag[1])
     remaining =
-      `${remaining.slice(0, capoTag.index)} ${remaining.slice(capoTag.index + capoTag[0].length)}`.trim()
+      `${remaining.slice(0, capoTag.index)} ${remaining.slice(capoTag.index + capoTag[0].length)}`
+        .replace(/\s+/g, ' ')
+        .trim()
   }
 
   let title = remaining
   let artist: string | undefined
-  const dashSplit = remaining.split(/\s+[-–—]\s+/)
-  if (dashSplit.length >= 2) {
-    const first = dashSplit[0]?.trim() ?? ''
-    const rest = dashSplit.slice(1).join(' - ').trim()
-    if (first !== '' && rest !== '') {
-      title = first
-      artist = rest
+  for (const sep of [' - ', ' – ', ' — ']) {
+    const idx = remaining.indexOf(sep)
+    if (idx > 0) {
+      const first = remaining.slice(0, idx).trim()
+      const rest = remaining.slice(idx + sep.length).trim()
+      if (first !== '' && rest !== '') {
+        title = first
+        artist = rest
+        break
+      }
     }
   }
 
@@ -666,7 +685,7 @@ export function parseSetlistHelperHtml(
         const idx = columns[col]
         return idx === undefined ? undefined : entry.cells[idx]
       }
-      const rawTitle = hasHeader ? cellOf('title') : entry.cells[0]
+      const rawTitle = columns.title !== undefined ? cellOf('title') : entry.cells[0]
       if (rawTitle === undefined || rawTitle.trim() === '') continue
       if (detectedDate === null) detectedDate = normalizeDate(cellOf('date'))
       const normalized = normalizeRow({
@@ -733,8 +752,11 @@ export async function parseSetlistHelperFile(
     throw new SetlistHelperError('unreadable', 'Could not read setlist file.')
   }
   const text = decodeImportText(bytes)
-  if (text === null || text.replace(/^\uFEFF/, '').trim() === '') {
+  if (text === null) {
     throw new SetlistHelperError('unreadable', 'Setlist file could not be decoded as text.')
+  }
+  if (text.replace(/^\uFEFF/, '').trim() === '') {
+    throw new SetlistHelperError('empty', 'No songs found in setlist file.')
   }
   return kind === 'csv'
     ? parseSetlistHelperCsv(text, file.name, fallbackName)

@@ -632,4 +632,26 @@ describe('Source helpers', () => {
     expect(sourceContextAt(text, '{title: x}\n[G]Hola # '.length).kind).toBe('locked')
     expect(sourceContextAt(text, '{title: x}\n[G]Hola # n\n{sot}\ne|'.length).kind).toBe('locked')
   })
+
+  it('insertSnippet wraps mixed line endings untouched and keeps leading UTF-8 BOM outside the wrap', () => {
+    const mixed = open('{title: Mixed}\na\r\nb\nc')
+    const start = '{title: Mixed}\n'.length
+    const end = '{title: Mixed}\na\r\nb\nc'.length
+    mixed.editor.view.dispatch({
+      selection: EditorSelection.range(
+        toPos(mixed.editor.view.state.doc, start, mixed.editor.eol),
+        toPos(mixed.editor.view.state.doc, end, mixed.editor.eol),
+      ),
+    })
+    mixed.editor.insertSnippet('[', ']')
+    expect(mixed.text()).toBe('{title: Mixed}\n[a\r\nb\nc]')
+    expect(cursorOffset(mixed.editor)).toBe('{title: Mixed}\n[a\r\nb\nc]'.length)
+
+    const bom = open('\uFEFFAmazing Grace')
+    bom.editor.view.dispatch({
+      selection: EditorSelection.range(0, bom.editor.view.state.doc.length),
+    })
+    bom.editor.insertSnippet('[', ']')
+    expect(bom.text()).toBe('\uFEFF[Amazing Grace]')
+  })
 })

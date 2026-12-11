@@ -15,6 +15,7 @@ import { observe, readCatalogAuditSnapshot, type Observer } from '@/db/library/l
 import { unifyArtistSpelling, unifyTagSpelling } from '@/db/library/operations'
 import {
   auditCatalog,
+  MAX_ARTIST_LENGTH,
   type ArtistSpellingGroup,
   type CatalogAuditReport,
   type CatalogAuditSnapshot,
@@ -140,7 +141,26 @@ function songCountLabel(count: number): string {
   return formatPlural(count, { one: 'audit.groupCount.one', other: 'audit.groupCount.other' })
 }
 
-const MAX_ARTIST_LENGTH = 200
+async function refreshNow(libraryId: string): Promise<void> {
+  const handle = library.access()?.library() ?? null
+  const db = handle?.db ?? null
+  if (handle === null || db === null || handle.state !== 'open') return
+  const currentLibraryId = (): string | null => library.session?.libraryId ?? null
+  if (currentLibraryId() !== libraryId) return
+  try {
+    const next = await readCatalogAuditSnapshot(db, libraryId)
+    if (currentLibraryId() !== libraryId) return
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer)
+      debounceTimer = null
+    }
+    snapshot.value = next
+    loading.value = false
+    readError.value = false
+  } catch {
+    // Live observer remains active and reports storage errors.
+  }
+}
 
 async function onUnifyArtist(group: ArtistSpellingGroup): Promise<void> {
   if (busyKey.value !== null || readiness.resuming) return
@@ -187,6 +207,7 @@ async function onUnifyArtist(group: ArtistSpellingGroup): Promise<void> {
     artistDrafts.value = Object.fromEntries(
       Object.entries(artistDrafts.value).filter(([key]) => key !== group.key),
     )
+    await refreshNow(deps.session.libraryId)
   } finally {
     busyKey.value = null
   }
@@ -224,6 +245,7 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
     tagDrafts.value = Object.fromEntries(
       Object.entries(tagDrafts.value).filter(([key]) => key !== group.key),
     )
+    await refreshNow(deps.session.libraryId)
   } finally {
     busyKey.value = null
   }
@@ -320,7 +342,7 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
               data-testid="audit-artist-group"
             >
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-sm font-medium">{{ group.suggested }}</span>
+                <span class="min-w-0 text-sm font-medium wrap-anywhere">{{ group.suggested }}</span>
                 <span class="text-xs text-muted-foreground tabular-nums">
                   {{ songCountLabel(group.totalSongs) }}
                 </span>
@@ -334,7 +356,7 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
                   v-for="variant in group.variants"
                   :key="variant.spelling"
                   type="button"
-                  class="min-h-11 gap-1.5"
+                  class="h-auto min-h-11 max-w-full gap-1.5 whitespace-normal text-left wrap-anywhere"
                   :variant="artistTargetFor(group) === variant.spelling ? 'default' : 'outline'"
                   :disabled="busyKey !== null"
                   @click="setArtistTarget(group.key, variant.spelling)"
@@ -396,7 +418,7 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
               data-testid="audit-tag-group"
             >
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-sm font-medium">{{ group.suggested }}</span>
+                <span class="min-w-0 text-sm font-medium wrap-anywhere">{{ group.suggested }}</span>
                 <span class="text-xs text-muted-foreground tabular-nums">
                   {{ songCountLabel(group.totalSongs) }}
                 </span>
@@ -410,7 +432,7 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
                   v-for="variant in group.variants"
                   :key="variant.tagId"
                   type="button"
-                  class="min-h-11 gap-1.5"
+                  class="h-auto min-h-11 max-w-full gap-1.5 whitespace-normal text-left wrap-anywhere"
                   :variant="tagTargetFor(group) === variant.label ? 'default' : 'outline'"
                   :disabled="busyKey !== null"
                   @click="setTagTarget(group.key, variant.label)"

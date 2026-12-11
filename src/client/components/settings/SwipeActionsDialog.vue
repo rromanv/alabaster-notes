@@ -131,6 +131,7 @@ function resetDefaults(): void {
           variant="filter"
           :spacing="1"
           :model-value="activeTab"
+          :aria-label="t('settings.swipeActions')"
           class="grid w-full grid-cols-2"
           data-testid="swipe-dialog-tabs"
           @update:model-value="onTabChange"

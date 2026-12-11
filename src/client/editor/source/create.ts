@@ -201,13 +201,9 @@ export function createSourceEditor(options: SourceOptions): SourceEditor {
       if (view.state.readOnly) return
       const docText = view.state.sliceDoc()
       const sel = view.state.selection.main
-      let fromOffset = toOffset(view.state.doc, sel.from, eol)
-      let toOffsetEnd = toOffset(view.state.doc, sel.to, eol)
       const bomEnd = docText.startsWith('\uFEFF') ? 1 : 0
-      if (fromOffset === 0 && toOffsetEnd === 0 && bomEnd === 1) {
-        fromOffset = 1
-        toOffsetEnd = 1
-      }
+      const fromOffset = Math.max(bomEnd, toOffset(view.state.doc, sel.from, eol))
+      const toOffsetEnd = Math.max(fromOffset, toOffset(view.state.doc, sel.to, eol))
       const normBefore = before.replace(/\n/g, eol)
       const normAfter = after.replace(/\n/g, eol)
       let fullBefore = normBefore
@@ -223,21 +219,40 @@ export function createSourceEditor(options: SourceOptions): SourceEditor {
         }
       }
       const span = range(fromOffset, toOffsetEnd)
-      const selected = docText.slice(fromOffset, toOffsetEnd)
-      const insert = fullBefore + selected + fullAfter
       const cmLen = (segment: string): number =>
         eol.length <= 1
           ? segment.length
           : segment
               .split(eol)
               .reduce((sum, part, idx) => sum + part.length + (idx === 0 ? 0 : 1), 0)
-      const anchor =
-        selected === ''
-          ? span.from + cmLen(fullBefore)
-          : span.from + cmLen(fullBefore) + (span.to - span.from) + cmLen(fullAfter)
+
+      if (span.from === span.to) {
+        const insert = fullBefore + fullAfter
+        if (insert === '') {
+          view.focus()
+          return
+        }
+        view.dispatch({
+          changes: { from: span.from, insert },
+          selection: { anchor: span.from + cmLen(fullBefore) },
+          scrollIntoView: true,
+          userEvent: 'input.chord',
+        })
+        view.focus()
+        return
+      }
+
+      const specs: { from: number; insert: string }[] = []
+      if (fullBefore !== '') specs.push({ from: span.from, insert: fullBefore })
+      if (fullAfter !== '') specs.push({ from: span.to, insert: fullAfter })
+      if (specs.length === 0) {
+        view.focus()
+        return
+      }
+      const changeSet = view.state.changes(specs)
       view.dispatch({
-        changes: { from: span.from, to: span.to, insert },
-        selection: { anchor },
+        changes: changeSet,
+        selection: { anchor: changeSet.mapPos(span.to, 1) },
         scrollIntoView: true,
         userEvent: 'input.chord',
       })

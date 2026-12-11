@@ -256,6 +256,21 @@ test('swipe customization, catalog quality audit & unifier, and importer upgrade
   await expect(firstRow.getByTestId('swipe-add-tag')).toBeVisible()
   await expect(firstRow.getByTestId('swipe-add-to-setlist')).toHaveCount(0)
 
+  // Use the customized Add tag swipe action on two rows to create inconsistent tag spellings.
+  await firstRow.getByTestId('swipe-add-tag').click()
+  await expect(page.getByTestId('bulk-tag-dialog')).toBeVisible()
+  await page.getByTestId('bulk-tag-input').fill('Mid-Tempo')
+  await page.getByTestId('bulk-tag-submit').click()
+  await expect(page.getByTestId('bulk-tag-dialog')).toBeHidden()
+
+  const secondRow = page.getByTestId('song-row').nth(1)
+  await touchSwipeRight(secondRow.locator('[data-testid="swipe-foreground"]'))
+  await secondRow.getByTestId('swipe-add-tag').click()
+  await expect(page.getByTestId('bulk-tag-dialog')).toBeVisible()
+  await page.getByTestId('bulk-tag-input').fill('Mid Tempo')
+  await page.getByTestId('bulk-tag-submit').click()
+  await expect(page.getByTestId('bulk-tag-dialog')).toBeHidden()
+
   // Reset swipe actions back to defaults.
   await page
     .getByRole('link', { name: tEn('nav.settings') })
@@ -266,10 +281,11 @@ test('swipe customization, catalog quality audit & unifier, and importer upgrade
   await page.getByRole('button', { name: tEn('action.done') }).click()
   await expect(page.getByTestId('settings-swipe-summary')).toContainText('Default actions')
 
-  // 3. Settings -> Catalog Quality Audit detects & unifies inconsistent artists and lists missing keys.
+  // 3. Settings -> Catalog Quality Audit detects & unifies inconsistent artists and tags and lists missing keys.
   await page.getByTestId('settings-open-catalog-audit').click()
   await expect(page.getByTestId('catalog-audit-view')).toBeVisible()
   await expect(page.getByTestId('audit-artist-group')).toHaveCount(1)
+  await expect(page.getByTestId('audit-tag-group')).toHaveCount(1)
   await assertNoHorizontalOverflow(page)
   expect(await interactiveTargetsUnder44(page)).toEqual([])
   expect(await seriousAxeViolations(page, 'E7 Catalog Audit')).toEqual([])
@@ -280,6 +296,12 @@ test('swipe customization, catalog quality audit & unifier, and importer upgrade
   await expect(page.getByTestId('audit-status')).toContainText('Hillsong')
   await expect(page.getByTestId('audit-artist-group')).toHaveCount(0)
 
+  // Unify Mid-Tempo + Mid Tempo -> Mid-Tempo.
+  await page.getByTestId('audit-tag-input').fill('Mid-Tempo')
+  await page.getByTestId('audit-tag-unify').click()
+  await expect(page.getByTestId('audit-status')).toContainText('Mid-Tempo')
+  await expect(page.getByTestId('audit-tag-group')).toHaveCount(0)
+
   // Clicking a missing-key song opens Song View and Back returns cleanly to Catalog Audit.
   const missingKeyLink = page
     .getByTestId('audit-missing-key-section')
@@ -289,6 +311,15 @@ test('swipe customization, catalog quality audit & unifier, and importer upgrade
   await expect(page.getByTestId('song-back')).toBeVisible()
   await page.getByTestId('song-back').click()
   await expect(page.getByTestId('catalog-audit-view')).toBeVisible()
+
+  // Confirm unified tag is searchable in Library offline.
+  await page
+    .getByRole('link', { name: tEn('nav.library') })
+    .first()
+    .click()
+  await page.getByTestId('library-search').fill('Mid-Tempo')
+  await expect(page.getByTestId('song-row')).toHaveCount(2)
+  await page.getByTestId('clear-search-button').click()
 
   // 4. Setlists -> Setlist Helper CSV import works offline, matches existing library song & applies key/capo override.
   await page

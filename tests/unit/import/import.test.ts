@@ -1644,12 +1644,14 @@ describe('Slice E7 importer upgrades (UTF-16, {new_song} split, HTML entity clea
     const raw =
       '{title: Lord &amp; King}\n' +
       '{artist: Canci&oacute;n &amp;lt;Test}\n' +
-      '[G]I&#39;m here&#146;s &#10; &#123;safe&#125; &#91;C&#93;\n'
+      '[G]I&#39;m here&#146;s F&#35;m &#10; &#123;safe&#125; &#91;C&#93;\n' +
+      '  &#35; Keep lyric line visible\n'
 
     const converted = convert(raw, 'chordpro')
     expect(converted.source).toContain('{title: Lord & King}')
     expect(converted.source).toContain('{artist: Canción &lt;Test}')
-    expect(converted.source).toContain("[G]I'm here’s &#10; &#123;safe&#125; &#91;C&#93;")
+    expect(converted.source).toContain("[G]I'm here’s F#m &#10; &#123;safe&#125; &#91;C&#93;")
+    expect(converted.source).toContain('  &#35; Keep lyric line visible')
     expect(converted.flags).toContainEqual({ line: 1, code: 'entitiesCleaned' })
 
     // Clean ChordPro remains untouched with zero entitiesCleaned flag.
