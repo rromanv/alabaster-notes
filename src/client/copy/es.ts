@@ -32,7 +32,7 @@ export const approved: Record<keyof typeof enApproved, string> = {
 
   'empty.library.body': 'Empieza una canción nueva desde cero o trae cifrados que ya tengas.',
   'empty.drafts.body':
-    'Aquí viven las ideas en progreso hasta que quieras pasarlas a tu biblioteca principal.',
+    'Aquí quedan tus ideas sin terminar hasta que quieras pasarlas a tu biblioteca principal.',
   'empty.search.headline': 'Ninguna canción coincide con “{query}”.',
   'empty.search.body': 'Prueba con una línea de la letra, autor, etiqueta o tonalidad.',
   'action.newSong': 'Nueva canción',
@@ -102,7 +102,7 @@ export const approved: Record<keyof typeof enApproved, string> = {
   'sync.conflict.body':
     'Esta canción también se editó en otro dispositivo mientras estabas sin conexión. Se conservaron ambas versiones: elige cuál mantener o guarda ambas como arreglos separados.',
   'action.compareVersions': 'Comparar versiones',
-  'action.keepBothArrangements': 'Conservar ambos como arreglos',
+  'action.keepBothArrangements': 'Conservar ambas como arreglos',
 }
 
 export const proposed: Record<keyof typeof enProposed, string> = {
@@ -240,7 +240,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'action.restore': 'Restaurar',
   'action.deleteSong': 'Eliminar canción',
   'action.save': 'Guardar',
-  'action.loadLatest': 'Cargar versión reciente',
+  'action.loadLatest': 'Cargar última versión',
   'action.exportCopy': 'Exportar una copia',
   'action.keepEditing': 'Seguir editando',
   'action.leave': 'Salir sin guardar',
@@ -311,7 +311,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'form.error.tempo': 'Usa un número entero de pulsos por minuto.',
   'form.error.time': 'Usa un compás como 4/4.',
   'form.changed':
-    'Esta canción cambió en otra ventana. Tus cambios siguen aquí: carga la versión reciente o sigue editando.',
+    'Esta canción cambió en otra ventana. Tus cambios siguen aquí: carga la última versión o sigue editando.',
   'form.deletedElsewhere':
     'Esta canción se eliminó en otra ventana. Tus cambios siguen aquí: exporta una copia para conservarlos.',
   'form.chartDeletedElsewhere':
@@ -361,9 +361,9 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.matchedInImport': 'Se agregará como arreglo de “{title}” de esta importación.',
   'import.matchedInSongbook': 'Se agregará como arreglo de “{title}” en tu cancionero.',
   'import.linkedChildren.one':
-    '1 otro cifrado de esta importación se agregará como arreglo de esta canción.',
+    '1 cifrado más de esta importación se agregará como arreglo de esta canción.',
   'import.linkedChildren.other':
-    '{count} otros cifrados de esta importación se agregarán como arreglos de esta canción.',
+    '{count} cifrados más de esta importación se agregarán como arreglos de esta canción.',
   'import.drafts': 'Guardar canciones nuevas como borradores',
   'import.sameChart': 'Este cifrado ya está en tu cancionero.',
   'import.sameTitle': 'Ya existe una canción llamada “{title}” en tu cancionero.',
@@ -562,7 +562,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'editor.visualTooLong':
     'Este cifrado es demasiado largo para el editor visual, así que solo se puede editar en modo Fuente.',
   'editor.switchedToSource':
-    'Esta versión del cifrado solo se puede editar en modo Fuente, así que el modo Fuente está abierto.',
+    'Esta versión del cifrado solo se puede editar en modo Fuente, así que se abrió en ese modo.',
   'editor.visualConfirmTitle': '¿Cambiar al editor visual?',
   'action.keepSource': 'Seguir en modo Fuente',
   'action.switchToVisual': 'Cambiar a Visual',
@@ -572,8 +572,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Ahora hay otro cancionero abierto en este dispositivo, así que este cifrado no se puede guardar aquí. Exporta una copia para conservar tus cambios.',
   'editor.updatedElsewhere': 'Este cifrado se actualizó en otra ventana.',
   'editor.changedElsewhere':
-    'Este cifrado cambió en otra ventana. Tu versión sigue aquí: guárdala como un nuevo arreglo o carga la versión reciente.',
-  'confirm.loadLatest.title': '¿Cargar la versión reciente?',
+    'Este cifrado cambió en otra ventana. Tu versión sigue aquí: guárdala como un nuevo arreglo o carga la última versión.',
+  'confirm.loadLatest.title': '¿Cargar la última versión?',
   'confirm.loadLatest.body':
     'Se reemplazará tu versión en esta ventana. Guárdala primero como nuevo arreglo si quieres conservar ambas.',
   'action.keepMine': 'Conservar mi versión',
@@ -599,7 +599,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'palette.sevenths': 'Acordes con séptima',
   'palette.inSong': 'Acordes en esta canción',
   'palette.typeLabel': 'Escribe un acorde',
-  'palette.typeHint': 'Por ejemplo G, Em7, Dsus4 o D/F♯.',
+  'palette.typeHint': 'Por ejemplo: G, Em7, Dsus4 o D/F♯.',
   'palette.invalid':
     'Alabaster Notes aún no reconoce ese acorde. Prueba con algo como G, Em7 o D/F♯.',
   'palette.current': 'Actual: {chord}',
@@ -662,7 +662,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'lint.unsupportedChord':
     '“{text}” no es un acorde que Alabaster Notes reconozca, así que se conserva tal como está escrito.',
   'lint.unrecognizedQuality':
-    '“{text}” parece un acorde, pero Alabaster Notes no conoce su tipo, así que se conserva tal como está escrito.',
+    '“{text}” parece un acorde, pero Alabaster Notes no reconoce su tipo, así que se conserva tal como está escrito.',
   'lint.solfegeChords':
     'Este cifrado usa acordes en solfeo, así que sus acordes se conservan tal como están escritos.',
   'lint.transposeInstruction': 'Esta instrucción de transposición no se aplica automáticamente.',
@@ -857,7 +857,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'perform.saveAsArrangementDescription':
     'Crea un nuevo arreglo transpuesto sin cambiar el original. El capo sigue siendo solo visual.',
   'perform.saveAsArrangementNoTranspose':
-    'Transpone primero la tonalidad real para guardar un arreglo transpuesto. El capo sigue siendo solo visual.',
+    'Transpón primero la tonalidad real para guardar un arreglo transpuesto. El capo sigue siendo solo visual.',
   'perform.saveAsArrangementName': 'Nombre del nuevo arreglo',
   'perform.saveAsArrangementConfirm': 'Guardar arreglo',
   'perform.savedArrangement': 'Guardado como “{name}”.',
@@ -920,7 +920,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'backup.restore.mode.replace': 'Reemplazar cancionero',
   'backup.restore.replaceWarningTitle': 'Esto reemplazará el cancionero en este dispositivo.',
   'backup.restore.replaceWarningBody':
-    'Tus actuales {songs} canciones, {arrangements} arreglos, {setlists} listas y {tags} etiquetas se reemplazarán con este respaldo. Los elementos que no estén en el respaldo se eliminarán.',
+    'Tus {songs} canciones, {arrangements} arreglos, {setlists} listas y {tags} etiquetas actuales se reemplazarán con este respaldo. Los elementos que no estén en el respaldo se eliminarán.',
   'backup.restore.replaceUnsynced.one':
     'También tienes 1 cambio en este dispositivo que aún no se ha sincronizado.',
   'backup.restore.replaceUnsynced.other':
@@ -1086,8 +1086,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
 
   'action.syncNow': 'Sincronizar ahora',
   'action.reviewConflicts': 'Revisar conflictos',
-  'action.keepThisDevice': 'Conservar este dispositivo',
-  'action.keepOtherDevice': 'Conservar otro dispositivo',
+  'action.keepThisDevice': 'Conservar la de este dispositivo',
+  'action.keepOtherDevice': 'Conservar la del otro dispositivo',
   'action.keepSong': 'Conservar canción',
   'action.keepSetlist': 'Conservar lista',
   'action.keepTag': 'Conservar etiqueta',
@@ -1173,7 +1173,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'setlists.swipe.delete': 'Eliminar “{name}”',
   'setlists.confirmArchive.title': '¿Archivar “{name}”?',
   'setlists.confirmArchive.body':
-    'Las listas archivadas salen de tu lista activa y puedes restaurarlas cuando quieras.',
+    'Las listas archivadas salen de tus listas activas y puedes restaurarlas cuando quieras.',
   'setlists.status.archived': 'Se archivó “{name}”.',
   'setlists.status.restored': 'Se restauró “{name}”.',
   'setlists.status.deleted': 'Se eliminó “{name}”.',
@@ -1204,14 +1204,14 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'perform.fontScope.songOverrideHint': 'Esta canción usa {size} px hasta restablecer.',
   'perform.defaultScrollSpeed': 'Velocidad predeterminada',
   'perform.resetSongOverrides': 'Restablecer tamaño y desplazamiento de esta canción',
-  'perform.autoScroll.timed': 'Con duración ({duration})',
-  'perform.autoScroll.switchToManual': 'Con duración ({duration}). Cambiar a velocidad manual.',
+  'perform.autoScroll.timed': 'Por duración ({duration})',
+  'perform.autoScroll.switchToManual': 'Por duración ({duration}). Cambiar a velocidad manual.',
   'perform.autoScroll.switchToTimed':
     'Velocidad {speed}. Cambiar a desplazamiento por duración ({duration}).',
   'perform.pedals': 'Pedal y teclas',
   'perform.pedalsConfigure': 'Configurar…',
   'perform.pedalsDescription':
-    'Vincula tu pedal pasa-páginas en los ajustes Bluetooth de tu dispositivo y elige un perfil o asigna teclas abajo.',
+    'Vincula tu pedal pasapáginas en los ajustes de Bluetooth de tu dispositivo y elige un perfil o asigna teclas abajo.',
   'perform.pedalsSummary': 'Cambio de página: {down} / {up}',
   'perform.pedalsSummaryUnset': 'Ajustes personalizados de pedal y teclas',
   'perform.pedals.presets': 'Perfil',
@@ -1271,7 +1271,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'perform.timing.stepBpm': '{delta} BPM',
   'perform.timing.meterLabel': 'Compás',
   'perform.timing.sourceChart': 'De este cifrado.',
-  'perform.timing.sourceDefault': 'Este cifrado no tiene BPM definido — usando {bpm} BPM.',
+  'perform.timing.sourceDefault': 'Este cifrado no tiene BPM definido — se usan {bpm} BPM.',
   'perform.timing.sourceSession': 'Ajustado solo para esta sesión. Tu cifrado queda intacto.',
   'perform.timing.resetToChart': 'Volver al cifrado',
   'perform.timing.silentSwitchHint':
@@ -1294,7 +1294,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'tuner.start': 'Iniciar afinador',
   'tuner.stop': 'Detener afinador',
   'tuner.starting': 'Iniciando micrófono…',
-  'tuner.idleHint': 'Toca Iniciar afinador y toca una nota.',
+  'tuner.idleHint': 'Pulsa Iniciar afinador y toca una nota.',
   'tuner.listeningHint': 'Escuchando — toca una nota sostenida.',
   'tuner.inTune': 'Afinado',
   'tuner.tuneUp': 'Bajo — sube la afinación',
@@ -1331,7 +1331,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'print.backToSetlist': 'Volver a la lista',
   'print.pdfHint': 'Usa el cuadro de impresión de tu navegador para imprimir o guardar un PDF.',
   'print.iosStandaloneHint':
-    'Las apps instaladas en la pantalla de inicio de iPhone y iPad no pueden abrir el cuadro de impresión directamente. Ábrelo en Safari, o comparte o copia este enlace para imprimir o guardar un PDF.',
+    'Las apps instaladas en la pantalla de inicio de iPhone y iPad no pueden abrir el cuadro de impresión directamente. Abre esta página en Safari, o comparte o copia este enlace para imprimir o guardar un PDF.',
   'print.nonDestructiveNote':
     'Los cambios aquí son solo para imprimir. Tu arreglo guardado queda intacto.',
   'print.unavailable':
