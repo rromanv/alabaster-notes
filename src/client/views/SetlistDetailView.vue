@@ -22,7 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { documentTitle, documentTitleFor, format, t } from '@/copy/en'
+import { documentTitle, documentTitleFor, format, formatCalendarDate, t } from '@/copy'
 import type { ResolvedSetlistEntry } from '@/db/library/live'
 import { setFlag } from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
@@ -472,7 +472,9 @@ function onExportDismiss(): void {
                 v-if="setlist.date || runtimeLabel !== null"
                 class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-muted-foreground"
               >
-                <span v-if="setlist.date" data-testid="setlist-date">{{ setlist.date }}</span>
+                <time v-if="setlist.date" :datetime="setlist.date" data-testid="setlist-date">
+                  {{ formatCalendarDate(setlist.date) }}
+                </time>
                 <span v-if="setlist.date && runtimeLabel !== null" aria-hidden="true">·</span>
                 <span
                   v-if="runtimeLabel !== null"

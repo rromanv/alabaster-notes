@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dialog'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import { addTagToSongs } from '@/db/library/operations'
 import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'

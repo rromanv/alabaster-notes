@@ -9,7 +9,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
-import { format, t, type CopyKey, type CopyParams } from '@/copy/en'
+import { format, t, type CopyKey, type CopyParams } from '@/copy'
 
 /** An empty screen: what isn't here yet, and the next step (COPY.md Empty States, MR F26). */
 defineProps<{ headline: CopyKey; body: CopyKey; params?: CopyParams; icon?: Component }>()

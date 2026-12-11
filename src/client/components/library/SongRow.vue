@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import SwipeRow from '@/components/ui/SwipeRow.vue'
 import { Toggle } from '@/components/ui/toggle'
-import { format, t } from '@/copy/en'
+import { format, formatDate, t } from '@/copy'
 import type { ListSong, Sort } from '@/library/filters'
 import type { RowSummary } from '@/library/search'
 import { cn } from '@/lib/utils'
@@ -37,10 +37,7 @@ const emit = defineEmits<{
   delete: []
 }>()
 
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
-const edited = computed(() =>
-  format('song.lastEdited', { date: dateFormat.format(new Date(props.song.touchedAt)) }),
-)
+const edited = computed(() => format('song.lastEdited', { date: formatDate(props.song.touchedAt) }))
 const showEdited = computed(
   () =>
     props.sort === 'recent' ||
@@ -104,7 +101,7 @@ const showEdited = computed(
               aria-hidden="true"
             />
             <span class="whitespace-nowrap">{{
-              song.isFavorite ? t('action.unfavorite') : t('action.favorite')
+              song.isFavorite ? t('library.swipe.unfavoriteLabel') : t('action.favorite')
             }}</span>
           </span>
         </button>

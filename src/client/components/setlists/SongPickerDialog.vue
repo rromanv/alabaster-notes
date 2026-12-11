@@ -16,7 +16,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
-import { t } from '@/copy/en'
+import { compareStrings, t } from '@/copy'
 import type { ArrangementRecord } from '@/db/records'
 import { readHeader } from '@/music/light'
 import { useLibraryStore } from '@/stores/library'
@@ -87,7 +87,7 @@ const candidateSongs = computed(() => {
     const rank = new Map(searchOrder.map((id, idx) => [id, idx]))
     return [...list].sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0))
   }
-  return [...list].sort((a, b) => a.title.localeCompare(b.title))
+  return [...list].sort((a, b) => compareStrings(a.title, b.title))
 })
 
 function selectedArrangement(songId: string): ArrangementRecord | null {

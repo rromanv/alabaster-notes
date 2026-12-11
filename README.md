@@ -238,6 +238,13 @@ Slice E5 brings standard-tuning **Ukulele (`G C E A`)** and **Bass (`E A D G`)**
 - **Ukulele & Bass chord diagrams (`MUS-11`):** Switch between **Guitar**, **Ukulele**, **Bass**, and **Piano** from **Settings → Preferences**, the **Song View** and **Performance Mode** chord diagram popover, **Performance Mode → Key & Capo**, the **Editor Chord Palette**, and **Print Preview → Options**. Ukulele diagrams show standard re-entrant `G C E A` fingerings with barres and capo support; Bass diagrams show standard `E A D G` chord-tone positions anchored on the chord’s bass note (marked with a distinct square indicator alongside a `Bass [note]` caption on slash chords formatted to match your active notation). Unsupported chords stay preserved and display a calm unavailable notice rather than inventing fingerings.
 - **Per-instrument capo gating (`MUS-07`):** **Guitar** and **Ukulele** show capo controls and fret shapes; **Bass** and **Piano** hide capo controls and show sounding chords while keeping saved setlist capo overrides untouched. Preview verification (`[Human Gate] E5`) is tracked in section P of [`docs/device-verification.md`](docs/device-verification.md).
 
+## What Slice E6 adds (`v1.7.0`)
+
+Slice E6 brings a complete Spanish interface to Alabaster Notes—keeping your saved songs, lyrics, chords, and song language tags untouched, with zero database migrations and zero new dependencies:
+
+- **English & Spanish Language switch (`PRD §5.2`):** Switch the interface between **English** and **Español** directly under **Settings → Preferences** (grouped with **Appearance**, available both signed-out and enrolled). Changes apply immediately across menus, screens, titles, and `<html lang>` without reloading, persist locally per library with per-account isolation, and work offline on cold launch. Your song lyrics, canonical ChordPro source, song language metadata (`en`/`es`), and independent **Chord notation** preference stay untouched.
+- **Localized dates, numbers, sorting & Spanish voice:** Song edit dates, setlist calendar dates, backup/sync timestamps, tuner decimal frequencies (`440,0 Hz`), counts, foot-pedal key labels, and Spanish `ñ` title/tag sorting adapt automatically to the active language, with calm, plainspoken Spanish phrasing aligned with `COPY.md`. Preview verification (`[Human Gate] E6`) is tracked in section Q of [`docs/device-verification.md`](docs/device-verification.md).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -311,7 +318,7 @@ pnpm exec playwright install webkit
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the active slice (Slice E5)
+- `PLAN.md` — approved technical implementation plan for the active slice (Slice E6)
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, Slice E2 in §M, Slice E3 in §N, Slice E4 in §O, and Slice E5 in §P)
+- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, Slice E2 in §M, Slice E3 in §N, Slice E4 in §O, Slice E5 in §P, and Slice E6 in §Q)

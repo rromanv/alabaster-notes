@@ -5,7 +5,7 @@ import { RouterLink } from 'vue-router'
 import LibraryGate from '@/components/LibraryGate.vue'
 import SongList from '@/components/library/SongList.vue'
 import { buttonVariants } from '@/components/ui/button'
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import { cn } from '@/lib/utils'
 import { useLibraryStore } from '@/stores/library'
 

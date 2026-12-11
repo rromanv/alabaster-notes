@@ -7,7 +7,7 @@ import LiveRegion from '@/components/LiveRegion.vue'
 import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import { discardFailedOutbox, retryFailedOutbox } from '@/db/library/sync-operations'
 import type { OutboxEntry } from '@/db/records'
 import { cn } from '@/lib/utils'
@@ -274,7 +274,11 @@ async function confirmDiscard(): Promise<void> {
             {{ lastSyncedLine }}
           </p>
           <p v-if="account.deviceLabel" data-testid="sync-device">
-            {{ format('sync.device', { label: account.deviceLabel }) }}
+            {{
+              account.deviceLabel === 'This device'
+                ? t('sync.thisDevice')
+                : format('sync.device', { label: account.deviceLabel })
+            }}
           </p>
         </div>
       </div>

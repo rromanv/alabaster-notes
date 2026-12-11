@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { foldKey } from '@/bootstrap/project'
+import { compareStrings } from '@/copy'
 
 /**
  * Library sorting and filtering (B2 PLAN.md §6.1, LIB-04). The query lives in the URL, so Back
@@ -72,8 +73,6 @@ export interface ListSong {
   readonly touchedAt: number
 }
 
-const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true })
-
 export function matchesStatus(song: ListSong, status: Status): boolean {
   switch (status) {
     case 'active':
@@ -112,7 +111,7 @@ export function applyQuery(
   }
   return filtered.sort((a, b) =>
     query.sort === 'recent'
-      ? b.touchedAt - a.touchedAt || collator.compare(a.title, b.title)
-      : collator.compare(a.title, b.title) || a.id.localeCompare(b.id),
+      ? b.touchedAt - a.touchedAt || compareStrings(a.title, b.title)
+      : compareStrings(a.title, b.title) || a.id.localeCompare(b.id),
   )
 }

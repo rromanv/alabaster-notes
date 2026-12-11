@@ -44,7 +44,7 @@ import TunerDialog from '@/components/performance/TunerDialog.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
-import { documentTitle, documentTitleFor, format, t } from '@/copy/en'
+import { documentTitle, documentTitleFor, format, t } from '@/copy'
 import { addArrangementFrom } from '@/db/library/operations'
 import {
   setSongStageOverride,
@@ -1478,6 +1478,7 @@ const missingEntryName = computed(() =>
               :layout="layout"
               performance
               :section-id-prefix="sectionIdPrefix"
+              :song-lang="currentSong?.language ?? null"
               interactive-chords
               @select-chord="onSelectChord"
             />

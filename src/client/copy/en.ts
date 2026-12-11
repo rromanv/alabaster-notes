@@ -1,10 +1,14 @@
+import { extractPlaceholders, formatTemplate, type CopyParams } from './format-string.ts'
+
+export type { CopyParams }
+
 /**
  * The English copy catalog. Components read every user-facing string through `t(key)` or
- * `format(key, params)`; templates never contain raw text.
+ * `format(key, params)` from `@/copy`; templates never contain raw text.
  *
  * - `approved` values are copied verbatim from COPY.md (tests enforce this).
- * - `proposed` values were added outside COPY.md. Strings from Slices A1–B2 were approved in
- *   their PRs; new mid-review cleanup (MR) strings await owner approval in this PR.
+ * - `proposed` values were added outside COPY.md. Strings from Slices A1–E5 were approved in
+ *   their PRs; Slice E6 strings await owner review in `[Human Gate] E6`.
  */
 export const approved = {
   'app.name': 'Alabaster Notes',
@@ -1083,7 +1087,8 @@ export const proposed = {
   'action.favorite': 'Favorite',
   'action.unfavorite': 'Unfavorite',
   'action.filters': 'Filters',
-  'action.filtersActive': 'Filters ({count} active)',
+  'action.filtersActive.one': 'Filters (1 active)',
+  'action.filtersActive.other': 'Filters ({count} active)',
   'action.clearFilters': 'Clear Filters',
   'action.removeFilter': 'Remove filter “{label}”',
   'library.search.placeholder': 'Search songs, artists, lyrics, or keys…',
@@ -1394,23 +1399,42 @@ export const proposed = {
   'diagram.bass.label': '{chord} on bass',
   'diagram.bass.strings': 'Bass note {note}. Strings E, A, D, G: {frets}',
   'diagram.bass.note': 'Bass {note}',
+
+  // Slice E6: Spanish UI (PRD §5.2)
+  'settings.language': 'Language',
+  'settings.languageHelp':
+    'Changes menus and controls on this device. Your songs and their language tags stay untouched.',
+  'settings.language.en': 'English',
+  'settings.language.es': 'Español',
+  'library.swipe.unfavoriteLabel': 'Unfavorite',
+  'sync.thisDevice': 'This device',
+  'pedal.key.pageDown': 'Page Down',
+  'pedal.key.pageUp': 'Page Up',
+  'pedal.key.arrowDown': 'Down Arrow',
+  'pedal.key.arrowUp': 'Up Arrow',
+  'pedal.key.arrowRight': 'Right Arrow',
+  'pedal.key.arrowLeft': 'Left Arrow',
+  'pedal.key.space': 'Space',
+  'pedal.key.enter': 'Enter',
+  'pedal.key.home': 'Home',
+  'pedal.key.end': 'End',
+  'pedal.key.backspace': 'Backspace',
+  'pedal.key.delete': 'Delete',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const
 
 export type CopyKey = keyof typeof catalog
 
+const EN_NUMBER = new Intl.NumberFormat('en')
+
 export function t(key: CopyKey): string {
   return catalog[key]
 }
 
-export type CopyParams = Readonly<Record<string, string | number>>
-
-const PLACEHOLDER = /\{([a-zA-Z]+)\}/g
-
 /** The placeholder names in a catalog string, in order. */
 export function placeholders(key: CopyKey): string[] {
-  return [...catalog[key].matchAll(PLACEHOLDER)].map((match) => match[1] ?? '')
+  return extractPlaceholders(catalog[key])
 }
 
 /**
@@ -1418,12 +1442,7 @@ export function placeholders(key: CopyKey): string[] {
  * a missing or stray parameter is a bug, not a silent blank (tests check each key).
  */
 export function format(key: CopyKey, params: CopyParams = {}): string {
-  const names = placeholders(key)
-  const given = Object.keys(params)
-  if (names.some((name) => !(name in params)) || given.some((name) => !names.includes(name))) {
-    throw new Error(`Copy "${key}" expects {${names.join(', ')}}, got {${given.join(', ')}}.`)
-  }
-  return catalog[key].replace(PLACEHOLDER, (_match, name: string) => String(params[name]))
+  return formatTemplate(key, catalog[key], params, (value) => EN_NUMBER.format(value))
 }
 
 /** Joins a screen name with the app name for `document.title`. */

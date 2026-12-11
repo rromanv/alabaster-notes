@@ -10,7 +10,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { buttonVariants } from '@/components/ui/button'
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import { useReadinessStore } from '@/stores/readiness'
 
 const readiness = useReadinessStore()

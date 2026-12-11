@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { t, type CopyKey } from '@/copy/en'
+import { t, type CopyKey } from '@/copy'
 import { useReadinessStore } from '@/stores/readiness'
 
 import { LIMITS } from '../../../shared/limits'

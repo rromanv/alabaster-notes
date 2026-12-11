@@ -1,6 +1,7 @@
 import type { Dexie } from 'dexie'
 import { z } from 'zod'
 
+import { APP_LOCALES, type AppLocale } from '@/copy/locale'
 import {
   INSTRUMENTS,
   NOTATION_SYSTEMS,
@@ -51,6 +52,7 @@ export const MAX_SONG_STAGE_OVERRIDES = 500
 
 export interface PreferenceValues {
   'app.theme': AppTheme
+  'app.language': AppLocale
   instrument: InstrumentId
   notation: NotationSystem
   'editor.mode': 'visual' | 'source'
@@ -81,6 +83,7 @@ export type PreferenceValue<K extends PreferenceKey> = PreferenceValues[K]
  */
 export const BACKUP_PREFERENCE_KEYS = [
   'app.theme',
+  'app.language',
   'instrument',
   'notation',
   'editor.mode',
@@ -211,6 +214,7 @@ export const PREFERENCE_SCHEMAS: {
   readonly [K in PreferenceKey]: z.ZodType<PreferenceValues[K]>
 } = {
   'app.theme': z.enum(['system', 'light', 'dark']),
+  'app.language': z.enum(APP_LOCALES),
   instrument: z.enum(INSTRUMENTS),
   notation: z.enum(NOTATION_SYSTEMS),
   'editor.mode': z.enum(['visual', 'source']),
@@ -230,6 +234,7 @@ export const PREFERENCE_SCHEMAS: {
 
 export const PREFERENCE_DEFAULTS: Readonly<PreferenceValues> = {
   'app.theme': 'system',
+  'app.language': 'en',
   instrument: 'guitar',
   notation: 'english',
   'editor.mode': 'visual',

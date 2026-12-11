@@ -5,7 +5,7 @@ import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import LiveRegion from '@/components/LiveRegion.vue'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import type { PreparedFile } from '@/export/download'
 
 /**

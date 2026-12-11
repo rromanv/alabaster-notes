@@ -15,17 +15,18 @@ import SyncSection from '@/components/sync/SyncSection.vue'
 import { Button } from '@/components/ui/button'
 import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { format, t } from '@/copy/en'
+import { format, isAppLocale, t } from '@/copy'
 import type { AppTheme } from '@/db/library/preferences'
 import { noticeLabel } from '@/legal/label'
 import { NOTICES } from '@/legal/notices.generated'
+import { useAppLocale } from '@/lib/locale'
 import { useAppTheme } from '@/lib/theme'
 import { formatAppVersion } from '@/lib/version'
 import { INSTRUMENT_OPTIONS } from '@/library/instrument-options'
 import { NOTATION_OPTIONS } from '@/library/notation-options'
 import { usePreference } from '@/library/use-preference'
 import { isInstrumentId, isNotationSystem } from '@/music/light'
-import { formatPedalKey, type PedalBindings } from '@/performance/pedals'
+import { formatPedalKey, pedalKeyCopyKey, type PedalBindings } from '@/performance/pedals'
 import { settingsReadinessView, type RecoveryAction } from '@/readiness/copy-map'
 import { useSongbookNotices } from '@/readiness/use-songbook-notices'
 import { useAccountStore } from '@/stores/account'
@@ -44,6 +45,7 @@ const view = computed(() =>
   settingsReadinessView(readiness.readiness, readiness.online, signals.value),
 )
 const appTheme = useAppTheme()
+const appLocale = useAppLocale()
 const instrument = usePreference('instrument')
 const notation = usePreference('notation')
 const pedalBindings = usePreference('perf.pedalBindings')
@@ -51,12 +53,17 @@ const pedalsOpen = ref(false)
 const versionLine = formatAppVersion(__APP_VERSION__, __GIT_SHA__, __DEPLOY_CHANNEL__)
 const buildLine = __BUILD_ID__
 
+function pedalKeyLabel(key: string): string {
+  const copyKey = pedalKeyCopyKey(key)
+  return copyKey === null ? formatPedalKey(key) : t(copyKey)
+}
+
 const pedalSummary = computed(() => {
   const bindings = pedalBindings.value.value
   if (bindings.pageDown !== null && bindings.pageUp !== null) {
     return format('perform.pedalsSummary', {
-      down: formatPedalKey(bindings.pageDown),
-      up: formatPedalKey(bindings.pageUp),
+      down: pedalKeyLabel(bindings.pageDown),
+      up: pedalKeyLabel(bindings.pageUp),
     })
   }
   return t('perform.pedalsSummaryUnset')
@@ -81,6 +88,13 @@ function onAppearanceChange(value: unknown): void {
   if (readiness.resuming) return
   if (value === 'system' || value === 'light' || value === 'dark') {
     void appTheme.set(value satisfies AppTheme)
+  }
+}
+
+function onLanguageChange(value: unknown): void {
+  if (readiness.resuming) return
+  if (isAppLocale(value)) {
+    void appLocale.set(value)
   }
 }
 
@@ -143,6 +157,42 @@ function onNotationChange(value: unknown): void {
             <ToggleGroupItem value="dark" data-testid="settings-appearance-dark">
               <Moon class="size-4" aria-hidden="true" />
               <span>{{ t('perform.theme.dark') }}</span>
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 p-4">
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span id="settings-language-label" class="text-sm font-medium">
+              {{ t('settings.language') }}
+            </span>
+            <p class="text-sm text-muted-foreground">{{ t('settings.languageHelp') }}</p>
+          </div>
+          <ToggleGroup
+            type="single"
+            variant="filter"
+            :spacing="1"
+            :disabled="readiness.resuming"
+            :model-value="appLocale.value.value"
+            aria-labelledby="settings-language-label"
+            data-testid="settings-language"
+            @update:model-value="onLanguageChange"
+          >
+            <ToggleGroupItem
+              value="en"
+              lang="en"
+              class="min-h-11"
+              data-testid="settings-language-en"
+            >
+              {{ t('settings.language.en') }}
+            </ToggleGroupItem>
+            <ToggleGroupItem
+              value="es"
+              lang="es"
+              class="min-h-11"
+              data-testid="settings-language-es"
+            >
+              {{ t('settings.language.es') }}
             </ToggleGroupItem>
           </ToggleGroup>
         </div>

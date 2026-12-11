@@ -5,7 +5,7 @@ import { computed, ref, useTemplateRef } from 'vue'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import { Button } from '@/components/ui/button'
-import { format, t } from '@/copy/en'
+import { format, formatDateTime, t } from '@/copy'
 import { readFullBackupSnapshot } from '@/db/library/live'
 import { writePreference } from '@/db/library/preferences'
 import { snapshotUnresolvedDrafts } from '@/editor/unsaved'
@@ -36,11 +36,7 @@ const ownerKey = computed(() => {
 const lastBackupLine = computed(() => {
   const timestamp = lastExported.value.value
   if (timestamp === null) return t('backup.neverExported')
-  const formatted = new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(timestamp))
-  return format('backup.lastBackup', { date: formatted })
+  return format('backup.lastBackup', { date: formatDateTime(timestamp) })
 })
 
 let preparedSession: { readonly userId: string; readonly libraryId: string } | null = null

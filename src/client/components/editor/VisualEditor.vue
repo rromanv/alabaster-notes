@@ -2,7 +2,7 @@
 import type { Editor } from '@tiptap/core'
 import { nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import type { EditorSession } from '@/editor/session'
 import {
   insertChord,

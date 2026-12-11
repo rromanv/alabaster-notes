@@ -8,7 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import type { TunerControllerOptions } from '@/performance/tuner-controller'
 import type { TunerPresetId } from '@/performance/tuner-presets'
 

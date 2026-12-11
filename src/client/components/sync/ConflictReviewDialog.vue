@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import { resolveConflict, type ConflictResolutionChoice } from '@/db/library/sync-operations'
 import type { ConflictRecord } from '@/db/records'
 import { useAccountStore } from '@/stores/account'

@@ -44,7 +44,7 @@ import {
 import { NativeSelect } from '@/components/ui/native-select'
 import { Toggle } from '@/components/ui/toggle'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { documentTitle, documentTitleFor, format, t, type CopyKey } from '@/copy/en'
+import { documentTitle, documentTitleFor, format, t, type CopyKey } from '@/copy'
 import type { LibrarySession } from '@/db/library/access'
 import { addArrangementFrom, saveChart, type ChartTarget } from '@/db/library/operations'
 import { readArrangement, readSong } from '@/db/library/live'

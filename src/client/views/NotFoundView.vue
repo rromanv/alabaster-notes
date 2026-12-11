@@ -2,7 +2,7 @@
 import { RouterLink } from 'vue-router'
 
 import { buttonVariants } from '@/components/ui/button'
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 </script>
 
 <template>

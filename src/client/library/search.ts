@@ -25,7 +25,7 @@ export interface RowSummary {
 }
 
 const LANGUAGE_TERMS: Readonly<Record<string, string>> = {
-  en: 'english',
+  en: 'english inglés',
   es: 'spanish español',
 }
 

@@ -8,7 +8,7 @@ import { Field, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
-import { format, t, type CopyKey } from '@/copy/en'
+import { format, t, type CopyKey } from '@/copy'
 import type { FlagCode } from '@/import/convert'
 import { FORMATS, type ImportFormat } from '@/import/detect'
 import {

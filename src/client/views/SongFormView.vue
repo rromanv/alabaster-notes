@@ -31,7 +31,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
-import { documentTitle, documentTitleFor, format, t, type CopyKey } from '@/copy/en'
+import { documentTitle, documentTitleFor, format, t, type CopyKey } from '@/copy'
 import { createSong, updateSong } from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
 import type { WriteFailure } from '@/db/library/writes'

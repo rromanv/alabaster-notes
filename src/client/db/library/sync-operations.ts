@@ -1891,7 +1891,7 @@ export async function resolveConflict(
               const name = fitUtf16(
                 parentSetlist !== undefined
                   ? `${parentSetlist.name} ${suffix}`
-                  : `Setlist ${suffix}`,
+                  : `${input.fallbackSetlistName ?? 'Setlist'} ${suffix}`,
                 LIMITS.setlistName,
               )
               await putValidatedNewEntity('setlist', targetSetlistId, {

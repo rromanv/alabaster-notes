@@ -1,7 +1,7 @@
 import { AudioLines, LibraryBig, ListMusic, Settings } from '@lucide/vue'
 import type { Component } from 'vue'
 
-import type { CopyKey } from '@/copy/en'
+import type { CopyKey } from '@/copy'
 
 export interface NavItem {
   readonly to: string

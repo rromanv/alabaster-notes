@@ -13,7 +13,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import SwipeRow from '@/components/ui/SwipeRow.vue'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { format, t } from '@/copy/en'
+import { format, formatCalendarDate, t } from '@/copy'
 import { createSetlist, deleteSetlist, setSetlistArchived } from '@/db/library/setlist-operations'
 import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
@@ -86,7 +86,7 @@ function songCountLabel(count: number): string {
 
 function setlistSubtitle(date: string | null | undefined, count: number): string {
   const songs = songCountLabel(count)
-  return date ? `${date} · ${songs}` : songs
+  return date ? `${formatCalendarDate(date)} · ${songs}` : songs
 }
 
 async function onCreate(payload: {

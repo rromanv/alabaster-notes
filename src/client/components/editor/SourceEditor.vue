@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import type { EditorSession } from '@/editor/session'
 import type { CompletionLists } from '@/editor/source/complete'
 import type { SourceContext } from '@/editor/source/context'

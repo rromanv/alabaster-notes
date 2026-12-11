@@ -5,7 +5,7 @@ import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { format, t, type CopyKey } from '@/copy/en'
+import { format, formatNumber, t, type CopyKey } from '@/copy'
 import { DEFAULT_REFERENCE_A4_HZ } from '@/performance/pitch-detector'
 import {
   TunerController,
@@ -125,7 +125,9 @@ const metricsText = computed(() => {
   if (ev === null) {
     return isListening.value ? t('tuner.listeningHint') : t('tuner.idleHint')
   }
-  const hzText = format('tuner.frequencyHz', { hz: ev.frequencyHz.toFixed(1) })
+  const hzText = format('tuner.frequencyHz', {
+    hz: formatNumber(ev.frequencyHz, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+  })
   return centsText.value === null ? hzText : `${hzText} · ${centsText.value}`
 })
 

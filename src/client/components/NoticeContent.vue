@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 
 import { Button } from '@/components/ui/button'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import type { CopyEntry, RecoveryAction } from '@/readiness/copy-map'
 import { useAccountStore } from '@/stores/account'
 import { useReadinessStore } from '@/stores/readiness'

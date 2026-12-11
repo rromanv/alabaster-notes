@@ -14,7 +14,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import { readFullBackupSnapshot } from '@/db/library/live'
 import { writePreference } from '@/db/library/preferences'
 import {

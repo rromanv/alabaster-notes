@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import type { UkuleleDiagram, Unavailable } from '@/music'
 
 const props = defineProps<{

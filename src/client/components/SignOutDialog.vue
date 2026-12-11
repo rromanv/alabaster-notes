@@ -9,7 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import { useAccountStore } from '@/stores/account'
 import { useReadinessStore } from '@/stores/readiness'
 

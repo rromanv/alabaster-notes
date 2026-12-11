@@ -18,7 +18,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Toggle } from '@/components/ui/toggle'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { format, t } from '@/copy/en'
+import { compareStrings, format, formatNumber, formatPlural, t } from '@/copy'
 import { deleteSongs, setFlag, setSongsFlag } from '@/db/library/operations'
 import type { AddSongsToSetlistItem } from '@/db/library/setlist-operations'
 import { applyQuery, readQuery, STATUSES, writeQuery, type ListQuery } from '@/library/filters'
@@ -104,7 +104,7 @@ const languages = computed(() =>
 const tags = computed(() =>
   [...library.tagLabels.entries()]
     .map(([id, label]) => ({ id, label }))
-    .sort((a, b) => a.label.localeCompare(b.label)),
+    .sort((a, b) => compareStrings(a.label, b.label)),
 )
 const tagIdsOf = (songId: string): readonly string[] => library.tagIdsBySong.get(songId) ?? []
 
@@ -698,7 +698,10 @@ function clearSearch(): void {
                 data-testid="filters-trigger"
                 :aria-label="
                   activeFilterCount > 0
-                    ? format('action.filtersActive', { count: activeFilterCount })
+                    ? formatPlural(activeFilterCount, {
+                        one: 'action.filtersActive.one',
+                        other: 'action.filtersActive.other',
+                      })
                     : t('action.filters')
                 "
               >
@@ -709,7 +712,7 @@ function clearSearch(): void {
                   class="inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-foreground"
                   aria-hidden="true"
                 >
-                  {{ activeFilterCount }}
+                  {{ formatNumber(activeFilterCount) }}
                 </span>
               </Button>
             </PopoverTrigger>

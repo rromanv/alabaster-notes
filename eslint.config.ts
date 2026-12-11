@@ -59,8 +59,20 @@ const editorLibraries = {
     'Editor libraries are used only in src/client/editor and src/client/components/editor (B3 PLAN.md §12).',
 }
 
+/** Static locale catalogs stay behind `@/copy` so UI switches stay reactive (E6 PLAN.md §2). */
+const copySubpathBan = [
+  {
+    regex: '^@/copy/(?:en|es)(?:\\.ts)?$',
+    message: 'Import UI copy from @/copy so language changes stay reactive.',
+  },
+  {
+    regex: '^\\.{1,2}/(?:\\.\\./)*copy/(?:en|es)(?:\\.ts)?$',
+    message: 'Import UI copy from @/copy so language changes stay reactive.',
+  },
+]
+
 /** Page code (everything in src/client outside sw/) never imports worker modules. */
-const pageImportBoundaries = {
+const basePageImportBoundaries = {
   paths: [
     ...forbiddenEverywhereInClient.paths,
     { name: 'workbox-precaching', message: 'Only the worker uses Workbox (PLAN.md §8).' },
@@ -74,6 +86,11 @@ const pageImportBoundaries = {
       message: 'Page code must not import worker modules.',
     },
   ],
+}
+
+const pageImportBoundaries = {
+  paths: basePageImportBoundaries.paths,
+  patterns: [...basePageImportBoundaries.patterns, ...copySubpathBan],
 }
 
 export default defineConfigWithVueTs(
@@ -176,6 +193,19 @@ export default defineConfigWithVueTs(
     files: ['src/client/db/**/*.ts'],
     rules: {
       'no-restricted-imports': ['error', pageImportBoundaries],
+    },
+  },
+  {
+    name: 'app/client-copy',
+    files: ['src/client/copy/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [...basePageImportBoundaries.paths, noDexieOutsideDb],
+          patterns: [...basePageImportBoundaries.patterns, editorLibraries],
+        },
+      ],
     },
   },
   {

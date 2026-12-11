@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import { buttonVariants } from '@/components/ui/button'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import { NOTICES } from '@/legal/notices.generated'
 
 /**

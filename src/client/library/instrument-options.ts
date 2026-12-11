@@ -1,4 +1,4 @@
-import type { CopyKey } from '@/copy/en'
+import type { CopyKey } from '@/copy'
 import { INSTRUMENTS, type InstrumentId } from '@/music/light'
 
 export const INSTRUMENT_LABELS: Readonly<Record<InstrumentId, CopyKey>> = {

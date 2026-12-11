@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { format, t } from '@/copy/en'
+import { format, formatCalendarDate, t } from '@/copy'
 import {
   formatPrintKeySummary,
   formatPrintTempo,
@@ -53,7 +53,9 @@ function titleClampClass(tier: FloorSheetPage['tier']): string {
             v-if="props.date || props.runtimeLabel || page.totalPagesInSet > 1"
             class="flex flex-wrap items-center gap-x-2 text-sm font-medium text-muted-foreground tabular-nums"
           >
-            <span v-if="props.date">{{ props.date }}</span>
+            <time v-if="props.date" :datetime="props.date">{{
+              formatCalendarDate(props.date)
+            }}</time>
             <span v-if="props.date && props.runtimeLabel" aria-hidden="true">{{
               t('print.meta.separator')
             }}</span>

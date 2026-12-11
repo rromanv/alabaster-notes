@@ -15,7 +15,7 @@ import {
 import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import {
   PERF_FONT_SIZES,
   type PerfChordColor,
