@@ -1303,6 +1303,7 @@ const importLabel = computed(() =>
           <Field>
             <FieldLabel for="import-files">{{ t('import.filesLabel') }}</FieldLabel>
             <!-- Native on purpose: a file input can't take a v-model value (MR F18). -->
+            <!-- Omit accept so WebKit/Android keep .onsong selectable; readFiles validates picks. -->
             <input
               id="import-files"
               ref="fileInput"
@@ -1311,7 +1312,6 @@ const importLabel = computed(() =>
               :disabled="readingFiles || importing"
               :aria-busy="readingFiles ? 'true' : undefined"
               data-testid="import-files"
-              accept=".chordpro,.cho,.chopro,.crd,.txt,.onsong,.zip,text/plain,application/zip,application/x-zip-compressed"
               class="min-h-11 w-full rounded-md border border-input bg-background text-base disabled:opacity-50 file:mr-3 file:min-h-11 file:border-0 file:border-r file:border-input file:bg-secondary file:px-4 file:font-medium file:text-secondary-foreground"
               @change="onFiles"
             />

@@ -1225,3 +1225,54 @@ describe('issue #16: mutation-killing coverage for ImportView guards', () => {
     expect(card.attributes('data-choice')).toBe('skip')
   })
 })
+
+describe('file picker selection without accept attribute', () => {
+  it('omits accept on the import file input so WebKit/Android do not grey out .onsong files', async () => {
+    app = await libraryApp([], '/import')
+    const input = app.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    expect(input.attributes('accept')).toBeUndefined()
+  })
+
+  it('loads an individual .onsong file for review as OnSong format', async () => {
+    app = await libraryApp([], '/import')
+    const current = app
+    const onsong = new File(
+      ['Title: Amazing Grace\nKey: G\n\n[G]Amazing [C]grace'],
+      'amazing-grace.onsong',
+      { type: '' },
+    )
+
+    const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    Object.defineProperty(input.element, 'files', { value: [onsong], configurable: true })
+    await input.trigger('change')
+    await waitForFilesRead(current)
+
+    const cards = current.wrapper.findAll('[data-testid="import-card"]')
+    expect(cards).toHaveLength(1)
+    const card = must(cards[0])
+    expect(card.get('h2').text()).toBe('amazing-grace.onsong')
+    expect(card.get<HTMLSelectElement>('select').element.value).toBe('onsong')
+    expect(card.get<HTMLInputElement>('[data-testid="import-title"]').element.value).toBe(
+      'Amazing Grace',
+    )
+    expect(card.get<HTMLInputElement>('[data-testid="import-key"]').element.value).toBe('G')
+    expect(current.wrapper.find('[data-testid="import-rejected"]').exists()).toBe(false)
+  })
+
+  it('rejects unsupported file picks cleanly with import.reject.type via readFiles', async () => {
+    app = await libraryApp([], '/import')
+    const current = app
+    const pdf = new File(['%PDF-1.4'], 'notes.pdf', { type: 'application/pdf' })
+    const archive = new File(['archive'], 'song.onsongarchive', { type: '' })
+
+    const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    Object.defineProperty(input.element, 'files', { value: [pdf, archive], configurable: true })
+    await input.trigger('change')
+    await waitForFilesRead(current)
+
+    expect(current.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(0)
+    const rejectedText = current.wrapper.get('[data-testid="import-rejected"]').text()
+    expect(rejectedText).toContain(format('import.reject.type', { name: 'notes.pdf' }))
+    expect(rejectedText).toContain(format('import.reject.type', { name: 'song.onsongarchive' }))
+  })
+})
