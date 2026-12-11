@@ -1291,16 +1291,17 @@ export const proposed = {
   'print.action.floorSheet': 'Print Stage Floor Sheet',
   'print.action.booklet': 'Print Chart Booklet',
   'print.group.printExport': 'Print & Export',
-  'print.backToSong': 'Back to song',
-  'print.backToSetlist': 'Back to setlist',
+  'print.backToSong': 'Back to Song',
+  'print.backToSetlist': 'Back to Setlist',
   'print.pdfHint': 'Use your browser’s print dialog to print or save a PDF.',
   'print.nonDestructiveNote':
     'Changes here are for printing only. Your saved arrangement stays untouched.',
-  'print.unavailable': 'Printing isn’t available in this browser.',
+  'print.unavailable':
+    'Printing isn’t available in this browser. Try using your browser’s Print or Share menu instead.',
   'print.missingEntriesNotice.one':
-    '1 song in this setlist is no longer in your library. It stays listed in the table of contents with no blank chart page.',
+    '1 song in this setlist is no longer in your library. No blank chart page will print, and it stays listed when the table of contents is included.',
   'print.missingEntriesNotice.other':
-    '{count} songs in this setlist are no longer in your library. They stay listed in the table of contents with no blank chart pages.',
+    '{count} songs in this setlist are no longer in your library. No blank chart pages will print, and they stay listed when the table of contents is included.',
   'print.floorMultiPageNote':
     'Long setlists split evenly across pages so every song stays readable.',
   'print.bookletNothingToPrint':
