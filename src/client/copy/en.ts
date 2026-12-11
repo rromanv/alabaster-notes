@@ -779,9 +779,9 @@ export const proposed = {
   'setlist.import.stale':
     'Your songbook changed while this preview was open, so nothing was imported yet. Review the updated summary before importing.',
   'setlist.import.error.notZip': 'Choose a .zip setlist bundle.',
-  'setlist.import.error.tooLarge': 'This bundle is too large to import safely.',
+  'setlist.import.error.tooLarge': 'This file is too large to import safely.',
   'setlist.import.error.invalid':
-    'This bundle couldn’t be read. Your existing songbook hasn’t changed.',
+    'This file couldn’t be read. Your existing songbook hasn’t changed.',
 
   'action.perform': 'Perform',
   'perform.title': 'Performance',
@@ -1429,13 +1429,16 @@ export const proposed = {
   'setlist.import.error.empty':
     'No songs were found in this setlist file. Your existing songbook hasn’t changed.',
   'setlist.import.setlistName': 'Setlist name',
-  'setlist.import.truncated':
+  'setlist.import.truncated.one':
+    'Only the first {limit} songs can be imported into one setlist. 1 more song was left out.',
+  'setlist.import.truncated.other':
     'Only the first {limit} songs can be imported into one setlist. {count} more songs were left out.',
+  'setlist.import.status.skip': 'Skipped',
   'setlist.import.helperChoice.reuse': 'Use “{title}” from songbook',
   'setlist.import.helperChoice.new': 'Create as new song',
   'setlist.import.helperChoice.skip': 'Skip this song',
   'setlist.import.helperChoice.pick': 'Match “{title}”',
-  'setlist.import.helperChoice.label': 'Action for {title}',
+  'setlist.import.helperChoice.label': 'Action for “{title}”',
   'setlist.import.helperSummary': '{included} of {total} songs ready to import',
   'setlist.import.keyCapoBadge': 'Key {key} · Capo {capo}',
   'setlist.import.keyBadge': 'Key {key}',
@@ -1448,7 +1451,7 @@ export const proposed = {
   'audit.title': 'Catalog Quality',
   'audit.backToSettings': 'Back to Settings',
   'audit.subtitle':
-    'Clean up spelling variations across your songbook. Changes save on this device and sync to your other devices.',
+    'Clean up spelling variations across your songbook. Changes save on this device and sync when you’re online.',
   'audit.loading': 'Reviewing your songbook…',
   'audit.allClearTitle': 'Your catalog looks tidy.',
   'audit.allClearBody':
@@ -1468,12 +1471,13 @@ export const proposed = {
   'audit.unifying': 'Unifying…',
   'audit.artistUnified.one': 'Updated 1 song to “{name}”.',
   'audit.artistUnified.other': 'Updated {count} songs to “{name}”.',
-  'audit.artistUnifiedSkipped':
-    'Updated {count} songs to “{name}” ({skipped} charts couldn’t be updated automatically).',
+  'audit.artistUnifiedSkipped.one': '1 chart couldn’t be updated automatically.',
+  'audit.artistUnifiedSkipped.other': '{count} charts couldn’t be updated automatically.',
   'audit.tagUnified.one': 'Unified tags into “{name}” across 1 song.',
   'audit.tagUnified.other': 'Unified tags into “{name}” across {count} songs.',
   'audit.tagUnifiedNoSongs': 'Unified tags into “{name}”.',
-  'audit.invalidArtist': 'Enter an artist name without braces or line breaks.',
+  'audit.invalidArtist':
+    'Enter an artist name up to {max} characters, without braces or line breaks.',
   'audit.invalidTag': 'Enter a tag name up to 60 characters.',
 
   'settings.swipeActions': 'Swipe actions',
@@ -1482,7 +1486,7 @@ export const proposed = {
   'settings.swipeActionsSummaryCustom': 'Custom actions saved on this device',
   'settings.swipe.dialogTitle': 'Swipe Actions',
   'settings.swipe.dialogDescription':
-    'Choose which actions appear when you swipe songs or setlists on this device. Destructive actions still ask before deleting.',
+    'Choose which actions appear when you swipe songs or setlists on this device. Deleting always asks for confirmation first.',
   'settings.swipe.tabLibrary': 'Library & Drafts',
   'settings.swipe.tabSetlists': 'Setlists',
   'settings.swipe.rightHeading': 'Swipe right',
@@ -1500,8 +1504,8 @@ export const proposed = {
   'settings.swipe.action.duplicate': 'Duplicate',
   'settings.swipe.reset': 'Reset to defaults',
   'library.swipe.tagLabel': 'Tag',
-  'library.swipe.addTag': 'Add tag to {title}',
-  'setlists.swipe.duplicate': 'Duplicate {name}',
+  'library.swipe.addTag': 'Add tag to “{title}”',
+  'setlists.swipe.duplicate': 'Duplicate “{name}”',
   'setlists.duplicated': 'Duplicated “{name}”.',
 
   'editor.sourceToolbar.label': 'Source quick insert',

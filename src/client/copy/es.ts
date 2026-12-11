@@ -793,9 +793,9 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Tu cancionero cambió mientras esta vista previa estaba abierta, así que aún no se importó nada. Revisa el resumen actualizado antes de importar.',
   'setlist.import.error.notZip': 'Elige un paquete de lista .zip.',
   'setlist.import.error.tooLarge':
-    'Este paquete es demasiado grande para importarlo con seguridad.',
+    'Este archivo es demasiado grande para importarlo con seguridad.',
   'setlist.import.error.invalid':
-    'No se pudo leer este paquete. Tu cancionero actual no ha cambiado.',
+    'No se pudo leer este archivo. Tu cancionero actual no ha cambiado.',
 
   'action.perform': 'Tocar',
   'perform.title': 'Modo escenario',
@@ -1454,13 +1454,16 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'setlist.import.error.empty':
     'No se encontraron canciones en este archivo de lista. Tu cancionero actual no ha cambiado.',
   'setlist.import.setlistName': 'Nombre de la lista',
-  'setlist.import.truncated':
+  'setlist.import.truncated.one':
+    'Solo se pueden importar las primeras {limit} canciones en una lista. Quedó fuera 1 canción más.',
+  'setlist.import.truncated.other':
     'Solo se pueden importar las primeras {limit} canciones en una lista. Quedaron fuera {count} canciones más.',
+  'setlist.import.status.skip': 'Omitida',
   'setlist.import.helperChoice.reuse': 'Usar “{title}” del cancionero',
   'setlist.import.helperChoice.new': 'Crear como canción nueva',
   'setlist.import.helperChoice.skip': 'Omitir esta canción',
   'setlist.import.helperChoice.pick': 'Vincular con “{title}”',
-  'setlist.import.helperChoice.label': 'Acción para {title}',
+  'setlist.import.helperChoice.label': 'Acción para “{title}”',
   'setlist.import.helperSummary': '{included} de {total} canciones listas para importar',
   'setlist.import.keyCapoBadge': 'Tono {key} · Capo {capo}',
   'setlist.import.keyBadge': 'Tono {key}',
@@ -1473,7 +1476,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'audit.title': 'Calidad del catálogo',
   'audit.backToSettings': 'Volver a Ajustes',
   'audit.subtitle':
-    'Unifica variaciones de escritura en tu cancionero. Los cambios se guardan en este dispositivo y se sincronizan con tus otros dispositivos.',
+    'Unifica variaciones de escritura en tu cancionero. Los cambios se guardan en este dispositivo y se sincronizan cuando vuelvas a conectarte.',
   'audit.loading': 'Revisando tu cancionero…',
   'audit.allClearTitle': 'Tu catálogo está en orden.',
   'audit.allClearBody':
@@ -1493,12 +1496,13 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'audit.unifying': 'Unificando…',
   'audit.artistUnified.one': 'Se actualizó 1 canción a “{name}”.',
   'audit.artistUnified.other': 'Se actualizaron {count} canciones a “{name}”.',
-  'audit.artistUnifiedSkipped':
-    'Se actualizaron {count} canciones a “{name}” ({skipped} cifrados no se pudieron actualizar automáticamente).',
+  'audit.artistUnifiedSkipped.one': '1 cifrado no se pudo actualizar automáticamente.',
+  'audit.artistUnifiedSkipped.other': '{count} cifrados no se pudieron actualizar automáticamente.',
   'audit.tagUnified.one': 'Se unificaron las etiquetas en “{name}” en 1 canción.',
   'audit.tagUnified.other': 'Se unificaron las etiquetas en “{name}” en {count} canciones.',
   'audit.tagUnifiedNoSongs': 'Se unificaron las etiquetas en “{name}”.',
-  'audit.invalidArtist': 'Escribe un nombre de artista sin llaves ni saltos de línea.',
+  'audit.invalidArtist':
+    'Escribe un nombre de artista de hasta {max} caracteres, sin llaves ni saltos de línea.',
   'audit.invalidTag': 'Escribe un nombre de etiqueta de hasta 60 caracteres.',
 
   'settings.swipeActions': 'Gestos al deslizar',
@@ -1524,9 +1528,9 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'settings.swipe.action.perform': 'Tocar',
   'settings.swipe.action.duplicate': 'Duplicar',
   'settings.swipe.reset': 'Restablecer',
-  'library.swipe.tagLabel': 'Etiquetar',
-  'library.swipe.addTag': 'Agregar etiqueta a {title}',
-  'setlists.swipe.duplicate': 'Duplicar {name}',
+  'library.swipe.tagLabel': 'Etiqueta',
+  'library.swipe.addTag': 'Agregar etiqueta a “{title}”',
+  'setlists.swipe.duplicate': 'Duplicar “{name}”',
   'setlists.duplicated': 'Se duplicó “{name}”.',
 
   'editor.sourceToolbar.label': 'Inserción rápida en Fuente',

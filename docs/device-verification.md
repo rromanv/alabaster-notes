@@ -479,7 +479,7 @@ Run on **preview** (`v1.8.0-preview.<sha>` in **Settings → About**) on physica
 
 1. **iOS Keyboard-Preserving Source Toolbar & Quick Guide:**
    - Open a long chart in **Source** mode on iPhone/iPad, scroll to the bottom line, and focus the editor to bring up the iOS software keyboard.
-   - Confirm the sticky quick-insert row stays reachable in the viewport; tap `[ ]`, `/`, `#`, `Verse`, `Chorus`, `{c:}`, `{soh}`, and toggle **Guide** to tap an example snippet. Confirm the software keyboard stays open without flickering/dismissing, horizontal scrolling along the toolbar never misfires an insert, text inserts at the caret or wraps selected text cleanly, and **Undo** reverts cleanly.
+   - Confirm the sticky quick-insert row stays reachable in the viewport; tap `[ ]`, `/`, `#`, `Verse`, `Chorus`, `Note`, `Vocal`, and toggle **Guide** to tap an example snippet. Confirm the software keyboard stays open without flickering/dismissing, horizontal scrolling along the toolbar never misfires an insert, text inserts at the caret or wraps selected text cleanly, and **Undo** reverts cleanly.
 2. **Settings Swipe Customization:**
    - Open **Settings → Preferences → Swipe actions**, customize **Library & Drafts** and **Setlists** swipe right, swipe left, and long-swipe (including assigning **Add tag** / **Duplicate** and turning **Long swipe** off).
    - Reload offline and confirm custom swipe actions persist on this device, Delete still opens a confirmation dialog, and **Reset to defaults** restores the E0 defaults cleanly.
@@ -489,7 +489,7 @@ Run on **preview** (`v1.8.0-preview.<sha>` in **Settings → About**) on physica
    - Tap a song under **Songs missing a key** or **Songs missing an artist** and verify **Back** returns cleanly to **Catalog Quality**.
 4. **Importer Upgrades & Bilingual Copy (`EN` / `ES`):**
    - In **Import Charts**, test a `{new_song}` multi-song file or paste, a UTF-16 `.txt`/`.cho` chart, and a chart containing web entities (`&amp;`, `&#39;`, `&oacute;`), verifying clean review cards and truthful review notes.
-   - In **Setlists → Import setlist**, import a Setlist Helper `.csv` and `.html` setlist export, verifying library song matching, key/capo/notes overrides, and atomic setlist creation.
+   - In **Setlists → Import Setlist**, import a Setlist Helper `.csv` and `.html` setlist export, verifying library song matching, key/capo/notes overrides, and atomic setlist creation.
    - Spot-check all new E7 screens in both **English** and **Español** at 390 px with zero horizontal overflow.
 
 | Check | Device / OS / Browser | Observation | Pass? |

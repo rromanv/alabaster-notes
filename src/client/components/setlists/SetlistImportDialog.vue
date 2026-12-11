@@ -16,7 +16,7 @@ import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
-import { format, t } from '@/copy'
+import { format, formatPlural, t } from '@/copy'
 import type { LocalImportSnapshot } from '@/db/library/live'
 import { importSetlistBundle } from '@/db/library/setlist-operations'
 import { failureKey } from '@/library/messages'
@@ -460,10 +460,11 @@ function keyCapoBadge(row: SetlistHelperRow): string | null {
             </p>
             <p v-if="helperPreview.truncatedCount > 0" class="text-sm text-muted-foreground">
               {{
-                format('setlist.import.truncated', {
-                  limit: MAX_SETLIST_ENTRIES,
-                  count: helperPreview.truncatedCount,
-                })
+                formatPlural(
+                  helperPreview.truncatedCount,
+                  { one: 'setlist.import.truncated.one', other: 'setlist.import.truncated.other' },
+                  { limit: MAX_SETLIST_ENTRIES },
+                )
               }}
             </p>
           </div>
@@ -496,7 +497,9 @@ function keyCapoBadge(row: SetlistHelperRow): string | null {
                     {{
                       (helperChoices[item.index]?.kind ?? item.status) === 'reuse'
                         ? t('setlist.import.status.reuse')
-                        : t('setlist.import.status.new')
+                        : (helperChoices[item.index]?.kind ?? item.status) === 'skip'
+                          ? t('setlist.import.status.skip')
+                          : t('setlist.import.status.new')
                     }}
                   </Badge>
                 </div>

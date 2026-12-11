@@ -140,11 +140,13 @@ function songCountLabel(count: number): string {
   return formatPlural(count, { one: 'audit.groupCount.one', other: 'audit.groupCount.other' })
 }
 
+const MAX_ARTIST_LENGTH = 200
+
 async function onUnifyArtist(group: ArtistSpellingGroup): Promise<void> {
   if (busyKey.value !== null || readiness.resuming) return
   const target = artistTargetFor(group).trim()
-  if (target === '' || target.length > 200 || !isWritableValue(target)) {
-    errorText.value = t('audit.invalidArtist')
+  if (target === '' || target.length > MAX_ARTIST_LENGTH || !isWritableValue(target)) {
+    errorText.value = format('audit.invalidArtist', { max: MAX_ARTIST_LENGTH })
     return
   }
   const deps = owner.deps()
@@ -165,18 +167,22 @@ async function onUnifyArtist(group: ArtistSpellingGroup): Promise<void> {
       return
     }
     const { updatedSongCount, skippedCount } = result.value
-    if (skippedCount > 0) {
-      statusText.value = format('audit.artistUnifiedSkipped', {
-        count: updatedSongCount,
-        name: target,
-        skipped: skippedCount,
-      })
+    const skippedNote =
+      skippedCount > 0
+        ? formatPlural(skippedCount, {
+            one: 'audit.artistUnifiedSkipped.one',
+            other: 'audit.artistUnifiedSkipped.other',
+          })
+        : null
+    if (updatedSongCount === 0 && skippedNote !== null) {
+      statusText.value = skippedNote
     } else {
-      statusText.value = formatPlural(
+      const updatedNote = formatPlural(
         updatedSongCount,
         { one: 'audit.artistUnified.one', other: 'audit.artistUnified.other' },
         { name: target },
       )
+      statusText.value = skippedNote === null ? updatedNote : `${updatedNote} ${skippedNote}`
     }
     artistDrafts.value = Object.fromEntries(
       Object.entries(artistDrafts.value).filter(([key]) => key !== group.key),
@@ -344,6 +350,7 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
                   </span>
                   <Input
                     :model-value="artistTargetFor(group)"
+                    :maxlength="MAX_ARTIST_LENGTH"
                     :disabled="busyKey !== null"
                     class="min-h-11"
                     data-testid="audit-artist-input"
