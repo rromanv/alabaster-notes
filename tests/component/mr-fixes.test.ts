@@ -1107,8 +1107,7 @@ describe('multi-file ZIP chart import in ImportView', () => {
       '/import',
     )
     const input = app.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
-    expect(input.attributes('accept')).toContain('.zip')
-    expect(input.attributes('accept')).toContain('application/zip')
+    expect(input.attributes('accept')).toBeUndefined()
     expect(app.wrapper.find('[data-testid="import-reading-status"]').exists()).toBe(true)
 
     const exported = await batchFiles(
