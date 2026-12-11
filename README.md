@@ -222,6 +222,15 @@ Slice E3 lets you print clean paper charts and save PDFs directly from your brow
 - **Setlist Stage Floor Sheet (`Setlist → More setlist actions → Print Stage Floor Sheet`):** Large-print, high-contrast standing-distance setlist sheet designed to fit 1 page per set, showing bold track numbers, titles, effective keys and guitar capos, tempo and duration, and optional rehearsal cues and setlist notes. Long setlists split evenly across pages so every song stays readable.
 - **Setlist Chart Booklet (`Setlist → More setlist actions → Print Chart Booklet`):** Prints an optional Page 1 **Table of Contents** (with effective keys, guitar capos, tempo, durations, truthful runtime summary, and missing/archived indicators) followed by each transposed chart starting on its own fresh page with a matching `Setlist · #N of Total` header and zero blank trailing pages. Physical Safari/iOS/Mac print and Save-to-PDF verification (`[Human Gate] E3`) is tracked in section N of [`docs/device-verification.md`](docs/device-verification.md).
 
+## What Slice E4 adds (`v1.5.0`)
+
+Slice E4 adds device-local chord notation switching and richer ChordPro directives while keeping canonical English ChordPro storage untouched—with zero D1 or Dexie migrations and zero new dependencies:
+
+- **Five display notation systems (`MUS-10`):** Switch chords at any time between **English (`C D E`)**, **Solfège (`Do Re Mi`)**, **German (`H`)**, **Nashville (`1 4 5`)**, and **Roman (`I IV V`)** from **Settings → Preferences**, **Song View**, **Performance Mode → Display**, or **Print Preview** (where you can override notation for a print session without changing your saved preference). Your saved charts and setlist key overrides always stay in canonical English. In minor keys, scale-degree views are tonic-centered (`1m`, `b3`, `b6`, `b7` in Nashville; `i`, `bIII`, `bVI`, `bVII` in Roman), Roman slash-bass inversions use Arabic scale degrees (`V/7`, `V⁷/7`, `i/b7`), and keyless charts or unsupported qualities fall back calmly to English with a clear notice.
+- **Solfège key import normalization:** Importing OnSong (`Key: Sol`, `Key: [Lam]`, `Key: Si bemol`, `Key: Fa sostenido menor`) or ChordPro (`{key: Sol}`, `{meta: key Lam}`) charts normalizes Solfège key headers to canonical English with an explicit import review note so transposition and notation switching work right away.
+- **`{define}` custom guitar chord shapes (`EDT-11`):** Standard ChordPro `{define}` (and `{define-guitar}` / SongBook positional) 6-string shapes override or extend built-in guitar diagrams in Song View, Performance Mode, and the Editor Chord Palette (clearly labelled **Custom shape**), with inline Source diagnostics for unreadable fret definitions.
+- **`{chorus}` recall expansion, pre-lyric setup banner & `{soh}…{eoh}` vocal cues (`EDT-11`):** Standalone `{chorus}` directives outside sections expand the previous chorus body (honoring transposition, capo, and notation) without duplicating source text; leading pre-lyric `{comment}` notes appear as a quiet **Notes** banner above the first section; and `{soh}…{eoh}` renders as top-level or nested vocal-cue blocks (while inline SongBook `{soh}…{eoh}` pairs stay intact inside lyric lines). All standalone directives round-trip byte-for-byte between Visual and Source modes without spurious custom-formatting warnings. Preview verification (`[Human Gate] E4`) is tracked in section O of [`docs/device-verification.md`](docs/device-verification.md).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -295,7 +304,7 @@ pnpm exec playwright install webkit
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the active slice (Slice E3)
+- `PLAN.md` — approved technical implementation plan for the active slice (Slice E4)
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, Slice E2 in §M, and Slice E3 in §N)
+- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, Slice E2 in §M, Slice E3 in §N, and Slice E4 in §O)

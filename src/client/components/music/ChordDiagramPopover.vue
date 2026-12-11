@@ -66,27 +66,31 @@ watch(
 const headerTitle = computed(() => {
   const sel = props.selection
   if (sel === null) return ''
-  if (previewInstrument.value === 'piano' && sel.soundingText !== null) {
-    return sel.soundingText
+  if (previewInstrument.value === 'piano') {
+    return sel.soundingDisplayText ?? sel.soundingText ?? sel.displayText
   }
   return sel.displayText
 })
 
 const soundingSubtitle = computed(() => {
   const sel = props.selection
-  if (sel === null) return null
-  if (
-    previewInstrument.value !== 'guitar' ||
-    sel.capo <= 0 ||
-    sel.soundingText === null ||
-    sel.soundingText === sel.displayText
-  ) {
+  if (sel === null || sel.soundingText === null) return null
+  if (previewInstrument.value === 'guitar') {
+    if (sel.capo > 0) {
+      return format('diagram.popover.soundingWithCapo', {
+        chord: sel.soundingText,
+        fret: sel.capo,
+      })
+    }
+    if (sel.soundingText !== sel.displayText) {
+      return format('diagram.popover.soundingOnly', { chord: sel.soundingText })
+    }
     return null
   }
-  return format('diagram.popover.soundingWithCapo', {
-    chord: sel.soundingText,
-    fret: sel.capo,
-  })
+  if (sel.soundingText !== headerTitle.value) {
+    return format('diagram.popover.soundingOnly', { chord: sel.soundingText })
+  }
+  return null
 })
 
 function onInstrumentChange(value: unknown): void {
@@ -177,7 +181,7 @@ function onCloseAutoFocus(event: Event): void {
         </Button>
       </div>
 
-      <div class="flex h-36 items-center justify-center overflow-hidden">
+      <div class="flex min-h-36 items-center justify-center py-0.5">
         <GuitarChordDiagram
           v-if="previewInstrument === 'guitar'"
           :diagram="props.selection.guitarDiagram"

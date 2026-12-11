@@ -393,4 +393,35 @@ Run on **preview** (`v1.4.0-preview.<sha>` in **Settings → About**) on macOS S
 | N.3 Chart Booklet TOC accuracy, 1 chart per page & zero blank pages | | | Pending |
 | N.4 Airplane-mode offline print & 390 px / iPad responsive preview fit | | | Pending |
 
+---
+
+## O. Slice E4 — Notation Systems & ChordPro Directives (`[Human Gate] E4`)
+
+Run on **preview** (`v1.5.0-preview.<sha>` in **Settings → About**) across desktop and mobile/tablet browsers (including offline):
+
+1. **Display Notation Switcher (`MUS-10`):**
+   - Open a song with a key (both major and minor songs, plus slash chords like `D/F#` and `G/B`) and switch **Chord notation** across **English (`C D E`)**, **Solfège (`Do Re Mi`)**, **German (`H`)**, **Nashville (`1 4 5`)**, and **Roman (`I IV V`)** from **Settings → Preferences**, **Song View**, **Performance Mode → Display**, and **Print Preview**.
+   - Confirm chords update live, canonical ChordPro source in the Editor stays English, setlist key overrides stay English, chord diagram popovers show both notation title and canonical sounding chord subtitle (for both Guitar and Piano), and opening a keyless chart in **Nashville** or **Roman** mode displays English chords with a calm fallback notice.
+2. **Solfège Key Import Normalization:**
+   - Import an OnSong chart (`Key: Sol` or `Key: [Lam]`) and a ChordPro chart (`{key: Si bemol}` or `{key: Fa sostenido menor}`).
+   - Confirm the Import Review card displays the key-normalization note and saves canonical English `{key: G}`, `{key: Am}`, `{key: Bb}`, or `{key: F#m}` so transposition and notation switching work immediately.
+3. **`{define}` Custom Chord Shapes (`EDT-11`):**
+   - Open a chart with `{define: Cadd9 base-fret 1 frets x 3 2 0 3 3}` (and a higher-position `base-fret 3` shape). Tap the chord in **Song View**, **Performance Mode**, and the **Editor Chord Palette** and confirm the custom fingering renders unclipped with the **Custom shape** caption.
+   - Enter an invalid `{define}` in Source mode and confirm a calm inline warning appears without crashing rendering.
+4. **`{chorus}` Recall, Pre-Lyric Setup Banner & `{soh}…{eoh}` Vocal Cues (`EDT-11`):**
+   - Open a chart with pre-lyric `{comment}` lines, `{start_of_chorus}…{end_of_chorus}`, a standalone `{chorus}` recall, and both top-level and nested `{soh}…{eoh}` vocal cues.
+   - Confirm pre-lyric comments render as a top **Notes** banner (omitted from the Song Map), `{chorus}` expands the previous chorus body (honoring live transposition, capo, and notation), and `{soh}…{eoh}` cues render cleanly both top-level and inside a section (and inline SongBook `{soh}(Louder){eoh}` pairs stay intact inside lyric lines).
+5. **Visual ↔ Source Editor Round-Trip (`EDT-11`):**
+   - Open a chart containing `{define}`, `{chorus}`, pre-lyric `{comment}`, and standalone `{soh}…{eoh}` in the Chart Editor.
+   - Confirm it opens directly in **Visual** mode with zero spurious custom-formatting warning, edit lyrics in Visual mode, switch **Visual ↔ Source ↔ Preview**, and confirm all directives round-trip byte-for-byte.
+
+| Check | Device / OS / Browser | Observation | Pass? |
+| --- | --- | --- | --- |
+| O.1 Five notation systems across Settings, Song View, Performance & Print + keyless fallback | | | Pending |
+| O.2 Solfège key import normalization (OnSong & ChordPro) | | | Pending |
+| O.3 `{define}` custom diagrams in Song View, Performance & Editor Palette + Source warning | | | Pending |
+| O.4 `{chorus}` recall, pre-lyric setup banner & `{soh}…{eoh}` vocal cues | | | Pending |
+| O.5 Visual ↔ Source round-trip safety with zero spurious custom-formatting warning | | | Pending |
+
+
 

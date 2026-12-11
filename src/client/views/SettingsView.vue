@@ -13,6 +13,7 @@ import StorageErrorNotice from '@/components/StorageErrorNotice.vue'
 import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import SyncSection from '@/components/sync/SyncSection.vue'
 import { Button } from '@/components/ui/button'
+import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t } from '@/copy/en'
 import type { AppTheme } from '@/db/library/preferences'
@@ -20,7 +21,9 @@ import { noticeLabel } from '@/legal/label'
 import { NOTICES } from '@/legal/notices.generated'
 import { useAppTheme } from '@/lib/theme'
 import { formatAppVersion } from '@/lib/version'
+import { NOTATION_OPTIONS } from '@/library/notation-options'
 import { usePreference } from '@/library/use-preference'
+import { isNotationSystem } from '@/music/light'
 import { formatPedalKey, type PedalBindings } from '@/performance/pedals'
 import { settingsReadinessView, type RecoveryAction } from '@/readiness/copy-map'
 import { useSongbookNotices } from '@/readiness/use-songbook-notices'
@@ -41,6 +44,7 @@ const view = computed(() =>
 )
 const appTheme = useAppTheme()
 const instrument = usePreference('instrument')
+const notation = usePreference('notation')
 const pedalBindings = usePreference('perf.pedalBindings')
 const pedalsOpen = ref(false)
 const versionLine = formatAppVersion(__APP_VERSION__, __GIT_SHA__, __DEPLOY_CHANNEL__)
@@ -83,6 +87,13 @@ function onInstrumentChange(value: unknown): void {
   if (readiness.resuming) return
   if (value === 'guitar' || value === 'piano') {
     void instrument.set(value)
+  }
+}
+
+function onNotationChange(value: unknown): void {
+  if (readiness.resuming) return
+  if (isNotationSystem(value)) {
+    void notation.set(value)
   }
 }
 </script>
@@ -161,6 +172,31 @@ function onInstrumentChange(value: unknown): void {
               {{ t('instrument.piano') }}
             </ToggleGroupItem>
           </ToggleGroup>
+        </div>
+
+        <div
+          v-if="library.session !== null"
+          class="flex flex-wrap items-center justify-between gap-3 p-4"
+        >
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <label for="settings-notation-select" class="text-sm font-medium">
+              {{ t('settings.notation') }}
+            </label>
+            <p class="text-sm text-muted-foreground">{{ t('settings.notationHelp') }}</p>
+          </div>
+          <NativeSelect
+            id="settings-notation-select"
+            class="min-h-11 w-full sm:w-56"
+            :disabled="readiness.resuming"
+            :model-value="notation.value.value"
+            :aria-label="t('settings.notation')"
+            data-testid="settings-notation"
+            @update:model-value="onNotationChange"
+          >
+            <option v-for="option in NOTATION_OPTIONS" :key="option.value" :value="option.value">
+              {{ t(option.labelKey) }}
+            </option>
+          </NativeSelect>
         </div>
 
         <div

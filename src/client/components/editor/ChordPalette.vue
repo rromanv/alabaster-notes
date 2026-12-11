@@ -11,7 +11,15 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t, type CopyKey } from '@/copy/en'
 import { chordsInSong, keyAt, paletteLists, readChordEntry } from '@/editor/chords'
 import { KEYS } from '@/library/key-options'
-import { analyzeChord, guitar, parseKey, piano, type MusicKey, type ParsedChart } from '@/music'
+import {
+  analyzeChordForCustom,
+  extractChordDefinitions,
+  guitar,
+  parseKey,
+  piano,
+  type MusicKey,
+  type ParsedChart,
+} from '@/music'
 
 /**
  * The chord palette (B3 PLAN.md §6): suggestions from the key at the cursor (or one chosen for this
@@ -97,12 +105,16 @@ interface Shown {
   readonly diagram: ReturnType<typeof guitar.diagram> | ReturnType<typeof piano.diagram>
 }
 
+const customChords = computed(() =>
+  props.parsed === null ? [] : extractChordDefinitions(props.parsed).definitions,
+)
+
 function diagramOf(name: string | null): Shown | null {
   if (name === null || name.startsWith('*')) return null
-  const analysis = analyzeChord(name)
+  const analysis = analyzeChordForCustom(name, customChords.value)
   const unavailable = { status: 'unavailable', reason: 'notAChord' } as const
   if (analysis.kind !== 'chord') return { name, diagram: unavailable }
-  const context = { capo: 0, regionKey: key.value }
+  const context = { capo: 0, regionKey: key.value, customChords: customChords.value }
   return {
     name,
     diagram:

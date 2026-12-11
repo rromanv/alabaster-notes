@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
+import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t } from '@/copy/en'
 import {
@@ -24,6 +25,8 @@ import {
   type PerfLineSpacing,
   type PerfTheme,
 } from '@/db/library/preferences'
+import { NOTATION_OPTIONS } from '@/library/notation-options'
+import { isNotationSystem, type NotationSystem } from '@/music/light'
 import { useReadinessStore } from '@/stores/readiness'
 
 const readiness = useReadinessStore()
@@ -41,6 +44,7 @@ const props = defineProps<{
   contrast: PerfContrast
   theme: PerfTheme
   display: PerfDisplay
+  notation: NotationSystem
   swipeNav: boolean
   hasSetlist: boolean
 }>()
@@ -57,6 +61,7 @@ const emit = defineEmits<{
   'update:contrast': [value: PerfContrast]
   'update:theme': [value: PerfTheme]
   'update:display': [value: PerfDisplay]
+  'update:notation': [value: NotationSystem]
   'update:swipeNav': [value: boolean]
 }>()
 
@@ -124,6 +129,11 @@ function onTheme(val: unknown): void {
 function onDisplay(val: unknown): void {
   if (readiness.resuming) return
   if (val === 'chordsAndLyrics' || val === 'lyricsOnly') emit('update:display', val)
+}
+
+function onNotation(val: unknown): void {
+  if (readiness.resuming) return
+  if (isNotationSystem(val)) emit('update:notation', val)
 }
 </script>
 
@@ -367,6 +377,22 @@ function onDisplay(val: unknown): void {
             </ToggleGroupItem>
           </ToggleGroup>
         </div>
+
+        <label class="flex flex-col gap-2">
+          <span class="text-sm font-medium">{{ t('settings.notation') }}</span>
+          <NativeSelect
+            class="min-h-11 w-full"
+            :disabled="readiness.resuming"
+            :model-value="props.notation"
+            :aria-label="t('settings.notation')"
+            data-testid="perf-notation"
+            @update:model-value="onNotation"
+          >
+            <option v-for="option in NOTATION_OPTIONS" :key="option.value" :value="option.value">
+              {{ t(option.labelKey) }}
+            </option>
+          </NativeSelect>
+        </label>
 
         <div v-if="props.hasSetlist" class="flex min-h-11 items-center gap-3 pt-1">
           <Checkbox

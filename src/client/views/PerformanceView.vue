@@ -189,6 +189,7 @@ useTitle(
 // Preferences (PERF-03, MUS-07, PERF-10, E1) ---------------------------------------------------
 const sectionIdPrefix = useId()
 const instrument = usePreference('instrument')
+const notation = usePreference('notation')
 const fontSize = usePreference('perf.fontSize', { debounceMs: 250 })
 const lineSpacing = usePreference('perf.lineSpacing')
 const chordColor = usePreference('perf.chordColor')
@@ -412,9 +413,20 @@ const layout = computed<ChartLayout | null>(() => {
   const parsed = parsedChart.value
   const resolved = resolvedDisplay.value
   if (bundle === null || parsed === null || resolved === null) return null
-  return bundle.music.layoutChart(parsed, resolved.options)
+  return bundle.music.layoutChart(parsed, {
+    ...resolved.options,
+    notation: notation.value.value,
+  })
 })
 
+const customChords = computed(() => {
+  const bundle = engine.value
+  const parsed = parsedChart.value
+  if (bundle === null || parsed === null) return []
+  return bundle.music.extractChordDefinitions(parsed).definitions
+})
+
+/** Canonical English sounding key (used for key select, setlist keyOverride, and save-as-new). */
 const soundingKeyLabel = computed(() => {
   const bundle = engine.value
   const currentLayout = layout.value
@@ -422,11 +434,19 @@ const soundingKeyLabel = computed(() => {
   return bundle.music.formatKey(currentLayout.soundingKey)
 })
 
+/** Display-formatted sounding key in the active notation (for header badge). */
+const soundingKeyDisplay = computed(() => {
+  const bundle = engine.value
+  const currentLayout = layout.value
+  if (bundle === null || currentLayout?.soundingKey == null) return null
+  return bundle.music.formatKeyInNotation(currentLayout.soundingKey, notation.value.value)
+})
+
 const shapeKeyLabel = computed(() => {
   const bundle = engine.value
   const currentLayout = layout.value
   if (bundle === null || currentLayout?.shapeKey == null) return null
-  return bundle.music.formatKey(currentLayout.shapeKey)
+  return bundle.music.formatKeyInNotation(currentLayout.shapeKey, notation.value.value)
 })
 
 const availableKeys = computed<readonly string[]>(() => {
@@ -450,7 +470,7 @@ const displayedSelectKey = computed(() => {
 
 const keySummaryBadge = computed(() => {
   const parts: string[] = []
-  if (soundingKeyLabel.value !== null) parts.push(soundingKeyLabel.value)
+  if (soundingKeyDisplay.value !== null) parts.push(soundingKeyDisplay.value)
   if (capoApplicable.value && effectiveCapo.value > 0) {
     parts.push(format('setlist.entry.capoFret', { fret: effectiveCapo.value }))
   }
@@ -689,6 +709,7 @@ function onSelectChord(payload: {
     payload.mark,
     payload.anchor,
     currentLayout.capo,
+    { notation: notation.value.value, customChords: customChords.value },
   )
 }
 
@@ -851,6 +872,7 @@ const nextUpInfo = computed(() =>
   buildNextUpInfo(nextSetlistEntry.value, {
     capoApplicable: stageCapoApplicable.value,
     fallbackArrangementName: t('setlist.unnamedArrangement'),
+    notation: notation.value.value,
   }),
 )
 
@@ -1686,6 +1708,7 @@ const missingEntryName = computed(() =>
       :contrast="contrast.value.value"
       :theme="theme.value.value"
       :display="displayMode.value.value"
+      :notation="notation.value.value"
       :swipe-nav="swipeNav.value.value"
       :has-setlist="isSetlistMode"
       @update:song-font-size="onUpdateSongFontSize"
@@ -1698,6 +1721,7 @@ const missingEntryName = computed(() =>
       @update:contrast="(v) => void contrast.set(v)"
       @update:theme="(v) => void theme.set(v)"
       @update:display="(v) => void displayMode.set(v)"
+      @update:notation="(v) => void notation.set(v)"
       @update:swipe-nav="(v) => void swipeNav.set(v)"
     />
 

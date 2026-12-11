@@ -145,7 +145,9 @@ function roleOf(parsed: ParsedChart, directive: DirectiveRef, index: number): Ke
     case 'transposeInstruction':
       return 'custom'
     case 'kept':
-      return directive.selector === null && COMMON_META_DIRECTIVES.has(directive.name)
+      return (directive.selector === null && COMMON_META_DIRECTIVES.has(directive.name)) ||
+        (directive.name === 'define' &&
+          (directive.selector === null || directive.selector.toLowerCase() === 'guitar'))
         ? 'meta'
         : 'custom'
   }
@@ -226,7 +228,22 @@ function keptLine(
   const role = roleOf(parsed, directive, directiveIndex)
   if (role === 'sectionStart' || role === 'sectionEnd') {
     const section = line.section === null ? undefined : parsed.sections[line.section]
+    // Nested standalone `{soh}`/`{eoh}` inside a non-harmony section stays `role: 'note'` with
+    // `label: null` so it never triggers `isCommentSection` or splits the enclosing section card.
+    if (
+      (directive.name === 'start_of_harmony' || directive.name === 'end_of_harmony') &&
+      section !== undefined &&
+      section.kind !== 'harmony'
+    ) {
+      return { role: 'note', label: null, kind: 'vocalCue' }
+    }
     return { role, label: section?.label ?? null, kind: section?.kind ?? null }
+  }
+  if (directive.name === 'define' && role === 'meta') {
+    return { role: 'meta', label: null, kind: 'define' }
+  }
+  if (directive.kind === 'chorusRecall' && role === 'note') {
+    return { role: 'note', label: null, kind: 'chorusRecall' }
   }
   const commentLabel = commentHeadings.get(index)
   if (role === 'note' && commentLabel !== undefined) {

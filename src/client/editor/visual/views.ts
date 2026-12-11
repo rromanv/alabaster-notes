@@ -61,6 +61,7 @@ const HEADINGS: Readonly<Record<string, CopyKey>> = {
   verse: 'section.verse',
   chorus: 'section.chorus',
   bridge: 'section.bridge',
+  harmony: 'section.harmony',
   tab: 'section.tab',
   grid: 'section.grid',
   intro: 'section.intro',
@@ -140,6 +141,9 @@ export function keptView(initial: PMNode): NodeView {
       delete dom.dataset.sectionHeading
       delete dom.dataset.tone
       if (role === 'literal' && name !== '') title.textContent = name
+      else if (kind === 'define') title.textContent = t('editor.role.define')
+      else if (kind === 'chorusRecall') title.textContent = t('editor.role.chorusRecall')
+      else if (kind === 'vocalCue') title.textContent = t('section.harmony')
       else title.textContent = t(ROLE_LABELS[role] ?? 'editor.role.custom')
     }
     title.hidden = title.textContent === ''

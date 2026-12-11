@@ -27,12 +27,14 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { documentTitle, format, t } from '@/copy/en'
+import { NOTATION_OPTIONS, notationShortName } from '@/library/notation-options'
 import { usePreference } from '@/library/use-preference'
 import { useRouteHeading } from '@/library/use-route-heading'
 import { useSongDetail } from '@/library/use-song'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { cn } from '@/lib/utils'
 import type { ChartNotice } from '@/music'
+import { isNotationSystem, type NotationSystem } from '@/music/light'
 import type { InstrumentId } from '@/performance/key-state'
 import {
   buildFloorSheetPages,
@@ -78,6 +80,9 @@ const initialSetlistQuery = parseSetlistPrintQuery(route.query)
 const initialQueryInstrument = isSetlistRoute.value
   ? initialSetlistQuery.instrument
   : initialSingleQuery.instrument
+const initialQueryNotation = isSetlistRoute.value
+  ? initialSetlistQuery.notation
+  : initialSingleQuery.notation
 
 const instrumentPref = usePreference('instrument')
 const printInstrument = ref<InstrumentId>(initialQueryInstrument ?? 'guitar')
@@ -87,6 +92,18 @@ watch(
   () => instrumentPref.value.value,
   (saved) => {
     if (!instrumentTouched.value) printInstrument.value = saved
+  },
+  { immediate: true },
+)
+
+const notationPref = usePreference('notation')
+const printNotation = ref<NotationSystem>(initialQueryNotation ?? 'english')
+const notationTouched = ref(initialQueryNotation !== null)
+
+watch(
+  () => notationPref.value.value,
+  (saved) => {
+    if (!notationTouched.value) printNotation.value = saved
   },
   { immediate: true },
 )
@@ -199,6 +216,7 @@ const preparedSingle = computed(() => {
     arrangement: arr,
     showArrangementName: arrangements.value.length > 1,
     instrument: printInstrument.value,
+    notation: printNotation.value,
     sessionKey: sessionKey.value,
     sessionSemitones: sessionSemitones.value,
     sessionCapo: sessionCapo.value,
@@ -223,6 +241,7 @@ const floorRows = computed(() => {
     printInstrument.value,
     t('setlist.unnamedArrangement'),
     parseCache.value ?? undefined,
+    printNotation.value,
   )
 })
 
@@ -249,6 +268,7 @@ const preparedBooklet = computed(() => {
   if (mod === null || setlist.value === null || setlistEntries.value.length === 0) return null
   return mod.prepareSetlistBooklet(setlistEntries.value, {
     instrument: printInstrument.value,
+    notation: printNotation.value,
     display: displayMode.value,
     fallbackArrangementName: t('setlist.unnamedArrangement'),
     ...(parseCache.value === null ? {} : { cache: parseCache.value }),
@@ -299,6 +319,12 @@ function noticeCopy(notice: ChartNotice, capoHint: number | null): string {
       return format('chart.capoHint', { fret: capoHint ?? 0 })
     case 'gridNotChanged':
       return t('chart.gridNotChanged')
+    case 'notationNeedsKey':
+      return format('chart.notationNeedsKey', {
+        notation: notationShortName(printNotation.value),
+      })
+    case 'notationUnsupportedQuality':
+      return t('chart.notationUnsupportedQuality')
   }
 }
 
@@ -370,6 +396,13 @@ function onInstrumentChange(value: unknown): void {
   if (value === 'guitar' || value === 'piano') {
     instrumentTouched.value = true
     printInstrument.value = value
+  }
+}
+
+function onNotationChange(value: unknown): void {
+  if (isNotationSystem(value)) {
+    notationTouched.value = true
+    printNotation.value = value
   }
 }
 
@@ -453,8 +486,11 @@ const activeOptionsSummary = computed(() => {
     if (single === null) return null
     const parts: string[] = []
     const keyText =
-      formatPrintKeySummary(single.soundingKeyLabel, single.effectiveCapo, single.shapeKeyLabel) ??
-      singleShiftLabel.value
+      formatPrintKeySummary(
+        single.soundingKeyDisplay,
+        single.effectiveCapo,
+        single.shapeKeyDisplay,
+      ) ?? singleShiftLabel.value
     if (keyText !== null) parts.push(keyText)
     parts.push(instLabel)
     if (displayMode.value === 'lyricsOnly') parts.push(t('print.option.lyricsOnly'))
@@ -481,6 +517,7 @@ const safariPrintHref = computed(() => {
         query: buildSetlistPrintQuery({
           mode: setlistMode.value,
           instrument: printInstrument.value,
+          notation: printNotation.value,
           display: displayMode.value,
           columns: columns.value,
           size: textSize.value,
@@ -503,6 +540,7 @@ const safariPrintHref = computed(() => {
           shift: preparedSingle.value?.openingKeyLabel === null ? sessionSemitones.value : 0,
           capo: preparedSingle.value?.capoApplicable ? preparedSingle.value.effectiveCapo : null,
           instrument: printInstrument.value,
+          notation: printNotation.value,
           display: displayMode.value,
           columns: columns.value,
           size: textSize.value,
@@ -838,6 +876,25 @@ function onPrintNow(): void {
               </NativeSelect>
             </label>
 
+            <label class="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+              <span>{{ t('settings.notation') }}</span>
+              <NativeSelect
+                class="min-h-11 w-48"
+                :model-value="printNotation"
+                :aria-label="t('settings.notation')"
+                data-testid="print-notation"
+                @update:model-value="onNotationChange"
+              >
+                <option
+                  v-for="option in NOTATION_OPTIONS"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ t(option.labelKey) }}
+                </option>
+              </NativeSelect>
+            </label>
+
             <div class="flex flex-col gap-1">
               <span id="print-single-show" class="text-xs font-medium text-muted-foreground">
                 {{ t('print.option.display') }}
@@ -943,6 +1000,25 @@ function onPrintNow(): void {
                 </ToggleGroupItem>
               </ToggleGroup>
             </div>
+
+            <label class="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+              <span>{{ t('settings.notation') }}</span>
+              <NativeSelect
+                class="min-h-11 w-48"
+                :model-value="printNotation"
+                :aria-label="t('settings.notation')"
+                data-testid="print-notation"
+                @update:model-value="onNotationChange"
+              >
+                <option
+                  v-for="option in NOTATION_OPTIONS"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ t(option.labelKey) }}
+                </option>
+              </NativeSelect>
+            </label>
 
             <template v-if="setlistMode === 'floor'">
               <label class="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
@@ -1192,9 +1268,9 @@ function onPrintNow(): void {
           :alternate-title="preparedSingle.alternateTitle"
           :credits="preparedSingle.credits"
           :arrangement-name="preparedSingle.arrangementName"
-          :sounding-key-label="preparedSingle.soundingKeyLabel"
+          :sounding-key-label="preparedSingle.soundingKeyDisplay"
           :effective-capo="preparedSingle.effectiveCapo"
-          :shape-key-label="preparedSingle.shapeKeyLabel"
+          :shape-key-label="preparedSingle.shapeKeyDisplay"
           :tempo="preparedSingle.tempo"
           :tempo-is-bpm="preparedSingle.tempoIsBpm"
           :time="preparedSingle.time"

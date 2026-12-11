@@ -1,7 +1,7 @@
 import type { LocationQuery } from 'vue-router'
 
 import { documentTitleFor, format, t } from '@/copy/en'
-import { formatDuration, isKeyValue } from '@/music/light'
+import { formatDuration, isKeyValue, isNotationSystem, type NotationSystem } from '@/music/light'
 import type { SetlistDurationSummary } from '@/setlists/duration'
 
 export type PrintTextSize = 'compact' | 'standard' | 'large'
@@ -58,6 +58,7 @@ export interface SinglePrintQuery {
   readonly shift: number
   readonly capo: number | null
   readonly instrument: PrintInstrumentOption | null
+  readonly notation: NotationSystem | null
   readonly display: PrintDisplay
   readonly columns: PrintColumns
   readonly size: PrintTextSize
@@ -66,6 +67,7 @@ export interface SinglePrintQuery {
 export interface SetlistPrintQuery {
   readonly mode: SetlistPrintMode
   readonly instrument: PrintInstrumentOption | null
+  readonly notation: NotationSystem | null
   readonly display: PrintDisplay
   readonly columns: PrintColumns
   readonly size: PrintTextSize
@@ -283,6 +285,10 @@ function parseInstrumentParam(raw: string | null): PrintInstrumentOption | null 
   return null
 }
 
+function parseNotationParam(raw: string | null): NotationSystem | null {
+  return isNotationSystem(raw) ? raw : null
+}
+
 function parseColumnsParam(raw: string | null): PrintColumns {
   return raw === '2' ? 2 : 1
 }
@@ -305,6 +311,7 @@ export function parseSetlistPrintQuery(query: LocationQuery): SetlistPrintQuery 
   return {
     mode: parseSetlistPrintMode(query),
     instrument: parseInstrumentParam(firstQueryString(query, 'instrument')),
+    notation: parseNotationParam(firstQueryString(query, 'notation')),
     display: showRaw === 'lyricsOnly' ? 'lyricsOnly' : 'chordsAndLyrics',
     columns: parseColumnsParam(firstQueryString(query, 'columns')),
     size: parseTextSizeParam(firstQueryString(query, 'size')),
@@ -341,6 +348,7 @@ export function parseSinglePrintQuery(query: LocationQuery): SinglePrintQuery {
     shift,
     capo,
     instrument: parseInstrumentParam(firstQueryString(query, 'instrument')),
+    notation: parseNotationParam(firstQueryString(query, 'notation')),
     display,
     columns: parseColumnsParam(firstQueryString(query, 'columns')),
     size: parseTextSizeParam(firstQueryString(query, 'size')),
@@ -354,6 +362,7 @@ export function buildSinglePrintQuery(
     shift: number
     capo: number | null
     instrument: PrintInstrumentOption
+    notation?: NotationSystem
     display: PrintDisplay
     columns: PrintColumns
     size: PrintTextSize
@@ -365,6 +374,7 @@ export function buildSinglePrintQuery(
   if (state.shift !== 0) query.shift = String(((state.shift % 12) + 12) % 12)
   if (state.capo !== null && state.capo > 0) query.capo = String(state.capo)
   query.instrument = state.instrument
+  if (state.notation !== undefined && state.notation !== 'english') query.notation = state.notation
   if (state.display !== 'chordsAndLyrics') query.show = state.display
   if (state.columns !== 1) query.columns = String(state.columns)
   if (state.size !== 'standard') query.size = state.size
@@ -375,6 +385,7 @@ export function buildSetlistPrintQuery(
   state: Readonly<{
     mode: SetlistPrintMode
     instrument: PrintInstrumentOption
+    notation?: NotationSystem
     display: PrintDisplay
     columns: PrintColumns
     size: PrintTextSize
@@ -388,6 +399,7 @@ export function buildSetlistPrintQuery(
     mode: state.mode,
     instrument: state.instrument,
   }
+  if (state.notation !== undefined && state.notation !== 'english') query.notation = state.notation
   if (state.mode === 'floor') {
     if (!state.showTiming) query.timing = '0'
     if (!state.showCues) query.cues = '0'
@@ -416,12 +428,15 @@ export interface PrintLineLike {
   readonly kind: string
   readonly text?: string
   readonly style?: string
+  readonly label?: string | null
   readonly items?: readonly PrintLyricsItemLike[]
+  readonly lines?: readonly PrintLineLike[]
 }
 
 export interface PrintSectionBlockLike<TLine extends PrintLineLike = PrintLineLike> {
   readonly kind: string | null
   readonly label: string | null
+  readonly setup?: boolean
   readonly lines: readonly TLine[]
 }
 
@@ -506,6 +521,36 @@ function lyricLineCharsAndMarks(line: PrintLineLike): { chars: number; hasMarks:
   return { chars, hasMarks }
 }
 
+function estimatePrintLineHeightPt(line: PrintLineLike, m: PrintColumnMetrics): number {
+  if (line.kind === 'lyrics') {
+    const { chars, hasMarks } = lyricLineCharsAndMarks(line)
+    const wrappedRows = Math.max(1, Math.ceil(Math.max(1, chars) / m.charsPerLine))
+    return wrappedRows * (hasMarks ? m.chordRowPt : m.lyricRowPt)
+  }
+  if (line.kind === 'comment' || line.kind === 'chorusRecall') {
+    const wrappedRows = Math.max(
+      1,
+      Math.ceil(Math.max(1, (line.text ?? '').length) / m.charsPerLine),
+    )
+    return wrappedRows * m.lyricRowPt
+  }
+  if (line.kind === 'vocalCue') {
+    let cueHeight = m.cardChromePt
+    for (const inner of line.lines ?? []) {
+      cueHeight += estimatePrintLineHeightPt(inner, m)
+    }
+    return cueHeight
+  }
+  if (line.kind === 'literal' || line.kind === 'unreadable') {
+    const rows = (line.text ?? '').split('\n').length
+    return Math.max(1, rows) * m.literalRowPt
+  }
+  if (line.kind === 'spacer') {
+    return m.spacerPt
+  }
+  return m.lyricRowPt
+}
+
 /**
  * Estimates a section block's rendered vertical height in points inside one column of a
  * 2-column US Letter/A4 chart spread.
@@ -515,27 +560,10 @@ export function estimatePrintBlockHeightPt(
   textSize: PrintTextSize,
 ): number {
   const m = TWO_COLUMN_METRICS[textSize]
-  const hasCard = block.label !== null || block.kind !== null
+  const hasCard = block.label !== null || block.kind !== null || block.setup === true
   let total = hasCard ? m.cardChromePt : m.looseChromePt
   for (const line of block.lines) {
-    if (line.kind === 'lyrics') {
-      const { chars, hasMarks } = lyricLineCharsAndMarks(line)
-      const wrappedRows = Math.max(1, Math.ceil(Math.max(1, chars) / m.charsPerLine))
-      total += wrappedRows * (hasMarks ? m.chordRowPt : m.lyricRowPt)
-    } else if (line.kind === 'comment' || line.kind === 'chorusRecall') {
-      const wrappedRows = Math.max(
-        1,
-        Math.ceil(Math.max(1, (line.text ?? '').length) / m.charsPerLine),
-      )
-      total += wrappedRows * m.lyricRowPt
-    } else if (line.kind === 'literal' || line.kind === 'unreadable') {
-      const rows = (line.text ?? '').split('\n').length
-      total += Math.max(1, rows) * m.literalRowPt
-    } else if (line.kind === 'spacer') {
-      total += m.spacerPt
-    } else {
-      total += m.lyricRowPt
-    }
+    total += estimatePrintLineHeightPt(line, m)
   }
   return total
 }
@@ -546,7 +574,7 @@ function splitHeaderlessStanzas<
 >(blocks: readonly TBlock[]): TBlock[] {
   const result: TBlock[] = []
   for (const block of blocks) {
-    if (block.kind !== null || block.label !== null) {
+    if (block.kind !== null || block.label !== null || block.setup === true) {
       result.push(block)
       continue
     }

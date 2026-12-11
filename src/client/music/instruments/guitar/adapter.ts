@@ -2,6 +2,7 @@ import { chromaOf } from '../../theory/keys'
 import { shapeChord } from '../../theory/capo'
 import type { ChordSymbol } from '../../types'
 import type { InstrumentAdapter, Unavailable } from '../types'
+import { matchCustomChord } from './define'
 import {
   MOVABLE_TEMPLATES,
   OPEN_SHAPES,
@@ -21,7 +22,7 @@ export interface GuitarDiagram {
     readonly fromString: number
     readonly toString: number
   } | null
-  readonly source: 'open' | 'movable' | 'slash'
+  readonly source: 'open' | 'movable' | 'slash' | 'custom'
   readonly capo: number
   /** The shape actually fingered (after the capo). */
   readonly shape: ChordSymbol
@@ -116,14 +117,26 @@ function lookup(shape: ChordSymbol): Omit<GuitarDiagram, 'status' | 'capo' | 'sh
   return best
 }
 
-/** Guitar chord diagrams from the original collection (MUS-05). Never invents a shape. */
+/** Guitar chord diagrams from the original collection + `{define}` overrides (MUS-05, EDT-11). */
 export const guitar: InstrumentAdapter<GuitarDiagram> = {
   id: 'guitar',
   supportsCapo: true,
-  diagram(sounding, { capo, regionKey }) {
+  diagram(sounding, { capo, regionKey, customChords }) {
+    const shape = shapeChord(sounding, capo, regionKey)
+    const custom = matchCustomChord(shape, customChords)
+    if (custom !== null) {
+      return {
+        status: 'ok',
+        frets: custom.frets,
+        baseFret: custom.baseFret,
+        barre: null,
+        source: 'custom',
+        capo,
+        shape,
+      }
+    }
     if (sounding.quality === null)
       return { status: 'unavailable', reason: 'notAChord' } satisfies Unavailable
-    const shape = shapeChord(sounding, capo, regionKey)
     const found = lookup(shape)
     if (found === null) return { status: 'unavailable', reason: 'noVoicing' }
     return { status: 'ok', ...found, capo, shape }

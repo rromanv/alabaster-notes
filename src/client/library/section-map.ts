@@ -1,9 +1,13 @@
 import { t, type CopyKey } from '@/copy/en'
+import { parseCommentSectionHeading, SECTION_COMMENT_RE } from '@/music/light'
+
+export { parseCommentSectionHeading, SECTION_COMMENT_RE }
 
 export const SECTION_HEADINGS: Readonly<Record<string, CopyKey>> = {
   verse: 'section.verse',
   chorus: 'section.chorus',
   bridge: 'section.bridge',
+  harmony: 'section.harmony',
   tab: 'section.tab',
   grid: 'section.grid',
   intro: 'section.intro',
@@ -36,6 +40,8 @@ export interface BlockHeader<TLine extends DisplayLineLike = DisplayLineLike> {
 export interface DisplaySection<TLine extends DisplayLineLike = DisplayLineLike> {
   readonly kind: string | null
   readonly label: string | null
+  readonly setup?: boolean
+  readonly recalled?: boolean
   readonly lines: readonly TLine[]
 }
 
@@ -54,8 +60,6 @@ const INTRO_RE = /^(?:intro|introducci[oó]n)\b/i
 const OUTRO_RE = /^(?:outro|ending|final|coda)\b/i
 const INSTRUMENTAL_RE = /^(?:instrumental|interlude|interludio|solo|turnaround)\b/i
 const TRAILING_NUM_RE = /\b(\d+)\s*$/
-const SECTION_COMMENT_RE =
-  /^(?:intro(?:ducci[oó]n)?|verse|estrofa|verso|pre[\s-]?(?:chorus|coro)|post[\s-]?(?:chorus|coro)|chorus|coro|refrain|estribillo|refr[aá]n|bridge|puente|instrumental|interlude|interludio|solo|turnaround|breakdown|reprise|tag|vamp|coda|outro|ending|final)(?:\s+(?:\d+[a-z]?|[a-z]|\(\d+x\)|\d+x))?\s*:?$/i
 
 export function inferCommentSectionKind(label: string): string {
   const trimmed = label.trim()
@@ -67,15 +71,6 @@ export function inferCommentSectionKind(label: string): string {
   if (INSTRUMENTAL_RE.test(trimmed)) return 'instrumental'
   if (OUTRO_RE.test(trimmed)) return 'outro'
   return 'part'
-}
-
-export function parseCommentSectionHeading(line: DisplayLineLike): string | null {
-  if (line.kind !== 'comment') return null
-  if (line.style !== 'plain' && line.style !== 'box') return null
-  if (typeof line.text !== 'string') return null
-  const trimmed = line.text.trim()
-  if (trimmed.length === 0 || !SECTION_COMMENT_RE.test(trimmed)) return null
-  return trimmed.replace(/:\s*$/, '')
 }
 
 function trimSpacers<TLine extends DisplayLineLike>(lines: readonly TLine[]): TLine[] {
@@ -97,7 +92,7 @@ export function expandDisplaySections<TLine extends DisplayLineLike>(
   const expanded: DisplaySection<TLine>[] = []
 
   for (const block of blocks) {
-    if (block.kind !== null || block.label !== null) {
+    if (block.kind !== null || block.label !== null || block.setup === true) {
       expanded.push(block)
       continue
     }
@@ -162,6 +157,7 @@ export function sectionTone(block: BlockHeader): SectionTone {
     block.kind === 'intro' ||
     block.kind === 'outro' ||
     block.kind === 'instrumental' ||
+    block.kind === 'harmony' ||
     block.kind === 'tab' ||
     block.kind === 'grid'
   ) {
@@ -192,6 +188,7 @@ function classifyBaseCode(block: BlockHeader, label: string): string {
   if (block.kind === 'bridge' || BRIDGE_RE.test(trimmed)) return 'B'
   if (block.kind === 'instrumental' || INSTRUMENTAL_RE.test(trimmed)) return 'Inst'
   if (block.kind === 'outro' || OUTRO_RE.test(trimmed)) return 'O'
+  if (block.kind === 'harmony') return 'Voc'
   if (block.kind === 'tab') return 'Tab'
   if (block.kind === 'grid') return 'Grid'
   const firstWord = trimmed.split(/\s+/)[0] ?? trimmed

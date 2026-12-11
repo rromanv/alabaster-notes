@@ -1,5 +1,5 @@
 import { analyzeChord } from '@/music'
-import { KEY_VALUE } from '@/music/light'
+import { KEY_VALUE, normalizeSolfegeKey } from '@/music/light'
 
 import type { ImportExtension } from './read-files'
 
@@ -40,6 +40,8 @@ const DIRECTIVE_NAMES = new Set([
   'eov',
   'sob',
   'eob',
+  'soh',
+  'eoh',
   'sot',
   'eot',
   'sog',
@@ -88,12 +90,16 @@ const HEADER_VALUES: Readonly<Record<string, RegExp>> = {
 
 const BRACKETED_KEY = /^\[([^[\]]*)\]$/
 
-/** Normalizes an OnSong `Key:` value, stripping one outer `[…]` pair only when the key is valid. */
+/**
+ * Normalizes an OnSong `Key:` value, stripping one outer `[…]` pair and converting Solfège keys
+ * (`Sol`, `Lam`, `Si bemol`) to canonical English (`G`, `Am`, `Bb`) when valid.
+ */
 export function normalizeOnSongKeyValue(raw: string): string | null {
   const trimmed = raw.trim()
   const bracketed = BRACKETED_KEY.exec(trimmed)
   const candidate = bracketed === null ? trimmed : (bracketed[1] ?? '').trim()
-  return KEY_VALUE.test(candidate) ? candidate : null
+  if (KEY_VALUE.test(candidate)) return candidate
+  return normalizeSolfegeKey(candidate)
 }
 
 /** The header a line names (`key`, `artist`…), lower-cased, whatever its value; or null. */
