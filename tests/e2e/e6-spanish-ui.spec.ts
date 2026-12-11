@@ -168,9 +168,12 @@ test('E6: Spanish UI switch, offline persistence, localized dates, 390px layout 
     return label ? label.scrollWidth <= label.clientWidth + 1 : false
   })
   expect(favedClip).toBe(true)
+  // Close the open swipe drawer (restoring favorite state), then open an unswiped song row.
+  await favSwipeBtn.click()
+  await expect(favToggle).toHaveAttribute('aria-pressed', 'false')
 
   // Song View + Chord Diagram Popover + Chart Editor ("Fuente") + Performance Mode + Print Preview in Spanish.
-  await firstRow.getByRole('link').first().click()
+  await page.getByTestId('song-row').nth(1).getByRole('link').first().click()
   await expect(page.getByTestId('song-view')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   expect(await interactiveTargetsUnder44(page)).toEqual([])
@@ -195,7 +198,8 @@ test('E6: Spanish UI switch, offline persistence, localized dates, 390px layout 
   await page.getByTestId('perform-song').click()
   await expect(page.getByTestId('perf-footer')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
-  await page.getByRole('button', { name: tEs('perform.exit') }).click()
+  await expect(page.getByTestId('perf-exit')).toHaveAttribute('aria-label', tEs('perform.exit'))
+  await page.getByTestId('perf-exit').click()
   await expect(page.getByTestId('song-view')).toBeVisible()
 
   // Print Preview in Spanish.
