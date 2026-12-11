@@ -806,3 +806,53 @@ test('B3-12. while a confirmed switch waits on the network, the chart takes noth
     release()
   }
 })
+
+test('E4-1. Visual ↔ Source round-trip preserves {define}, {chorus}, setup {comment}, and {soh}…{eoh} without spurious custom warning', async () => {
+  const page = await enrolledOffline()
+  await openEditor(page, 6)
+  const e4Source = [
+    '{title: E4 Round Trip}',
+    '{key: G}',
+    '{define: Cadd9 base-fret 1 frets x 3 2 0 3 3}',
+    '{c: Acoustic intro}',
+    '',
+    '{soh: Intro}',
+    '[G]Ooh',
+    '{eoh}',
+    '{start_of_chorus}',
+    '[G]Every [Cadd9]note',
+    '{soh: BGVs}',
+    '[D]Hallelujah',
+    '{eoh}',
+    '{end_of_chorus}',
+    '{chorus}',
+  ].join('\n')
+
+  await page.getByTestId('mode-source').click()
+  await replaceChart(page, e4Source)
+  await page.reload()
+
+  // Switch back to Visual: zero unsupported-directive confirmation dialog or customFormatting warning
+  await page.getByTestId('mode-visual').click()
+  await expect(page.getByTestId('confirm-dialog')).toHaveCount(0)
+  await expect(visual(page)).toBeVisible()
+  await expect(page.getByTestId('editor-notice')).toHaveCount(0)
+  await expect(visual(page).locator('.ce-kept-meta')).toContainText('{define: Cadd9')
+
+  // Edit a lyric line inside Visual mode and verify directives round-trip byte-for-byte
+  const lyric = visual(page).locator('.ce-lyric', { hasText: 'Ooh' })
+  await lyric.click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' ah')
+  await savedState(page)
+
+  const expected = e4Source.replace('[G]Ooh', '[G]Ooh ah')
+  expect(await storedSource(page, arrangementOf(6))).toBe(expected)
+
+  // Preview renders setup banner, vocal cue (both original & recalled chorus), and expanded chorus
+  await page.getByTestId('mode-preview').click()
+  await expect(page.getByTestId('chart-setup-banner')).toContainText('Acoustic intro')
+  await expect(page.getByTestId('chart-vocal-cue')).toHaveCount(2)
+  await expect(page.getByTestId('chart-vocal-cue').first()).toContainText('BGVs')
+  await expect(page.locator('[data-recalled="true"]')).toContainText('Every')
+})
