@@ -11,7 +11,9 @@ import {
   buildSetlistPrintTitle,
   buildSinglePrintQuery,
   buildSinglePrintTitle,
+  buildTwoColumnSpreads,
   CUE_UNIT_WEIGHT,
+  estimatePrintBlockHeightPt,
   formatPrintKeySummary,
   formatSetlistRuntimeSummary,
   isIosStandalonePwa,
@@ -554,6 +556,95 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
     expect(isIosStandalonePwa(fakeSafariIos)).toBe(false)
   })
 
+  it('packs 2-column chart spreads across balanced 1-page and sequential multi-page spreads without splitting sections', () => {
+    const chordLine = (text: string, chord = 'G') => ({
+      kind: 'lyrics',
+      items: [{ kind: 'unit' as const, segments: [{ text, mark: { text: chord } }] }],
+    })
+    const lyricOnlyLine = (text: string) => ({
+      kind: 'lyrics',
+      items: [{ kind: 'unit' as const, segments: [{ text, mark: null }] }],
+    })
+    const makeBlock = (label: string, lineCount: number, withChords = true) => ({
+      kind: 'verse' as string | null,
+      label: label as string | null,
+      lines: Array.from({ length: lineCount }, (_, idx) =>
+        withChords
+          ? chordLine(`Line ${idx + 1} of ${label} sung together`)
+          : lyricOnlyLine(`Line ${idx + 1} of ${label} sung together`),
+      ),
+    })
+
+    // Typical 4-section song fits in 1 balanced 2-column spread
+    const normalBlocks = [
+      makeBlock('Verse 1', 4),
+      makeBlock('Chorus', 4),
+      makeBlock('Verse 2', 4),
+      makeBlock('Bridge', 4),
+    ]
+    const normalSpreads = buildTwoColumnSpreads(normalBlocks, { textSize: 'standard' })
+    expect(normalSpreads).toHaveLength(1)
+    expect(normalSpreads[0]?.left.map((b) => b.label)).toEqual(['Verse 1', 'Chorus'])
+    expect(normalSpreads[0]?.right.map((b) => b.label)).toEqual(['Verse 2', 'Bridge'])
+
+    // Long 12-section worship chart (~50 chord lines, Battle Belongs scale) packs cleanly into 2
+    // sequential spreads in Standard (left -> right -> page 2 left -> page 2 right) with zero lost blocks
+    const longBlocks = [
+      makeBlock('Intro', 1),
+      makeBlock('Verse 1', 4),
+      makeBlock('Verse 2', 4),
+      makeBlock('Chorus 1', 6),
+      makeBlock('Verse 3', 4),
+      makeBlock('Verse 4', 4),
+      makeBlock('Chorus 2', 6),
+      makeBlock('Bridge', 12),
+      makeBlock('Chorus 3', 6),
+      makeBlock('Outro', 2),
+    ]
+    const longStandard = buildTwoColumnSpreads(longBlocks, {
+      textSize: 'standard',
+      hasCopyright: true,
+    })
+    expect(longStandard).toHaveLength(2)
+    expect(
+      longStandard.flatMap((spread) => [...spread.left, ...spread.right]).map((b) => b.label),
+    ).toEqual(longBlocks.map((b) => b.label))
+    expect(longStandard[0]?.left.length).toBeGreaterThan(0)
+    expect(longStandard[0]?.right.length).toBeGreaterThan(0)
+    expect(longStandard[1]?.left.length).toBeGreaterThan(0)
+    expect(longStandard[1]?.right.length).toBeGreaterThan(0)
+
+    // Lyrics-only lines take less vertical height than chord+lyric lines
+    const chordBlockHeight = estimatePrintBlockHeightPt(makeBlock('Verse 1', 4, true), 'standard')
+    const lyricBlockHeight = estimatePrintBlockHeightPt(makeBlock('Verse 1', 4, false), 'standard')
+    expect(lyricBlockHeight).toBeLessThan(chordBlockHeight)
+
+    // Headerless stanza-separated song splits across left & right columns at blank-line spacers
+    const headerless = [
+      {
+        kind: null,
+        label: null,
+        lines: [
+          chordLine('Stanza one line one'),
+          chordLine('Stanza one line two'),
+          { kind: 'spacer' },
+          chordLine('Stanza two line one'),
+          chordLine('Stanza two line two'),
+        ],
+      },
+    ]
+    const headerlessSpreads = buildTwoColumnSpreads(headerless, { textSize: 'standard' })
+    expect(headerlessSpreads).toHaveLength(1)
+    expect(headerlessSpreads[0]?.left).toHaveLength(1)
+    expect(headerlessSpreads[0]?.right).toHaveLength(1)
+
+    // Single-section song stays intact in left column; oversized single sections still terminate
+    const single = buildTwoColumnSpreads([makeBlock('Solo', 30)], { textSize: 'large' })
+    expect(single).toHaveLength(1)
+    expect(single[0]?.left).toHaveLength(1)
+    expect(single[0]?.right).toHaveLength(0)
+  })
+
   it('enforces structural @media print rules in src/client/styles/print.css', () => {
     expect(PRINT_CSS).toContain('@layer theme, base, components, utilities;')
     expect(PRINT_CSS).toContain('@page {\n  margin: 12mm;\n}')
@@ -562,8 +653,13 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
     expect(PRINT_CSS).toContain("[data-print-size='compact'] [data-testid='chart']")
     expect(PRINT_CSS).toContain("[data-print-size='large'] [data-testid='chart']")
     expect(PRINT_CSS).toContain(
-      "[data-print-columns='2'] [data-testid='chart'] {\n  column-count: 2;",
+      '.print-chart-spread {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));',
     )
+    expect(PRINT_CSS).toContain(
+      '.print-chart-spread {\n    display: grid !important;\n    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;',
+    )
+    // CSS multi-column `column-count` breaks inside iOS WebKit paginated print; must stay absent.
+    expect(PRINT_CSS).not.toContain('column-count:')
     expect(PRINT_CSS).toContain(
       '.print-page-break {\n    break-before: page;\n    page-break-before: always;\n  }',
     )

@@ -971,26 +971,36 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     expect(largePx).toBeGreaterThan(compactPx)
 
     // Enable 2 columns, check axe & zero horizontal overflow across 390 / 820 / 1280 px,
-    // plus verify 2 columns render immediately and Key controls stay on 1 row at 390 px!
+    // plus verify 2 columns render physically side-by-side via CSS Grid and Key stays on 1 row!
     await page.getByTestId('print-columns-2').click()
     expect(await seriousAxeViolations(page, 'e3-single-print-dark')).toEqual([])
     for (const width of [390, 820, 1280]) {
       await page.setViewportSize({ width, height: 900 })
       const metrics = await page.evaluate(() => {
-        const chartEl = document.querySelector<HTMLElement>("[data-testid='chart']")
+        const spread = document.querySelector<HTMLElement>("[data-testid='print-chart-spread']")
+        const leftCol = document.querySelector<HTMLElement>("[data-testid='print-chart-col-left']")
+        const rightCol = document.querySelector<HTMLElement>(
+          "[data-testid='print-chart-col-right']",
+        )
         const down = document.querySelector<HTMLElement>("[data-testid='print-transpose-down']")
         const select = document.querySelector<HTMLElement>("[data-testid='print-key-select']")
         const up = document.querySelector<HTMLElement>("[data-testid='print-transpose-up']")
+        const spreadStyle = spread ? getComputedStyle(spread) : null
         return {
           overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-          chartColumns: chartEl ? getComputedStyle(chartEl).columnCount : null,
+          spreadDisplay: spreadStyle?.display ?? null,
+          leftRect: leftCol ? leftCol.getBoundingClientRect() : null,
+          rightRect: rightCol ? rightCol.getBoundingClientRect() : null,
           downTop: down ? down.getBoundingClientRect().top : null,
           selectTop: select ? select.getBoundingClientRect().top : null,
           upTop: up ? up.getBoundingClientRect().top : null,
         }
       })
       expect(metrics.overflow).toBeLessThanOrEqual(0)
-      expect(metrics.chartColumns).toBe('2')
+      expect(metrics.spreadDisplay).toBe('grid')
+      expect(metrics.leftRect).not.toBeNull()
+      expect(metrics.rightRect).not.toBeNull()
+      expect(metrics.rightRect?.left ?? 0).toBeGreaterThan(metrics.leftRect?.right ?? 0)
       expect(metrics.downTop).not.toBeNull()
       expect(metrics.selectTop).not.toBeNull()
       expect(metrics.upTop).not.toBeNull()
@@ -1014,7 +1024,8 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       await page.evaluate(() => (window as unknown as { __e3PrintCalls: number }).__e3PrintCalls),
     ).toBe(1)
 
-    // Emulate @media print: verify chrome hidden, crisp white paper & dark ink despite Dark Mode, 2-col block layout
+    // Emulate @media print: verify chrome hidden, crisp white paper & dark ink despite Dark Mode,
+    // and true side-by-side 2-column CSS Grid layout (no broken WebKit column-count)
     await page.emulateMedia({ media: 'print' })
     const singlePrintMetrics = await page.evaluate(() => {
       const sidebar = document.querySelector<HTMLElement>("[data-testid='sidebar']")
@@ -1022,10 +1033,14 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       const paper = document.querySelector<HTMLElement>("[data-testid='print-paper']")
       const singleSheet = document.querySelector<HTMLElement>("[data-testid='print-sheet-single']")
       const chartEl = document.querySelector<HTMLElement>("[data-testid='chart']")
+      const spread = document.querySelector<HTMLElement>("[data-testid='print-chart-spread']")
+      const leftCol = document.querySelector<HTMLElement>("[data-testid='print-chart-col-left']")
+      const rightCol = document.querySelector<HTMLElement>("[data-testid='print-chart-col-right']")
       const bodyStyle = getComputedStyle(document.body)
       const paperStyle = paper ? getComputedStyle(paper) : null
       const sheetStyle = singleSheet ? getComputedStyle(singleSheet) : null
       const chartStyle = chartEl ? getComputedStyle(chartEl) : null
+      const spreadStyle = spread ? getComputedStyle(spread) : null
       return {
         sidebarDisplay: sidebar ? getComputedStyle(sidebar).display : 'missing',
         toolbarDisplay: toolbar ? getComputedStyle(toolbar).display : 'missing',
@@ -1034,7 +1049,9 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
         paperColor: paperStyle?.color ?? null,
         sheetDisplay: sheetStyle?.display ?? null,
         chartDisplay: chartStyle?.display ?? null,
-        chartColumns: chartStyle?.columnCount ?? null,
+        spreadDisplay: spreadStyle?.display ?? null,
+        leftRightEdge: leftCol ? leftCol.getBoundingClientRect().right : null,
+        rightLeftEdge: rightCol ? rightCol.getBoundingClientRect().left : null,
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       }
     })
@@ -1050,8 +1067,17 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     expect(isPureWhite(singlePrintMetrics.paperColor)).toBe(false)
     expect(singlePrintMetrics.sheetDisplay).toBe('block')
     expect(singlePrintMetrics.chartDisplay).toBe('block')
-    expect(singlePrintMetrics.chartColumns).toBe('2')
+    expect(singlePrintMetrics.spreadDisplay).toBe('grid')
+    expect(singlePrintMetrics.leftRightEdge).not.toBeNull()
+    expect(singlePrintMetrics.rightLeftEdge).not.toBeNull()
+    expect(singlePrintMetrics.rightLeftEdge ?? 0).toBeGreaterThan(
+      singlePrintMetrics.leftRightEdge ?? 0,
+    )
     expect(singlePrintMetrics.overflow).toBeLessThanOrEqual(0)
+    if (ENGINE === 'chromium') {
+      const singlePdf = await page.pdf({ format: 'Letter', printBackground: true })
+      expect(countPdfPages(singlePdf)).toBe(1)
+    }
     await page.emulateMedia({ media: 'screen' })
 
     // Verify canonical Dexie arrangement source is untouched

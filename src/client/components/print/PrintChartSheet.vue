@@ -3,8 +3,10 @@ import { computed } from 'vue'
 
 import ChartView from '@/components/music/ChartView.vue'
 import { t } from '@/copy/en'
-import type { ChartLayout } from '@/music'
+import { expandDisplaySections } from '@/library/section-map'
+import type { ChartLayout, LayoutBlock } from '@/music'
 import {
+  buildTwoColumnSpreads,
   formatPrintKeySummary,
   formatPrintTempo,
   type PrintColumns,
@@ -45,17 +47,39 @@ const metaItems = computed(() => {
   if (props.durationLabel !== null) items.push(props.durationLabel)
   return items
 })
+
+function sliceLayout(blocks: readonly LayoutBlock[]): ChartLayout {
+  return {
+    ...props.layout,
+    blocks,
+    notices: [],
+  }
+}
+
+const twoColumnSpreads = computed(() => {
+  if (props.columns !== 2) return []
+  const expanded = expandDisplaySections(props.layout.blocks)
+  return buildTwoColumnSpreads(expanded, {
+    textSize: props.textSize,
+    hasAlternateTitle: Boolean(props.alternateTitle),
+    hasCue: Boolean(props.cue),
+    hasCopyright: Boolean(props.copyright),
+  }).map((spread) => ({
+    leftLayout: sliceLayout(spread.left),
+    rightLayout: sliceLayout(spread.right),
+  }))
+})
 </script>
 
 <template>
   <article
     :class="[
-      'flex flex-col gap-4 print:block print:space-y-4',
+      'flex flex-col gap-3 print:block print:space-y-2.5',
       props.pageBreak ? 'print-page-break' : '',
     ]"
     data-testid="print-chart-sheet"
   >
-    <header class="flex flex-col gap-1.5 border-b border-border pb-3">
+    <header class="flex flex-col gap-1.5 border-b border-border pb-2.5 print:gap-1 print:pb-2">
       <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <div class="flex min-w-0 flex-wrap items-baseline gap-2">
           <h2 class="text-xl font-bold tracking-tight text-foreground wrap-anywhere">
@@ -134,7 +158,35 @@ const metaItems = computed(() => {
       :data-print-size="props.textSize"
       data-print-chart=""
     >
-      <ChartView :layout="props.layout" :interactive-chords="false" />
+      <div
+        v-if="props.columns === 2 && twoColumnSpreads.length > 0"
+        class="flex flex-col gap-3 print:block"
+        data-testid="print-chart-spreads"
+      >
+        <div
+          v-for="(spread, spreadIndex) in twoColumnSpreads"
+          :key="`spread-${spreadIndex}`"
+          :class="[
+            'print-chart-spread',
+            spreadIndex > 0
+              ? 'print-page-break border-t border-dashed border-border pt-3 print:border-t-0 print:pt-0'
+              : '',
+          ]"
+          data-testid="print-chart-spread"
+        >
+          <div class="print-chart-col" data-testid="print-chart-col-left">
+            <ChartView :layout="spread.leftLayout" :interactive-chords="false" />
+          </div>
+          <div class="print-chart-col" data-testid="print-chart-col-right">
+            <ChartView
+              v-if="spread.rightLayout.blocks.length > 0"
+              :layout="spread.rightLayout"
+              :interactive-chords="false"
+            />
+          </div>
+        </div>
+      </div>
+      <ChartView v-else :layout="props.layout" :interactive-chords="false" />
     </div>
 
     <footer

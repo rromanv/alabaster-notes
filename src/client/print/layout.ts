@@ -401,6 +401,273 @@ export function buildSetlistPrintQuery(
   return query
 }
 
+export interface PrintLyricsSegmentLike {
+  readonly text: string
+  readonly mark: unknown
+}
+
+export interface PrintLyricsItemLike {
+  readonly kind: 'gap' | 'unit'
+  readonly text?: string
+  readonly segments?: readonly PrintLyricsSegmentLike[]
+}
+
+export interface PrintLineLike {
+  readonly kind: string
+  readonly text?: string
+  readonly style?: string
+  readonly items?: readonly PrintLyricsItemLike[]
+}
+
+export interface PrintSectionBlockLike<TLine extends PrintLineLike = PrintLineLike> {
+  readonly kind: string | null
+  readonly label: string | null
+  readonly lines: readonly TLine[]
+}
+
+export interface TwoColumnChartSpread<TBlock extends PrintSectionBlockLike> {
+  readonly left: readonly TBlock[]
+  readonly right: readonly TBlock[]
+}
+
+export interface TwoColumnSpreadOptions {
+  readonly textSize: PrintTextSize
+  readonly hasAlternateTitle?: boolean
+  readonly hasCue?: boolean
+  readonly hasCopyright?: boolean
+}
+
+interface PrintColumnMetrics {
+  readonly charsPerLine: number
+  readonly chordRowPt: number
+  readonly lyricRowPt: number
+  readonly cardChromePt: number
+  readonly looseChromePt: number
+  readonly literalRowPt: number
+  readonly spacerPt: number
+}
+
+const TWO_COLUMN_METRICS: Readonly<Record<PrintTextSize, PrintColumnMetrics>> = {
+  compact: {
+    charsPerLine: 44,
+    chordRowPt: 24.5,
+    lyricRowPt: 13.5,
+    cardChromePt: 28,
+    looseChromePt: 8,
+    literalRowPt: 12,
+    spacerPt: 10,
+  },
+  standard: {
+    charsPerLine: 38,
+    chordRowPt: 29,
+    lyricRowPt: 15.5,
+    cardChromePt: 30,
+    looseChromePt: 9,
+    literalRowPt: 13.5,
+    spacerPt: 11,
+  },
+  large: {
+    charsPerLine: 32,
+    chordRowPt: 35.5,
+    lyricRowPt: 18.5,
+    cardChromePt: 33,
+    looseChromePt: 10,
+    literalRowPt: 15.5,
+    spacerPt: 12,
+  },
+}
+
+// US Letter printable body height = 792pt - 68pt (2 x 12mm margins) = 724pt;
+// keep a ~34pt cushion for browser print headers/footers and font metric variance.
+const PRINT_PAGE_BODY_PT = 690
+const PRINT_BASE_HEADER_PT = 86
+const PRINT_ALT_TITLE_PT = 20
+const PRINT_CUE_PT = 34
+const PRINT_COPYRIGHT_PT = 26
+
+function lyricLineCharsAndMarks(line: PrintLineLike): { chars: number; hasMarks: boolean } {
+  let chars = 0
+  let hasMarks = false
+  for (const item of line.items ?? []) {
+    if (item.kind === 'gap') {
+      chars += (item.text ?? '').length
+    } else {
+      for (const seg of item.segments ?? []) {
+        let chordLen = 0
+        if (seg.mark !== null && seg.mark !== undefined) {
+          hasMarks = true
+          const markText = (seg.mark as { readonly text?: unknown }).text
+          if (typeof markText === 'string') chordLen = markText.length + 1
+        }
+        chars += Math.max(seg.text.length, chordLen)
+      }
+    }
+  }
+  return { chars, hasMarks }
+}
+
+/**
+ * Estimates a section block's rendered vertical height in points inside one column of a
+ * 2-column US Letter/A4 chart spread.
+ */
+export function estimatePrintBlockHeightPt(
+  block: PrintSectionBlockLike,
+  textSize: PrintTextSize,
+): number {
+  const m = TWO_COLUMN_METRICS[textSize]
+  const hasCard = block.label !== null || block.kind !== null
+  let total = hasCard ? m.cardChromePt : m.looseChromePt
+  for (const line of block.lines) {
+    if (line.kind === 'lyrics') {
+      const { chars, hasMarks } = lyricLineCharsAndMarks(line)
+      const wrappedRows = Math.max(1, Math.ceil(Math.max(1, chars) / m.charsPerLine))
+      total += wrappedRows * (hasMarks ? m.chordRowPt : m.lyricRowPt)
+    } else if (line.kind === 'comment' || line.kind === 'chorusRecall') {
+      const wrappedRows = Math.max(
+        1,
+        Math.ceil(Math.max(1, (line.text ?? '').length) / m.charsPerLine),
+      )
+      total += wrappedRows * m.lyricRowPt
+    } else if (line.kind === 'literal' || line.kind === 'unreadable') {
+      const rows = (line.text ?? '').split('\n').length
+      total += Math.max(1, rows) * m.literalRowPt
+    } else if (line.kind === 'spacer') {
+      total += m.spacerPt
+    } else {
+      total += m.lyricRowPt
+    }
+  }
+  return total
+}
+
+function splitHeaderlessStanzas<
+  TLine extends PrintLineLike,
+  TBlock extends PrintSectionBlockLike<TLine>,
+>(blocks: readonly TBlock[]): TBlock[] {
+  const result: TBlock[] = []
+  for (const block of blocks) {
+    if (block.kind !== null || block.label !== null) {
+      result.push(block)
+      continue
+    }
+    const hasSpacer = block.lines.some((line) => line.kind === 'spacer')
+    if (!hasSpacer) {
+      result.push(block)
+      continue
+    }
+    let current: TLine[] = []
+    for (const line of block.lines) {
+      if (line.kind === 'spacer') {
+        if (current.length > 0) {
+          result.push({ ...block, lines: current })
+          current = []
+        }
+      } else {
+        current.push(line)
+      }
+    }
+    if (current.length > 0) result.push({ ...block, lines: current })
+  }
+  return result
+}
+
+function findBalancedSplitIndex(
+  heights: readonly number[],
+  start: number,
+  end: number,
+): { splitIndex: number; maxHeight: number } {
+  const count = end - start
+  if (count <= 1) {
+    return { splitIndex: end, maxHeight: heights[start] ?? 0 }
+  }
+  let total = 0
+  for (let i = start; i < end; i += 1) total += heights[i] ?? 0
+
+  let bestSplit = start + 1
+  let bestMax = Number.POSITIVE_INFINITY
+  let leftSum = 0
+  for (let split = start + 1; split < end; split += 1) {
+    leftSum += heights[split - 1] ?? 0
+    const rightSum = total - leftSum
+    const maxCol = Math.max(leftSum, rightSum)
+    // Prefer slightly taller left column on ties so reading balance feels natural.
+    if (maxCol < bestMax || (maxCol === bestMax && leftSum >= rightSum)) {
+      bestMax = maxCol
+      bestSplit = split
+    }
+  }
+  return { splitIndex: bestSplit, maxHeight: bestMax }
+}
+
+/**
+ * Packs expanded chart blocks into page-sized 2-column spreads so iOS/macOS Safari and Chromium
+ * render true side-by-side 2-column pages via CSS Grid (avoiding WebKit's broken multi-column
+ * `column-count` print pagination) with left->right->next-page reading order and intact cards.
+ */
+export function buildTwoColumnSpreads<
+  TLine extends PrintLineLike,
+  TBlock extends PrintSectionBlockLike<TLine>,
+>(blocks: readonly TBlock[], options: TwoColumnSpreadOptions): TwoColumnChartSpread<TBlock>[] {
+  const units = splitHeaderlessStanzas(blocks)
+  if (units.length === 0) return []
+
+  const heights = units.map((block) => estimatePrintBlockHeightPt(block, options.textSize))
+  const headerPt =
+    PRINT_BASE_HEADER_PT +
+    (options.hasAlternateTitle ? PRINT_ALT_TITLE_PT : 0) +
+    (options.hasCue ? PRINT_CUE_PT : 0)
+  const page1BudgetPt = Math.max(320, PRINT_PAGE_BODY_PT - headerPt)
+  const nextPageBudgetPt = PRINT_PAGE_BODY_PT - 15
+  const footerPt = options.hasCopyright ? PRINT_COPYRIGHT_PT : 0
+
+  const spreads: TwoColumnChartSpread<TBlock>[] = []
+  let cursor = 0
+  let pageIndex = 0
+
+  while (cursor < units.length) {
+    const baseBudget = pageIndex === 0 ? page1BudgetPt : nextPageBudgetPt
+    const finalPageBudget = Math.max(240, baseBudget - footerPt)
+
+    // If all remaining blocks fit on this page in a balanced 2-column spread, emit it and finish.
+    const balanced = findBalancedSplitIndex(heights, cursor, units.length)
+    if (balanced.maxHeight <= finalPageBudget || units.length - cursor === 1) {
+      spreads.push({
+        left: units.slice(cursor, balanced.splitIndex),
+        right: units.slice(balanced.splitIndex),
+      })
+      break
+    }
+
+    // Otherwise pack left column then right column sequentially for this page's height budget.
+    const left: TBlock[] = []
+    let leftHeight = 0
+    while (cursor < units.length) {
+      const h = heights[cursor] ?? 0
+      if (left.length > 0 && leftHeight + h > baseBudget) break
+      const block = units[cursor]
+      if (block !== undefined) left.push(block)
+      leftHeight += h
+      cursor += 1
+    }
+
+    const right: TBlock[] = []
+    let rightHeight = 0
+    while (cursor < units.length) {
+      const h = heights[cursor] ?? 0
+      if (right.length > 0 && rightHeight + h > baseBudget) break
+      const block = units[cursor]
+      if (block !== undefined) right.push(block)
+      rightHeight += h
+      cursor += 1
+    }
+
+    spreads.push({ left, right })
+    pageIndex += 1
+  }
+
+  return spreads
+}
+
 /**
  * Rewrites an `https://` URL to Apple's `x-safari-https://` scheme so an iOS/iPadOS Home Screen
  * standalone PWA breaks out of `manifest.scope: "/"` and hands the page directly to Safari.
