@@ -139,11 +139,15 @@ const description = computed(() => {
       </text>
     </svg>
     <figcaption
-      v-if="ok !== null && ok.capo > 0 && !props.hideCapoCaption"
-      class="text-sm text-muted-foreground"
-      data-testid="guitar-capo"
+      v-if="ok !== null && (ok.source === 'custom' || (ok.capo > 0 && !props.hideCapoCaption))"
+      class="flex flex-wrap items-center justify-center gap-x-2 text-xs text-muted-foreground"
     >
-      {{ format('diagram.capo', { fret: ok.capo }) }}
+      <span v-if="ok.source === 'custom'" data-testid="guitar-custom-shape">
+        {{ t('diagram.guitar.customShape') }}
+      </span>
+      <span v-if="ok.capo > 0 && !props.hideCapoCaption" data-testid="guitar-capo">
+        {{ format('diagram.capo', { fret: ok.capo }) }}
+      </span>
     </figcaption>
     <p v-if="ok === null" class="text-sm text-muted-foreground" data-testid="diagram-unavailable">
       {{ t('diagram.unavailable') }}

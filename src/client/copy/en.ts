@@ -1359,6 +1359,32 @@ export const proposed = {
   'print.meta.emptyCell': '—',
   'print.meta.separator': '·',
   'print.missingBadge': 'Missing',
+
+  // Slice E4: Notation systems & ChordPro directives (MUS-10, EDT-11)
+  'settings.notation': 'Chord notation',
+  'settings.notationHelp':
+    'Choose how chords appear on this device. Your saved charts stay untouched.',
+  'notation.english': 'English (C D E)',
+  'notation.solfege': 'Solfège (Do Re Mi)',
+  'notation.german': 'German (H)',
+  'notation.nashville': 'Nashville (1 4 5)',
+  'notation.roman': 'Roman (I IV V)',
+  'notation.short.nashville': 'Nashville numbers',
+  'notation.short.roman': 'Roman numerals',
+  'chart.setupBanner': 'Notes',
+  'section.harmony': 'Vocal cue',
+  'chart.notationNeedsKey':
+    'Add a key to view chords in {notation}. Chords are shown in English for now.',
+  'chart.notationUnsupportedQuality':
+    'Some chords can’t be shown as Roman numerals, so they stay in English.',
+  'diagram.guitar.customShape': 'Custom shape',
+  'diagram.popover.soundingOnly': 'Sounds {chord}',
+  'editor.role.define': 'Custom chord',
+  'editor.role.chorusRecall': 'Chorus recall',
+  'lint.invalidDefine':
+    'This custom chord definition can’t be read. Check the chord name and fret numbers.',
+  'import.flag.keyNormalized':
+    'Line {line}: a solfège key was converted to English so transposition and notation switching work.',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const

@@ -16,6 +16,8 @@ const ALIASES: Readonly<Record<string, string>> = {
   eov: 'end_of_verse',
   sob: 'start_of_bridge',
   eob: 'end_of_bridge',
+  soh: 'start_of_harmony',
+  eoh: 'end_of_harmony',
   sot: 'start_of_tab',
   eot: 'end_of_tab',
   sog: 'start_of_grid',
@@ -109,6 +111,10 @@ export function classify(name: string, viaMeta: boolean, selector: string | null
     Object.hasOwn(COMMENT_STYLES, name) ||
     FORMATTING.has(name) ||
     ['key', 'capo', 'transpose', 'chorus'].includes(name)
+  // Selector-qualified `{soh-Female}` / `{eoh-Female}` stay kept (never open/close sections).
+  if (selector !== null && (name === 'start_of_harmony' || name === 'end_of_harmony')) {
+    return { kind: 'kept', known }
+  }
   // Section delimiters keep their meaning with a selector (`{sog-guitar}`): every section is
   // shown, so a selector never hides where a block starts or ends (PR Round 3).
   if (name.startsWith('start_of_')) return { kind: 'sectionStart', known }

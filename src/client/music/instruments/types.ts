@@ -1,4 +1,5 @@
 import type { ChordSymbol, MusicKey } from '../types'
+import type { CustomChordDefinition } from './guitar/define'
 
 export type UnavailableReason = 'noVoicing' | 'notAChord'
 
@@ -11,6 +12,8 @@ export interface InstrumentContext {
   readonly capo: number
   /** The key in effect where the chord sits (after transposition), for shape spelling. */
   readonly regionKey: MusicKey | null
+  /** Optional chart-defined `{define}` shapes for guitar lookup (EDT-11). */
+  readonly customChords?: readonly CustomChordDefinition[]
 }
 
 /**

@@ -335,7 +335,7 @@ describe('Slice E2: Offline Tuner Dialog & Song View Integration', () => {
     deniedWrapper.unmount()
   })
 
-  it('opens Tuner from SongView overflow menu, persists perf.tunerPreset, and returns focus on close', async () => {
+  it('omits Tuner from SongView overflow menu and persists perf.tunerPreset from ToolsView', async () => {
     app = await libraryApp(
       [song(1, { title: 'Amazing Grace' }), chart(1, 1, '{title: Amazing Grace}\n[G]Amazing')],
       `/songs/${songId(1)}`,
@@ -345,18 +345,23 @@ describe('Slice E2: Offline Tuner Dialog & Song View Integration', () => {
       expect(app?.wrapper.find('[data-testid="song-more"]').exists()).toBe(true)
     })
 
-    const moreBtn = app.wrapper.get('[data-testid="song-more"]').element as HTMLButtonElement
     await app.wrapper.get('[data-testid="song-more"]').trigger('click')
     await vi.waitFor(() => {
-      expect(document.querySelector('[data-testid="song-open-tuner"]')).not.toBeNull()
+      expect(document.querySelector('[data-testid="song-menu"]')).not.toBeNull()
     })
-    must(document.querySelector<HTMLElement>('[data-testid="song-open-tuner"]')).click()
+    expect(document.querySelector('[data-testid="song-open-tuner"]')).toBeNull()
 
+    await app.router.push('/tools')
+    await app.settle()
     await vi.waitFor(() => {
-      expect(document.querySelector('[data-testid="tuner-dialog"]')).not.toBeNull()
+      expect(app?.wrapper.find('[data-testid="tools-tab-tuner"]').exists()).toBe(true)
     })
+    await app.wrapper.get('[data-testid="tools-tab-tuner"]').trigger('click')
+    await vi.waitFor(() => {
+      expect(app?.wrapper.find('[data-testid="tuner-preset-violin"]').exists()).toBe(true)
+    })
+    await app.wrapper.get('[data-testid="tuner-preset-violin"]').trigger('click')
 
-    must(document.querySelector<HTMLButtonElement>('[data-testid="tuner-preset-violin"]')).click()
     const { handle } = await app.enrolled.connection()
     await vi.waitFor(async () => {
       const saved = await readPreference(
@@ -366,12 +371,6 @@ describe('Slice E2: Offline Tuner Dialog & Song View Integration', () => {
       )
       expect(saved).toBe('violin')
     })
-
-    must(document.querySelector<HTMLButtonElement>('[data-testid="tuner-close"]')).click()
-    await vi.waitFor(() => {
-      expect(document.querySelector('[data-testid="tuner-dialog"]')).toBeNull()
-    })
-    expect(document.activeElement).toBe(moreBtn)
   })
 
   it('runs standalone Metronome and Tuner in ToolsView and stops audio/mic when switching segments', async () => {

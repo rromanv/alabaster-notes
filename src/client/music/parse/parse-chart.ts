@@ -260,8 +260,12 @@ interface Builder {
   readonly keyEvents: KeyEvent[]
   readonly sections: ChartSection[]
   openSection: number | null
+  /** Line index of a nested standalone `{soh}` inside an open non-harmony section, or `null`. */
+  openHarmony: number | null
   capo: number | null
 }
+
+const HEX_COLOR_RE = /^#[0-9a-f]{3,8}$/i
 
 /** Records one directive (its reading and its lexer span) and applies its effects. */
 function addDirective(
@@ -269,11 +273,17 @@ function addDirective(
   tag: TagView,
   token: Extract<LexToken, { kind: 'directive' }>,
   line: number,
+  standalone: boolean,
 ): number {
   const span = readDirective(token.inner, token.start + 1)
   const viaMeta = span.name === 'meta'
   const name = viaMeta ? (span.metaName ?? '') : normaliseName(tag.name)
-  const classified = classify(name, viaMeta && name !== 'key', tag.selector)
+  const rawClassified = classify(name, viaMeta && name !== 'key', tag.selector)
+  // `{soh}`/`{eoh}` act as block delimiters only when standalone on their own line; inline
+  // SongBook highlight pairs (`[G]Sing {soh}(Louder){eoh} now`) stay `kept` inside lyric tokens.
+  const isHarmonyTag = name === 'start_of_harmony' || name === 'end_of_harmony'
+  const classified =
+    isHarmonyTag && !standalone ? { kind: 'kept' as const, known: true } : rawClassified
   // `{start_of_verse label="…"}` has attributes and no value.
   const value = Object.keys(tag.attributes).length > 0 ? '' : span.value
   const index = builder.directives.length
@@ -320,11 +330,28 @@ function addDirective(
       builder.issues.push({ code: 'transposeInstruction', line, text: span.value })
       break
     case 'sectionStart': {
+      const kind = sectionKindOf(name)
+      const rawLabel = value !== '' ? value : (tag.attributes.label ?? '')
+      const label = kind === 'harmony' && HEX_COLOR_RE.test(rawLabel) ? '' : rawLabel
+      // Nested standalone `{soh}` inside a non-harmony section stays inside its parent section
+      // without creating an overlapping ChartSection (`sectionStart` does not push a section here).
+      if (kind === 'harmony' && builder.openSection !== null) {
+        const parent = builder.sections[builder.openSection]
+        if (parent?.kind === 'harmony' || builder.openHarmony !== null) {
+          builder.issues.push({ code: 'sectionMismatch', line })
+        } else {
+          builder.openHarmony = line
+        }
+        break
+      }
+      if (builder.openHarmony !== null) {
+        builder.issues.push({ code: 'sectionMismatch', line })
+        builder.openHarmony = null
+      }
       // A section opened inside another closes the first one (B1 PLAN.md §3.3).
       if (builder.openSection !== null) builder.issues.push({ code: 'sectionMismatch', line })
-      const label = value !== '' ? value : (tag.attributes.label ?? '')
       builder.sections.push({
-        kind: sectionKindOf(name),
+        kind,
         label: label === '' ? null : label,
         startLine: line,
         endLine: line,
@@ -333,8 +360,29 @@ function addDirective(
       break
     }
     case 'sectionEnd': {
+      const endKind = sectionKindOf(name)
+      if (endKind === 'harmony') {
+        if (builder.openHarmony !== null) {
+          builder.openHarmony = null
+          break
+        }
+        const open =
+          builder.openSection === null ? undefined : builder.sections[builder.openSection]
+        if (open?.kind === 'harmony') {
+          extendOpenSection(builder, line)
+          builder.openSection = null
+        } else {
+          // Stray `{eoh}` emits sectionMismatch without closing an enclosing non-harmony section.
+          builder.issues.push({ code: 'sectionMismatch', line })
+        }
+        break
+      }
+      if (builder.openHarmony !== null) {
+        builder.issues.push({ code: 'sectionMismatch', line })
+        builder.openHarmony = null
+      }
       const open = builder.openSection === null ? undefined : builder.sections[builder.openSection]
-      if (open === undefined || open.kind !== sectionKindOf(name)) {
+      if (open === undefined || open.kind !== endKind) {
         builder.issues.push({ code: 'sectionMismatch', line })
       }
       extendOpenSection(builder, line)
@@ -386,6 +434,7 @@ export function parseChart(source: string): ParsedChart {
     keyEvents: [],
     sections: [],
     openSection: null,
+    openHarmony: null,
     capo: null,
   }
   for (const index of [...blanked].sort((a, b) => a - b)) {
@@ -464,7 +513,11 @@ export function parseChart(source: string): ParsedChart {
         const tag = view.tags[tagIndex]
         tagIndex += 1
         if (tag === undefined) continue
-        const directive = addDirective(builder, tag, token, index)
+        const standalone =
+          view.onlyTags &&
+          view.tags.length === 1 &&
+          text.slice(token.start, token.end) === text.trim()
+        const directive = addDirective(builder, tag, token, index, standalone)
         directiveIndexes.push(directive)
         lyricTokens.push({ kind: 'directive', directive, start: token.start, end: token.end })
       } else if (token.kind === 'chord') {
@@ -493,6 +546,9 @@ export function parseChart(source: string): ParsedChart {
       ? { kind: 'directive', index, section, directives: directiveIndexes }
       : { kind: 'lyrics', index, section, tokens: lyricTokens }
   })
+  if (builder.openHarmony !== null) {
+    builder.issues.push({ code: 'sectionMismatch', line: lines.length - 1 })
+  }
   if (builder.openSection !== null) {
     builder.issues.push({ code: 'sectionMismatch', line: lines.length - 1 })
   }

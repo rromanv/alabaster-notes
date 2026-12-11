@@ -418,6 +418,7 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
       shift: 2,
       capo: 4,
       instrument: 'piano',
+      notation: null,
       display: 'lyricsOnly',
       columns: 2,
       size: 'compact',
@@ -428,6 +429,7 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
         shift: '99',
         capo: '99',
         instrument: 'drums',
+        notation: 'unknown',
         show: 'other',
         columns: '3',
         size: 'huge',
@@ -438,6 +440,7 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
       shift: 0,
       capo: null,
       instrument: null,
+      notation: null,
       display: 'chordsAndLyrics',
       columns: 1,
       size: 'standard',
@@ -449,6 +452,7 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
       shift: 0,
       capo: 2,
       instrument: 'guitar',
+      notation: 'nashville',
       display: 'lyricsOnly',
       columns: 2,
       size: 'large',
@@ -459,14 +463,45 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
       shift: 0,
       capo: 2,
       instrument: 'guitar',
+      notation: 'nashville',
       display: 'lyricsOnly',
       columns: 2,
       size: 'large',
     })
 
+    const explicitEnglishSingle = buildSinglePrintQuery({
+      arrangementId: null,
+      key: null,
+      shift: 0,
+      capo: null,
+      instrument: 'guitar',
+      notation: 'english',
+      display: 'chordsAndLyrics',
+      columns: 1,
+      size: 'standard',
+    })
+    expect(explicitEnglishSingle.notation).toBe('english')
+    expect(parseSinglePrintQuery(explicitEnglishSingle).notation).toBe('english')
+
+    const explicitEnglishSetlist = buildSetlistPrintQuery({
+      mode: 'floor',
+      instrument: 'guitar',
+      notation: 'english',
+      display: 'chordsAndLyrics',
+      columns: 1,
+      size: 'standard',
+      includeToc: true,
+      showTiming: true,
+      showCues: true,
+      showNotes: true,
+    })
+    expect(explicitEnglishSetlist.notation).toBe('english')
+    expect(parseSetlistPrintQuery(explicitEnglishSetlist).notation).toBe('english')
+
     const setlistQuery = buildSetlistPrintQuery({
       mode: 'booklet',
       instrument: 'piano',
+      notation: 'solfege',
       display: 'lyricsOnly',
       columns: 2,
       size: 'compact',
@@ -478,6 +513,7 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
     expect(parseSetlistPrintQuery(setlistQuery)).toEqual({
       mode: 'booklet',
       instrument: 'piano',
+      notation: 'solfege',
       display: 'lyricsOnly',
       columns: 2,
       size: 'compact',
@@ -501,6 +537,7 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
     expect(parseSetlistPrintQuery(floorQuery)).toEqual({
       mode: 'floor',
       instrument: 'guitar',
+      notation: null,
       display: 'chordsAndLyrics',
       columns: 1,
       size: 'standard',

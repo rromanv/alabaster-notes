@@ -129,18 +129,26 @@
   display: block;
 }
 
-[data-print-paper] [data-testid='chart'] > section {
+[data-print-paper] [data-testid='chart'] > section,
+[data-print-paper] [data-testid='chart'] > aside {
   margin-top: 0;
   margin-bottom: 0.5rem;
 }
 
-[data-print-paper] [data-testid='chart'] > section:last-child {
+[data-print-paper] [data-testid='chart'] > section:last-child,
+[data-print-paper] [data-testid='chart'] > aside:last-child {
   margin-bottom: 0;
 }
 
-[data-print-paper] [data-testid='chart-section-card'] {
+[data-print-paper] [data-testid='chart-section-card'],
+[data-print-paper] [data-testid='chart-setup-banner'] {
   padding: 0.5rem 0.65rem;
   border-radius: 0.5rem;
+}
+
+[data-print-paper] [data-testid='chart-vocal-cue'] {
+  padding: 0.35rem 0.55rem;
+  border-radius: 0.375rem;
 }
 
 [data-print-paper] [data-testid='chart-section-card'] > h3 {
@@ -227,16 +235,19 @@
     line-height: 1.22;
   }
 
-  [data-print-paper] [data-print-columns='2'] [data-testid='chart'] > section {
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart'] > section,
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart'] > aside {
     margin-bottom: 0.45rem;
   }
 
-  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'] {
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'],
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-setup-banner'] {
     padding: 0.4rem 0.5rem;
     border-radius: 0.45rem;
   }
 
-  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'] > h3 {
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'] > h3,
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-setup-banner'] > p:first-child {
     margin-bottom: 0.25rem;
     font-size: 0.625rem;
   }
@@ -391,12 +402,14 @@
     display: block !important;
   }
 
-  [data-testid='chart'] > section {
+  [data-testid='chart'] > section,
+  [data-testid='chart'] > aside {
     margin-top: 0;
     margin-bottom: 0.5rem;
   }
 
-  [data-testid='chart'] > section:last-child {
+  [data-testid='chart'] > section:last-child,
+  [data-testid='chart'] > aside:last-child {
     margin-bottom: 0;
   }
 
@@ -406,6 +419,8 @@
   }
 
   [data-testid='chart-section-card'],
+  [data-testid='chart-setup-banner'],
+  [data-testid='chart-vocal-cue'],
   [data-testid='chart-lyrics'],
   [data-testid='floor-sheet-row'],
   [data-testid='booklet-toc-row'] {
@@ -421,6 +436,8 @@
   }
 
   [data-testid='chart-section-card'] > h3,
+  [data-testid='chart-setup-banner'],
+  [data-testid='chart-vocal-cue'],
   [data-print-badge] {
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;

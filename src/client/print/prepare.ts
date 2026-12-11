@@ -2,12 +2,14 @@ import type { ResolvedSetlistEntry } from '@/db/library/live'
 import type { ArrangementRecord, SongRecord } from '@/db/records'
 import {
   formatKey,
+  formatKeyInNotation,
   layoutChart,
   parseChart,
   planTransposition,
   shapeKey as shapeKeyOf,
   type ChartLayout,
   type ChartNotice,
+  type NotationSystem,
   type ParsedChart,
 } from '@/music'
 import { formatDuration, parseDurationSeconds, parseTempoBpm } from '@/music/light'
@@ -47,11 +49,17 @@ export interface PrintableChartMeta {
   readonly alternateTitle: string | null
   readonly credits: string | null
   readonly arrangementName: string | null
+  /** Canonical English sounding key (used for `<NativeSelect>` and URL `key` query param). */
   readonly soundingKeyLabel: string | null
+  /** Display-formatted sounding key in the active print notation (for printed sheet badges). */
+  readonly soundingKeyDisplay: string | null
   readonly openingKeyLabel: string | null
   readonly effectiveCapo: number
   readonly capoApplicable: boolean
+  /** Canonical English guitar shape key. */
   readonly shapeKeyLabel: string | null
+  /** Display-formatted guitar shape key in the active print notation. */
+  readonly shapeKeyDisplay: string | null
   readonly tempo: string | null
   readonly tempoIsBpm: boolean
   readonly time: string | null
@@ -72,6 +80,7 @@ export interface SingleChartPrintInput {
   readonly arrangement: ArrangementRecord
   readonly showArrangementName: boolean
   readonly instrument: InstrumentId
+  readonly notation?: NotationSystem
   readonly sessionKey: string | null | undefined
   readonly sessionSemitones: number
   readonly sessionCapo: number | null
@@ -97,6 +106,7 @@ export interface PreparedSetlistBooklet {
 
 export interface SetlistBookletOptions {
   readonly instrument: InstrumentId
+  readonly notation?: NotationSystem
   readonly display: PrintDisplay
   readonly fallbackArrangementName: string
   readonly cache?: ChartParseCache
@@ -161,6 +171,7 @@ function resolveEntryPrintMeta(
   item: ResolvedSetlistEntry,
   position: number,
   instrument: InstrumentId,
+  notation: NotationSystem,
   display: PrintDisplay,
   fallbackArrangementName: string,
   cache: ChartParseCache,
@@ -216,9 +227,9 @@ function resolveEntryPrintMeta(
       title,
       arrangementName,
       status: item.status,
-      effectiveKey: sounding === null ? null : formatKey(sounding),
+      effectiveKey: sounding === null ? null : formatKeyInNotation(sounding, notation),
       effectiveCapo: resolved.effectiveCapo,
-      shapeKey: shape === null ? null : formatKey(shape),
+      shapeKey: shape === null ? null : formatKeyInNotation(shape, notation),
       tempo: timing.tempo,
       tempoIsBpm: timing.tempoIsBpm,
       time: timing.time,
@@ -233,6 +244,7 @@ function resolveEntryPrintMeta(
 /** Prepares a Single Transposed Chart without mutating canonical arrangement records. */
 export function prepareSingleChartPrint(input: SingleChartPrintInput): PreparedSingleChart {
   const cache = input.cache ?? createChartParseCache()
+  const notation: NotationSystem = input.notation ?? 'english'
   const parsed = cache.parse(input.arrangement)
   const resolved = resolvePerformanceDisplay({
     parsed,
@@ -244,7 +256,7 @@ export function prepareSingleChartPrint(input: SingleChartPrintInput): PreparedS
     sessionCapo: input.sessionCapo,
     display: input.display,
   })
-  const layout = layoutChart(parsed, resolved.options)
+  const layout = layoutChart(parsed, { ...resolved.options, notation })
   const timing = extractTimingAndDuration(parsed)
   const credits = joinUniqueCredits(
     parsed.metadata.artist,
@@ -263,10 +275,14 @@ export function prepareSingleChartPrint(input: SingleChartPrintInput): PreparedS
     credits,
     arrangementName: input.showArrangementName ? input.arrangement.name : null,
     soundingKeyLabel: layout.soundingKey === null ? null : formatKey(layout.soundingKey),
+    soundingKeyDisplay:
+      layout.soundingKey === null ? null : formatKeyInNotation(layout.soundingKey, notation),
     openingKeyLabel: resolved.openingKeyLabel,
     effectiveCapo: layout.capo,
     capoApplicable: supportsCapoFor(input.instrument),
     shapeKeyLabel: layout.shapeKey === null ? null : formatKey(layout.shapeKey),
+    shapeKeyDisplay:
+      layout.shapeKey === null ? null : formatKeyInNotation(layout.shapeKey, notation),
     tempo: timing.tempo,
     tempoIsBpm: timing.tempoIsBpm,
     time: timing.time,
@@ -286,6 +302,7 @@ export function prepareSetlistFloorRows(
   instrument: InstrumentId,
   fallbackArrangementName: string,
   cache: ChartParseCache = createChartParseCache(),
+  notation: NotationSystem = 'english',
 ): readonly FloorSheetRow[] {
   return entries.map(
     (item, index) =>
@@ -293,6 +310,7 @@ export function prepareSetlistFloorRows(
         item,
         index + 1,
         instrument,
+        notation,
         'chordsAndLyrics',
         fallbackArrangementName,
         cache,
@@ -306,6 +324,7 @@ export function prepareSetlistBooklet(
   options: SetlistBookletOptions,
 ): PreparedSetlistBooklet {
   const cache = options.cache ?? createChartParseCache()
+  const notation: NotationSystem = options.notation ?? 'english'
   const tocRows: FloorSheetRow[] = []
   const chartPages: BookletChartPage[] = []
   const capoApplicable = supportsCapoFor(options.instrument)
@@ -319,6 +338,7 @@ export function prepareSetlistBooklet(
       item,
       position,
       options.instrument,
+      notation,
       options.display,
       options.fallbackArrangementName,
       cache,
@@ -330,7 +350,7 @@ export function prepareSetlistBooklet(
       continue
     }
 
-    const layout = layoutChart(meta.parsed, meta.resolved.options)
+    const layout = layoutChart(meta.parsed, { ...meta.resolved.options, notation })
     const credits = joinUniqueCredits(
       meta.parsed.metadata.artist,
       meta.parsed.metadata.composer,
@@ -352,10 +372,14 @@ export function prepareSetlistBooklet(
       credits,
       arrangementName: meta.row.arrangementName,
       soundingKeyLabel: layout.soundingKey === null ? null : formatKey(layout.soundingKey),
+      soundingKeyDisplay:
+        layout.soundingKey === null ? null : formatKeyInNotation(layout.soundingKey, notation),
       openingKeyLabel: meta.resolved.openingKeyLabel,
       effectiveCapo: layout.capo,
       capoApplicable,
       shapeKeyLabel: layout.shapeKey === null ? null : formatKey(layout.shapeKey),
+      shapeKeyDisplay:
+        layout.shapeKey === null ? null : formatKeyInNotation(layout.shapeKey, notation),
       tempo: meta.row.tempo,
       tempoIsBpm: meta.row.tempoIsBpm,
       time: meta.row.time,

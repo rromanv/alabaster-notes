@@ -81,6 +81,7 @@ const FLAG_KEYS: Record<FlagCode, CopyKey> = {
   headerBraces: 'import.flag.headerBraces',
   headerValue: 'import.flag.headerValue',
   readAsDetails: 'import.flag.readAsDetails',
+  keyNormalized: 'import.flag.keyNormalized',
 }
 
 const c = computed(() => props.candidate)

@@ -1,4 +1,4 @@
-import { readHeader } from '@/music/light'
+import { isKeyValue, normalizeSolfegeKey, readHeader, scanSource } from '@/music/light'
 
 import {
   classifyLine,
@@ -32,6 +32,7 @@ export type FlagCode =
   | 'headerBraces'
   | 'headerValue'
   | 'readAsDetails'
+  | 'keyNormalized'
 
 export interface Flag {
   /** 1-based line in the original text. */
@@ -211,7 +212,13 @@ function headerDirective(line: string, flags: Flag[], lineNo: number): string {
   if (lower === 'ccli') return `{meta: ccli ${value}}`
   if (lower === 'key') {
     const normalized = normalizeOnSongKeyValue(value)
-    if (normalized !== null) return `{key: ${normalized}}`
+    if (normalized !== null) {
+      const stripped = value.replace(/^\[|\]$/g, '').trim()
+      if (!isKeyValue(stripped)) {
+        flags.push({ line: lineNo, code: 'keyNormalized' })
+      }
+      return `{key: ${normalized}}`
+    }
   }
   const directive = HEADER_DIRECTIVES[lower]
   if (directive !== undefined) return `{${directive}: ${value}}`
@@ -221,16 +228,57 @@ function headerDirective(line: string, flags: Flag[], lineNo: number): string {
 
 // Conversion -----------------------------------------------------------------------------------
 
+function normalizeChordProSolfegeKeys(text: string): {
+  readonly source: string
+  readonly flags: readonly Flag[]
+} {
+  const scan = scanSource(text)
+  const replacements: {
+    readonly start: number
+    readonly end: number
+    readonly value: string
+    readonly line: number
+  }[] = []
+  for (const field of scan.fields) {
+    if (field.field !== 'key') continue
+    if (isKeyValue(field.value)) continue
+    const normalized = normalizeSolfegeKey(field.value)
+    if (normalized === null) continue
+    const scannedLine = scan.lines[field.line]
+    if (scannedLine === undefined) continue
+    const lineStart = scannedLine.line.start
+    replacements.push({
+      start: lineStart + field.valueStart,
+      end: lineStart + field.valueEnd,
+      value: normalized,
+      line: field.line + 1,
+    })
+  }
+  if (replacements.length === 0) return { source: text, flags: [] }
+  let out = text
+  for (let i = replacements.length - 1; i >= 0; i -= 1) {
+    const rep = replacements[i]
+    if (rep === undefined) continue
+    out = `${out.slice(0, rep.start)}${rep.value}${out.slice(rep.end)}`
+  }
+  const flags: Flag[] = replacements.map((rep) => ({ line: rep.line, code: 'keyNormalized' }))
+  return { source: out, flags }
+}
+
 export function convert(
   text: string,
   format: ImportFormat,
   options: ConvertOptions = {},
 ): Conversion {
   if (format === 'chordpro') {
-    const title = titleOf(text)
+    const normalized = normalizeChordProSolfegeKeys(text)
+    const title = titleOf(normalized.source)
     // A chart with no {title} is named from its file: worth a look (§7.3).
-    const flags: Flag[] = title === null ? [{ line: 1, code: 'checkTitle' }] : []
-    return { source: text, title, suggestions: [], flags }
+    const flags: Flag[] = [
+      ...(title === null ? [{ line: 1, code: 'checkTitle' as const }] : []),
+      ...normalized.flags,
+    ]
+    return { source: normalized.source, title, suggestions: [], flags }
   }
   const accepted = options.accepted ?? new Set()
   const lines = linesOf(text)

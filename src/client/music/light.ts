@@ -21,7 +21,15 @@ export {
   type TimeSignature,
   type TimeSignatureDenominator,
 } from './source/timing'
-export { lyricsOf, readHeader, type ChartHeader, type HeaderField } from './source/header'
+export {
+  lyricsOf,
+  readHeader,
+  scanSource,
+  type ChartHeader,
+  type FieldDirective,
+  type HeaderField,
+  type Scan,
+} from './source/header'
 export {
   isWritableValue,
   LIST_FIELDS,
@@ -31,5 +39,16 @@ export {
   type EditableField,
   type UpdateResult,
 } from './source/directives-edit'
-export { isKeyValue, KEY_VALUE } from './source/key-grammar'
+export { isKeyValue, KEY_VALUE, normalizeSolfegeKey } from './source/key-grammar'
+export {
+  formatKeyLabelInNotation,
+  isNotationSystem,
+  NOTATION_SYSTEMS,
+  type NotationSystem,
+} from './source/notation-types'
+export {
+  parseCommentSectionHeading,
+  SECTION_COMMENT_RE,
+  type CommentHeadingLineLike,
+} from './source/section-heading'
 export { MAX_CHART_CHARS } from './limits'

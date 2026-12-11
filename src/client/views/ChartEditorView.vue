@@ -239,7 +239,8 @@ function cancelParse(): void {
   if (parseTimer !== null) timers.clear(parseTimer)
   parseTimer = null
 }
-const layout = computed(() => layoutChart(parsed.value, {}))
+const notation = usePreference('notation')
+const layout = computed(() => layoutChart(parsed.value, { notation: notation.value.value }))
 const problems = computed(() => chartProblems(parsed.value))
 /** Source mode: the cursor line's issue, and any issue with the whole chart (§4.3). */
 const lineIssue = computed(() => {

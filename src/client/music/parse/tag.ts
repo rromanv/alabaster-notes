@@ -35,6 +35,8 @@ const SHORT_FORMS: ReadonlyMap<string, string> = new Map([
   ['eov', 'end_of_verse'],
   ['sob', 'start_of_bridge'],
   ['eob', 'end_of_bridge'],
+  ['soh', 'start_of_harmony'],
+  ['eoh', 'end_of_harmony'],
   ['sot', 'start_of_tab'],
   ['eot', 'end_of_tab'],
   ['sog', 'start_of_grid'],

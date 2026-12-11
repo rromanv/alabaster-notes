@@ -63,6 +63,8 @@ describe('plain text', () => {
         'Luz',
         '',
         'Chorus',
+        'D',
+        'Luz',
         '',
       ].join('\n'),
     )

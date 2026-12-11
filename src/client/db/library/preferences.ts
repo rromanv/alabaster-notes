@@ -1,6 +1,7 @@
 import type { Dexie } from 'dexie'
 import { z } from 'zod'
 
+import { NOTATION_SYSTEMS, type NotationSystem } from '@/music/light'
 import {
   DEFAULT_PEDAL_BINDINGS,
   PEDAL_ACTIONS,
@@ -46,6 +47,7 @@ export const MAX_SONG_STAGE_OVERRIDES = 500
 export interface PreferenceValues {
   'app.theme': AppTheme
   instrument: 'guitar' | 'piano'
+  notation: NotationSystem
   'editor.mode': 'visual' | 'source'
   'perf.fontSize': PerfFontSize
   'perf.lineSpacing': PerfLineSpacing
@@ -75,6 +77,7 @@ export type PreferenceValue<K extends PreferenceKey> = PreferenceValues[K]
 export const BACKUP_PREFERENCE_KEYS = [
   'app.theme',
   'instrument',
+  'notation',
   'editor.mode',
   'perf.fontSize',
   'perf.lineSpacing',
@@ -204,6 +207,7 @@ export const PREFERENCE_SCHEMAS: {
 } = {
   'app.theme': z.enum(['system', 'light', 'dark']),
   instrument: z.enum(['guitar', 'piano']),
+  notation: z.enum(NOTATION_SYSTEMS),
   'editor.mode': z.enum(['visual', 'source']),
   'perf.fontSize': FontSizeSchema,
   'perf.lineSpacing': z.enum(['compact', 'normal', 'relaxed']),
@@ -222,6 +226,7 @@ export const PREFERENCE_SCHEMAS: {
 export const PREFERENCE_DEFAULTS: Readonly<PreferenceValues> = {
   'app.theme': 'system',
   instrument: 'guitar',
+  notation: 'english',
   'editor.mode': 'visual',
   'perf.fontSize': 18,
   'perf.lineSpacing': 'normal',

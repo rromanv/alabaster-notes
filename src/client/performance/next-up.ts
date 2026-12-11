@@ -1,5 +1,12 @@
 import type { ResolvedSetlistEntry } from '@/db/library/live'
-import { isKeyValue, KEY_VALUE, parseTempoBpm, readHeader } from '@/music/light'
+import {
+  formatKeyLabelInNotation,
+  isKeyValue,
+  KEY_VALUE,
+  parseTempoBpm,
+  readHeader,
+  type NotationSystem,
+} from '@/music/light'
 import { missingArrangementName } from '@/setlists/use-setlists'
 
 export interface NextUpInfo {
@@ -92,7 +99,11 @@ export function resolveNextUpKey(
 /** Builds metadata for the Performance Mode "Next up" footer from the next setlist entry. */
 export function buildNextUpInfo(
   nextEntry: ResolvedSetlistEntry | null,
-  options: { readonly capoApplicable: boolean; readonly fallbackArrangementName: string },
+  options: {
+    readonly capoApplicable: boolean
+    readonly fallbackArrangementName: string
+    readonly notation?: NotationSystem
+  },
 ): NextUpInfo | null {
   if (nextEntry === null) return null
   const title =
@@ -103,8 +114,12 @@ export function buildNextUpInfo(
     nextEntry.status === 'missing' || nextEntry.arrangement === null
       ? null
       : readHeader(nextEntry.arrangement.source)
-  const effectiveKey =
+  const rawEffectiveKey =
     header === null ? null : resolveNextUpKey(header.key, nextEntry.entry.keyOverride)
+  const effectiveKey =
+    rawEffectiveKey === null
+      ? null
+      : formatKeyLabelInNotation(rawEffectiveKey, options.notation ?? 'english')
   const rawCapo = options.capoApplicable ? (nextEntry.entry.capoOverride ?? 0) : 0
   const effectiveCapo = Math.min(11, Math.max(0, rawCapo))
   const rawTempo = header?.tempo?.trim() || null

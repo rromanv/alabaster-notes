@@ -1183,6 +1183,147 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
 
     expect(await session.violations()).toEqual([])
   })
+
+  test('Slice E4: offline notation switcher (5 systems), {define} custom diagram popover, {chorus} recall, setup banner, and {soh}…{eoh} vocal cues', async () => {
+    const E4_SOURCE = [
+      '{title: Song 1}',
+      '{key: G}',
+      '{define: Cadd9 base-fret 1 frets x 3 2 0 3 3}',
+      '{c: Acoustic pad intro}',
+      '',
+      '{soh: Opening Hum}',
+      '[G]Ooh',
+      '{eoh}',
+      '{start_of_chorus: Chorus}',
+      '[G]Grace [Cadd9]alone [D/F#]saves [Bm7]us',
+      '{soh: BGVs}',
+      '[C]Holy',
+      '{eoh}',
+      '{end_of_chorus}',
+      '{chorus: Final Chorus}',
+    ].join('\n')
+
+    session = await launch(profile)
+    const { page: setupPage } = session
+    await enrollAlice(setupPage, proxy.origin)
+    await setupPage.evaluate(
+      async ({ dbName, arrId, source }) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const req = indexedDB.open(dbName)
+          req.onsuccess = () => {
+            resolve(req.result)
+          }
+          req.onerror = () => {
+            reject(req.error ?? new Error('open failed'))
+          }
+        })
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction('arrangements', 'readwrite')
+          const store = tx.objectStore('arrangements')
+          const getReq = store.get(arrId)
+          getReq.onsuccess = () => {
+            const rec = getReq.result as Record<string, unknown> | undefined
+            if (rec) store.put({ ...rec, source })
+          }
+          tx.oncomplete = () => {
+            resolve()
+          }
+          tx.onerror = () => {
+            reject(tx.error ?? new Error('tx failed'))
+          }
+        })
+        db.close()
+      },
+      { dbName: `alabaster-library-${ALICE_LIBRARY}`, arrId: ALICE_ARR_1, source: E4_SOURCE },
+    )
+    await session.close()
+
+    session = await launch(profile, { offline: true, viewport: { width: 1280, height: 900 } })
+    const { page } = session
+
+    await page.goto(`${proxy.origin}/songs/${ALICE_SONG_1}`)
+    await expect(page.getByTestId('chart-setup-banner')).toContainText('Acoustic pad intro')
+    await expect(
+      page.locator('[data-section="harmony"][data-testid="chart-section-card"]'),
+    ).toBeVisible()
+    await expect(page.getByTestId('chart-vocal-cue')).toHaveCount(2)
+    await expect(page.getByTestId('chart-vocal-cue').first()).toContainText('BGVs')
+    await expect(page.locator('[data-recalled="true"]')).toContainText('Final Chorus')
+
+    // Switch across all 5 notation systems from Song View's More menu
+    const chords = () => page.getByTestId('chart-chord').allTextContents()
+    const pickSongNotation = async (system: string): Promise<void> => {
+      await page.getByTestId('song-more').click()
+      await page.getByTestId(`song-notation-${system}`).click()
+    }
+    expect(await chords()).toContain('D/F#')
+
+    await pickSongNotation('solfege')
+    await expect(page.getByTestId('song-key-pill')).toHaveText('Sol')
+    expect(await chords()).toContain('Re/Fa#')
+
+    await pickSongNotation('german')
+    expect(await chords()).toContain('Hm7')
+
+    await pickSongNotation('nashville')
+    expect(await chords()).toContain('5/7')
+
+    await pickSongNotation('roman')
+    expect(await chords()).toContain('V/7')
+
+    // Tap custom-defined Cadd9 (`IVadd9`) -> opens Custom shape popover with sounding English subtitle
+    await page
+      .getByTestId('chart-chord')
+      .filter({ hasText: /^IVadd9$/ })
+      .first()
+      .click()
+    const popover = page.getByTestId('chord-diagram-popover')
+    await expect(popover).toBeVisible()
+    await expect(popover.getByTestId('chord-popover-title')).toHaveText('IVadd9')
+    await expect(popover.getByTestId('chord-popover-subtitle')).toHaveText('Sounds Cadd9')
+    await expect(popover.getByTestId('guitar-custom-shape')).toHaveText(
+      t('diagram.guitar.customShape'),
+    )
+    await page.keyboard.press('Escape')
+
+    // Open Performance Mode -> verify Display Dialog notation switch + untouched canonical Dexie source
+    await page.getByTestId('perform-song').click()
+    await expect(page.getByTestId('performance-view')).toBeVisible()
+    expect(await page.getByTestId('chart-chord').allTextContents()).toContain('V/7')
+    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-notation').selectOption('english')
+    await page.getByRole('button', { name: t('action.done') }).click()
+    expect(await page.getByTestId('chart-chord').allTextContents()).toContain('D/F#')
+
+    const storedAfter = await page.evaluate(
+      async ({ dbName, arrId }) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const req = indexedDB.open(dbName)
+          req.onsuccess = () => {
+            resolve(req.result)
+          }
+          req.onerror = () => {
+            reject(req.error ?? new Error('open failed'))
+          }
+        })
+        const value = await new Promise<string | null>((resolve, reject) => {
+          const tx = db.transaction('arrangements', 'readonly')
+          const req = tx.objectStore('arrangements').get(arrId)
+          req.onsuccess = () => {
+            resolve((req.result as { source?: string } | undefined)?.source ?? null)
+          }
+          req.onerror = () => {
+            reject(req.error ?? new Error('get failed'))
+          }
+        })
+        db.close()
+        return value
+      },
+      { dbName: `alabaster-library-${ALICE_LIBRARY}`, arrId: ALICE_ARR_1 },
+    )
+    expect(storedAfter).toBe(E4_SOURCE)
+    expect(await session.violations()).toEqual([])
+  })
 })
 
 test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility', () => {

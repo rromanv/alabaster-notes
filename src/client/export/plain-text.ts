@@ -20,6 +20,7 @@ const SECTION_NAMES: Readonly<Record<string, CopyKey>> = {
   verse: 'section.verse',
   chorus: 'section.chorus',
   bridge: 'section.bridge',
+  harmony: 'section.harmony',
   tab: 'section.tab',
   grid: 'section.grid',
 }
@@ -58,6 +59,8 @@ function lineText(line: LayoutLine): string[] {
       return [line.text]
     case 'chorusRecall':
       return [line.label ?? t('chart.chorusRecall')]
+    case 'vocalCue':
+      return [line.label ?? t('section.harmony'), ...line.lines.flatMap(lineText)]
     case 'spacer':
       return ['']
   }

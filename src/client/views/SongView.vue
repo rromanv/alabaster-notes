@@ -13,7 +13,6 @@ import RenameDialog from '@/components/library/RenameDialog.vue'
 import ChartView from '@/components/music/ChartView.vue'
 import ChordDiagramPopover from '@/components/music/ChordDiagramPopover.vue'
 import SongMapRibbon from '@/components/music/SongMapRibbon.vue'
-import TunerDialog from '@/components/performance/TunerDialog.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -23,6 +22,8 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
@@ -43,6 +44,7 @@ import { resolveConflict } from '@/db/library/sync-operations'
 import type { WriteResult } from '@/db/library/writes'
 import type { ExportKind } from '@/export/batch'
 import { failureKey, languageName } from '@/library/messages'
+import { NOTATION_OPTIONS } from '@/library/notation-options'
 import { buildSongMap } from '@/library/section-map'
 import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
@@ -50,8 +52,14 @@ import { useRouteHeading } from '@/library/use-route-heading'
 import { useSongDetail } from '@/library/use-song'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { cn } from '@/lib/utils'
-import type { ChartLayout, DisplayChord } from '@/music'
-import { formatDuration, parseDurationSeconds, readHeader } from '@/music/light'
+import type { ChartLayout, DisplayChord, ParsedChart } from '@/music'
+import {
+  formatDuration,
+  formatKeyLabelInNotation,
+  isNotationSystem,
+  parseDurationSeconds,
+  readHeader,
+} from '@/music/light'
 import {
   buildChordDiagramSelection,
   type ChordDiagramSelection,
@@ -227,17 +235,16 @@ const hasExtraDetails = computed(
 )
 
 const instrument = usePreference('instrument')
+const notation = usePreference('notation')
 const musicModule = shallowRef<typeof import('@/music') | null>(null)
+const parsedChart = shallowRef<ParsedChart | null>(null)
 const activeChord = shallowRef<ChordDiagramSelection | null>(null)
-const tunerPreset = usePreference('perf.tunerPreset')
-const tunerOpen = ref(false)
 
 // The chart, through the lazily loaded engine.
-const layout = shallowRef<ChartLayout | null>(null)
 watch(
   () => arrangement.value?.source,
   async (source) => {
-    layout.value = null
+    parsedChart.value = null
     activeChord.value = null
     if (source === undefined) return
     // A missing engine chunk shows Reload; it never touches storage (MR F5).
@@ -247,15 +254,44 @@ watch(
     })
     if (music !== null && arrangement.value?.source === source) {
       musicModule.value = music
-      layout.value = music.layoutChart(music.parseChart(source), {})
+      parsedChart.value = music.parseChart(source)
     }
   },
   { immediate: true },
 )
 
-watch([songId, selectedId], () => {
+const layout = computed<ChartLayout | null>(() => {
+  const music = musicModule.value
+  const parsed = parsedChart.value
+  if (music === null || parsed === null) return null
+  return music.layoutChart(parsed, { notation: notation.value.value })
+})
+
+const customChords = computed(() => {
+  const music = musicModule.value
+  const parsed = parsedChart.value
+  if (music === null || parsed === null) return []
+  return music.extractChordDefinitions(parsed).definitions
+})
+
+const displayedKeyPill = computed(() => {
+  const currentLayout = layout.value
+  const music = musicModule.value
+  if (currentLayout?.soundingKey != null && music !== null) {
+    return music.formatKeyInNotation(currentLayout.soundingKey, notation.value.value)
+  }
+  const raw = header.value?.key ?? null
+  return raw === null ? null : formatKeyLabelInNotation(raw, notation.value.value)
+})
+
+watch([songId, selectedId, () => notation.value.value], () => {
   activeChord.value = null
 })
+
+function onNotationChange(value: unknown): void {
+  if (readiness.resuming) return
+  if (isNotationSystem(value)) void notation.set(value)
+}
 
 function onSelectChord(payload: {
   readonly mark: DisplayChord
@@ -273,6 +309,7 @@ function onSelectChord(payload: {
     payload.mark,
     payload.anchor,
     currentLayout.capo,
+    { notation: notation.value.value, customChords: customChords.value },
   )
 }
 
@@ -699,9 +736,6 @@ function prepareActive() {
                       >
                         {{ t('action.addToSetlist') }}
                       </DropdownMenuItem>
-                      <DropdownMenuItem data-testid="song-open-tuner" @select="tunerOpen = true">
-                        {{ t('tuner.title') }}
-                      </DropdownMenuItem>
                       <DropdownMenuItem @select="toggle('isDraft', song.isDraft !== 1)">
                         {{ song.isDraft === 1 ? t('action.markFinished') : t('action.markDraft') }}
                       </DropdownMenuItem>
@@ -763,6 +797,25 @@ function prepareActive() {
                           {{ t('export.plainText') }}
                         </DropdownMenuItem>
                       </DropdownMenuGroup>
+
+                      <DropdownMenuSeparator />
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel>{{ t('settings.notation') }}</DropdownMenuLabel>
+                        <DropdownMenuRadioGroup
+                          :model-value="notation.value.value"
+                          data-testid="song-notation"
+                          @update:model-value="onNotationChange"
+                        >
+                          <DropdownMenuRadioItem
+                            v-for="option in NOTATION_OPTIONS"
+                            :key="option.value"
+                            :value="option.value"
+                            :data-testid="`song-notation-${option.value}`"
+                          >
+                            {{ t(option.labelKey) }}
+                          </DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
+                      </DropdownMenuGroup>
                     </template>
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -792,11 +845,11 @@ function prepareActive() {
 
             <div class="flex flex-wrap items-center gap-1.5 text-sm">
               <span
-                v-if="header?.key"
+                v-if="displayedKeyPill"
                 class="rounded-md bg-key-pill px-2 py-0.5 font-mono text-xs font-semibold text-key-pill-fg"
                 data-testid="song-key-pill"
               >
-                {{ header.key }}
+                {{ displayedKeyPill }}
               </span>
               <span
                 v-if="capoHint !== null"
@@ -901,9 +954,13 @@ function prepareActive() {
             <h2 id="song-chart-heading" class="sr-only">{{ t('song.chart') }}</h2>
             <p v-if="arrangement === null">{{ t('song.noChart') }}</p>
             <template v-else>
-              <label v-if="arrangements.length > 1" class="flex items-center gap-2 sm:max-w-sm">
+              <label
+                v-if="arrangements.length > 1"
+                class="flex min-w-0 items-center gap-2 sm:max-w-sm"
+              >
                 <span class="sr-only">{{ t('song.arrangement') }}</span>
                 <NativeSelect
+                  class="min-h-11 w-full"
                   :model-value="selectedId ?? undefined"
                   :aria-label="t('song.arrangement')"
                   @update:model-value="(id) => id !== undefined && chooseArrangement(id)"
@@ -954,13 +1011,6 @@ function prepareActive() {
             :destructive="confirmCopy.destructive"
             :return-focus="moreTrigger"
             @confirm="onConfirm"
-          />
-
-          <TunerDialog
-            v-model:open="tunerOpen"
-            :preset="tunerPreset.value.value"
-            :return-focus="moreTrigger"
-            @update:preset="(p) => void tunerPreset.set(p)"
           />
         </article>
       </template>
