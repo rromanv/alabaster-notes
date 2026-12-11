@@ -1,5 +1,6 @@
-import { format, t, type CopyKey } from '@/copy/en'
+import { format, formatCalendarDate, formatDateTime, t, type CopyKey } from '@/copy'
 import type { ConflictRecord, OutboxEntry, SetlistRecord, SongRecord } from '@/db/records'
+import { languageName } from '@/library/messages'
 
 const PARENT_ORDER: Readonly<Record<string, number>> = {
   song: 0,
@@ -260,6 +261,8 @@ function formatVal(
 ): string {
   if (val === null || val === undefined || val === '') return '—'
   if (typeof val === 'boolean') return val ? t('sync.value.yes') : t('sync.value.no')
+  if (key === 'language' && typeof val === 'string') return languageName(val)
+  if (key === 'date' && typeof val === 'string') return formatCalendarDate(val)
   if (key === 'position' && typeof val === 'number') return String(val + 1)
   if (key === 'songId' && typeof val === 'string') {
     return songsById.get(val)?.title ?? t('sync.entity.song')
@@ -330,8 +333,5 @@ export function buildComparisonRows(
 }
 
 export function formatSyncTimestamp(timestamp: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(timestamp))
+  return formatDateTime(timestamp)
 }

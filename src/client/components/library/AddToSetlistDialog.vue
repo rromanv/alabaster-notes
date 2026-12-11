@@ -14,7 +14,7 @@ import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import {
   addSongsToSetlist,
   type AddSongsToSetlistItem,

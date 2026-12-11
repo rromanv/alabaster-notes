@@ -6,7 +6,7 @@ import TunerPanel from '@/components/performance/TunerPanel.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { format, t } from '@/copy/en'
+import { format, formatNumber, t } from '@/copy'
 import { usePreference } from '@/library/use-preference'
 import {
   DEFAULT_BPM,
@@ -229,7 +229,7 @@ function onTunerPresetChange(preset: TunerPresetId): void {
             class="text-4xl leading-none font-bold tracking-tight tabular-nums"
             data-testid="tools-metro-bpm"
           >
-            {{ metronomeState.bpm }}
+            {{ formatNumber(metronomeState.bpm) }}
           </span>
           <span class="text-sm font-medium text-muted-foreground tabular-nums">
             {{ format('tools.metronome.tempoUnit', { meter: metronomeState.timeSignature.label }) }}

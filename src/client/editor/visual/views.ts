@@ -1,7 +1,7 @@
 import type { Node as PMNode } from '@tiptap/pm/model'
 import type { NodeView } from '@tiptap/pm/view'
 
-import { format, t, type CopyKey } from '@/copy/en'
+import { format, t, type CopyKey } from '@/copy'
 import { sectionTone } from '@/library/section-map'
 import { analyzeChord } from '@/music'
 

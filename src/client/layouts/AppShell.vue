@@ -7,9 +7,10 @@ import LiveRegion from '@/components/LiveRegion.vue'
 import RecoveryNotice from '@/components/RecoveryNotice.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { t, type CopyKey } from '@/copy/en'
+import { currentLocale, documentTitle, t, type CopyKey } from '@/copy'
 import { resolveConflict } from '@/db/library/sync-operations'
 import { isChunkLoadError } from '@/lib/chunk-error'
+import { useAppLocaleSync } from '@/lib/locale'
 import { useAppThemeSync } from '@/lib/theme'
 import { currentOf, navItems } from '@/nav/items'
 import { useAccountStore } from '@/stores/account'
@@ -31,7 +32,14 @@ const readiness = useReadinessStore()
 const route = useRoute()
 const account = useAccountStore()
 const library = useLibraryStore()
+useAppLocaleSync()
 useAppThemeSync()
+
+watch(currentLocale, () => {
+  if (route.meta.dynamicTitle !== true) {
+    document.title = documentTitle(route.meta.titleKey ?? 'app.name')
+  }
+})
 
 const ConflictReviewDialog = defineAsyncComponent(() =>
   import('@/components/sync/ConflictReviewDialog.vue').catch((error: unknown) => {
@@ -426,7 +434,7 @@ function dismissUpdate(): void {
         class="flex min-h-14 min-w-11 flex-1 flex-col items-center justify-center gap-1 text-xs font-medium text-muted-foreground aria-[current=page]:text-primary aria-[current=true]:text-primary"
       >
         <component :is="item.icon" class="size-5" aria-hidden="true" />
-        <span>{{ t(item.label) }}</span>
+        <span class="max-w-full truncate px-1">{{ t(item.label) }}</span>
       </RouterLink>
     </nav>
   </div>

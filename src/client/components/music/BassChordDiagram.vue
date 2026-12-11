@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import type { BassDiagram, Unavailable } from '@/music'
 import { formatKeyLabelInNotation, type NotationSystem } from '@/music/light'
 

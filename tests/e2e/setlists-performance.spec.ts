@@ -96,7 +96,8 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByTestId('setlist-notes-input').fill('Keep transitions calm')
     await page.getByTestId('setlist-form-submit').click()
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sunday Morning')
-    await expect(page.getByTestId('setlist-date')).toHaveText('2026-12-20')
+    await expect(page.getByTestId('setlist-date')).toHaveAttribute('datetime', '2026-12-20')
+    await expect(page.getByTestId('setlist-date')).toContainText('2026')
     await expect(page.getByTestId('setlist-notes')).toContainText('Keep transitions calm')
 
     // Add the SAME song twice (SET-02) with independent key/capo/notes overrides (SET-03)

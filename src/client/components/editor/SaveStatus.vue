@@ -3,7 +3,7 @@ import { computed } from 'vue'
 
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { t, type CopyKey } from '@/copy/en'
+import { t, type CopyKey } from '@/copy'
 import type { AutosaveState } from '@/editor/autosave'
 
 /**

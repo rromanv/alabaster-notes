@@ -8,7 +8,7 @@ import {
   type RouterHistory,
 } from 'vue-router'
 
-import { documentTitle, type CopyKey } from '@/copy/en'
+import { documentTitle, type CopyKey } from '@/copy'
 import { focusHeading, requestHeadingFocus } from '@/lib/route-focus'
 
 export interface SongListOrigin {
@@ -30,6 +30,7 @@ export function resetSongListOrigin(): void {
 declare module 'vue-router' {
   interface RouteMeta {
     titleKey?: CopyKey
+    dynamicTitle?: boolean
     performance?: boolean
     print?: boolean
   }
@@ -111,31 +112,31 @@ export function createAppRouter(
         path: '/songs/new',
         name: 'song-new',
         component: () => import('@/views/SongFormView.vue'),
-        meta: { titleKey: 'form.newTitle' },
+        meta: { titleKey: 'form.newTitle', dynamicTitle: true },
       },
       {
         path: '/songs/:songId',
         name: 'song',
         component: () => import('@/views/SongView.vue'),
-        meta: { titleKey: 'nav.library' },
+        meta: { titleKey: 'nav.library', dynamicTitle: true },
       },
       {
         path: '/songs/:songId/chart',
         name: 'song-chart',
         component: () => import('@/views/ChartEditorView.vue'),
-        meta: { titleKey: 'editor.title' },
+        meta: { titleKey: 'editor.title', dynamicTitle: true },
       },
       {
         path: '/songs/:songId/edit',
         name: 'song-edit',
         component: () => import('@/views/SongFormView.vue'),
-        meta: { titleKey: 'form.editTitle' },
+        meta: { titleKey: 'form.editTitle', dynamicTitle: true },
       },
       {
         path: '/songs/:songId/print',
         name: 'song-print',
         component: () => import('@/views/PrintView.vue'),
-        meta: { titleKey: 'print.title', print: true },
+        meta: { titleKey: 'print.title', dynamicTitle: true, print: true },
       },
       {
         path: '/import',
@@ -160,25 +161,25 @@ export function createAppRouter(
         path: '/setlists/:setlistId',
         name: 'setlist',
         component: () => import('@/views/SetlistDetailView.vue'),
-        meta: { titleKey: 'nav.setlists' },
+        meta: { titleKey: 'nav.setlists', dynamicTitle: true },
       },
       {
         path: '/setlists/:setlistId/print',
         name: 'setlist-print',
         component: () => import('@/views/PrintView.vue'),
-        meta: { titleKey: 'print.title', print: true },
+        meta: { titleKey: 'print.title', dynamicTitle: true, print: true },
       },
       {
         path: '/perform/song/:songId',
         name: 'perform-song',
         component: () => import('@/views/PerformanceView.vue'),
-        meta: { titleKey: 'perform.title', performance: true },
+        meta: { titleKey: 'perform.title', dynamicTitle: true, performance: true },
       },
       {
         path: '/perform/setlist/:setlistId',
         name: 'perform-setlist',
         component: () => import('@/views/PerformanceView.vue'),
-        meta: { titleKey: 'perform.title', performance: true },
+        meta: { titleKey: 'perform.title', dynamicTitle: true, performance: true },
       },
       {
         path: '/settings',

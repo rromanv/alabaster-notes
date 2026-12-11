@@ -289,7 +289,8 @@ test.describe('Milestone D — MD-1: fresh-install backup restore, merge union &
       .locator('a')
       .first()
       .click()
-    await expect(pageB.getByTestId('setlist-date')).toHaveText('2026-12-27')
+    await expect(pageB.getByTestId('setlist-date')).toHaveAttribute('datetime', '2026-12-27')
+    await expect(pageB.getByTestId('setlist-date')).toContainText('2026')
     await expect(pageB.getByTestId('setlist-notes')).toContainText('MD1 set notes')
     await expect(pageB.getByTestId('setlist-entry-row')).toHaveCount(2)
     await expect(

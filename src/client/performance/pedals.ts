@@ -1,3 +1,5 @@
+import type { CopyKey } from '@/copy'
+
 export const PEDAL_ACTIONS = [
   'pageDown',
   'pageUp',
@@ -64,6 +66,21 @@ const DISALLOWED_KEYS = new Set([
   'Unidentified',
 ])
 
+export const PEDAL_KEY_COPY_KEYS: Readonly<Record<string, CopyKey>> = {
+  PageDown: 'pedal.key.pageDown',
+  PageUp: 'pedal.key.pageUp',
+  ArrowDown: 'pedal.key.arrowDown',
+  ArrowUp: 'pedal.key.arrowUp',
+  ArrowRight: 'pedal.key.arrowRight',
+  ArrowLeft: 'pedal.key.arrowLeft',
+  Space: 'pedal.key.space',
+  Enter: 'pedal.key.enter',
+  Home: 'pedal.key.home',
+  End: 'pedal.key.end',
+  Backspace: 'pedal.key.backspace',
+  Delete: 'pedal.key.delete',
+}
+
 const KEY_LABELS: Readonly<Record<string, string>> = {
   PageDown: 'Page Down',
   PageUp: 'Page Up',
@@ -77,6 +94,11 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   End: 'End',
   Backspace: 'Backspace',
   Delete: 'Delete',
+}
+
+/** Returns the localized copy key for a known normalized pedal key, or `null`. */
+export function pedalKeyCopyKey(key: string): CopyKey | null {
+  return PEDAL_KEY_COPY_KEYS[key] ?? null
 }
 
 /** Normalizes a stored or event key token into a canonical bindable identifier, or `null`. */

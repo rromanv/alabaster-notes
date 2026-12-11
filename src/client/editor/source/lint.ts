@@ -1,4 +1,4 @@
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import { extractChordDefinitions, type ChartIssue, type ParsedChart } from '@/music'
 
 /**

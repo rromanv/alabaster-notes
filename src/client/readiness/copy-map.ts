@@ -1,5 +1,5 @@
 import type { BootstrapState, Session } from '@/bootstrap/runner'
-import type { CopyKey, CopyParams } from '@/copy/en'
+import type { CopyKey, CopyParams } from '@/copy'
 
 import type {
   AppLine,

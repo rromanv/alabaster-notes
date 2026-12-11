@@ -22,7 +22,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldLabel, FieldSet } from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
-import { format, t, type CopyKey } from '@/copy/en'
+import { compareStrings, format, t, type CopyKey } from '@/copy'
 import { importBatch, type ExpectedStoredCount, type ImportItem } from '@/db/library/operations'
 import {
   decodeText,
@@ -794,7 +794,7 @@ async function clearAll(): Promise<void> {
 const songChoices = computed(() =>
   [...(library.lists?.songs ?? [])]
     .map((song) => ({ id: song.id, title: song.title }))
-    .sort((a, b) => a.title.localeCompare(b.title)),
+    .sort((a, b) => compareStrings(a.title, b.title)),
 )
 
 /** Disambiguated options for all cards currently set to "Import as a new song" (Neon B3). */

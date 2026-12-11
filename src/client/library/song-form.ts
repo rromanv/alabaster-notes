@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import type { CopyKey } from '@/copy/en'
+import type { CopyKey } from '@/copy'
 import { isWritableValue, parseDurationSeconds } from '@/music/light'
 
 import { LIMITS } from '../../shared/limits'

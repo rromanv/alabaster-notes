@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Button } from '@/components/ui/button'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import type { ChartProblem } from '@/editor/source/lint'
 
 /**

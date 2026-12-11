@@ -3,7 +3,7 @@ import { User } from '@lucide/vue'
 import { computed } from 'vue'
 
 import { Button } from '@/components/ui/button'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import { accountNotice } from '@/readiness/copy-map'
 import { useSongbookNotices } from '@/readiness/use-songbook-notices'
 import { useAccountStore } from '@/stores/account'

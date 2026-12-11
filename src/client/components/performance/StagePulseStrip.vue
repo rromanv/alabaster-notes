@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import {
   DEFAULT_BPM,
   MAX_BPM,

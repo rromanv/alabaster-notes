@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import { useAccountStore } from '@/stores/account'
 
 /**

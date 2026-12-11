@@ -1,4 +1,4 @@
-import { t, type CopyKey } from '@/copy/en'
+import { t, type CopyKey } from '@/copy'
 import { parseCommentSectionHeading, SECTION_COMMENT_RE } from '@/music/light'
 
 export { parseCommentSectionHeading, SECTION_COMMENT_RE }

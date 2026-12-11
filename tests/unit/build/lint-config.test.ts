@@ -306,4 +306,42 @@ describe('eslint.config.ts boundaries at real paths', { timeout: 20_000 }, () =>
       ),
     ).toEqual([])
   })
+
+  it('blocks direct @/copy/en and @/copy/es imports in runtime client code outside src/client/copy', async () => {
+    await expectEveryLineTriggers(
+      [
+        "import { t } from '@/copy/en'",
+        "import { t } from '@/copy/es'",
+        "import { t } from '../copy/en'",
+        "import { t } from '../../copy/es.ts'",
+      ],
+      'src/client/views/SettingsView.vue',
+      'no-restricted-imports',
+      true,
+    )
+    expect(
+      await ruleIds(
+        "import { t } from '@/copy/en'\nexport const x = t\n",
+        'src/client/editor/export.ts',
+      ),
+    ).toContain('no-restricted-imports')
+    expect(
+      await ruleIds(
+        "import { t } from '@/copy/en'\nexport const x = t\n",
+        'src/client/db/library/preferences.ts',
+      ),
+    ).toContain('no-restricted-imports')
+    expect(
+      await ruleIds(
+        "import { t } from '@/copy'\nexport const x = t('nav.settings')\n",
+        'src/client/lib/utils.ts',
+      ),
+    ).toEqual([])
+    expect(
+      await ruleIds(
+        "import type { CopyKey } from './en.ts'\nexport type K = CopyKey\n",
+        'src/client/copy/es.ts',
+      ),
+    ).toEqual([])
+  })
 })

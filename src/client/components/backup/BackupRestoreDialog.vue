@@ -27,7 +27,7 @@ import { Field, FieldLabel } from '@/components/ui/field'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { format, t } from '@/copy/en'
+import { format, formatDateTime, t } from '@/copy'
 import { restoreBackup } from '@/db/library/backup-operations'
 import {
   readBackupRestoreSnapshot,
@@ -92,10 +92,7 @@ const formattedExportDate = computed(() => {
   if (raw === undefined) return ''
   const date = new Date(raw)
   if (Number.isNaN(date.getTime())) return raw
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date)
+  return formatDateTime(date)
 })
 
 const isReplaceDestructive = computed(

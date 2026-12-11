@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import type { SectionTone, SongMapEntry } from '@/library/section-map'
 import { cn } from '@/lib/utils'
 

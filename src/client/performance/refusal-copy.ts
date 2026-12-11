@@ -1,4 +1,4 @@
-import type { CopyKey } from '@/copy/en'
+import type { CopyKey } from '@/copy'
 import type { TransposeSourceRefusal } from '@/music'
 
 /** Exhaustive plainspoken copy mapping for `transposeSource` refusals (C1 PLAN.md §4). */

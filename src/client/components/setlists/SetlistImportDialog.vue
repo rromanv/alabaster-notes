@@ -15,7 +15,7 @@ import {
 import { Field, FieldLabel } from '@/components/ui/field'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import type { LocalImportSnapshot } from '@/db/library/live'
 import { importSetlistBundle } from '@/db/library/setlist-operations'
 import { failureKey } from '@/library/messages'

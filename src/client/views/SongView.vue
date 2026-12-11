@@ -29,7 +29,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Toggle } from '@/components/ui/toggle'
-import { documentTitle, documentTitleFor, format, t } from '@/copy/en'
+import { documentTitle, documentTitleFor, format, formatDate, t } from '@/copy'
 import {
   addArrangement,
   deleteArrangement,
@@ -178,12 +178,11 @@ const header = computed(() =>
   arrangement.value === null ? null : readHeader(arrangement.value.source),
 )
 
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const lastEdited = computed(() =>
   song.value === null
     ? ''
     : format('song.lastEdited', {
-        date: dateFormat.format(new Date(song.value.touchedAt ?? song.value.updatedAt)),
+        date: formatDate(song.value.touchedAt ?? song.value.updatedAt),
       }),
 )
 
@@ -979,6 +978,7 @@ function prepareActive() {
                 v-if="layout"
                 :layout="layout"
                 :section-id-prefix="sectionIdPrefix"
+                :song-lang="song?.language ?? null"
                 interactive-chords
                 @select-chord="onSelectChord"
               />

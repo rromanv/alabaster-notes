@@ -1,4 +1,4 @@
-import { t, type CopyKey } from '@/copy/en'
+import { t, type CopyKey } from '@/copy'
 import type { WriteFailure } from '@/db/library/writes'
 
 /**

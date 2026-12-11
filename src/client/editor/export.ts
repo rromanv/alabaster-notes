@@ -1,4 +1,4 @@
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import { textFile, type PreparedFile } from '@/export/download'
 import { sanitizeFilename } from '@/export/filename'
 

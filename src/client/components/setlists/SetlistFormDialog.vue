@@ -14,7 +14,7 @@ import {
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import { registerDirtyForm } from '@/editor/unsaved'
 import { useReadinessStore } from '@/stores/readiness'
 

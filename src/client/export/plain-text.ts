@@ -1,4 +1,4 @@
-import { format, t, type CopyKey } from '@/copy/en'
+import { format, t, type CopyKey } from '@/copy'
 import { layoutChart, parseChart, type LayoutLine } from '@/music'
 import { readHeader } from '@/music/light'
 

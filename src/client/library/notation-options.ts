@@ -1,4 +1,4 @@
-import { t, type CopyKey } from '@/copy/en'
+import { t, type CopyKey } from '@/copy'
 import { NOTATION_SYSTEMS, type NotationSystem } from '@/music/light'
 
 export const NOTATION_LABELS: Readonly<Record<NotationSystem, CopyKey>> = {

@@ -10,7 +10,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { format, t, type CopyKey } from '@/copy/en'
+import { format, t, type CopyKey } from '@/copy'
 import { chordsInSong, keyAt, paletteLists, readChordEntry } from '@/editor/chords'
 import { INSTRUMENT_OPTIONS } from '@/library/instrument-options'
 import { KEYS } from '@/library/key-options'

@@ -6,7 +6,7 @@ import LiveRegion from '@/components/LiveRegion.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { NativeSelect } from '@/components/ui/native-select'
-import { format, t, type CopyKey } from '@/copy/en'
+import { format, t, type CopyKey } from '@/copy'
 import {
   activePedalPreset,
   bindPedalKey,
@@ -15,6 +15,7 @@ import {
   normalizePedalKey,
   PEDAL_ACTIONS,
   PEDAL_PRESETS,
+  pedalKeyCopyKey,
   type PedalAction,
   type PedalBindings,
   type PedalPresetId,
@@ -56,6 +57,11 @@ let swallowKeyupKey: string | null = null
 
 const currentPreset = computed(() => activePedalPreset(props.bindings))
 const selectedPreset = computed(() => currentPreset.value ?? 'custom')
+
+function pedalKeyLabel(key: string): string {
+  const copyKey = pedalKeyCopyKey(key)
+  return copyKey === null ? formatPedalKey(key) : t(copyKey)
+}
 
 watch(capturingAction, (next) => {
   emit('capturing-change', next !== null)
@@ -147,7 +153,7 @@ useEventListener(
     const { next, clearedAction } = bindPedalKey(props.bindings, action, normalized)
     emit('update:bindings', next)
     capturingAction.value = null
-    const keyLabel = formatPedalKey(normalized)
+    const keyLabel = pedalKeyLabel(normalized)
     const actionLabel = t(ACTION_LABELS[action])
     announcement.value =
       clearedAction === null
@@ -227,7 +233,7 @@ useEventListener(
               class="font-mono text-xs"
               :data-testid="`pedal-key-${action}`"
             >
-              {{ formatPedalKey(props.bindings[action] ?? '') }}
+              {{ pedalKeyLabel(props.bindings[action] ?? '') }}
             </Badge>
             <span v-else class="text-xs text-muted-foreground" :data-testid="`pedal-key-${action}`">
               {{ t('perform.pedals.unbound') }}

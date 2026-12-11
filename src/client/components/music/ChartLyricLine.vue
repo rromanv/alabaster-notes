@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { format } from '@/copy/en'
+import { format } from '@/copy'
 import type { DisplayChord, Gap, Unit } from '@/music'
 
 const props = defineProps<{

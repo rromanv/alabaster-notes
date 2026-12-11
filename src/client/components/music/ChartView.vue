@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 
 import ChartLyricLine from '@/components/music/ChartLyricLine.vue'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import { notationShortName } from '@/library/notation-options'
 import {
   expandDisplaySections,
@@ -25,6 +25,7 @@ const props = defineProps<{
   performance?: boolean
   sectionIdPrefix?: string
   interactiveChords?: boolean
+  songLang?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -112,6 +113,7 @@ const COMMENT_CLASSES = {
     >
       <aside
         v-if="block.setup === true"
+        :lang="props.songLang || undefined"
         :aria-label="t('chart.setupBanner')"
         class="space-y-1 rounded-xl border border-border bg-raised px-3.5 py-2.5 text-sm"
         data-testid="chart-setup-banner"
@@ -132,6 +134,7 @@ const COMMENT_CLASSES = {
             ? `${props.sectionIdPrefix}-${blockIndex}`
             : undefined
         "
+        :lang="props.songLang || undefined"
         :data-block-index="label !== null ? blockIndex : undefined"
         :data-section="block.kind ?? undefined"
         :data-recalled="block.recalled === true ? 'true' : undefined"

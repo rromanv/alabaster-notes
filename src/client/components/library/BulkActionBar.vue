@@ -2,7 +2,7 @@
 import { Archive, ArchiveRestore, ListPlus, Star, Tag, Trash2 } from '@lucide/vue'
 
 import { Button } from '@/components/ui/button'
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 
 defineProps<{
   selectedCount: number

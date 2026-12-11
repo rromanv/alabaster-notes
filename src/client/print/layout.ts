@@ -1,6 +1,6 @@
 import type { LocationQuery } from 'vue-router'
 
-import { documentTitleFor, format, t } from '@/copy/en'
+import { documentTitleFor, format, t } from '@/copy'
 import {
   formatDuration,
   isInstrumentId,

@@ -8,7 +8,7 @@ import RenameDialog from '@/components/library/RenameDialog.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
-import { format, t, type CopyKey } from '@/copy/en'
+import { format, t, type CopyKey } from '@/copy'
 import {
   addSection,
   deleteSection,

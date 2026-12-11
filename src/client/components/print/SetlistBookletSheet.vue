@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PrintChartSheet from '@/components/print/PrintChartSheet.vue'
-import { format, t } from '@/copy/en'
+import { format, formatCalendarDate, t } from '@/copy'
 import {
   formatPrintKeySummary,
   formatPrintTempo,
@@ -55,7 +55,7 @@ function rowTempoText(row: FloorSheetRow): string {
           v-if="props.date || props.runtimeLabel"
           class="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground tabular-nums"
         >
-          <span v-if="props.date">{{ props.date }}</span>
+          <time v-if="props.date" :datetime="props.date">{{ formatCalendarDate(props.date) }}</time>
           <span v-if="props.date && props.runtimeLabel" aria-hidden="true">{{
             t('print.meta.separator')
           }}</span>

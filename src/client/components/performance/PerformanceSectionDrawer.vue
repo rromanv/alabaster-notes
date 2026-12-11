@@ -12,7 +12,7 @@ import {
 import { watch } from 'vue'
 
 import { Button } from '@/components/ui/button'
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import type { SectionTone, SongMapEntry } from '@/library/section-map'
 import { cn } from '@/lib/utils'
 import { useReadinessStore } from '@/stores/readiness'

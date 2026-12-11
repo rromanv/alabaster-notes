@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import { activePedalPreset, type PedalBindings } from '@/performance/pedals'
 import { useReadinessStore } from '@/stores/readiness'
 

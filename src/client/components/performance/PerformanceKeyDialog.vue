@@ -14,7 +14,7 @@ import {
 import { Field, FieldLabel } from '@/components/ui/field'
 import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import { INSTRUMENT_OPTIONS } from '@/library/instrument-options'
 import { isInstrumentId, type InstrumentId } from '@/music/light'
 import { useReadinessStore } from '@/stores/readiness'

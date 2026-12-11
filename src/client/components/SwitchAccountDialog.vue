@@ -15,7 +15,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import { readOutboxCount } from '@/db/library/live'
 import {
   beginConfirmedSwitch,

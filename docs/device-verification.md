@@ -446,3 +446,27 @@ Run on **preview** (`v1.6.0-preview.<sha>` in **Settings → About**) across des
 | P.2 Ukulele (GCEA) & Bass (EADG) diagrams in Chord Popover with capo, notation & unavailable fallback | | | Pending |
 | P.3 Editor Chord Palette Ukulele & Bass previews without mutating canonical ChordPro | | | Pending |
 | P.4 Print Preview instrument selector & mobile 390px ergonomics | | | Pending |
+
+---
+
+## Q. Slice E6 — Spanish UI (`[Human Gate] E6`)
+
+Run on **preview** (`v1.7.0-preview.<sha>` in **Settings → About**) across desktop and mobile/tablet browsers (including offline):
+
+1. **Settings Language Switch & Offline Persistence (`PRD §5.2`):**
+   - Open **Settings → Preferences** and confirm **Language** (`English` | `Español`) sits directly beneath **Appearance** (and is absent from main navigation and Performance Mode).
+   - Switch to **Español**, verify live Spanish navigation, headings, document title (`Ajustes · Alabaster Notes`), and `<html lang="es">`, then reload both online and in **Airplane Mode** to confirm the mounted app opens directly in Spanish (static pre-mount boot splash / iOS splash PNGs / web manifest description remain English by design). Switch back to **English** and confirm everything reverts cleanly.
+2. **Spanish Copy Tone, Tagline & Naturalness (`COPY.md`):**
+   - Review the proposed Spanish tagline (*Cada nota, una ofrenda fragante.*), informal **`tú`** voice, and worship/music terminology (`cancionero`, `cifrado`, `arreglo`, `Listas`, `Fuente`, `Modo escenario`, `Tocar`) across Library, Song View, Chart Editor, Import, Setlists, Tools, Performance Mode, Print Preview, Backup/Restore, Sync, and Settings. Confirm phrasing feels calm, warm, natural, and free of developer jargon.
+3. **Localized Dates, Numbers & Canonical Preservation:**
+   - Verify Spanish date formatting on song last-edited lines, setlist dates, and backup/sync timestamps, Spanish decimal frequency in **Tools → Afinador** (`440,0 Hz`, or `440.0 Hz` on regional Spanish locales such as `es-MX` / `es-US`), and Spanish `ñ` title sorting. (Note: English-UI users on a non-English OS now see `en` date/number formatting rather than OS-locale dates.)
+   - Confirm switching between English and Spanish leaves canonical ChordPro source, chord tokens, song lyrics, song language metadata (`en` / `es`), and your **Chord notation** preference completely untouched.
+4. **Mobile, Tablet & Desktop Layout Fit (`PRD §5.2`):**
+   - Inspect Spanish screens on iPhone (`390 px`), iPad, and desktop in both Light and Dark themes. Confirm zero horizontal overflow, unclipped bottom tab labels (`Biblioteca`, `Herramientas`, `Listas`, `Ajustes`), unclipped `SwipeRow` actions (`Favorita` / `Quitar`, `Lista`, `Archivar`, `Eliminar`, `Tocar`), clean Chord Diagram Popover and Editor controls, and comfortable `44×44 px` touch targets.
+
+| Check | Device / OS / Browser | Observation | Pass? |
+| --- | --- | --- | --- |
+| Q.1 Settings Language switch, `<html lang>`, offline reload & no duplicate nav/stage switcher | | | Pending |
+| Q.2 Owner sign-off on Spanish tagline, `tú` voice & natural phrasing across screens | | | Pending |
+| Q.3 Spanish dates, decimal Hz, `ñ` sorting & canonical ChordPro/metadata preservation | | | Pending |
+| Q.4 Mobile (390 px), iPad & desktop Spanish layout fit and `44×44 px` touch targets | | | Pending |

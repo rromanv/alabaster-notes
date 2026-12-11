@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 
 import ChartView from '@/components/music/ChartView.vue'
-import { t } from '@/copy/en'
+import { t } from '@/copy'
 import { expandDisplaySections } from '@/library/section-map'
 import type { ChartLayout, LayoutBlock } from '@/music'
 import {

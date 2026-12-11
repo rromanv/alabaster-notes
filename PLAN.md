@@ -1,245 +1,201 @@
-# Implementation Plan — Slice E5: Ukulele & Bass Chord Diagram Adapters (`MUS-11`)
+# Implementation Plan — Slice E6: Spanish UI (`PRD §5.2`)
 
-**Status:** Approved (Plan Gate Round 1 passed on frozen hash `822058b992d5`: Claude Opus 5.5 `8/10`, Gemini 4 Neon `9/10`, zero blockers; tidied with minor refinements before coding)
-**Slice ID:** `E5` — Ukulele & Bass chord diagram adapters (`MUS-11`)
-**Target Branch:** `feat/e5-ukulele-bass-adapters` (from `main` @ `37c74a3` / `v1.5.0`)
-**Target Version:** `1.6.0` (`MINOR` SemVer bump in `package.json`; preview builds display `v1.6.0-preview.<short-sha>`, production tag `v1.6.0` after `[Human Gate] E5` and merge)
-**Schema & Dependency Impact:** Zero D1 migrations, zero Dexie schema version bumps, zero sync protocol changes, zero new npm dependencies, zero external CDN/font assets, zero inline `<style>` tags (`style-src 'self'` preserved).
+**Status:** Approved (Plan Gate Round 2 passed on frozen hash `1cc9a89a3153`: Claude Opus 5.5 `9/10`, Gemini 4 Neon `9/10`, zero blockers; Round 2 minor notes folded into implementation)
+**Slice ID:** `E6` — Spanish UI (`PRD §5.2`, `§9` Milestone E)
+**Target Branch:** `feat/e6-spanish-ui` (from `main` @ `e64ec74` / `v1.6.0`)
+**Target Version:** `1.7.0` (`MINOR` SemVer bump in `package.json`; preview builds display `v1.7.0-preview.<short-sha>`, production tag `v1.7.0` after `[Human Gate] E6` and merge)
+**Schema & Dependency Impact:** Zero D1 migrations, zero Dexie schema version bumps, zero sync protocol changes, zero backup schema version bumps, zero new npm dependencies, zero external CDN/font assets, zero inline `<style>` tags (`style-src 'self'` preserved).
 
 ---
 
 ## 1. Scope, Requirements & Exclusions
 
-### Owner Scope Update (`PRD.md` Amendment in This PR)
-Per explicit owner decision (December 11, 2026), update `PRD.md` (`§2.3`, `§4.5`, `§9` Milestone E & Future expansion) in this PR to:
-- Move **`MUS-08`** (algorithmic guitar voicing generator/ranker & favorite shapes) and **`MUS-09`** (harmonic substitutions, inversions & worship/acoustic/simplified/general presets) from P1 / Slice E5 to **P2 (Future expansion)**.
-- Scope **Slice E5** strictly to **`MUS-11` (Ukulele & Bass chord diagram adapters)** on top of the shipped `MUS-05`, `MUS-06`, and `MUS-07` instrument-adapter foundation.
+### Applicable PRD Requirements (`PRD §5.2`, `§5.3`, `§7`, `§9` Milestone E, `COPY.md`, `AUTH-10`, `OFF-03`)
+1. **Complete Spanish UI catalog (`src/client/copy/es.ts`):**
+   - Full, natural, warm, plainspoken Spanish translation of every key in `src/client/copy/en.ts` (all `approved` and `proposed` keys), strictly type-checked 1:1 at compile time (`Record<keyof typeof enApproved, string>`, `Record<keyof typeof enProposed, string>`, `Record<CopyKey, string>`) and verified for exact key and placeholder-set parity at test time.
+   - Brand name stays **Alabaster Notes** (short name **Alabaster**).
+   - Proposed Spanish tagline (*Cada nota, una ofrenda fragante.*) and informal respectful **`tú`** register (neutral international Spanish) follow `COPY.md`’s calm, sincere, plainspoken voice and are submitted explicitly for owner sign-off at **`[Human Gate] E6`** (`Q.2`), leaving `COPY.md`’s authoritative English sections unchanged.
+   - Shared Spanish musical glossary applied consistently across all screens: `cancionero` (*songbook*), `cifrado` (*chart*), `arreglo` (*arrangement*), `tonalidad` / `tono` (*key* — `Tono` in compact headers), `capo` (*capo*), `semitono` (*half step*), `borrador` (*draft*), `Modo escenario` (*Performance Mode*), `Biblioteca` (*Library*), `Herramientas` (*Tools*), `Listas` (*Setlists*), `Ajustes` (*Settings*), `Fuente` (*Source* editor mode, avoiding programmer-jargon `Código`), and `Tocar` (*Perform*).
+   - Zero developer jargon (`IndexedDB`, `Dexie`, `service worker`, `cache`, `caché`, `database`, `base de datos`, HTTP status codes), zero exclamation marks (`!` / `¡`), opening `¿` paired with every `?`, curly typography (`’`, `“…”`, `…`).
+2. **Settings Language switch (local non-synced preference, zero duplicates):**
+   - Add a **Language** row (`English` | `Español`) inside **Settings → Preferences** (`SettingsView.vue`), grouped immediately below **Appearance** and available both signed-out and enrolled.
+   - Render autonym labels (`English` with `lang="en"`, `Español` with `lang="es"`) inside a `ToggleGroup` (`min-h-11` buttons, guarded with `isAppLocale(value)` so re-tapping the active choice is a safe no-op) so any musician can always identify and switch back regardless of active UI language (WCAG 3.1.2).
+   - Store `'app.language': 'en' | 'es'` (default `'en'`) locally in Dexie `preferences` per library with **no cloud sync** (no outbox entry, zero D1 changes) and a `localStorage` cache (`alabaster:locale`), using the same hybrid pattern as `app.theme` (`src/client/lib/theme.ts`) with strict per-account isolation (`AUTH-10`). Include `'app.language'` in `BACKUP_PREFERENCE_KEYS` as a portable preference alongside `'app.theme'`, `'instrument'`, and `'notation'` so restoring a backup on a new device restores the chosen UI language without bumping backup schema version.
+   - Never add a duplicate language switcher to main navigation (`AppShell.vue` sidebar or mobile bottom tab bar) or Performance Mode (`PerformanceView.vue`).
+   - Switching UI language preserves canonical ChordPro source, chord tokens, lyrics, song titles, song `language` metadata (`en` / `es`), and the musician’s independent **Chord notation** preference (`MUS-07`, `MUS-10`).
+3. **Reactive runtime localization, dates, numbers, collation & pluralization:**
+   - Centralize reactive copy lookup and locale formatting in `src/client/copy/index.ts`, migrating all runtime `src/client/**` callers from `@/copy/en` to `@/copy` (enforced via ESLint `no-restricted-imports`). Switching language in Settings updates the entire mounted UI, `document.documentElement.lang`, and `document.title` live with zero page reload, and boots synchronously in the cached locale offline (`OFF-03`) before `app.mount('#app')`.
+   - Localize dates and timestamps (`formatDate`, `formatDateTime`, `formatCalendarDate` with UTC calendar-date safety and semantic `<time :datetime="date">` elements), numbers and decimals (`formatNumber`, including `Intl.NumberFormat` in `format()` and `TunerPanel.vue` Hz frequency), collation (`compareStrings` via `Intl.Collator` so Spanish `ñ` sorts after `n`), and singular/plural agreement (`formatPlural` via `Intl.PluralRules`, splitting `action.filtersActive` into `.one`/`.other` and using gender-neutral `Selección: {count}` for `library.selectedCount` which renders in both Songs and Drafts).
+   - Close remaining hardcoded English display gaps: localize foot-pedal key labels at the UI display layer while keeping `pedals.ts` Vue-free, localize conflict-comparison `language`/`date` fields (`src/client/sync/conflict-display.ts`), localize the `'This device'` fallback purely at display time in `SyncSection.vue` (leaving `device-label.ts` API payload untouched), add `'inglés'` to `LANGUAGE_TERMS` in `src/client/library/search.ts`, and fix `sync-operations.ts:1894` to honor `input.fallbackSetlistName`.
+   - Set `:lang` on song chart content (`ChartView.vue` / `SongView.vue` when `song.language` is present) so screen readers pronounce English lyrics in English and Spanish lyrics in Spanish regardless of UI locale (WCAG 3.1.2).
+4. **Responsive layout fit across viewports (`PRD §5.2`):**
+   - Split a concise swipe-only label `library.swipe.unfavoriteLabel` (`'Unfavorite'` / `'Quitar'`) for `SongRow.vue`’s 72 px `SwipeRow` action (paired with filled `<Star />` and full `aria-label`), keeping `action.unfavorite` (`'Unfavorite'` / `'Quitar de favoritas'`) in `BulkActionBar.vue`.
+   - Ensure longer Spanish strings fit cleanly with zero horizontal overflow (`scrollWidth <= innerWidth`), zero clipped swipe/tab labels, and `>= 44×44 px` touch targets on mobile (`390×844`) and wider viewports.
 
-### Applicable PRD Requirements (`MUS-11`, `MUS-07`, `MUS-03`, `PRD §4.5`, `§5.2`, `§9`)
-1. **Standard-tuning Ukulele chord diagram adapter (`MUS-11`):**
-   - Standard re-entrant **GCEA** tuning (`G4=67, C4=60, E4=64, A4=69`, string 4 → string 1).
-   - Deterministic open shapes, movable templates, and curated/movable slash shapes covering all 17 `QUALITY_FAMILIES` (`maj`, `m`, `5`, `sus2`, `sus4`, `7`, `maj7`, `m7`, `7sus4`, `6`, `m6`, `add9`, `9`, `m7b5`, `dim`, `dim7`, `aug`) across all 12 pitch classes plus common slash chords (`maj/3`, `maj/5`, `m/b3`, `m/5`, `m/b7`).
-   - `supportsCapo: true`: computes fingered `shape = shapeChord(sounding, capo, regionKey)` without mutating canonical source (`MUS-03`).
-   - Validates all essential chord tones and permitted optional-5th omissions; for slash chords, strictly enforces `lowestSoundingMidi % 12 === chromaOf(bass)` on re-entrant GCEA pitches; never invents fingerings for unsupported chords/slash inversions (`{ status: 'unavailable', reason: 'noVoicing' | 'notAChord' }`).
-2. **Standard-tuning Bass chord diagram adapter (`MUS-11`):**
-   - Standard 4-string **EADG** tuning (`E1=28, A1=33, D2=38, G2=43`, string 4 → string 1).
-   - Deterministic open shapes, movable templates, and curated/movable slash shapes covering all 17 `QUALITY_FAMILIES` across all 12 pitch classes plus common slash chords (`maj/3`, `maj/5`, `m/b3`, `m/5`, `m/b7`), showing playable 1-note-per-string chord-tone positions anchored on the chord's bass note (`sounding.bass ?? sounding.root`).
-   - `supportsCapo: false`: ignores capo and always renders sounding harmony (`MUS-07`).
-   - Strictly enforces `lowestSoundingMidi % 12 === chromaOf(bass ?? root)` on **every** returned Bass diagram, highlights the bass/root string distinctly by shape (square) as well as color (matching `PianoChordView` non-color accessibility), and returns `{ status: 'unavailable' }` cleanly for unsupported chords/slash inversions.
-3. **Shared light-safe instrument metadata & capo gating (`MUS-07`):**
-   - Single source of truth for `INSTRUMENTS = ['guitar', 'ukulele', 'bass', 'piano']`, `InstrumentId`, `isInstrumentId`, and `instrumentSupportsCapo` in `src/client/music/source/instrument-types.ts`, exported from both `@/music/light` and `@/music`.
-   - `instrumentSupportsCapo`: `true` for `'guitar'` and `'ukulele'`; `false` for `'bass'` and `'piano'`. Verified against `adapterFor(id).supportsCapo` in unit tests so light screens and the full music engine can never drift.
-   - `PREFERENCE_SCHEMAS.instrument` widened to `z.enum(INSTRUMENTS)` (default `'guitar'`). Stored in Dexie `preferences` table per active library (`AUTH-10`), included automatically in `BACKUP_PREFERENCE_KEYS` without bumping Dexie or backup schema versions.
-   - Switching to `'bass'` or `'piano'` hides capo controls in Setlist Detail, Performance Key/Capo Dialog, Performance Song Jump, Next Up footer, and Print Options while preserving stored `setlistEntries.capoOverride` untouched in Dexie/D1 (`MUS-07`).
-4. **Integrated chord diagram UI & instrument switchers:**
-   - Dedicated accessible SVG components: `UkuleleChordDiagram.vue` (4-string `G C E A` labels, dots, open/muted marks, barre, base fret, capo caption, unavailable fallback) and `BassChordDiagram.vue` (4-string `E A D G` labels, distinct square bass-note marker for fretted or open bass, circular upper-tone markers, muted marks, base fret, slash-bass caption, unavailable fallback).
-   - Integrated across:
-     - **Settings → Preferences** (`SettingsView.vue`): 4-instrument switcher (`Guitar`, `Ukulele`, `Bass`, `Piano`) + updated help text.
-     - **Song View & Performance Mode chord popover** (`ChordDiagramPopover.vue` + `chord-selection.ts`): 4-instrument switcher preserving identical popover dimensions (`h-44` diagram container, `min-h-11` buttons), capo-aware header/subtitle logic (`instrumentSupportsCapo(previewInstrument)`), and non-English notation titles + canonical English sounding subtitles.
-     - **Performance Mode Key & Capo Dialog** (`PerformanceKeyDialog.vue`): 4-instrument switcher with live capo-field show/hide.
-     - **Editor Chord Palette** (`ChordPalette.vue`): 4-instrument switcher rendering Guitar, Ukulele, Bass, or Piano previews for current and candidate chords without mutating canonical ChordPro.
-     - **Print Preview** (`PrintView.vue`, `print/layout.ts`, `print/prepare.ts`): 4-instrument selector in Single Chart and Setlist print options, `?instrument=ukulele|bass` URL query round-trip for Safari handoff, and capo gating across Single Chart, Stage Floor Sheet, and Booklet TOC.
-
-### Explicit Exclusions (No Scope Creep)
-- **No `MUS-08` or `MUS-09`:** No algorithmic guitar voicing search/ranking, no favorite voicings, no harmonic substitution engine or presets (moved to P2 in `PRD.md`).
-- **No alternate tunings / low-G ukulele / 5-string bass / richer piano voicings:** P2 per `MUS-11`.
-- **No `{define-ukulele}` / `{define-bass}` custom-chord syntax changes:** Keep E4's 6-string guitar `{define}` parser, Visual editor directive roles, and Source lint unchanged (unrecognized custom chord names cleanly show `diagram.unavailable` on Ukulele, Bass, and Piano).
-- **No D1, Drizzle, Worker API, sync, or Dexie schema migrations.**
-- **No Spanish UI (`E6`) or OCR (`G1`).**
+### Explicit Exclusions & Accepted Static-Asset Boundaries
+- **No additional UI languages beyond English and Spanish.**
+- **No automatic translation of user song lyrics, titles, notes, or section labels**, and no mutation of canonical ChordPro or `{meta: language ...}` metadata.
+- **No automatic linking of UI language to Chord notation** (`MUS-07`, `MUS-10`).
+- **No duplicate language switcher in main navigation or Performance Mode.**
+- **Accepted static English pre-mount/install assets:** `index.html` keeps static `<html lang="en" dir="ltr">` (required by `scripts/html-checks.ts`), pre-hydration boot splash text (`Loading Alabaster Notes` / English tagline), pre-rendered `public/splash/` PNGs (`generate-brand-assets.ts`), and static `manifest.webmanifest` `description` remain English by design. Once JS executes, `initAppLocale()` sets `currentLocale` and `document.documentElement.lang` synchronously before `app.mount('#app')`, so mounted Vue UI renders immediately in the chosen language.
+- **Accepted low-probability editor limitation:** `SourceEditor` (CodeMirror) and `VisualEditor` (Tiptap/ProseMirror) capture `aria-label`/NodeView strings on mount. Switching language in Settings always unmounts/remounts editors; if another browser tab changes language or a backup restore changes `'app.language'` while an editor is already open, editor labels refresh the next time the editor opens.
+- **No Song Map short-code churn:** compact shorthand badges (`I`, `V1`, `C`, `PC`, `B`, `Inst`, `O`, `Voc`, `Tab`, `Grid`) remain stable across locales while full headings and ARIA labels localize via `sectionHeading(block)` (`Estrofa`, `Coro`, `Puente`, etc.).
+- **No D1, Drizzle, Worker API, sync, Dexie schema, or backup schema migrations; no Slice E7/F1/F2/G1 features.**
 
 ---
 
 ## 2. Architecture & Module Boundaries
 
-### Boundary Preservation
-- `src/client/music/source/instrument-types.ts` has **zero** imports (no Tonal, no parser, no browser APIs), preserving `tests/unit/music/light.test.ts`'s import walk and `scripts/bundle-checks.ts`'s `LIGHT_SCREENS` isolation (`LibraryView`, `SetlistDetailView`, `PerformanceView`, `PrintView`, `SettingsView`, `ToolsView`, `SetlistsView`).
-- `src/client/music/instruments/ukulele/**` and `src/client/music/instruments/bass/**` import only relative modules inside `src/client/music/`, obeying `eslint.config.ts`'s `musicBoundary` and `music-relative-imports` rules.
-- All UI components outside `src/client/music/` import exclusively from `@/music` (full-engine views/components) or `@/music/light` (light views/helpers/preferences/print layout).
-- Zero new runtime dependencies; `pnpm notices` / `scripts/verify-build.ts` license checks remain clean.
+### Clean Acyclic Layering (`NodeNext`-Compatible `.ts` Extensions)
+```
+src/client/copy/locale.ts         (zero deps: APP_LOCALES, AppLocale, isAppLocale)
+src/client/copy/format-string.ts  (zero deps: PLACEHOLDER, extractPlaceholders, formatTemplate)
+src/client/copy/en.ts             (pure static EN catalog + Node-safe t/format; explicit .ts relative imports; zero Vue/DOM imports)
+src/client/copy/es.ts             (pure static ES catalog strictly typed 1:1 against en.ts; explicit .ts relative imports; zero Vue/DOM imports)
+src/client/copy/index.ts          (Vue ref currentLocale + reactive t/format/formatPlural/documentTitle + cached Intl helpers + type CopyKey/CopyParams re-exports)
+src/client/lib/locale.ts          (localStorage + per-library Dexie 'app.language' persistence, mirroring src/client/lib/theme.ts)
+```
+
+- **`NodeNext` compatibility:** `tsconfig.node.json` and `tsconfig.e2e.json` include `src/client/copy/en.ts` under `NodeNext` with `"type": "module"`, and `node scripts/generate-brand-assets.ts` executes directly under Node. Every relative import inside `src/client/copy/{en,es,format-string,locale}.ts` MUST use an explicit `.ts` extension (e.g., `./format-string.ts`, `./en.ts`), which `@vue/tsconfig` (`allowImportingTsExtensions`), Vite, `tsc`, and Node 26 all accept cleanly.
+- **Why keep `en.ts` and `es.ts` Vue-free and DOM-free?**
+  - `vite.config.ts`, `scripts/generate-brand-assets.ts`, and all 15 existing Playwright E2E specs import `src/client/copy/en.ts` in Node and continue working untouched; the Spanish E2E spec imports `src/client/copy/es.ts` directly.
+  - Both catalogs bundle cleanly into the precached client app (~15 KB gzipped for `es.ts`), guaranteeing instant synchronous `t()` on airplane-mode cold launch in Spanish (`OFF-03`).
+- **Boundary preservation & ESLint enforcement:**
+  - `src/client/music/**`, `src/client/sw/**`, `src/shared/**`, and `src/server/**` remain decoupled from `@/copy`.
+  - `src/client/db/library/preferences.ts` imports only zero-dep `APP_LOCALES`/`AppLocale` from `@/copy/locale`.
+  - `src/client/performance/pedals.ts` stays 100% Vue-free (imported by `db/library/preferences.ts`): it exports `PEDAL_KEY_COPY_KEYS` / `pedalKeyCopyKey(key): CopyKey | null` using a type-only import, and UI callers (`SettingsView.vue`, `PedalBindingsPanel.vue`) translate via `t(...)`.
+  - `eslint.config.ts` adds a `no-restricted-imports` guard (outside `src/client/copy/**`) blocking runtime imports of `@/copy/en`, `@/copy/es`, or relative `copy/en` / `copy/es`, ensuring every runtime client module uses reactive `@/copy`.
+  - `scripts/bundle-checks.ts` and `scripts/verify-build.ts` (`checkIndexHtml`, `notices`) remain 100% green.
 
 ### File Inventory
 
 | Area | New Files | Modified Files |
 | --- | --- | --- |
-| Docs & Release | — | `PRD.md`, `PLAN.md`, `package.json` (`1.5.0` → `1.6.0`), `README.md`, `docs/device-verification.md` |
-| Light & Full Music Engine | `src/client/music/source/instrument-types.ts`, `src/client/music/instruments/ukulele/voicings.ts`, `src/client/music/instruments/ukulele/adapter.ts`, `src/client/music/instruments/bass/voicings.ts`, `src/client/music/instruments/bass/adapter.ts` | `src/client/music/instruments/types.ts`, `src/client/music/light.ts`, `src/client/music/index.ts` |
-| Preferences, Options & Stage/Print State | `src/client/library/instrument-options.ts` | `src/client/db/library/preferences.ts`, `src/client/performance/key-state.ts`, `src/client/performance/chord-selection.ts`, `src/client/print/layout.ts` |
-| Diagram Components & Views | `src/client/components/music/UkuleleChordDiagram.vue`, `src/client/components/music/BassChordDiagram.vue` | `src/client/components/music/ChordDiagramPopover.vue`, `src/client/components/editor/ChordPalette.vue`, `src/client/components/performance/PerformanceKeyDialog.vue`, `src/client/views/SettingsView.vue`, `src/client/views/SetlistDetailView.vue`, `src/client/views/PerformanceView.vue`, `src/client/views/PrintView.vue`, `src/client/copy/en.ts` |
-| Lean Tests | `tests/unit/music/e5-ukulele-bass.test.ts`, `tests/component/e5-ukulele-bass-ui.test.ts` | `tests/component/e4-notation-directives-ui.test.ts` (update `DiagramMusicApi` mock), `tests/e2e/setlists-performance.spec.ts` (append focused E5 E2E checks) |
+| Docs & Release | — | `PLAN.md`, `package.json` (`1.6.0` → `1.7.0`), `README.md`, `docs/device-verification.md` |
+| Copy & Locale Engine | `src/client/copy/locale.ts`, `src/client/copy/format-string.ts`, `src/client/copy/es.ts`, `src/client/copy/index.ts`, `src/client/lib/locale.ts` | `src/client/copy/en.ts`, `eslint.config.ts` |
+| Preferences, Boot & Shell | — | `src/client/db/library/preferences.ts`, `src/client/main.ts`, `src/client/router/index.ts`, `src/client/layouts/AppShell.vue`, `src/client/views/SettingsView.vue` |
+| Runtime `@/copy` & Formatting | — | Runtime `src/client/**/*.{vue,ts}` files migrating `@/copy/en` → `@/copy`; localized dates/numbers/collation/fallbacks/labels in `SongRow.vue`, `SongView.vue`, `ChartView.vue`, `BackupSection.vue`, `BackupRestoreDialog.vue`, `SetlistsView.vue`, `SetlistDetailView.vue`, `StageFloorSheet.vue`, `SetlistBookletSheet.vue`, `PrintView.vue`, `TunerPanel.vue`, `ToolsView.vue`, `SongList.vue`, `SongPickerDialog.vue`, `ImportView.vue`, `SyncSection.vue`, `PedalBindingsPanel.vue`, `conflict-display.ts`, `pedals.ts`, `filters.ts`, `search.ts`, `sync-operations.ts` |
+| Lean Tests | `tests/component/e6-spanish-ui.test.ts`, `tests/e2e/e6-spanish-ui.spec.ts` | `tests/unit/copy/catalog.test.ts`, `tests/e2e/milestone-d.spec.ts`, `tests/e2e/setlists-performance.spec.ts` |
 
 ---
 
 ## 3. Detailed Technical Design
 
-### 3.1 Light-Safe Instrument Metadata (`src/client/music/source/instrument-types.ts` & `src/client/library/instrument-options.ts`)
-
-```ts
-export const INSTRUMENTS = ['guitar', 'ukulele', 'bass', 'piano'] as const
-export type InstrumentId = (typeof INSTRUMENTS)[number]
-
-export function isInstrumentId(value: unknown): value is InstrumentId {
-  return typeof value === 'string' && (INSTRUMENTS as readonly string[]).includes(value)
-}
-
-export function instrumentSupportsCapo(instrument: InstrumentId): boolean {
-  return instrument === 'guitar' || instrument === 'ukulele'
-}
-```
-
-- `src/client/music/instruments/types.ts`: `InstrumentAdapter<D>.id: InstrumentId`.
-- `src/client/performance/key-state.ts`: re-exports `type InstrumentId` from `@/music`; `adapterFor` switches exhaustively over `'guitar' | 'ukulele' | 'bass' | 'piano'`; `supportsCapoFor(instrument)` delegates to `adapterFor(instrument).supportsCapo`.
-- `src/client/library/instrument-options.ts`: exports `INSTRUMENT_LABELS` (`Record<InstrumentId, CopyKey>`) and `INSTRUMENT_OPTIONS` for rendering uniform 4-instrument controls across Settings, Popover, Performance Key Dialog, Chord Palette, and Print Preview.
-- `src/client/views/SetlistDetailView.vue` & `src/client/views/PerformanceView.vue`: replace hardcoded `instrument.value.value === 'guitar'` with `instrumentSupportsCapo(instrument.value.value)` imported from `@/music/light`.
-- `src/client/print/layout.ts`: `export type PrintInstrumentOption = InstrumentId`; `parseInstrumentParam` uses `isInstrumentId(raw)`.
-
-### 3.2 Ukulele Adapter (`src/client/music/instruments/ukulele/`)
-
-- **Tuning:** `UKULELE_STANDARD_TUNING = [67, 60, 64, 69] as const` (G4, C4, E4, A4).
-- **Diagram type (`UkuleleDiagram`):**
+### 3.1 Copy Catalogs & Strict 1:1 Type Parity (`src/client/copy/`)
+- **`src/client/copy/locale.ts`:**
   ```ts
-  export type UkuleleFrets = readonly [number, number, number, number]
+  export const APP_LOCALES = ['en', 'es'] as const
+  export type AppLocale = (typeof APP_LOCALES)[number]
 
-  export interface UkuleleDiagram {
-    readonly status: 'ok'
-    /** G4–C4–E4–A4 (string 4 → string 1); -1 muted, 0 open, >0 fret above capo. */
-    readonly frets: UkuleleFrets
-    /** Top fret shown on the 5-row diagram (1 for open-position shapes). */
-    readonly baseFret: number
-    readonly barre: {
-      readonly fret: number
-      readonly fromString: number
-      readonly toString: number
-    } | null
-    readonly source: 'open' | 'movable' | 'slash'
-    readonly capo: number
-    /** The shape actually fingered (after the capo). */
-    readonly shape: ChordSymbol
+  export function isAppLocale(value: unknown): value is AppLocale {
+    return typeof value === 'string' && (APP_LOCALES as readonly string[]).includes(value)
   }
   ```
-- **Voicing lookup rules (`ukulele.diagram(sounding, { capo, regionKey })`):**
-  1. If `sounding.quality === null` → `{ status: 'unavailable', reason: 'notAChord' }`.
-  2. Compute `shape = shapeChord(sounding, capo, regionKey)` (preserving `MUS-03` capo semantics on re-entrant GCEA tuning because capo shifts all 4 strings identically).
-  3. Require `shape.quality?.family` (otherwise `{ status: 'unavailable', reason: 'noVoicing' }`).
-  4. **Slash chords (`bass !== null && chromaOf(bass) !== chromaOf(root)`):**
-     - Check curated `UKULELE_SLASH_SHAPES` first (`F/C [2,0,1,0]`, `G/D [0,2,3,2]`, `A/C# [2,1,0,0]`, `C/E [0,4,0,3]`, `Am/C [2,0,0,0]`, `Em/D [0,2,0,2]`, `Fm/C [1,0,1,3]`).
-     - Then check `UKULELE_SLASH_TEMPLATES` (`{ family, bassInterval, anchorPitch, offsets }` for `maj/3` `A/C#`-form `[2,1,0,0]`, `maj/5` `F/C`-form `[2,0,1,0]`, `m/b3` `Am/C`-form `[2,0,0,0]`, `m/5` `Fm/C`-form `[1,0,1,3]`, `m/b7` `Em/D`-form `[0,2,0,2]`), choosing the lowest max-fret position (`<= 15`) verified directly with `lowestPitchClass(frets) === bass` on GCEA MIDI pitches.
-     - Any unsupported slash inversion (e.g., `E/C#`, `Bb/C`, `Cmaj7/B`) returns `{ status: 'unavailable', reason: 'noVoicing' }`.
-  5. **Non-slash chords:**
-     - Check curated `UKULELE_OPEN_SHAPES` first (standard open ukulele grips including `C [0,0,0,3]`, `G [0,2,3,2]`, `D [2,2,2,0]`, `A [2,1,0,0]`, `E [4,4,4,2]`, `F [2,0,1,0]`, `Am [2,0,0,0]`, `Em [0,4,3,2]`, `Dm [2,2,1,0]`, `Gadd9 [2,2,3,2]`, `Fadd9 [0,0,1,0]`, `F9 [0,3,1,0]`, `Bm7b5 [4,2,1,0]`, `Em7b5 [0,2,0,1]`).
-     - Otherwise instantiate `UKULELE_MOVABLE_TEMPLATES` (`{ family, anchorPitch, offsets }` with all sounded offsets `>= 0`) covering all 17 `QUALITY_FAMILIES` (`MAX_FRET = 15`, fret span `<= 4`), preferring lowest max fret; compute `barre` from `anchorFret > 0` across contiguous highest-to-lowest sounded strings (stopping before any muted `-99` or negative offset, requiring `>= 2` strings at offset `0`).
-- **Re-entrant validation contract:**
-  - Non-slash ukulele chords require every essential tone of `family` present and zero tones outside `essential ∪ optional`, span `<= 4`, max fret `<= 15`. (Because GCEA is re-entrant, open shapes such as `G`, `F`, `Am`, `A`, `Bb` naturally place a non-root chord tone on C4 and are NOT constrained to root-lowest.)
-  - Slash ukulele chords additionally require `min(soundedMidis) % 12 === chromaOf(bass)` (validated strictly in unit tests).
+- **`src/client/copy/format-string.ts`:**
+  - Exports `PLACEHOLDER = /\{([a-zA-Z]+)\}/g`, `extractPlaceholders(template: string): string[]`, and `formatTemplate(key, template, params, formatNumber)`.
+  - Both `en.ts` (using `Intl.NumberFormat('en')`) and `es.ts` (using `Intl.NumberFormat('es')`) pass a number formatter to `formatTemplate` so Node-side E2E string comparisons always match browser output (note: `Intl.NumberFormat` groups integers `>= 1,000` in English and limits default decimals to 3 places; explicit decimal options such as `TunerPanel` Hz pass pre-formatted strings via `formatNumber`).
+- **`src/client/copy/es.ts`:**
+  - `import type { CopyKey, CopyParams, approved as enApproved, proposed as enProposed } from './en.ts'`
+  - `export const approved: Record<keyof typeof enApproved, string> = { ... }`
+  - `export const proposed: Record<keyof typeof enProposed, string> = { ... }`
+  - `export const catalog: Record<CopyKey, string> = { ...approved, ...proposed }`
+  - TypeScript enforces both completeness (any missing key fails `vue-tsc`) and exactness (any extra key triggers excess property checking on object literals).
+- **`src/client/copy/en.ts` additions (translated 1:1 in `es.ts`):**
+  - Settings Language keys:
+    - `'settings.language'`: `'Language'` / `'Idioma'`
+    - `'settings.languageHelp'`: `'Changes menus and controls on this device. Your songs and their language tags stay untouched.'` / `'Cambia los menús y controles en este dispositivo. Tus canciones y sus etiquetas de idioma quedan intactas.'`
+    - `'settings.language.en'`: `'English'` / `'English'` (autonym)
+    - `'settings.language.es'`: `'Español'` / `'Español'` (autonym)
+  - Narrow swipe unfavorite label: `'library.swipe.unfavoriteLabel'`: `'Unfavorite'` / `'Quitar'` (keeping `'action.unfavorite'`: `'Unfavorite'` / `'Quitar de favoritas'` in `BulkActionBar.vue`).
+  - Foot-pedal key labels (12 keys under `pedal.key.*`): `pageDown`, `pageUp`, `arrowDown`, `arrowUp`, `arrowRight`, `arrowLeft`, `space`, `enter`, `home`, `end`, `backspace`, `delete`.
+  - Standalone fallback device label: `'sync.thisDevice'`: `'This device'` / `'Este dispositivo'` (rendered directly without `sync.device` prefix when `account.deviceLabel === 'This device'`).
+  - Filter count singular/plural split:
+    - `'action.filtersActive.one'` / `'action.filtersActive.other'` (`'Filters (1 active)'` / `'Filters ({count} active)'` → `'Filtros (1 activo)'` / `'Filtros ({count} activos)'`).
+  - Gender-neutral selection count in `es.ts`: `'library.selectedCount'` keeps its single key (`'{count} selected'` → `'Selección: {count}'`) so it reads naturally across both Songs (*canciones*) and Drafts (*borradores*) with zero churn in `mr-fixes.test.ts`.
 
-### 3.3 Bass Adapter (`src/client/music/instruments/bass/`)
+### 3.2 Reactive Lookup & Cached `Intl` Formatters (`src/client/copy/index.ts`)
+- `currentLocale = ref<AppLocale>('en')`; `setActiveLocale(next: AppLocale): void` sets `currentLocale.value = next`.
+- Re-exports `type CopyKey`, `type CopyParams`, `APP_LOCALES`, `type AppLocale`, `isAppLocale`.
+- `resolveIntlLocale(locale: AppLocale = currentLocale.value): string`:
+  - Reads `typeof navigator !== 'undefined' ? navigator.language : ''`.
+  - If `navigator.language` shares the active primary language tag (`/^en(?:-|$)/i` for `'en'`, `/^es(?:-|$)/i` for `'es'`), returns `navigator.language`; otherwise returns `locale` (`'en'` or `'es'`). Switching to Spanish on an English OS always resolves to `'es'`, never `'en-US'`.
+- Cached `Intl` helpers (module-level `Map` caches keyed by resolved locale + options):
+  - `formatNumber(value: number, options?: Intl.NumberFormatOptions, locale?: AppLocale): string`
+  - `formatDate(value: Date | number, locale?: AppLocale): string` (`{ dateStyle: 'medium' }`)
+  - `formatDateTime(value: Date | number, locale?: AppLocale): string` (`{ dateStyle: 'medium', timeStyle: 'short' }`)
+  - `formatCalendarDate(isoDate: string, locale?: AppLocale): string` — validates `YYYY-MM-DD`, constructs `new Date(Date.UTC(y, m - 1, d))`, formats with `{ dateStyle: 'medium', timeZone: 'UTC' }` (zero timezone off-by-one shift); returns raw `isoDate` if invalid.
+  - `formatPlural(count: number, keys: { readonly one: CopyKey; readonly other: CopyKey; readonly zero?: CopyKey }, extraParams?: CopyParams): string`:
+    - Resolves `chosenKey`: if `count === 0 && keys.zero !== undefined` → `keys.zero`; else uses cached `Intl.PluralRules(resolveIntlLocale())` mapping `'one'` → `keys.one` and all other categories (`'other'`, Spanish `'many'`, etc.) → `keys.other`.
+    - Inspects `extractPlaceholders(activeCatalog[chosenKey])`: calls `t(chosenKey)` directly when the template has zero placeholders, and includes `count` in the params object **only** when `'count'` is among the template’s placeholders (never triggering `format()`’s strict extra-parameter throw on `.one` / `.zero` keys).
+  - `compareStrings(a: string, b: string, locale?: AppLocale): number` — cached `Intl.Collator(resolveIntlLocale(), { sensitivity: 'base', numeric: true })`.
+- Reactive `t(key)` and `format(key, params)` read `currentLocale.value`, automatically re-rendering every Vue template and `computed()` when language changes.
 
-- **Tuning:** `BASS_STANDARD_TUNING = [28, 33, 38, 43] as const` (E1, A1, D2, G2).
-- **Diagram type (`BassDiagram`):**
-  ```ts
-  export type BassFrets = readonly [number, number, number, number]
+### 3.3 Persistence, Boot & Live Document Sync (`src/client/lib/locale.ts`, `main.ts`, `AppShell.vue`, `router/index.ts`)
+- **Preference schema (`src/client/db/library/preferences.ts`):**
+  - Add `'app.language': AppLocale` to `PreferenceValues`, `PREFERENCE_SCHEMAS` (`z.enum(APP_LOCALES)`), `PREFERENCE_DEFAULTS` (`'en'`), and `BACKUP_PREFERENCE_KEYS` (portable preference alongside `'app.theme'`, `'instrument'`, and `'notation'`; never synced via outbox/D1).
+- **Hybrid `localStorage` + per-library Dexie persistence (`src/client/lib/locale.ts`):**
+  - `APP_LOCALE_STORAGE_KEY = 'alabaster:locale'`.
+  - `writeCachedAppLocale(locale)` removes the key for `'en'` and stores `'es'` for Spanish (wrapped in `try/catch`).
+  - `applyAppLocale(locale)` calls `setActiveLocale(locale)` and updates `document.documentElement.lang = locale`.
+  - `initAppLocale()` runs synchronously in `src/client/main.ts` immediately beside `initAppTheme()` before `app.mount('#app')`.
+  - `useAppLocaleSync()` mounts once in `AppShell.vue` beside `useAppThemeSync()`, tracking `prevLibraryId: string | null`:
+    - Observes `readStoredPreference(db, libraryId, 'app.language')` per active `libraryId` with `inFlightByLibrary` protection.
+    - When `stored !== null`, applies and caches `stored`.
+    - When `stored === null`:
+      - If transitioning from signed-out (`prevLibraryId === null` or same library re-observed), preserves `readCachedAppLocale()` (first-enrollment continuity).
+      - If switching directly between two different enrolled libraries (`prevLibraryId !== null && prevLibraryId !== libraryId`), resolves to `PREFERENCE_DEFAULTS['app.language']` (`'en'`) so Account A’s cached Spanish never leaks into Account B (`AUTH-10`).
+  - `useAppLocale()` exposes `{ value, set }` for `SettingsView.vue`, serializing Dexie writes per library via `writeChains` under `ACCOUNT_LOCK` + `checkIdentity()` (respecting `readiness.resuming`).
+- **Live `document.title` sync (`router/index.ts` & `AppShell.vue`):**
+  - Mark routes whose views manage their own `useTitle(computed(...))` with `meta.dynamicTitle = true` (`song-new`, `song`, `song-chart`, `song-edit`, `song-print`, `setlist`, `setlist-print`, `perform-song`, `perform-setlist`).
+  - In `AppShell.vue`, watch `currentLocale` and update `document.title = documentTitle(route.meta.titleKey ?? 'app.name')` whenever `!route.meta.dynamicTitle` so switching language in Settings immediately updates the document title (`Settings · Alabaster Notes` → `Ajustes · Alabaster Notes`). Dynamic-title views react automatically via `useTitle(computed(...))`.
 
-  export interface BassDiagram {
-    readonly status: 'ok'
-    /** E1–A1–D2–G2 (string 4 → string 1); -1 muted, 0 open, >0 fret. */
-    readonly frets: BassFrets
-    /** Top fret shown on the 5-row diagram (1 for open-position shapes). */
-    readonly baseFret: number
-    /** Index (0..3) of the lowest sounding string carrying the bass/root pitch. */
-    readonly bassString: 0 | 1 | 2 | 3
-    /** Spelled bass note name (`sounding.bass ?? sounding.root`). */
-    readonly bassNote: string
-    /** Spelled slash bass when it differs in pitch class from the root, else `null`. */
-    readonly slashBass: string | null
-    readonly source: 'open' | 'movable' | 'slash'
-  }
-  ```
-- **Voicing lookup rules (`bass.diagram(sounding)`):**
-  1. `supportsCapo: false` — ignores `context.capo` and always uses `sounding`.
-  2. If `sounding.quality === null` → `{ status: 'unavailable', reason: 'notAChord' }`.
-  3. Require `sounding.quality.family` (otherwise `{ status: 'unavailable', reason: 'noVoicing' }`).
-  4. **Slash chords (`bass !== null && chromaOf(bass) !== chromaOf(root)`):**
-     - Check curated `BASS_SLASH_SHAPES` first (`G/B [-1,2,0,0]`, `G/D [-1,5,5,4]`, `D/F# [2,0,0,2]`, `D/A [5,5,4,2]`, `C/E [0,3,2,0]`, `C/G [3,3,2,0]`, `A/C# [-1,4,2,2]`, `Am/G [3,3,2,2]`, `F/C [-1,3,3,2]`, `F/G [3,3,3,2]`).
-     - Then check `BASS_SLASH_TEMPLATES` (`{ family, bassInterval, bassString: 0 | 1, offsets }` for `maj/3`, `maj/5`, `maj/2`, `maj/b7`, `maj/7`, `m/b3`, `m/5`, `m/b7`), picking lowest max-fret position (`<= 15`, span `<= 4`) with `lowestPitchClass === bass`.
-     - Unsupported slash chords (e.g., `E/C#`, `C/F#`, `Cmaj7/B`) return `{ status: 'unavailable', reason: 'noVoicing' }`.
-  5. **Non-slash chords:**
-     - Check curated `BASS_OPEN_SHAPES` first (`E [0,2,2,1]`, `Em [0,2,2,0]`, `E7 [0,2,0,1]`, `Em7 [0,2,0,0]`, `G [3,2,0,0]`, `G7 [3,2,3,0]`, `Gmaj7 [3,2,4,0]`, `A [5,4,2,2]`, `Am [5,3,2,2]`, `Am7 [5,3,5,2]`, `A5 [-1,0,2,2]`, `C [-1,3,2,0]`, `Cm [-1,3,1,0]`, `C7 [-1,3,2,3]`, `Cmaj7 [-1,3,2,4]`, `D [-1,5,4,2]`, `Dm [-1,5,3,2]`).
-     - Otherwise instantiate `BASS_MOVABLE_TEMPLATES` (`{ family, rootString: 0 | 1, offsets }`) covering all 17 `QUALITY_FAMILIES` across all 12 roots (`MAX_FRET = 15`, span `<= 4`), preferring lowest max fret.
-  6. Derive `bassString` directly from the sounded string with minimum MIDI pitch, breaking unison ties toward the lower-indexed (thicker) string (`0..3`, guaranteed `midi % 12 === chromaOf(bass ?? root)`).
-  7. Bass diagrams render **no barre** (bassists outline chord tones rather than strumming barres).
-
-### 3.4 Diagram SVG Components (`UkuleleChordDiagram.vue` & `BassChordDiagram.vue`)
-
-Both components match `GuitarChordDiagram.vue`'s exact outer SVG dimensions (`viewBox="0 0 132 130"`, `class="h-36 w-32 stroke-foreground"`) so all 4 instruments occupy the exact same height inside `ChordDiagramPopover`'s `h-44` container:
-
-- **4-string geometry:** `STRING_X = [21, 41, 61, 81]`, `TOP = 24`, `ROW = 17`, `ROWS = 5` (bottom fret at `y = 109`), open-string tuning letters centered under each string at `y = 124` (`text-[9px] fill-muted-foreground`, `aria-hidden="true"` since `<desc>` announces tuning & frets). `Fret N` label at `x = 87` (fits well inside `VIEW_WIDTH = 132`).
-- **`UkuleleChordDiagram.vue` (`data-testid="ukulele-diagram"`):**
-  - Tuning labels: `G C E A`.
-  - Renders dots (`ukulele-dot`), open circles (`ukulele-open`), muted X (`ukulele-muted`), barre pill (`ukulele-barre`), base fret (`ukulele-base-fret`), and optional capo `<figcaption>` (`ukulele-capo`, suppressed when `hideCapoCaption` is true).
-  - ARIA: `role="img"`, `:aria-label="format('diagram.ukulele.label', { chord })"`, `<desc>` with strings & optional capo.
-- **`BassChordDiagram.vue` (`data-testid="bass-diagram"`):**
-  - Tuning labels: `E A D G`.
-  - **Distinct bass-note marker (non-color + color cue, matching `PianoChordView`):**
-    - Fretted bass string (`string === ok.bassString && fret > 0`): rounded square `<rect width="10" height="10" rx="2" class="fill-primary stroke-none" data-testid="bass-root" />`.
-    - Open bass string (`string === ok.bassString && fret === 0`): hollow square `<rect width="8" height="8" rx="1.5" fill="none" stroke-width="1.75" class="stroke-primary" data-testid="bass-root-open" />`.
-    - Upper chord-tone strings: filled circles (`bass-dot`, `fill-foreground`) or open circles (`bass-open`), plus muted X (`bass-muted`) and `Fret N` (`bass-base-fret`).
-  - Optional `<figcaption data-testid="bass-slash-note">` showing `format('diagram.bass.note', { note: ok.slashBass })` when `ok.slashBass !== null`.
-  - ARIA: `role="img"`, `:aria-label="format('diagram.bass.label', { chord })"`, `<desc>` announcing bass note and strings `E, A, D, G`.
-
-### 3.5 Popover, Palette, Settings, Performance & Print Integration
-
-- **`src/client/performance/chord-selection.ts`:**
-  - `ChordDiagramSelection` adds `ukuleleDiagram: UkuleleDiagram | Unavailable` and `bassDiagram: BassDiagram | Unavailable`.
-  - `DiagramMusicApi` adds `ukulele: InstrumentAdapter<UkuleleDiagram>` and `bass: InstrumentAdapter<BassDiagram>`.
-  - `buildChordDiagramSelection` passes `{ capo, regionKey: mark.regionKey }` to `music.ukulele.diagram` and `{ capo: 0, regionKey: mark.regionKey }` to `music.bass.diagram` (and `music.piano.diagram`).
-- **`src/client/components/music/ChordDiagramPopover.vue`:**
-  - `previewInstrument` typed as `InstrumentId`, validated via `isInstrumentId`.
-  - `headerTitle` & `soundingSubtitle` gate on `instrumentSupportsCapo(previewInstrument.value)`:
-    - Guitar / Ukulele (`true`): show chart shape `sel.displayText` and `Sounds {chord} · Capo {fret}` when `sel.capo > 0` (or `Sounds {chord}` when non-English notation differs).
-    - Bass / Piano (`false`): show sounding chord `sel.soundingDisplayText ?? sel.soundingText ?? sel.displayText` and `Sounds {chord}` only when non-English notation differs (no capo shown).
-  - Diagram slot (`h-44`) switches cleanly across `GuitarChordDiagram`, `UkuleleChordDiagram`, `BassChordDiagram`, and `PianoChordView` (`hide-capo-caption` passed to Guitar & Ukulele when `soundingSubtitle !== null`).
-  - Bottom `ToggleGroup`: `:spacing="1"`, `class="grid w-full grid-cols-4"` with `min-h-11 px-1.5 text-xs sm:text-sm` buttons (`chord-popover-guitar`, `chord-popover-ukulele`, `chord-popover-bass`, `chord-popover-piano`) — fits 4 short labels in a single compact row inside `w-80` (`~70×44px` touch targets, zero wrap, identical popover dimensions across all 4 tabs).
-- **`src/client/components/editor/ChordPalette.vue`:**
-  - `instrument` prop & emit widened to `InstrumentId`; renders `INSTRUMENT_OPTIONS` in `<ToggleGroup :spacing="1" class="grid w-full grid-cols-2 sm:grid-cols-4">` (`min-h-11` buttons, `data-testid="palette-instrument-*"`); previews `GuitarChordDiagram`, `UkuleleChordDiagram`, `BassChordDiagram`, or `PianoChordView` for both `current` and `candidate`.
-- **`src/client/views/SettingsView.vue`:**
-  - Renders `INSTRUMENT_OPTIONS` in `<ToggleGroup :spacing="1" class="grid w-full grid-cols-2 sm:inline-flex sm:w-auto">` (`settings-instrument-guitar|ukulele|bass|piano`), `onInstrumentChange` uses `isInstrumentId`, and updates `settings.instrumentHelp` copy.
-- **`src/client/components/performance/PerformanceKeyDialog.vue`:**
-  - Uses vertical stack (`flex flex-col gap-2`) with `<ToggleGroup :spacing="1" class="grid w-full grid-cols-2 sm:grid-cols-4">` (`perf-instrument-guitar|ukulele|bass|piano`) so 4 instruments never overflow on 390px iPhone; switching immediately updates `capoApplicable` and toggles `perf-capo-field`.
-- **`src/client/views/PrintView.vue`:**
-  - Both Single Chart and Setlist print option panels render `INSTRUMENT_OPTIONS` in `<ToggleGroup :spacing="1" class="grid grid-cols-2 sm:inline-flex">` (`print-instrument-guitar|ukulele|bass|piano`); `activeOptionsSummary` reads `t(INSTRUMENT_LABELS[printInstrument.value])`; `safariPrintHref` serializes `?instrument=ukulele|bass` cleanly and omits `?capo=` when `!capoApplicable`.
-
-### 3.6 Copy Additions & Updates (`src/client/copy/en.ts`)
-- Add under `// Slice E5: Ukulele & Bass chord diagram adapters`:
-  - `'instrument.ukulele': 'Ukulele'`
-  - `'instrument.bass': 'Bass'`
-  - `'diagram.ukulele.label': '{chord} on ukulele'`
-  - `'diagram.ukulele.strings': 'Strings G, C, E, A: {frets}'`
-  - `'diagram.bass.label': '{chord} on bass'`
-  - `'diagram.bass.strings': 'Bass note {note}. Strings E, A, D, G: {frets}'`
-  - `'diagram.bass.note': 'Bass {note}'`
-- Update `'settings.instrumentHelp'` to:
-  `'Guitar and ukulele show capo controls and fret shapes; bass and piano hide capo and show sounding chords.'`
-- Verified against `tests/unit/copy/catalog.test.ts` (zero unused keys, calm plainspoken voice, curly apostrophes, no jargon) and reviewed in the Gemini 4 Neon Voice & Copy Pass.
+### 3.4 Settings UI, Localized Formatters & Responsive Ergonomics
+- **`SettingsView.vue`:**
+  - Place the **Language** row directly below **Appearance** inside the Preferences card (`data-testid="settings-preferences"`), rendered whether signed out or enrolled:
+    - `<ToggleGroup type="single" variant="filter" :spacing="1" :disabled="readiness.resuming" :model-value="appLocale.value.value" aria-labelledby="settings-language-label" data-testid="settings-language" @update:model-value="onLanguageChange">`
+    - `onLanguageChange(value: unknown)` checks `!readiness.resuming && isAppLocale(value)` before calling `appLocale.set(value)`.
+    - `<ToggleGroupItem value="en" lang="en" class="min-h-11" data-testid="settings-language-en">{{ t('settings.language.en') }}</ToggleGroupItem>`
+    - `<ToggleGroupItem value="es" lang="es" class="min-h-11" data-testid="settings-language-es">{{ t('settings.language.es') }}</ToggleGroupItem>`
+- **Calendar date, timestamp & number display updates:**
+  - `SongRow.vue` & `SongView.vue`: replace setup-time `Intl.DateTimeFormat(undefined, ...)` with reactive `formatDate(...)`.
+  - `BackupSection.vue`, `BackupRestoreDialog.vue`, `conflict-display.ts`: replace `Intl.DateTimeFormat(undefined, ...)` with reactive `formatDateTime(...)`.
+  - `SetlistsView.vue`, `SetlistDetailView.vue`, `StageFloorSheet.vue`, `SetlistBookletSheet.vue`, `conflict-display.ts`: format `YYYY-MM-DD` setlist dates via `formatCalendarDate(...)` (using `<time :datetime="date">` in `SetlistDetailView.vue`, `StageFloorSheet.vue`, and `SetlistBookletSheet.vue`, while keeping `<input type="date">` and Dexie/D1 storage canonical ISO `YYYY-MM-DD`).
+  - `TunerPanel.vue`: format frequency via `formatNumber(ev.frequencyHz, { minimumFractionDigits: 1, maximumFractionDigits: 1 })` (`440.0 Hz` in EN, `440,0 Hz` in ES).
+  - `SongList.vue` (`activeFilterCount`, `selectedCount`), `ToolsView.vue` (`bpm`): render numbers via `formatNumber` / `formatPlural`.
+- **Collation, search, pedal labels, song `:lang` & fallbacks:**
+  - `filters.ts`, `SongList.vue:107`, `SongPickerDialog.vue:90`, `ImportView.vue:797`: sort via reactive `compareStrings`.
+  - `search.ts`: `LANGUAGE_TERMS = { en: 'english inglés', es: 'spanish español' }` (accent-folding already handled by `foldKey`).
+  - `pedals.ts`: stays Vue-free; exports `pedalKeyCopyKey(key): CopyKey | null` (alongside existing `formatPedalKey` for non-UI fallback). UI display sites (`SettingsView.vue`, `PedalBindingsPanel.vue`) translate known keys through `t(copyKey)` and fall back to `formatPedalKey(key)`.
+  - `conflict-display.ts`: format `language` via `languageName(val)` and `date` via `formatCalendarDate(val)`.
+  - `SyncSection.vue`: when `account.deviceLabel === 'This device'`, render `t('sync.thisDevice')` directly without `sync.device` prefix (avoiding `"Este dispositivo: Este dispositivo"`); otherwise render `format('sync.device', { label: account.deviceLabel })`. Leave `src/client/bootstrap/device-label.ts` returning `'This device'` unchanged for API device registration.
+  - `sync-operations.ts:1894`: use `${input.fallbackSetlistName ?? 'Setlist'} ${suffix}`.
+  - `ChartView.vue` / `SongView.vue`: pass optional `:lang="songLanguage || undefined"` on rendered song lyrics/chart regions so assistive technologies read English and Spanish lyrics in their own language (WCAG 3.1.2).
+- **Spanish layout fit guardrails:**
+  - `SongRow.vue:106-108`: use `t('library.swipe.unfavoriteLabel')` (`Quitar` next to filled `<Star />`, full `aria-label` preserved) so the 72 px swipe button never clips on favorited songs.
+  - `AppShell.vue:429`: add `truncate max-w-full px-1` on mobile bottom tab labels (`Biblioteca`, `Herramientas`, `Listas`, `Ajustes`).
+  - `ChartEditorView.vue`: use `Fuente` for `editor.mode.source`; verify `Vista previa` fits cleanly in the mobile toolbar at 390 px (falling back to `Previa` only if single-row fit benefits).
 
 ---
 
 ## 4. Lean Test Plan
 
-Following the Lean Testing Rule, keep coverage tight, fast, and consolidated into existing/minimal test files:
+Following the Lean Testing Rule, keep coverage tight, fast, non-redundant, and consolidated:
 
-1. **Unit tests (`tests/unit/music/e5-ukulele-bass.test.ts`):**
-   - Hand-written independent MIDI/pitch-class oracle for **Ukulele** (`[67, 60, 64, 69]`): validates every open shape, every slash shape, all 17 `QUALITY_FAMILIES × 12 roots` (204 chords), barre fret invariants, span `<= 4`, max fret `<= 15`, capo shifting (`Bb` capo 3 → `G` `[0,2,3,2]`), slash-chord lowest-pitch validation (`D/F#`, `G/B`, `F/C`, `G/D`, `C/E`, `A/C#`, `Am/G`), and unavailable chords (`C13`, `Cmaj7#11`, `E/C#`, `Bb/C`, `quality: null`).
-   - Hand-written independent MIDI/pitch-class oracle for **Bass** (`[28, 33, 38, 43]`): validates every open shape, every slash shape, all 17 `QUALITY_FAMILIES × 12 roots` (204 chords), **lowest-MIDI === `bass ?? root`** and `bassString` accuracy on every chord, span `<= 4`, max fret `<= 15`, `supportsCapo === false` (capo ignored), slash chords (`D/F#`, `G/B`, `C/E`, `C/G`, `A/C#`, `Am/G`, `F/C`), and unavailable chords (`C13`, `Cmaj7#11`, `E/C#`, `Bb/C`, `quality: null`).
-   - Light/full parity: `instrumentSupportsCapo(id) === adapterFor(id).supportsCapo` across `INSTRUMENTS`, `resolvePerformanceDisplay` capo gating for Ukulele vs Bass, `PREFERENCE_SCHEMAS.instrument` + backup round-trip for `'ukulele'` and `'bass'`, and print query parsing (`?instrument=ukulele`, `?instrument=bass`).
-2. **Component tests (`tests/component/e5-ukulele-bass-ui.test.ts`):**
-   - `UkuleleChordDiagram` (GCEA labels, open/fretted/barre/baseFret/capo/unavailable, ARIA) & `BassChordDiagram` (EADG labels, square bass-note marker for fretted & open bass, upper tones, slash-bass caption, unavailable, ARIA).
-   - `ChordDiagramPopover` switching across all 4 instruments with capo > 0 and non-English notation (capo applied on Guitar/Ukulele, sounding harmony on Bass/Piano).
-   - `ChordPalette` switching to Ukulele and Bass diagrams in Editor.
-   - `SettingsView` + `PerformanceKeyDialog` + `PrintView` instrument selector and capo gating (`ukulele` shows capo, `bass` hides capo).
-3. **E2E tests (appended to `tests/e2e/setlists-performance.spec.ts`):**
-   - Switch instrument preference to **Ukulele** and **Bass** in Settings; verify capo controls appear for Ukulele and hide for Bass in Setlist Detail & Performance Mode while preserving saved setlist `capoOverride`; tap a chord to verify all 4 popover tabs (including dimension parity and zero axe violations); verify Editor Chord Palette renders Ukulele & Bass diagrams without mutating canonical ChordPro.
-4. **Existing test updates:**
-   - Update `DiagramMusicApi` mock in `tests/component/e4-notation-directives-ui.test.ts` to include `ukulele` and `bass`.
-   - All existing `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, `pnpm build`, `pnpm check:deploy-config`, and `pnpm test:e2e` suites must pass with zero regressions.
+1. **Unit tests (`tests/unit/copy/catalog.test.ts` — extend existing file):**
+   - **Restore dead-key guard:** exclude the `src/client/copy/` directory (both `en.ts`, `es.ts`, `index.ts`, etc.) from the unused-key scan so unused keys can never hide inside `es.ts`.
+   - Exact 1:1 key parity (`en` ↔ `es` across `approved`, `proposed`, `catalog`) and exact placeholder-set parity for every key.
+   - Spanish typography & calm brand voice checks: no straight `'`, no `...`, no jargon (`IndexedDB|Dexie|service worker|\bcach[eé]\b|database|base de datos`), no HTTP status codes (`\b[1-5]\d\d\b`), no `!` or `¡`, opening `¿` present whenever `?` appears, trimmed, non-empty.
+   - Formatting & collation assertions: reactive `t`/`format`/`formatPlural` (including `.one` without `{count}` and Spanish `'many'` fallback to `'other'`), localized `formatNumber` (including Spanish decimal `440,0` and `>= 1000` grouping parity between `en.format` and reactive `format`), `formatDate`, `formatDateTime`, UTC-safe `formatCalendarDate`, Spanish `ñ` collation in `compareStrings`, `pedalKeyCopyKey` localization, and `PREFERENCE_SCHEMAS['app.language']` + `BACKUP_PREFERENCE_KEYS` round-trip.
+2. **Component tests (`tests/component/e6-spanish-ui.test.ts` — 1 focused file):**
+   - Settings **Language** switch (`settings-language-en` / `settings-language-es`) in both signed-out and enrolled states (including no-op on re-tapping active language): updates UI copy, navigation labels, `document.documentElement.lang`, `document.title`, `localStorage` `'alabaster:locale'`, and Dexie `'app.language'`.
+   - Preserves pre-existing signed-out cached Spanish preference on first enrollment when a library has no stored `'app.language'` row, and prevents Account A’s cached Spanish from leaking into Account B on direct account switch (`AUTH-10`).
+   - Verifies Spanish singular/plural counts (`action.filtersActive`, gender-neutral `library.selectedCount`), `SyncSection` `'This device'` display without duplication, `SongRow` unclipped `Quitar` swipe label, and zero mutation of canonical ChordPro or song `language` metadata.
+3. **Playwright E2E smoke test (`tests/e2e/e6-spanish-ui.spec.ts` — 1 focused spec):**
+   - Switch to **Español** in **Settings → Preferences**; verify live Spanish UI, `<html lang="es">`, localized `document.title`, reload persistence (including offline reload in Spanish), and switching back to **English**.
+   - Walk core screens in Spanish (**Library**, **Song View** + chord popover, **Chart Editor**, **Setlists** with localized `<time>` date, **Tools**, **Performance Mode**, **Print Preview**, **Settings**) at **390×844** verifying zero horizontal overflow (`scrollWidth <= innerWidth`), unclipped favorited `SongRow` swipe action (`Quitar`), `>= 44×44 px` touch targets on key controls, and one axe-core accessibility check per key screen (avoiding redundant 3-viewport axe repeats covered by `layout-a11y.spec.ts`).
+4. **Minimal existing test updates:**
+   - `tests/e2e/milestone-d.spec.ts:292` and `tests/e2e/setlists-performance.spec.ts:99` for localized `setlist-date` display (`formatCalendarDate(..., 'en')` + `datetime` attribute).
+   - Full verification baseline: `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, `pnpm build`, `pnpm check:deploy-config`, and `pnpm test:e2e`.
 
 ---
 
@@ -247,20 +203,24 @@ Following the Lean Testing Rule, keep coverage tight, fast, and consolidated int
 
 | Risk | Mitigation |
 | --- | --- |
-| Wrong fret, missing chord tone, or incorrect slash-bass pitch in a hand-authored Ukulele/Bass shape | Independent hand-written MIDI/pitch-class oracle in `e5-ukulele-bass.test.ts` exhaustively checks every open shape, slash shape, and all 17 families × 12 roots; any wrong note fails CI. |
-| Light-screen bundle regression from importing `supportsCapoFor` from `key-state.ts` | Place `INSTRUMENTS`, `isInstrumentId`, and `instrumentSupportsCapo` in zero-dependency `src/client/music/source/instrument-types.ts` exported via `@/music/light`, enforced by `light.test.ts`, ESLint, and `scripts/bundle-checks.ts`. |
-| 4-button `ToggleGroup` overflow or clipped touch targets on 390px iPhone | Use `:spacing="1"` with responsive `grid-cols-2 sm:grid-cols-4` / `grid-cols-2 sm:inline-flex` (and compact `grid-cols-4` in `w-80` popover), `min-h-11` targets, verified via Playwright + axe checks. |
-| Switching to Bass/Piano accidentally clearing saved setlist `capoOverride` | `SetlistEntryRow` and `PerformanceView` gate visibility/application on `capoApplicable` without modifying stored `capoOverride`; verified in unit and E2E tests. |
-| Re-entrant GCEA ukulele capo math or slash-chord lowest-pitch confusion | Capo shifts all 4 strings uniformly (`shapeChord`), and slash chords explicitly verify `min(soundedMidis) % 12 === chromaOf(bass)` against re-entrant `[67, 60, 64, 69]` pitches. |
+| Missing, extra, or mismatched placeholder keys in `es.ts` | Compile-time `Record<keyof typeof enApproved, string>` / `Record<keyof typeof enProposed, string>` checks + automated parity & placeholder-set tests in `catalog.test.ts`. |
+| `es.ts` accidentally silencing the unused-key check in `catalog.test.ts` | Exclude the `src/client/copy/` directory from the unused-key scan. |
+| `NodeNext` extensionless import errors in `tsconfig.node.json` / `tsconfig.e2e.json` / Node scripts | Use explicit `.ts` extensions on all relative imports inside `src/client/copy/{en,es,format-string,locale}.ts`. |
+| Stale English strings on components importing `@/copy/en` directly | Migrate all runtime `src/client/**` files to `@/copy` and enforce via ESLint `no-restricted-imports` (outside `src/client/copy/**`). |
+| `pedals.ts` pulling Vue into `src/client/db/library/preferences.ts` | Keep `pedals.ts` Vue-free by exporting `CopyKey` mappings (`pedalKeyCopyKey`) resolved at UI call sites. |
+| Longer Spanish labels clipping in 72 px `SwipeRow` or overflowing 390 px iPhone | Dedicated short `library.swipe.unfavoriteLabel` (`Quitar`), crisp labels (`Biblioteca`, `Herramientas`, `Listas`, `Ajustes`, `Fuente`, `Tocar`), defensive tab truncation, and 390 px Playwright overflow + touch-target checks. |
+| Account A’s cached `'es'` leaking into Account B on switch (`AUTH-10`) | Track `prevLibraryId` in `useAppLocaleSync()` and default to `'en'` on enrolled-to-enrolled switches when the target library has no stored `'app.language'` row. |
+| Timezone off-by-one shift when formatting `YYYY-MM-DD` setlist dates | Parse calendar dates explicitly to UTC (`Date.UTC`) and format with `{ timeZone: 'UTC' }` in `formatCalendarDate`. |
+| `formatPlural` throwing on `.one` / `.zero` templates lacking `{count}` | Only pass `{ count }` when `extractPlaceholders` for the chosen template includes `'count'`, and map Spanish `'many'` to `'other'`. |
 
 ---
 
-## 6. Pending `[Human Gate] E5`
+## 6. Pending `[Human Gate] E6`
 
 After Mini Council approval (`>= 9/10` from both Claude Opus 5.5 and Gemini 4 Neon, zero blockers) and green CI:
-- Mark PR ready (`gh pr ready`), document Section P (`[Human Gate] E5`) in `docs/device-verification.md` and the PR description, deploy the PR branch to `preview`, and **stop before merging or deploying to production**.
-- **Manual verification items on `preview` (`v1.6.0-preview.<sha>`):**
-  - [ ] **P.1 Instrument Preference & Capo Gating (`MUS-07`, `MUS-11`):** Switch **Instrument** across **Guitar**, **Ukulele**, **Bass**, and **Piano** in **Settings → Preferences**; confirm **Guitar** and **Ukulele** show capo controls in Setlist Detail, Performance Mode Key & Capo Dialog, and Print Options, while **Bass** and **Piano** hide capo controls and display sounding chords without deleting saved setlist capo overrides.
-  - [ ] **P.2 Ukulele & Bass Diagrams in Chord Popover (`MUS-11`):** In Song View and Performance Mode (including with transposition + capo active and non-English notation), tap common major, minor, 7th, and slash chords (`D/F#`, `G/B`, `Am/G`) and switch across all 4 popover tabs (`Guitar`, `Ukulele`, `Bass`, `Piano`). Confirm `G C E A` / `E A D G` labels, distinct Bass root/bass square marker, capo-aware titles on Guitar/Ukulele vs sounding titles on Bass/Piano, consistent popover sizing, and calm unavailable fallback on unsupported chords (`C13`, `E/C#`).
-  - [ ] **P.3 Editor Chord Palette & Canonical Safety (`MUS-07`, `MUS-11`):** In the Chart Editor, switch Chord Palette instrument to **Ukulele** and **Bass**, preview current/candidate chords, insert/replace a chord, and confirm canonical ChordPro remains instrument-independent English.
-  - [ ] **P.4 Print Preview & Mobile Ergonomics:** Open Single Chart and Setlist Print Preview, switch to **Ukulele** (capo shown) and **Bass** (capo hidden), and verify zero horizontal overflow and comfortable touch targets on iPhone/iPad across Settings, Popover, Key Dialog, Palette, and Print Options.
+- Mark PR ready (`gh pr ready`), document Section Q (`[Human Gate] E6`) in `docs/device-verification.md` and the PR description, deploy the PR branch directly to `preview` (pre-authorized by owner), report the preview URL and bindings, and **stop before merging or deploying to production**.
+- **Manual verification items on `preview` (`v1.7.0-preview.<sha>`):**
+  - [ ] **Q.1 Settings Language Switch & Persistence (`PRD §5.2`):** Open **Settings → Preferences**, verify **Language** (`English` | `Español`) appears grouped with **Appearance** (and is absent from main navigation and Performance Mode). Switch to **Español**, reload (including offline / airplane mode), and confirm mounted app screens render immediately in Spanish with `<html lang="es">` and localized titles (acknowledging static pre-mount boot splash / iOS splash PNGs / web manifest description remain English by design), then switch back to **English**.
+  - [ ] **Q.2 Spanish Copy Tone, Tagline & Naturalness (`COPY.md`):** Review and confirm owner approval of the Spanish tagline (*Cada nota, una ofrenda fragante.*), informal **`tú`** register, and musical terminology (`cancionero`, `cifrado`, `arreglo`, `Listas`, `Fuente`, `Modo escenario`, `Tocar`) across Library, Song View, Chart Editor, Import, Setlists, Tools, Performance Mode, Print Preview, Backup/Restore, Sync, and Settings.
+  - [ ] **Q.3 Localized Dates, Numbers & Canonical Preservation:** Verify Spanish dates (song last-edited, setlist date, backup/sync timestamps), Spanish decimal Hz in the Tuner (`440,0 Hz`), Spanish `ñ` title sorting, and confirm canonical ChordPro source, chord tokens, song lyrics, song language tags (`en` / `es`), and Chord notation preference remain untouched.
+  - [ ] **Q.4 Mobile, Tablet & Desktop Layout Fit (`PRD §5.2`):** Inspect the Spanish UI on iPhone (`390 px`), iPad, and desktop across both Light and Dark themes—confirm zero horizontal overflow, unclipped bottom tabs, unclipped `SwipeRow` actions (including `Quitar` on favorited songs), clean Chord Diagram Popover and Editor controls, and comfortable `44×44 px` touch targets.

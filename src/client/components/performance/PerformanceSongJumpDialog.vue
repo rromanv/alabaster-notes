@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { format, t } from '@/copy/en'
+import { format, t } from '@/copy'
 import type { ResolvedSetlistEntry } from '@/db/library/live'
 import { formatDuration } from '@/music/light'
 import { entryDurationSeconds, summarizeSetlistDuration } from '@/setlists/duration'
