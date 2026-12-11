@@ -1,272 +1,262 @@
-# Implementation Plan — Slice E2: Stage Timing & Offline Tuner
+# Slice E3 Implementation Plan — Print & PDF Export (`BAK-06`)
 
 **Status:** Draft (Plan Gate Round 2 — incorporates all Round 1 findings from Claude Opus 5.5 & Gemini 4 Neon)
-**Slice ID:** `E2` — Stage timing & offline tuner
-**Target Branch:** `feat/e2-stage-timing-tuner` (from `main` @ `8f87a9c`)
-**Target Version:** `1.3.0` (`MINOR` SemVer bump in `package.json`; preview builds display `v1.3.0-preview.<short-sha>`, production tag `v1.3.0` after `[Human Gate] E2` and merge)
-**Schema & Dependency Impact:** Zero D1 migrations, zero Dexie schema version bumps (uses existing library v1 `preferences` store), zero new npm dependencies, zero external audio/CDN assets, zero `MediaRecorder` or audio persistence.
+**Slice ID:** `E3` — Print & PDF export (`BAK-06`)
+**Target Branch:** `feat/e3-print-pdf-export` (from `main` @ `c58272b`)
+**Target Version:** `1.4.0` (`MINOR` SemVer bump in `package.json`; preview builds display `v1.4.0-preview.<short-sha>`, production tag `v1.4.0` after `[Human Gate] E3` and merge)
+**Schema & Dependency Impact:** Zero D1 migrations, zero Dexie schema version bumps, zero new npm dependencies (zero PDF generation libraries), zero external CDN/font assets, zero inline `<style>` tags (`style-src 'self'` preserved).
 
 ---
 
 ## 1. Scope, Requirements & Exclusions
 
-### Applicable PRD Requirements (PRD v1.4, §9 Milestone E)
-- **Primary Slice E2 deliverables:**
-  1. **Drift-free Web Audio visual BPM pulse strip** in Performance Mode driven automatically by the active chart’s `{tempo}` and `{time}` directives (with session-local BPM/meter adjustment that never mutates the canonical arrangement, and musically accurate dotted-quarter pulse timing for compound worship meters `6/8`, `9/8`, and `12/8`).
-  2. **Optional audible sine click & 1-bar count-in** synthesized purely with Web Audio oscillators (click defaults **OFF** each stage session to prevent accidental stage PA output), setting `navigator.audioSession.type = 'playback'` where supported, and providing **graceful silent fallback** whenever Web Audio is unavailable, throws, or is suspended/interrupted by iOS Safari.
-  3. **Built-in offline chromatic & instrument microphone tuner** accessible in Performance Mode (1-tap on the stage timing strip) and Song View (`More actions → Tuner`):
-     - Zero-dependency autocorrelation-family pitch detector (preset-bounded YIN CMNDF + raw `d(τ)` parabolic interpolation) + precision cents gauge (`-50¢` to `+50¢`, `±5¢` in-tune window).
-     - Presets: **Chromatic**, **Guitar** (`E2 A2 D3 G3 B3 E4`), **Bass** (`E1 A1 D2 G2`), **Ukulele** (`G4 C4 E4 A4`), and **Violin** (`G3 D4 A4 E5`), with auto string detection and tap-to-lock target string.
-     - **Strict on-device privacy:** microphone audio is processed strictly in-memory via `AnalyserNode` (`Float32Array` reused and zeroed on stop), never connected to audio output, never recorded (`MediaRecorder` absent), never stored in IndexedDB/Cache/localStorage, and never transmitted over the network. All `MediaStreamTrack`s stop immediately on Stop, dialog close, track ended, page hide, or unmount.
-  4. **Lean automated coverage:** scheduler timing/zero-drift, compound-meter duration, seamless mid-bar clock handoff, 1-bar count-in, silent fallback, synthetic-waveform pitch detection across all presets, microphone lifecycle cleanup, component flows, and offline Playwright E2E (using `page.clock`, zero real-clock sleeps) + accessibility/responsive checks.
-- **Preserved P0 / E0 / E1 invariants:** `PERF-01`–`PERF-10`, `OFF-01`–`OFF-05`, `BAK-02`–`BAK-03`, `LIGHT_SCREENS` lazy bundle isolation, strict CSP (`script-src 'self'; worker-src 'self'`), 44×44 touch targets, zero horizontal overflow across 390/820/1280 px, and WCAG 2.2 AA contrast across all 8 CSS theme contexts (app light/dark + all 7 Performance Mode theme/contrast contexts verified in `tests/unit/build/styles.test.ts`).
+### Applicable PRD Requirements (PRD v1.4, §4.9 `BAK-06`, §9 Milestone E)
+- **Primary Slice E3 deliverables (`BAK-06`):**
+  1. **Pure CSS `@media print` printing & browser Save-to-PDF (zero PDF runtime library):**
+     - Dedicated same-origin bundled stylesheet `src/client/styles/print.css` imported from `src/client/main.ts` right after `./styles/main.css` (precached automatically by Workbox per `OFF-01`; `src/client/styles/main.css` remains completely untouched).
+     - Defines **one complete paper-ink token contract** using explicit 3-number `oklch(L C H)` literals covering **every** semantic token used by `ChartView.vue`, print sheets, and Performance Mode (including derived `--section-*-surface`/`--section-*-border`/`--section-*-bg`/`--key-pill`, `--card-foreground`, `--raised`, `--accent`/`--accent-foreground`, and `--perf-chord-*`). Applied on `[data-print-paper]` (screen preview) and on `body, [data-print-paper]` inside unlayered `@media print` (plus `html` light background / `color-scheme: light`), completely sidestepping `html[data-perf-contrast='high'][data-perf-theme='system'][data-theme='dark']` specificity conflicts.
+     - Uses Tailwind's **`print:hidden`** consistently on screen-only chrome (`AppShell` skip link, `sidebar`, `tab-bar`, global banners, `RecoveryNotice`, and `PrintView`'s toolbar), plus targeted `@media print` hiding for Performance Mode stage bars (`[data-testid='perf-header']`, `[data-testid='perf-timing-strip']`, `[data-testid='perf-audio-fallback']`, `[data-testid='wake-lock-banner']`, `[data-testid='perf-footer']`). Never hides generic `<button>` elements so tappable `<button data-chord-button>` chords remain intact if a user presses `Cmd+P` directly on `SongView` or `PerformanceView`.
+     - Uses block-level layout (`display: block` on `[data-print-paper] [data-testid='chart']` on both screen and print) with `margin-bottom` spacing and `break-inside: avoid` on lyric lines and section cards so multi-page charts and 2-column layouts never clip or drop column 2 in Safari/WebKit or Chromium.
+     - Universal `@page { margin: 12mm; }` without hardcoding `size: letter` or `size: A4`, so both US Letter and ISO A4 printers/PDF exports work naturally.
+  2. **Layout 1 — Single Transposed Chart (`/songs/:songId/print`):**
+     - Entry point: **Song View → More song actions → Export → Print / Save PDF**.
+     - Screen-only Print Preview toolbar (`print:hidden`) with non-destructive print options:
+       - Arrangement selector (when song has > 1 arrangement, initialized from `?arrangement=`).
+       - Sounding Key selector (when chart has `{key}`) + `−1` / `+1` half-step buttons (for keyless charts, hides the key dropdown and shows only `−1` / `+1`, matching `PerformanceKeyDialog.vue`; never mutates canonical arrangement in Dexie per `MUS-02` / `PERF-07`).
+       - Print Instrument selector (`Guitar` | `Piano`, initialized from library `instrument` preference, local to preview without overwriting saved preference) and Capo selector (`0–11`, shown only when `supportsCapo` is true per `MUS-07`).
+       - Display toggle (`Chords & lyrics` | `Lyrics only`), Columns (`1 column` | `2 columns` — screen preview switches to 2 columns at `>= 768px` to keep 390 px phones overflow-free while `@media print` always prints 2 columns), and Text size (`Compact` | `Standard` | `Large`, targeting `[data-print-size='...'] [data-testid='chart']` directly to override `ChartView`'s `text-base`).
+     - Crisp WYSIWYG light-paper sheet header (`<h2>` title, alternate title, artists/composers, arrangement label when useful, effective sounding key, capo + guitar shape key when applicable, BPM/tempo, meter, duration) + `<ChartView :interactive-chords="false" />` (chart notices surfaced calmly in the screen toolbar and hidden on physical paper) + optional copyright attribution footer (`LIB-02`, PRD §6.6).
+     - Reactive `document.title` via `@vueuse/core`'s `useTitle` + `documentTitleFor` (e.g., `Grace Alone (G · Capo 2) · Alabaster Notes`, or `Grace Alone (Capo 2) · Alabaster Notes` on keyless charts) so Save-as-PDF proposes a clean filename.
+  3. **Layout 2 — Setlist Stage Floor Sheet (`/setlists/:setlistId/print?mode=floor`):**
+     - Entry point: **Setlist Detail → More actions → Print Stage Floor Sheet** (and layout tab inside Setlist Print Preview).
+     - Large-print, high-contrast stage sheet designed for standing-distance legibility: **1 page per set** for all standard worship/rehearsal sets (up to `MAX_FLOOR_UNITS_PER_PAGE = 15` weighted units, sized to fit cleanly within US Letter's `255.4 mm` printable height at `12 mm` margins).
+     - Pure deterministic calculation (`buildFloorSheetPages`) supporting an optional `sets` array (defaulting to a single set containing all entries today, ready for Slice F1's multi-set model with zero schema changes):
+       - Explicitly budgets optional `setlist.notes` (`SETLIST_NOTES_UNITS = 1.5` on page 1 when shown and non-empty, clamped to 2 lines in CSS) and per-entry rehearsal cues (`CUE_UNIT_WEIGHT = 0.45`, clamped to 1 line in CSS) so long user text (up to `2,000` / `10,000` chars in `limits.ts`) can never overflow the calculated vertical budget.
+       - Selects adaptive typography density tier (`xl` / `lg` / `md` / `sm`) per page so 1–15 unit sets print on **1 single large-print page**; if a flat setlist exceeds `15` weighted units (before Slice F1 adds persisted multi-set splits), splits evenly into balanced continuation pages (`Page 1 of 2`, `Page 2 of 2`) with a calm toolbar note rather than clipping songs off the bottom of paper. *(Explicit Plan Gate note: this balanced overflow fallback preserves legibility for oversized flat setlists until Slice F1 introduces user-authored named sets.)*
+     - Displays bold track numbers, song titles, effective keys (computed through the exact same `resolvePerformanceDisplay` path as the Chart Booklet, with guitar capo & shape key when applicable and zero capo for piano per `MUS-07`), optional BPM/tempo & duration, optional cues, setlist date, and truthful runtime total (`summarizeSetlistDuration`). Preserves archived and missing entries truthfully (`SET-04`).
+  4. **Layout 3 — Setlist Chart Booklet (`/setlists/:setlistId/print?mode=booklet`):**
+     - Entry point: **Setlist Detail → More actions → Print Chart Booklet** (and layout tab inside Setlist Print Preview).
+     - **Page 1 — Table of Contents (toggleable, default ON):** setlist title (`<h2>`), optional date, optional notes, truthful full/partial runtime total, and an ordered `<table>` (wrapped in `overflow-x-auto print:overflow-visible` for 390 px screen fit) listing every entry (`#`, title + arrangement/status, effective sounding key + guitar capo/shape key, BPM/tempo, duration, optional cue). Uses truthful entry numbers `#1..#N` matching each chart's running header (never guesses physical page numbers).
+     - **Subsequent pages — One Transposed Chart Per Page:** every printable chart begins on a new page via `.print-page-break` (`break-before: page; page-break-before: always;`), keyed strictly on the **filtered `chartPages` index** (`includeToc || chartIndex > 0`) — never the raw entry index — and never puts `break-after: page` on the last chart (zero blank leading or trailing pages even when entry #1 is missing and TOC is toggled off).
+     - Each chart page shows a running booklet header (`Setlist Name · #N of Total`), `<h2>` title, artists, arrangement, effective key, guitar capo + shape key, tempo/meter, duration, entry cue/notes, transposed `<ChartView :interactive-chords="false" />`, and optional copyright footer. Missing entries (`SET-04`) stay listed in the TOC with their original `#N` and emit no blank chart page, with a calm toolbar notice.
+     - Supports print-session Instrument (`Guitar` | `Piano`), Display (`Chords & lyrics` | `Lyrics only`), Columns (`1` | `2`), Text size (`Compact` | `Standard` | `Large`), and `Include table of contents`. Disables **Print / Save PDF** when nothing printable exists (e.g., all entries missing with TOC off).
+  5. **Lean automated coverage:**
+     - Print-layout calculation unit tests (floor sheet unit budget/invariants/tiers/notes-and-cue clamping/multi-set/overflow, booklet TOC & single key-resolution parity with floor sheet, filtered `chartPages` break logic when entry #1 is missing, single-chart transposition/keyless+capo/title, paper-ink OKLab WCAG AA contrast >= 4.5:1 & `print.css` structural checks).
+     - Component integration tests verifying routed flows, computed font size changes on `[data-testid='chart']`, `document.title`, `window.print()`, and untouched Dexie records.
+     - Offline Playwright `@media print` rendering tests (Chromium + WebKit) + Chromium `page.pdf({ format: 'Letter' })` physical page-count verification (proving 1-page Stage Floor Sheet and exact `1 + charts` / `charts` Booklet page counts with zero blank pages), plus dark-mode ink check, 390/820/1280 px zero-overflow sweep, and axe accessibility.
+     - Zero PDF generation dependency check verifying `package.json`, `pnpm-lock.yaml`, and `src/client/legal/notices.generated.ts` contain zero PDF generation libraries.
+- **Preserved P0 / E0–E2 invariants:** `OFF-01`–`OFF-05`, `AUTH-10` (`LibraryGate` + `songbookKey`), `SET-04`, `MUS-02`, `MUS-07`, `PERF-07`, `LIGHT_SCREENS` lazy bundle isolation, strict CSP (`style-src 'self'`), 44×44 touch targets on screen controls, zero horizontal overflow at 390/820/1280 px, and WCAG 2.2 AA contrast across all 8 app/performance theme contexts plus paper-ink tokens.
 
 ### Explicit Exclusions (No Scope Creep)
-- No `@media print` / PDF layouts (Slice E3).
-- No notation systems / Solfège / Nashville / Roman views or `{define}`/`{chorus}` upgrades (Slice E4).
-- No Ukulele/Bass chord-diagram adapters or voicing generator (Slice E5).
-- No Spanish UI localization (Slice E6) or catalog audit/importer polish (Slice E7).
-- No tap-tempo persistence into ChordPro source, no audio recording/backing tracks/MIDI, no `AudioWorklet` external files or `blob:` workers, no D1 migrations, no Dexie version bump, and no new npm packages.
+- Zero PDF generation libraries (`jspdf`, `pdfmake`, `pdf-lib`, `html2pdf.js`, `html2canvas`, `pdfkit`, `@react-pdf/renderer`).
+- No persisted multi-set data model or Dexie/D1 schema migrations (Slice F1).
+- No Nashville/Roman/Solfège notation switching or `{define}`/`{chorus}` expansion (Slice E4).
+- No chord-diagram sheets or Ukulele/Bass adapters (Slice E5).
+- No Spanish UI strings (Slice E6).
+- No changes to Performance Mode's header, timing strip, or dialogs.
 
 ---
 
 ## 2. Architecture & Module Boundaries
 
-All existing boundaries in `AGENTS.md`, `eslint.config.ts`, `lint/boundaries.ts`, `scripts/bundle-checks.ts`, and `tests/unit/build/mvp-boundaries.test.ts` remain intact:
-- `PerformanceView` remains in `LIGHT_SCREENS`: zero static imports of `parse-chart.ts` or `@tonaljs/*`.
-  - Pure `{tempo}` and `{time}` parsing lives in `src/client/music/source/timing.ts` (zero external imports per `musicBoundary`) and is exported through `@/music/light`.
-  - `src/client/performance/next-up.ts` reuses `parseTempoBpm` from `@/music/light` so the `"Next up"` footer and `StagePulseStrip` share one single tempo parser.
-- All stage audio, timing, and DSP modules live under `src/client/performance/` with zero third-party dependencies and injectable clock/Web Audio/MediaDevices hooks for deterministic, sleep-free tests.
-- `dexie` stays strictly inside `src/client/db/**`; the single new device-local preference (`'perf.tunerPreset'`) is excluded from `BACKUP_PREFERENCE_KEYS` (and added to its `Exclude<PreferenceKey, ...>` union in `src/client/db/library/preferences.ts`).
-- Strict TypeScript (`strictTypeChecked`, zero `any`, zero `console.*`, no legacy `webkitAudioContext`), zero bare strings in templates, and existing semantic OKLCH CSS tokens from `src/client/styles/main.css` (without modifying or breaking any token block markers in `tests/unit/build/styles.test.ts`).
+All existing boundaries in `AGENTS.md`, `eslint.config.ts`, `lint/shared-imports.ts`, `scripts/bundle-checks.ts`, and `tests/unit/build/mvp-boundaries.test.ts` remain intact:
+- **Bundle & ESLint isolation:**
+  - `SongView` and `SetlistDetailView` only navigate to `/songs/:songId/print` or `/setlists/:setlistId/print` via Vue Router — zero new static imports in existing screens.
+  - `PrintView.vue` is a lazy-loaded route (`() => import('@/views/PrintView.vue')`) registered in both `LIGHT_SCREENS` and `SCREENS` in `scripts/bundle-checks.ts` (and `tests/unit/build/bundle-checks.test.ts`).
+  - `src/client/print/layout.ts` is added to the `app/client-light-engine` glob in `eslint.config.ts`, guaranteeing at lint time that it uses `@/music/light` only.
+  - `src/client/print/prepare.ts` (outside `app/client-light-engine`) imports `@/music` and `@/performance/key-state` and is loaded dynamically by `PrintView.vue` via `await import('@/print/prepare')` with `isChunkLoadError` → `readiness.reportChunkFailure()`. `PrintView`'s static closure carries zero parser, Tonal, JSZip, or editor code, while the lazy music chunk remains precached offline.
+- **Stylesheet separation:**
+  - `src/client/styles/print.css` holds `@layer components` screen-preview layout rules, unlayered chart size/block overrides, `@page`, and unlayered `@media print` rules; imported in `src/client/main.ts` after `./styles/main.css`.
+  - `src/client/styles/main.css` stays untouched (preserving all `sliceBetween` markers in `tests/unit/build/styles.test.ts`).
+  - Zero inline `<style>` tags, zero `color-mix(in oklch`, zero foreign `url()`/`@import`.
+- **Copy & lint integrity:**
+  - All new UI strings live in `proposed` inside `src/client/copy/en.ts` under `// Slice E3: Print & PDF export (BAK-06)` following `COPY.md` (curly apostrophes `’`, real ellipsis `…`, calm platform-neutral wording, single consistent `'Print / Save PDF'` label, never claiming `"PDF saved"` after `window.print()`, zero bare strings in templates, zero `v-html`).
+  - Strict TypeScript (`strictTypeChecked`, zero `any`, zero `console.*`).
 
 ### Planned File Changes
 
 | Area | New Files | Modified Files |
 | --- | --- | --- |
-| Light music timing parser (`@/music/light`) | `src/client/music/source/timing.ts` | `src/client/music/light.ts`, `src/client/performance/next-up.ts` |
-| Device-local preferences | — | `src/client/db/library/preferences.ts` |
-| Metronome & offline tuner engines | `src/client/performance/metronome.ts`, `src/client/performance/pitch-detector.ts`, `src/client/performance/tuner-presets.ts`, `src/client/performance/tuner-controller.ts` | — |
-| Stage timing & tuner UI components | `src/client/components/performance/StagePulseStrip.vue`, `src/client/components/performance/TunerDialog.vue` | — |
-| Views & styles | — | `src/client/views/PerformanceView.vue`, `src/client/views/SongView.vue`, `src/client/styles/main.css` (optional reduced-motion utility rules appended outside token blocks) |
-| Copy, version, docs & tests | `tests/unit/performance/e2-timing-tuner.test.ts`, `tests/component/e2-timing-tuner-ui.test.ts` | `package.json` (`1.3.0`), `src/client/copy/en.ts`, `README.md`, `docs/device-verification.md` (Section M), `tests/unit/music/light.test.ts`, `tests/unit/build/styles.test.ts`, `tests/e2e/setlists-performance.spec.ts` |
+| Pure print layout & music preparation | `src/client/print/layout.ts`, `src/client/print/prepare.ts` | — |
+| Print preview view & sheets | `src/client/views/PrintView.vue`, `src/client/components/print/PrintChartSheet.vue`, `src/client/components/print/StageFloorSheet.vue`, `src/client/components/print/SetlistBookletSheet.vue` | — |
+| Print CSS & app wiring | `src/client/styles/print.css` | `src/client/main.ts`, `src/client/router/index.ts`, `src/client/layouts/AppShell.vue`, `src/client/views/SongView.vue`, `src/client/views/SetlistDetailView.vue` |
+| Lint, bundle & dependency guardrails | — | `eslint.config.ts`, `scripts/bundle-checks.ts`, `tests/unit/build/bundle-checks.test.ts`, `tests/unit/build/mvp-boundaries.test.ts` |
+| Copy, version, docs & lean tests | `tests/unit/print/e3-print-layout.test.ts`, `tests/component/e3-print-ui.test.ts` | `package.json` (`1.4.0`), `src/client/copy/en.ts`, `README.md`, `docs/device-verification.md` (Section N), `tests/e2e/setlists-performance.spec.ts` |
 
 ---
 
 ## 3. Detailed Design
 
-### 3.1 `{tempo}` & `{time}` Parsing (`src/client/music/source/timing.ts`, exported via `@/music/light`)
-- Constants: `MIN_BPM = 20`, `MAX_BPM = 300`, `DEFAULT_BPM = 80`, `DEFAULT_TIME_SIGNATURE` (`4/4`), plus selectable `STAGE_TIME_SIGNATURES`: `2/4`, `3/4`, `4/4`, `5/4`, `6/8`, `9/8`, `12/8`.
-- **`parseTempoBpm(raw: string | null | undefined): number | null`:**
-  - Trims input and matches `/^(\d{1,3}(?:\.\d+)?)\s*(?:bpm)?$/i`.
-  - Rounds to nearest integer (`Math.round`); returns `null` if `< MIN_BPM` or `> MAX_BPM` (descriptive strings such as `"Slow"` or out-of-range values like `"0"` return `null` cleanly).
-  - Reused in `src/client/performance/next-up.ts` so `Next up` and `StagePulseStrip` parse `{tempo}` identically.
-- **`parseTimeSignature(raw: string | null | undefined): TimeSignature | null`:**
-  - Supports `"C"` (common time → `4/4`) and `/^(\d{1,2})\s*\/\s*(2|4|8|16)$/` with `numerator` in `1..16`.
-  - **Explicit beat-unit model (simple vs. compound worship meters):**
-    - **Simple meters** (`2/4`, `3/4`, `4/4`, `5/4`, `2/2`, `7/8`, etc.):
-      - `isCompound: false`, `beatsPerBar: numerator`, `subdivisionsPerBeat: 1`, `stepsPerBar: numerator`.
-      - Step `0` is `'downbeat'`; remaining steps are `'beat'`.
-      - One bar takes `beatsPerBar × (60 / bpm)` seconds (`stepDurationSec = 60 / bpm`).
-    - **Compound meters** (`denominator === 8 && numerator >= 6 && numerator % 3 === 0` → `6/8`, `9/8`, `12/8`):
-      - `isCompound: true`, `beatsPerBar: numerator / 3` (`2` for `6/8`, `3` for `9/8`, `4` for `12/8`), `subdivisionsPerBeat: 3`, `stepsPerBar: numerator` (`6`, `9`, `12` eighth-note pulse pips per bar).
-      - `{tempo}` represents the **dotted-quarter felt beat** (worship chart convention), so one bar takes **`beatsPerBar × (60 / bpm)`** seconds (e.g., `6/8` at `66 BPM` = `2 × 60/66 ≈ 1.818 s` per bar, with each eighth-note pip stepping every `(60 / bpm) / 3 ≈ 0.303 s`).
-      - Step `0` is `'downbeat'`, steps `3, 6, 9` (`step % 3 === 0`) are `'secondary'` (dotted-quarter accents), and remaining eighths are `'beat'` (subdivisions).
-- **`resolveChartTiming(header: { tempo: string | null; time: string | null }): ChartTiming`:**
-  - Returns `{ bpm, hasChartTempo, rawTempo, timeSignature, hasChartTime }` using `DEFAULT_BPM` / `DEFAULT_TIME_SIGNATURE` when missing or unparseable, without ever modifying chart text.
+### 3.1 Pure Print Layout Calculations (`src/client/print/layout.ts`, `@/music/light` only)
 
-### 3.2 Drift-Free Web Audio Metronome & 1-Bar Count-In (`src/client/performance/metronome.ts`)
-- **Single-source-of-truth step state & seamless dual-clock handoff:**
-  - Maintains one unified musical timeline state: `{ stepIndex, barIndex, inCountIn, stepSeq, bpm, timeSignature }`, where `stepDurationSec = (60 / bpm) / timeSignature.subdivisionsPerBeat`.
-  - **Audio timeline (active when `clickEnabled && ctx !== null && ctx.state === 'running'`):**
-    - Coarse lookahead interval `LOOKAHEAD_MS = 25`, lookahead horizon `SCHEDULE_AHEAD_SEC = 0.1`.
-    - Strictly advances `nextStepAudioSec += stepDurationSec` (zero cumulative timer drift).
-    - Queues visual events (`{ stepSeq, stepIndex, barIndex, accent: 'downbeat' | 'secondary' | 'beat', isCountIn, countInStep, stepsPerBar, targetAudioSec }`) drained by `requestAnimationFrame` when `targetAudioSec <= ctx.currentTime + 0.015` (incorporating `ctx.outputLatency` when available and finite).
-  - **Monotonic fallback timeline (visual-only mode OR silent fallback):**
-    - Uses `performance.now()` (injectable `nowMs()`) with strict accumulator `nextStepMonoMs += stepDurationSec * 1000` (zero cumulative drift even without `AudioContext`).
-  - **Continuous mid-bar clock switching (zero skipped, doubled, or restarted beats):**
-    - **Monotonic → Audio** (e.g., user turns Click ON or `retryAudio()` succeeds mid-bar): preserves `stepIndex`, `barIndex`, `inCountIn`, and `stepSeq`, mapping the already-scheduled next step via `nextStepAudioSec = ctx.currentTime + Math.max(0, (nextStepMonoMs - nowMs()) / 1000)`.
-    - **Audio → Monotonic** (e.g., user turns Click OFF or `statechange` reports interruption mid-bar): preserves musical position, drops unplayed future visual queue entries beyond the currently active `stepSeq`, and maps via `nextStepMonoMs = nowMs() + Math.max(0, (nextStepAudioSec - ctx.currentTime) * 1000)`.
-    - Monotonic `lastEmittedSeq` guarantees no boundary step ever renders twice.
-- **Audible Sine Click Synthesis (Web Audio only, zero audio files):**
-  - Pure `OscillatorNode` (`type = 'sine'`) → `GainNode` → `ctx.destination` with click-free percussive ramp and short stop.
-  - Musical sine pitches:
-    - Regular bars: `1046.5 Hz` (`downbeat`), `784 Hz` (`secondary` dotted-quarter accent in `6/8`/`9/8`/`12/8`), `659.25 Hz` (`beat`/subdivision, softer gain).
-    - 1-bar count-in: `1320 Hz` (count-in step 1), `880 Hz` (remaining count-in steps) so count-in is audibly distinct from bar 1.
-- **Stage Safety, iOS `audioSession`, Silent Fallback & Routing Cleanup:**
-  - Audible click defaults to **OFF** on every Performance Mode session (prevents accidental PA output).
-  - Uses standard `AudioContext` (no legacy `webkitAudioContext`). Widens `ctx.state` to `string` when checking WebKit’s non-standard `'interrupted'` state under strict TypeScript.
-  - **iOS `navigator.audioSession` support:** typed feature detection (`type AudioSessionType = 'auto' | 'playback'`). Sets `audioSession.type = 'playback'` when enabling Click (so iPhone/iPad sound plays even when the hardware silent switch is on where supported by iOS Safari) and restores `'auto'` on click-off, `stop()`, `dispose()`, and before opening the Tuner (`getUserMedia` needs play-and-record routing). Because older/restricted Safari configurations may still mute `'ambient'` audio under the hardware silent switch without changing `ctx.state`, the Timing popover includes a concise calm hint when Click is on (*"No sound? Check your device volume or silent switch."*).
-  - Turning Click ON calls synchronous `unlockAudio()` inside the tap handler (`new AudioContext()` + `ctx.resume()`), bounded by a `500 ms` timeout and guarded by a monotonic `audioOpId` so stale async resumes never leak sound after `stop()` or click-off.
-  - Explicit `audioStatus: 'idle' | 'ready' | 'silent-fallback' | 'unavailable'`:
-    - Missing `AudioContext` → `'unavailable'`.
-    - Constructor throws, `resume()` rejects/times out, context stays `'suspended'`, or `statechange` fires `'interrupted'` / `'suspended'` while running → `'silent-fallback'`, seamlessly continuing visual pulse on the monotonic clock.
-  - **`resetAudioContext()`:** closes any cached metronome `AudioContext` after `TunerDialog` closes so the next click starts a fresh context cleanly after WebKit exits play-and-record microphone routing.
-- **1-Bar Count-In, Live Controls & Background Lifecycle:**
-  - `start()`: begins immediately on bar 1 step 0.
-  - `startCountIn()`: schedules `stepsPerBar` count-in steps (`isCountIn: true`, `countInStep: 1..stepsPerBar`, spanning exactly 1 full bar in both simple and compound meters), then seamlessly enters bar 1 step 0 on the exact next step boundary.
-  - `setBpm(bpm)` / `setTimeSignature(sig)`: update safely mid-run (clamping `nextStep` if BPM increases so tempo changes feel immediate, and wrapping `stepIndex` on meter change).
-  - `stop()` / `dispose()` / `visibilitychange === 'hidden'` / `pagehide`: stops scheduler immediately, restores `audioSession.type = 'auto'`, clears timers/visual queue, and closes `AudioContext` on `dispose()` (zero background battery or audio drain).
+- **Types:**
+  - `PrintTextSize = 'compact' | 'standard' | 'large'`
+  - `PrintColumns = 1 | 2`
+  - `PrintDisplay = 'chordsAndLyrics' | 'lyricsOnly'`
+  - `SetlistPrintMode = 'floor' | 'booklet'`
+  - `FloorDensityTier = 'xl' | 'lg' | 'md' | 'sm'`
+  - `FloorSheetRow`: `{ position, entryId, title, arrangementName, status, effectiveKey, effectiveCapo, shapeKey, tempo, tempoIsBpm, time, durationLabel, cue }`
+  - `FloorSheetSetInput`: `{ name: string; notes?: string | null; rows: readonly FloorSheetRow[] }`
+  - `FloorSheetPage`: `{ setName: string; setNotes: string | null; pageInSet: number; totalPagesInSet: number; tier: FloorDensityTier; weightedUnits: number; rows: readonly FloorSheetRow[] }`
+- **Stage Floor Sheet Pagination & Tier Scaling (`buildFloorSheetPages`):**
+  - Constants: `MAX_FLOOR_UNITS_PER_PAGE = 15`, `CUE_UNIT_WEIGHT = 0.45`, `SETLIST_NOTES_UNITS = 1.5`.
+  - Options: `{ includeCues: boolean; includeNotes: boolean }`.
+  - Each row costs `1 + (includeCues && row.cue !== null ? CUE_UNIT_WEIGHT : 0)` units (cues are clamped to 1 single line in `StageFloorSheet.vue`, and setlist notes are clamped to 2 lines so actual rendered height always stays within budget).
+  - Page 1 of a set reserves `notesUnits = includeNotes && set.notes ? SETLIST_NOTES_UNITS : 0` (notes print on page 1 of a set only).
+  - For each set in `sets`:
+    - If `notesUnits + sum(rowUnits) <= MAX_FLOOR_UNITS_PER_PAGE`, emits **1 single page** for that set (`pageInSet = 1, totalPagesInSet = 1`).
+    - Otherwise splits rows greedily/balanced across `pageCount = Math.ceil((notesUnits + sum(rowUnits)) / MAX_FLOOR_UNITS_PER_PAGE)` pages while enforcing the hard invariant `page.weightedUnits <= MAX_FLOOR_UNITS_PER_PAGE` on every page.
+  - Selects `FloorDensityTier` from each page's `weightedUnits` (`u`):
+    - `u <= 5` → `'xl'` (`24pt` title, `20pt` key badge, `10pt` vertical row padding)
+    - `u <= 9` → `'lg'` (`19pt` title, `16pt` key badge, `7pt` vertical row padding)
+    - `u <= 12` → `'md'` (`15.5pt` title, `13.5pt` key badge, `5pt` vertical row padding)
+    - `u > 12` (up to `15`) → `'sm'` (`12.5pt` title, `11.5pt` key badge, `3.5pt` vertical row padding — 15 rows + header ≈ `665 pt < 724 pt` US Letter printable height).
+- **Document Title & Key/Capo Helpers:**
+  - `formatPrintKeySummary(soundingKey, capo, shapeKey)`:
+    - Both present & `capo > 0` with `shapeKey` → `G · Capo 2 (F)`
+    - `soundingKey` present & `capo > 0` without `shapeKey` → `G · Capo 2`
+    - `soundingKey === null && capo > 0` → `Capo 2`
+    - `soundingKey` present & `capo === 0` → `G`
+    - Neither → `null`
+  - `buildSinglePrintTitle(songTitle, soundingKey, capo)` → uses `documentTitleFor(...)` from `@/copy/en`: e.g. `Grace Alone (G · Capo 2) · Alabaster Notes`, `Grace Alone (Capo 2) · Alabaster Notes`, or `Grace Alone · Alabaster Notes`.
+  - `buildSetlistPrintTitle(setlistName, mode)` → uses `documentTitleFor(...)`: `{setlistName} — {Stage Floor Sheet | Chart Booklet} · Alabaster Notes`.
+  - `parseSinglePrintQuery(query)` / `parseSetlistPrintMode(query)` → strict validation of URL query params (`arrangement`, `key`, `capo`, `show`, `mode`), defaulting safely on invalid values.
 
-### 3.3 Stage BPM Pulse Strip UI (`src/client/components/performance/StagePulseStrip.vue` & `PerformanceView.vue`)
-- Mounted inside `PerformanceView.vue` directly below `perf-header` whenever `lockState === 'granted' && layout !== null`, with `:inert="readiness.resuming"` (matching `perf-header` and `perf-footer`).
-- **Responsive layout (zero horizontal overflow at 390 / 820 / 1280 px, compact on landscape phone, all controls `>= 44×44 px`):**
-  - **Mobile `< sm` (`390 px`):** clean two-row layout (`flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-1.5 [@media(max-height:480px)]:py-0.5`):
-    - Row 1 (`flex items-center justify-between gap-1`): left `[Start/Stop size-11]` + `[BPM · Meter trigger min-h-11 px-2.5]`; right `[Count-in size-11]` + `[Click size-11]` + `[Tuner size-11]` (~`292 px <= 374 px`, zero overflow even at `300 · 12/8`).
-    - Row 2 (`w-full`): full-width Visual BPM Pulse Track (`perf-pulse-track`, `h-6`, full `374 px` width so even `12/8` has `~28 px` per pip).
-  - **Tablet, Desktop & Landscape Phone (`sm:`+ / `>= 640 px`):** collapses automatically into a single sleek horizontal row (~`52 px` tall, preserving chart reading height on `844×390` landscape iPhone), tightening track gaps (`gap-0.5 px-1`) when `stepsPerBar > 6`.
-  - **1-bar count-in display (all viewports):** renders `Count-in {beat}/{total}` **centered inside/over** `perf-pulse-track` (in place of horizontal siblings) so count-in never adds width or causes overflow.
-- **WCAG 2.2 AA & Non-Color Beat-Pip Geometry (`perf-pulse-track`):**
-  - Fixed-height track (`flex items-end h-6 rounded-md bg-raised px-1.5 py-1`) containing `stepsPerBar` pips (`data-testid="perf-beat-pip"`, `data-active`, `data-accent`, `data-count-in`).
-  - Pairs AA-verified semantic tokens (`>= 4.5:1` on `bg-raised` across all 8 contexts, verified in `tests/unit/build/styles.test.ts`!) with **non-color visual geometry** so downbeats, secondary accents, regular beats, and inactive beats remain distinct even in monochrome High-Contrast Performance modes:
-    - **Active `downbeat`:** `h-full` + `bg-primary`
-    - **Active `secondary` (compound dotted-quarter):** `h-3/4` + `bg-bridge-text` (never decorative `--bridge`!)
-    - **Active `beat` / subdivision:** `h-[55%]` + `bg-chord`
-    - **Inactive step:** `h-1.5` + `border border-muted-foreground bg-background` (hollow low baseline)
-  - Opacity/color/height state changes only — zero bounce/scale motion under `prefers-reduced-motion: reduce`.
-- **Tempo & Meter Popover (`data-testid="perf-timing-popover"`, `data-timing-popover`, `:modal="false"`):**
-  - Session BPM buttons (`−5`, `−1`, tabular BPM readout via `'perform.tempoBpm'`, `+1`, `+5`, all `>= 44×44 px`, labels bound via script/copy constants for `vue/no-bare-strings-in-template`).
-  - Meter selector (`2/4`, `3/4`, `4/4`, `5/4`, `6/8`, `9/8`, `12/8`) using `ToggleGroup` with `:spacing="1"` and flex-wrap so multi-row borders stay intact.
-  - Quiet source caption (`From chart` / parameterized `"Chart has no tempo — default {bpm} BPM"` / `"Adjusted for this session only. Your chart stays untouched."`), calm silent-switch hint when Click is on (`"No sound? Check your device volume or silent switch."`), and **Reset to chart** button when overridden.
-- **Silent fallback notice:** When `clickEnabled` is ON and `audioStatus` is `'silent-fallback'` or `'unavailable'`, displays a calm non-blocking status bar (`data-testid="perf-audio-fallback"`, `role="status"`) below the strip with **Retry sound** (when `'silent-fallback'`) and **Dismiss** (reusing `'perform.dismissNotice'`, `size-11`).
-- **Explicit Popover & Foot-Pedal Interaction Rule in `PerformanceView.vue`:**
-  - **Do NOT exempt `[data-timing-popover]` from `isEditableTarget`:** Reka UI’s `PopoverContent` renders with `role="dialog"`, so keeping `[role="dialog"]:not([data-chord-popover])` ensures `ArrowLeft`/`ArrowRight`/`Space`/`Enter` navigate and activate controls inside the timing popover instead of accidentally triggering `nextSong`/`prevSong` pedals!
-  - When focus is **outside** `[data-timing-popover]` and any foot-pedal action fires, close `timingOpen.value = false` (alongside `activeChord.value = null`).
-  - Opening the timing popover clears `activeChord`; opening a chord popover closes `timingOpen`; song/arrangement changes stop the metronome, reset session BPM/meter overrides, and close `timingOpen`.
-  - Opening `TunerDialog` stops any running metronome and sets `tunerOpen = true` (included in `anyDialogOpen` to block pedals and swipes while tuning); closing `TunerDialog` calls `metronome.resetAudioContext()`.
-  - `onBeforeUnmount` calls `metronome.dispose()`.
+### 3.2 Full-Engine Print Preparation (`src/client/print/prepare.ts`, dynamically imported)
 
-### 3.4 Offline Pitch Detection DSP (`src/client/performance/pitch-detector.ts`)
-- Pure TypeScript, zero external dependencies, single-pass in-memory analysis over `Float32Array`:
-  - **Window sizing:** `recommendedFftSize(sampleRate)` returns `8192` when `sampleRate > 64_000`, otherwise `4096`. Integration window `W = Math.floor(samples.length * 0.375)` (`1536` at `4096`, `3072` at `8192`).
-  - **Preset-bounded frequency/lag scan (`PitchBounds`):**
-    - `chromatic`: `32..1600 Hz`
-    - `guitar`: `55..520 Hz`
-    - `bass`: `32..170 Hz` (cuts scan work ~3× and eliminates octave-up `E2` misreads on phone microphones whose response rolls off below 70 Hz)
-    - `ukulele`: `170..680 Hz`
-    - `violin`: `130..1050 Hz`
-    - Always clamps `minLag = Math.max(2, Math.floor(sampleRate / maxFreqHz))` and `maxLag = Math.min(Math.ceil(sampleRate / minFreqHz), samples.length - W - 2)` (safe index headroom for `tau + 1` even at `192 kHz`).
-  - **Algorithm (YIN CMNDF valley selection + raw `d(τ)` parabolic interpolation):**
-    1. Subtract sample mean (DC offset removal) into a reusable scratch buffer.
-    2. Compute RMS amplitude; if `< RMS_THRESHOLD` (`0.008`), return `{ status: 'silent', rms }`.
-    3. Compute squared-difference `d(tau)` and cumulative mean normalized difference `cmndf(tau)` for `tau = 1..maxLag + 1`.
-    4. Scan `[minLag..maxLag]` for the first dip below `YIN_THRESHOLD = 0.15` and walk forward to its local valley minimum; if none crosses `0.15`, accept global minimum only if `< 0.25`; otherwise return `{ status: 'unstable', rms }`.
-    5. Refine `tauBest` via parabolic interpolation on the **unnormalized `d(tau)`** values `(d[tauBest - 1], d[tauBest], d[tauBest + 1])` (avoiding CMNDF normalization bias per the YIN paper, preserving sub-cent accuracy at Violin `E5` 659.25 Hz), clamped to `[-0.5, 0.5]`, returning `{ status: 'pitch', frequencyHz: sampleRate / tauRefined, clarity: 1 - cmndf[tauBest], rms }`.
-  - **`frequencyToPitch(frequencyHz, referenceA4Hz = 440)`:** converts Hz → nearest chromatic MIDI note, musical note name (`C`, `C♯`, `D`, `E♭`, `E`, `F`, `F♯`, `G`, `A♭`, `A`, `B♭`, `B`), octave, signed cents (`-50..+50`), and `inTune` (`Math.abs(cents) <= 5`).
-  - **`PitchSmoother`:** bounded 5-sample median filter on recent frequencies + `600 ms` hold window before clearing to waiting state.
+- Imports `@/music` (`parseChart`, `layoutChart`, `formatKey`, `parseKey`, `shapeKey`) and `@/performance/key-state` (`resolvePerformanceDisplay`, `keysForMode`, `supportsCapoFor`).
+- **Memoized parsing (`createChartParseCache`):** caches `ParsedChart` by `${arrangement.id}\0${arrangement.source}` so toggling print controls avoids redundant re-parsing.
+- **Single Canonical Key/Capo Resolution (`resolveEntryPrintMeta`):**
+  - Shared helper used by **both** `prepareSetlistFloorRows` and `prepareSetlistBooklet` so Floor Sheet effective key/capo/shape key ALWAYS equals Booklet TOC and Booklet chart page key/capo/shape key (including overrides, keyless charts, and mode-mismatch fallbacks!).
+  - Parses each non-missing arrangement via `cache.parse(arrangement)`, resolves display via `resolvePerformanceDisplay`, and computes `effectiveKey`, `effectiveCapo` (gated on `supportsCapoFor(instrument)`), `shapeKey`, `tempo`/`tempoIsBpm` (`parseTempoBpm`), `time`, `durationLabel` (`parseDurationSeconds`/`formatDuration`), and `cue` (`entry.notes?.trim() || null`).
+- **`prepareSingleChartPrint(input)`:**
+  - Resolves display via `resolvePerformanceDisplay` and computes `layout = layoutChart(parsed, resolved.options)`.
+  - Returns clean header metadata (`title`, `alternateTitle`, `artists`, `composers`, `arrangementName`, `soundingKeyLabel`, `openingKeyLabel`, `effectiveCapo`, `capoApplicable`, `shapeKeyLabel`, `tempo`, `tempoIsBpm`, `time`, `durationLabel`, `copyright`, `availableKeys`, `soundingSemitones`, `notices`, `layout`).
+- **`prepareSetlistFloorRows(entries, instrument, fallbackArrangementName, cache)`:**
+  - Uses `resolveEntryPrintMeta` (no body `layoutChart` needed when on Floor Sheet tab) to emit `FloorSheetRow[]` in exact 1-based setlist order, preserving `archived` and `missing` statuses truthfully (`SET-04`).
+- **`prepareSetlistBooklet(entries, options, cache)`:**
+  - Uses `resolveEntryPrintMeta` + `layoutChart(parsed, resolved.options)` to emit:
+    - `tocRows: readonly FloorSheetRow[]` (every entry in exact 1-based setlist order, including `archived` and `missing`).
+    - `chartPages: readonly BookletChartPage[]` (one transposed chart per non-missing entry, retaining original 1-based `position` and `totalEntries`).
+    - `durationSummary = summarizeSetlistDuration(entries)` and `missingCount`.
+  - Never mutates any `ArrangementRecord` or `SetlistEntryRecord`.
 
-### 3.5 Chromatic & Instrument Presets (`src/client/performance/tuner-presets.ts`)
-- Preset IDs: `'chromatic' | 'guitar' | 'bass' | 'ukulele' | 'violin'` (stored in device-local Dexie preference `'perf.tunerPreset'`, excluded from `BACKUP_PREFERENCE_KEYS`).
-- Standard tunings (`A4 = 440 Hz`), each paired with its `PitchBounds`:
-  - **Chromatic:** `C1–G6` (`32..1600 Hz`)
-  - **Guitar:** `E2` (82.41), `A2` (110.00), `D3` (146.83), `G3` (196.00), `B3` (246.94), `E4` (329.63) (`55..520 Hz`)
-  - **Bass:** `E1` (41.20), `A1` (55.00), `D2` (73.42), `G2` (98.00) (`32..170 Hz`)
-  - **Ukulele:** `G4` (392.00), `C4` (261.63), `E4` (329.63), `A4` (440.00) (`170..680 Hz`)
-  - **Violin:** `G3` (196.00), `D4` (293.66), `A4` (440.00), `E5` (659.25) (`130..1050 Hz`)
-- **`evaluateTunerReading(frequencyHz, presetId, lockedStringId, referenceA4Hz = 440)`:**
-  - In `chromatic`: evaluates against nearest chromatic pitch.
-  - In an instrument preset: compares against `lockedStringId` if locked, else selects the string minimizing log-frequency distance `|1200 * log2(freq / stringFreq)|`. Returns `{ noteLabel, octave, frequencyHz, targetString, cents, gaugeCents: clamp(cents, -50, 50), direction: 'flat' | 'in-tune' | 'sharp' }`.
+### 3.3 Routes, Shell & Entry Points
 
-### 3.6 Strictly In-Memory Microphone Controller (`src/client/performance/tuner-controller.ts`)
-- Explicit opt-in `start()` called only on user tap (`Start Tuner`):
-  - **Re-entrancy guard:** if `status === 'requesting' || status === 'listening'`, returns immediately (no-op, preventing duplicate streams/contexts).
-  - Verifies `navigator.mediaDevices?.getUserMedia` and `AudioContext` exist (else `status = 'unavailable'`).
-  - Restores `navigator.audioSession.type = 'auto'` if available before requesting mic, creates/resumes `AudioContext` inside the tap gesture, then calls `getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })`.
-  - **Post-permission iOS Safari resume:** once `getUserMedia` resolves (and `sessionGen` still matches), checks `ctx.state !== 'running'` and awaits a bounded `ctx.resume()` so iOS Safari’s permission dialog does not leave `AnalyserNode` returning zeros.
-  - Connects `MediaStreamAudioSourceNode` → `AnalyserNode` (`fftSize = recommendedFftSize(ctx.sampleRate)`, `smoothingTimeConstant = 0`) — **never** connects to `ctx.destination`.
-  - Reuses one pre-allocated `Float32Array(analyser.fftSize)` across frames (throttled to ~50 ms via `requestAnimationFrame`), feeding `detectPitch(buffer, sampleRate, activeBounds)` → `PitchSmoother` → reactive state callback.
-  - Supports live `setBounds(bounds)` when switching presets while listening (resets smoother so stale frames from another instrument clear immediately).
-- **Zero-leak teardown & interruption handling (`stop()` / `dispose()` / `visibilitychange === 'hidden'` / `pagehide` / `track.ended`):**
-  - Increments monotonic `sessionGen` so late-resolving `getUserMedia()` immediately stops all tracks and closes its `AudioContext`.
-  - Listens to `track 'ended'` and `ctx 'statechange'` (widened string check for `'interrupted'`): tears down cleanly and transitions to `'error'` with `Start Tuner` available so the UI never hangs silently after a phone call or Bluetooth disconnect.
-  - Cancels RAF, disconnects nodes, stops all stream tracks, closes `AudioContext`, zeroes the reusable `Float32Array` buffer (`fill(0)`), and resets smoother.
-- **Error mapping:** `NotAllowedError` / `PermissionDeniedError` / `SecurityError` → `'denied'`; `NotFoundError` / `DevicesNotFoundError` / `OverconstrainedError` → `'no-device'`; missing API → `'unavailable'`; `NotReadableError` / `AbortError` / track ended / other → `'error'`.
+- **Router (`src/client/router/index.ts`):**
+  - Extend `RouteMeta` with `print?: boolean`.
+  - Add two lazy routes pointing to `() => import('@/views/PrintView.vue')`:
+    - `/songs/:songId/print` (`name: 'song-print'`, `meta: { titleKey: 'print.title', print: true }`)
+    - `/setlists/:setlistId/print` (`name: 'setlist-print'`, `meta: { titleKey: 'print.title', print: true }`)
+- **AppShell (`src/client/layouts/AppShell.vue`):**
+  - Hide mobile bottom tab bar when `route.meta.print === true` (`hideTabBar`).
+  - Add `print:hidden` directly to all screen-only shell chrome: skip link (`a[href='#main']`), `sidebar`, `tab-bar`, `update-ready-banner`, `sync-conflict-banner`, `sync-auth-banner`, `sync-paused-banner`, and `RecoveryNotice`.
+- **SongView (`src/client/views/SongView.vue`):**
+  - Add **Print / Save PDF** (`data-testid="song-print"`) to the `Export` group of `song-menu`, navigating via `router.replace({ name: 'song-print', params: { songId: song.id }, query: selectedId ? { arrangement: selectedId } : {} })`.
+- **SetlistDetailView (`src/client/views/SetlistDetailView.vue`):**
+  - Add Print & Export items cleanly to `setlist-menu`:
+    - **Print Stage Floor Sheet** (`data-testid="setlist-print-floor"`, `:disabled="entries.length === 0"`) → `router.replace({ name: 'setlist-print', params: { setlistId: setlist.id }, query: { mode: 'floor' } })`
+    - **Print Chart Booklet** (`data-testid="setlist-print-booklet"`, `:disabled="entries.length === 0"`) → `router.replace({ name: 'setlist-print', params: { setlistId: setlist.id }, query: { mode: 'booklet' } })`
+    - **Export Setlist Bundle** (unchanged).
 
-### 3.7 Offline Tuner Dialog UI (`src/client/components/performance/TunerDialog.vue`)
-- Built with existing shadcn-vue `Dialog` (`DialogContent` using `max-h-[85dvh] overflow-y-auto sm:max-w-md` matching sibling Performance dialogs for landscape iPhone `844×390`), `Button`, `Alert`, and `ToggleGroup` (with `:spacing="1"` and flex-wrap so wrapped rows keep clean borders).
-- Optionally loaded via `defineAsyncComponent` (precached automatically by Workbox) and accepts optional `returnFocus?: HTMLElement | null` (wired to `moreTrigger` in `SongView.vue` matching sibling dialogs).
-- Accessible from:
-  1. **Performance Mode:** 1-tap `Tuner` button on `StagePulseStrip.vue` (`data-testid="perf-open-tuner"`).
-  2. **Song View:** `More actions → Tuner` (`data-testid="song-open-tuner"`).
-- **Contents:**
-  - Calm header + privacy subtitle (`"Works offline. Microphone audio stays on this device and is never recorded or sent."`).
-  - Instrument preset selector (`Chromatic`, `Guitar`, `Bass`, `Ukulele`, `Violin`) — `min-h-11` buttons (`data-testid="tuner-preset-*"`).
-  - **Pitch Readout & Precision SVG Cents Gauge (`data-testid="tuner-gauge"`):**
-    - Large tabular note + octave (`A4` / `—`), live Hz (`440.0 Hz`), signed cents (`+12¢` / `−15¢` / `In tune`), and clear direction text (`Tune up` / `In tune` / `Tune down`).
-    - Precision horizontal SVG scale with tick labels bound via script constants (`−50`, `−25`, `0`, `+25`, `+50` — zero bare template strings), center `±5¢` in-tune band, and high-contrast indicator needle (instant positioning under `prefers-reduced-motion: reduce`).
-  - **String Target Strip** (for Guitar, Bass, Ukulele, Violin): `min-h-11 min-w-11` buttons showing each string name (`E2`, `A2`, …); highlights nearest detected string in Auto mode or locks/unlocks a tapped string (`aria-pressed`).
-  - Prominent `min-h-11` **Start Tuner** / **Stop Tuner** button (`data-testid="tuner-toggle"`), calm status/error `Alert`s (`denied`, `no-device`, `unavailable`, `error`), and quiet `A4 = 440 Hz` caption (`format('tuner.referencePitch', { hz: 440 })`).
-  - Closing the dialog (`open -> false`) or unmounting calls `controller.stop()` immediately.
+### 3.4 Print Preview UI & Printable Sheets
+
+- **`src/client/views/PrintView.vue`:**
+  - Wrapped in `<LibraryGate>`; handles loading, chunk failure recovery, not-found song/setlist, empty arrangements/entries, and offline operation.
+  - **Heading hierarchy & route focus:** renders the single page `<h1>` inside the screen-only toolbar (`print:hidden`), wired to `useRouteHeading` so `router.afterEach` focus management works cleanly. All sheet/TOC titles render as `<h2>`, nesting `ChartView`'s section `<h3>` headings cleanly (`h1 → h2 → h3`).
+  - **URL state policy:**
+    - Back `<RouterLink replace>` preserves `?arrangement=` when returning to `SongView`.
+    - Setlist mode tab (`Stage Floor Sheet` | `Chart Booklet`) syncs `?mode=floor|booklet` via `router.replace`.
+    - Ephemeral print controls (`key`, `capo`, `instrument`, `display`, `columns`, `textSize`, toggles) stay in local component state (initialized from URL query on mount when present).
+    - `document.title` updates reactively via `@vueuse/core`'s `useTitle`.
+  - **Screen-only top bar (`class="print:hidden"`, `data-testid="print-toolbar"`):**
+    - Back link (`min-h-11`), `<h1>` title, platform-neutral calm helper text (*"Use your browser’s print dialog to print or save a PDF."*), non-destructive reassurance (*"Changes here are for printing only. Your saved arrangement stays untouched."*), and primary **Print / Save PDF** button (`data-testid="print-trigger"`, `min-h-11`, calls `window.print()` with safe guard; disabled whenever nothing printable is ready — loading, not-found, empty song/setlist, or Booklet with TOC off and zero printable charts). Never displays a `"PDF saved"` claim after `window.print()`.
+    - Responsive option controls (`>= 44×44 px` touch targets, zero overflow across 390/820/1280 px):
+      - Single Chart: Arrangement (if > 1), Sounding Key (`NativeSelect` when keyed + `−`/`+` half-step buttons), Instrument (`Guitar` | `Piano`), Capo (`NativeSelect`, Guitar only), Display (`Chords & lyrics` | `Lyrics only`), Columns (`1 column` | `2 columns`), Text size (`Compact` | `Standard` | `Large`), Reset button when changed, plus any active `ChartView` notices shown calmly on screen.
+      - Setlist: Mode switcher (`Stage Floor Sheet` | `Chart Booklet`), Instrument (`Guitar` | `Piano`);
+        - Floor Sheet options: `Show tempo & duration`, `Show cues`, `Show setlist notes` (when notes exist), plus calm multi-page split note if `pages.length > 1`.
+        - Booklet options: Display (`Chords & lyrics` | `Lyrics only`), Columns (`1 column` | `2 columns`), Text size (`Compact` | `Standard` | `Large`), `Include table of contents`, plus calm missing-entries notice (`SET-04`) or empty-booklet hint (`print.bookletNothingToPrint`).
+  - **WYSIWYG Paper Preview (`data-print-paper`):**
+    - Centered light paper container (`max-w-[8.5in]`) using the complete paper-ink token block so Dark Mode users preview true black-on-white ink.
+- **`src/client/components/print/PrintChartSheet.vue`:**
+  - Shared printable chart sheet used for Single Transposed Chart and each Booklet chart page.
+  - Renders optional running booklet header (`Setlist · #N of Total`), `<h2>` title, alternate title, artists/composers, arrangement subtitle, metadata strip (effective key + capo/shape, tempo/meter, duration), optional entry cue callout, `<ChartView :layout="layout" :interactive-chords="false" />`, and optional copyright footer.
+- **`src/client/components/print/StageFloorSheet.vue`:**
+  - Renders `pages: readonly FloorSheetPage[]`, applying `.print-page-break` on `pageIndex > 0` (zero trailing blank page) and `data-floor-tier="xl|lg|md|sm"`.
+  - Uses `min-w-0 wrap-anywhere` on titles, `line-clamp-1` on entry cues, and `line-clamp-2` on setlist notes; screen preview uses responsive sizing below `640px` while `@media print` and `>= 640px` apply the full standing-distance `pt` tier scales.
+- **`src/client/components/print/SetlistBookletSheet.vue`:**
+  - Renders optional TOC page (`data-testid="booklet-toc"`, semantic `<table>` inside `overflow-x-auto print:overflow-visible` with `#`, `Song`, `Key`, `Tempo`, `Length` columns, archived/missing badges, truthful runtime total) followed by `PrintChartSheet` for each item in `chartPages`, applying `.print-page-break` when **`includeToc || chartIndex > 0`** (filtered `chartPages` index).
+
+### 3.5 Pure CSS Print Rules (`src/client/styles/print.css`)
+
+- **Complete Paper-Ink Token Contract (explicit 3-number `oklch(L C H)` literals, all `>= 4.5:1` AA verified in unit tests):**
+  - Every semantic token used by `ChartView.vue`, print sheets, and Performance Mode is redeclared explicitly as a 3-number `oklch(...)` literal (never relying on inherited `color-mix()` from `html`):
+    - Surfaces: `--background: oklch(1 0 0)`, `--card: oklch(1 0 0)`, `--raised: oklch(0.955 0 0)`, `--muted: oklch(0.955 0 0)`, `--secondary: oklch(0.955 0 0)`, `--accent: oklch(0.945 0.012 70)`, `--key-pill: oklch(0.955 0.014 55)`, `--section-chorus-bg: oklch(0.945 0.02 42)`, `--section-chorus-surface: oklch(1 0 0)`, `--section-bridge-bg: oklch(0.95 0.022 75)`, `--section-bridge-surface: oklch(1 0 0)`, `--section-verse-bg: oklch(0.95 0 0)`.
+    - Ink & borders: `--foreground: oklch(0.18 0 0)`, `--card-foreground: oklch(0.18 0 0)`, `--secondary-foreground: oklch(0.18 0 0)`, `--accent-foreground: oklch(0.18 0 0)`, `--muted-foreground: oklch(0.38 0 0)`, `--primary: oklch(0.42 0.13 40)`, `--primary-foreground: oklch(1 0 0)`, `--chord: oklch(0.38 0.12 42)`, `--key-pill-fg: oklch(0.35 0.11 42)`, `--bridge: oklch(0.72 0.12 78)`, `--bridge-text: oklch(0.4 0.1 70)`, `--section-chorus-fg: oklch(0.38 0.13 40)`, `--section-chorus-border: oklch(0.72 0 0)`, `--section-bridge-fg: oklch(0.38 0.1 70)`, `--section-bridge-border: oklch(0.72 0 0)`, `--section-verse-fg: oklch(0.3 0 0)`, `--border: oklch(0.78 0 0)`, `--perf-chord-default: oklch(0.18 0 0)`, `--perf-chord-accent: oklch(0.38 0.12 42)`, `--perf-chord-contrast: oklch(0.3 0.15 255)`, `--perf-chord-color: oklch(0.38 0.12 42)`.
+- **Cascade Layer Organization:**
+  - `@layer components`: screen paper preview chrome (`[data-print-paper]` token block + explicit `color: var(--foreground); background-color: var(--background);`), Stage Floor Sheet responsive screen tiers, and Booklet TOC table styling.
+  - **Unlayered chart overrides (wins over Tailwind `@layer utilities` `text-base` and `flex` on `<article data-testid="chart">`):**
+    - `[data-print-paper] [data-testid='chart']`: `display: block;` with section `margin-bottom` (never `margin-top`, so 2-column top edges align flush).
+    - `[data-print-paper] [data-testid='chart-notice']`: `display: none;` (surfaced on screen in `PrintView` toolbar instead of cluttering physical paper).
+    - `[data-print-size='compact'|'standard'|'large'] [data-testid='chart']`: explicit `font-size` (`9.5pt` / `11pt` / `13pt`) and matched `line-height` (`1.35` / `1.45` / `1.55`).
+    - `[data-print-columns='2'] [data-testid='chart']`: `column-count: 2; column-gap: 6mm;` inside `@media (min-width: 768px)` on screen and unconditionally inside `@media print`.
+  - **Unlayered `@page` & `@media print`:**
+    - `@page { margin: 12mm; }` (no hardcoded paper size).
+    - `html { color-scheme: light !important; background: oklch(1 0 0) !important; color: oklch(0.18 0 0) !important; }`.
+    - `body, [data-print-paper]` redeclares the complete paper-ink token block with `background: oklch(1 0 0) !important; color: oklch(0.18 0 0) !important;` (inherits to all descendants regardless of `html[data-perf-contrast='high'][data-perf-theme='dark']` specificity!).
+    - Hides Performance Mode stage bars (`[data-testid='perf-header']`, `[data-testid='perf-timing-strip']`, `[data-testid='perf-audio-fallback']`, `[data-testid='wake-lock-banner']`, `[data-testid='perf-footer']`) while leaving `<button data-chord-button>` visible for direct `Cmd+P`.
+    - Unlocks shell & scroll containers (`[data-testid='app-shell']`, `main#main`, `[data-testid='performance-view']`, `[data-testid='perf-scroll-area']`) → `display: block; height: auto; min-height: 0; overflow: visible; padding: 0; margin: 0;`.
+    - Strips `[data-print-paper]` box shadow/border/outer padding so sheets fill `@page` cleanly.
+    - Applies full standing-distance `pt` scales for `[data-floor-tier='xl'|'lg'|'md'|'sm']` inside `@media print`.
+    - Wraps `<pre>` blocks safely (`white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible;`).
+    - Pagination rules:
+      - `.print-page-break { break-before: page; page-break-before: always; }`
+      - `[data-testid='chart-section-card']`, `[data-testid='chart-lyrics']`, `[data-testid='floor-sheet-row']`, `[data-testid='booklet-toc-row']` → `break-inside: avoid; page-break-inside: avoid;`
+      - `h2, h3` → `break-after: avoid; page-break-after: avoid;`
+      - Selective `print-color-adjust: exact; -webkit-print-color-adjust: exact;` on section badges and key pills while keeping page backgrounds pure white.
 
 ---
 
-## 4. Data Integrity, Privacy, Offline, Accessibility & Copy Checklist
+## 4. Lean Test Plan & Verification
 
-- **Offline (`OFF-01`, `OFF-03`, `PERF-08`):** Zero network calls, zero external audio assets, zero external dependencies; everything bundles same-origin and precaches via Workbox.
-- **Privacy (PRD E2 & `AGENTS.md`):** Zero `MediaRecorder`, zero audio storage in Dexie/localStorage/Cache, zero audio output routing of microphone input, immediate `MediaStreamTrack.stop()` + buffer zeroing on stop/close/track-ended/background/unmount.
-- **Identity Isolation:** `'perf.tunerPreset'` lives in the active library’s Dexie `preferences` table (`libraryId`-isolated, zero outbox, excluded from `BACKUP_PREFERENCE_KEYS`).
-- **Canonical Chart Integrity (`PERF-07`):** Session BPM/meter adjustments never modify the arrangement or queue outbox entries.
-- **Accessibility & Responsive Craft:**
-  - All strip buttons, popover controls, preset buttons, string target buttons, and Start/Stop button are `>= 44×44 px` with visible focus rings.
-  - Zero horizontal overflow across `390×844`, `820×1180`, and `1280×800` viewports (and scrollable landscape dialog on `844×390`).
-  - Beat pips and cents gauge pair non-color geometry/shape/text with AA-verified semantic tokens (`>= 4.5:1` across all 8 CSS theme contexts, asserted in `tests/unit/build/styles.test.ts`) and respect `prefers-reduced-motion: reduce`.
-- **Voice & Copy (`COPY.md` & `catalog.test.ts`):**
-  - All new strings centralized in `src/client/copy/en.ts` using curly apostrophes `’`, real ellipsis `…`, zero `!`, zero developer jargon (`AudioContext`, `Web Audio`, `autocorrelation`, `FFT`, `getUserMedia`, `MediaStream`), zero literal 3-digit numbers (`100–599`), and zero unused keys; reuses existing `'perform.tempoBpm'` and `'perform.dismissNotice'`.
-
----
-
-## 5. Lean Test Plan
-
-Keep coverage compact, fast, deterministic, and high-signal (2 new focused test files + targeted additions to existing files):
-1. **Unit tests (`tests/unit/`):**
-   - `tests/unit/music/light.test.ts`: extend with `parseTempoBpm`, `parseTimeSignature` (simple + compound `6/8`/`9/8`/`12/8`/`C`), and `resolveChartTiming`.
-   - `tests/unit/build/styles.test.ts`: add beat-pip active-on-raised contrast assertions (`primary`, `bridge-text`, `chord` on `raised`) to the existing 8-context loop.
-   - `tests/unit/performance/e2-timing-tuner.test.ts`:
-     - `StageMetronome`: zero drift across 100+ steps on injected Web Audio clock AND monotonic fallback clock; compound meter bar duration (`6/8 @ 66 BPM` = `2 × 60/66` s); 1-bar count-in (`4/4`, `3/4`, `6/8`) seamless transition to bar 1; **mid-bar clock switch** (toggling Click ON mid-bar + audio interruption mid-bar keep step/bar continuity with zero skipped/doubled beats); sine oscillator pitch scheduling + `audioSession` toggling (`'playback'` / `'auto'`); graceful silent fallback on missing/throwing/suspended/interrupted `AudioContext`; live BPM/meter updates; clean teardown on `stop()`, `dispose()`, and `visibilitychange`.
-     - `detectPitch`, `frequencyToPitch`, `PitchSmoother`, `evaluateTunerReading`: one concise `it.each` table (~8 representative synthetic sine & multi-harmonic waveforms spanning Bass `E1` 41.20 Hz, Guitar `E2`/`E4`, Ukulele `G4`/`A4`, Violin `G3`/`E5`, plus sharp `+18¢` and flat `-22¢` detuned signals within `±1.5¢`), silence/DC/noise rejection, auto vs locked string matching, and `192 kHz` lag-bounds clamping.
-     - `TunerController`: in-memory stream lifecycle, post-permission `AudioContext.resume()`, start re-entrancy guard, `track 'ended'` recovery, immediate `track.stop()` + `AudioContext.close()` on stop/dispose/hidden, late-resolving `getUserMedia` race protection (zero leaked tracks), error status mapping (`denied`, `no-device`, `unavailable`, `error`).
-     - `'perf.tunerPreset'` preference validation & exclusion from `BACKUP_PREFERENCE_KEYS`.
-2. **Component tests (`tests/component/e2-timing-tuner-ui.test.ts`):**
-   - `PerformanceView` timing strip: reads `{tempo}`/`{time}`, starts/stops visual pulse, runs 1-bar count-in, toggles click with graceful silent fallback when Web Audio is unavailable, adjusts session BPM/meter in popover (verifying Arrow keys navigate meter without triggering song change, while outside-focus pedals close the popover) without mutating canonical arrangement, resets on song change, pauses metronome when opening Tuner, and blocks pedals while Tuner is open.
-   - `TunerDialog` (in Performance Mode and Song View, verifying `SongView` focus return): switches presets & persists `'perf.tunerPreset'`, locks/unlocks string target, renders live detected note + cents gauge from injected synthetic waveform samples, displays calm permission-denied guidance, and releases microphone tracks cleanly on close.
-3. **E2E tests (`tests/e2e/setlists-performance.spec.ts`):**
-   - Extend the existing offline Performance Mode E2E suite using Playwright `page.clock` (zero real-clock sleeps, Chromium + `@webkit`):
-     - Verify `{tempo}`/`{time}` BPM pulse strip renders with zero horizontal overflow (including during 1-bar count-in and `12/8`) and `>= 44×44` targets across 390/820/1280 viewports.
-     - Start visual pulse & 1-bar count-in advancing deterministically via `page.clock`, toggle click under simulated unavailable/blocked Web Audio to verify graceful silent fallback notice while visual pulse continues.
-     - Open the offline Tuner dialog, switch presets, feed deterministic synthetic waveforms through stubbed `getUserMedia` + `AnalyserNode` (`addInitScript`) to verify live note/cents gauge rendering, verify clean mic track stop on close, and run light + dark high-contrast axe scans.
-4. **Verification commands:** `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, `pnpm build`, `pnpm test:e2e`, and `E2E_BROWSER=webkit pnpm exec playwright test --grep @webkit`.
+Following `AGENTS.md` and the **Lean Testing Rule**:
+1. **Unit tests (`tests/unit/print/e3-print-layout.test.ts`):**
+   - Stage Floor Sheet calculation: empty setlist, small/medium/dense single-set tiers (`xl`/`lg`/`md`/`sm`), setlist notes budget (`SETLIST_NOTES_UNITS`), cue-weighted overflow pagination asserting invariant `page.weightedUnits <= MAX_FLOOR_UNITS_PER_PAGE`, multi-set input (`sets` → 1 page per set), missing/archived entry preservation (`SET-04`), guitar capo vs. piano capo suppression (`MUS-07`).
+   - Unified key/capo preparation (`prepare.ts`): Floor Sheet effective key === Booklet TOC key === Booklet chart key across overrides, keyless charts, and mode mismatches; guitar shape key vs. piano capo suppression; BPM (`72` vs `"Slow"` vs `null`); duration & partial runtime summary; missing entry #1 with TOC off produces `chartIndex === 0` (no leading `.print-page-break`); canonical `ArrangementRecord.source` unchanged (`MUS-02`).
+   - Document title builders (`documentTitleFor`, including keyless + capo) & query validation.
+   - `src/client/styles/print.css` contract + OKLab WCAG AA (`>= 4.5:1`) contrast assertions across every paper-ink token pair, verifying `@page`, `@media print`, unlayered `[data-print-size]` chart targeting, `break-before: page`, `break-inside: avoid`, and zero `color-mix(in oklch`.
+2. **Zero PDF generation dependency guardrail (`tests/unit/build/mvp-boundaries.test.ts`):**
+   - Keep `pdfjs-dist` in the existing P1/OCR bucket (`FORBIDDEN_PACKAGES`) and add a separate `FORBIDDEN_PDF_GENERATION_PACKAGES` check (`jspdf`, `pdfmake`, `pdf-lib`, `html2pdf.js`, `html2canvas`, `pdfkit`, `@react-pdf/renderer`) verified against `package.json`, `pnpm-lock.yaml`, and `src/client/legal/notices.generated.ts`.
+3. **Component integration tests (`tests/component/e3-print-ui.test.ts`):**
+   - Routed `SongView → PrintView` flow: arrangement selection, key transposition, keyless half-step mode, guitar capo + shape key, piano hides capo, text-size toggle updates `[data-print-size]` and computed styling, `document.title` updates reactively, `window.print()` invoked, Back preserves `?arrangement=`, Dexie arrangement untouched.
+   - Routed `SetlistDetailView → PrintView` flow: Stage Floor Sheet rendering & cue/notes/timing toggles, switching to Chart Booklet syncs `?mode=booklet`, TOC lists effective keys/BPM/durations/missing entry, `.print-page-break` uses filtered `chartPages` index (no blank page 1 when entry #1 is missing and TOC is off), Print disabled when TOC off + all entries missing, `window.print()` invoked.
+4. **Offline Playwright `@media print` E2E test (consolidated into `tests/e2e/setlists-performance.spec.ts`):**
+   - Enrolls online, switches completely offline, activates Dark Mode (`data-theme="dark"`):
+   - Opens Single Transposed Chart from Song View, transposes key + sets guitar capo, switches to `page.emulateMedia({ media: 'print' })`, verifies screen chrome (`sidebar`, `tab-bar`, `print-toolbar`) is hidden (`display: none`), chart & transposed chords render in dark ink on pure white background with zero horizontal overflow, and `Print / Save PDF` calls `window.print()`. Restores screen media and verifies `seriousAxeViolations` + zero horizontal overflow across 390 / 820 / 1280 px (including 2-column mode selected on 390 px!).
+   - Opens Setlist Stage Floor Sheet and Chart Booklet offline under `page.emulateMedia({ media: 'print' })`, verifies large-print Floor Sheet (hidden chrome, effective keys/BPM, fits within US Letter height) and Chart Booklet (TOC with effective keys, BPM, durations, missing entry + one chart per page with computed `break-before: page` / `page-break-before: always`).
+   - On Chromium (`browserName === 'chromium'`), calls Playwright's built-in `page.pdf({ format: 'Letter', printBackground: true })` (zero new dependencies) and asserts exact physical PDF page counts (`1` page for the standard Stage Floor Sheet, `1 + printableCharts` pages for Booklet with TOC, and `printableCharts` pages with TOC off — proving zero blank leading/trailing pages).
+5. **Required verification commands before Council PR Review:**
+   - `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test`, `pnpm build`, `pnpm check:deploy-config`, `pnpm test:e2e`, and `impeccable detect --json --changed`.
 
 ---
 
-## 6. Risks & Mitigations
+## 5. Risks & Mitigations
 
 | Risk | Mitigation |
 | --- | --- |
-| Compound `6/8`/`12/8` worship charts pulsing 3× too slowly | Define compound meters with dotted-quarter felt beats (`beatsPerBar = numerator / 3`, `subdivisionsPerBeat = 3`) so bar duration = `beatsPerBar × 60/bpm`; verified by `6/8 @ 66 BPM` unit assertion. |
-| iOS silent switch muting Web Audio silently | Set `navigator.audioSession.type = 'playback'` while Click is active (restoring `'auto'` on stop/tuner) and provide calm silent-switch guidance in the Timing popover. |
-| Mid-bar click toggle or iOS interruption skipping/doubling beats | Maintain one master step state and convert remaining step delta continuously between `ctx.currentTime` and `performance.now()`; verified by mid-bar switch unit test. |
-| Bass `E1` (`41.20 Hz`) missed or octave-doubled on phone mics; Violin `E5` interpolation bias | Bound YIN lag scan per preset (`32..170 Hz` on Bass), use `4096`/`8192` buffer with clamped `maxLag`, and perform parabolic refinement on raw `d(τ)`. |
-| iOS audio remaining on low-volume play-and-record routing after tuner closes | Close metronome’s cached `AudioContext` (`resetAudioContext()`) when `TunerDialog` closes and re-resume `AudioContext` after `getUserMedia` resolves; verify in `[Human Gate] E2`. |
-| Leaked microphone stream or stuck listening state | Track monotonic `sessionGen`, guard `start()` re-entrancy, handle `track 'ended'`, and stop all tracks + zero buffer on close/hidden/unmount. |
-| Performance Mode strip overflow on 390 px iPhone or high-contrast pip loss | Responsive two-row mobile / single-row `sm:`+ layout, centered count-in overlay, AA `bridge-text` token + distinct pip heights/hollow baseline; verified in `styles.test.ts` and E2E. |
-| Static `@/music` import pulled into `LIGHT_SCREENS` | Keep timing parsing in `src/client/music/source/timing.ts` exported via `@/music/light` and keep DSP/metronome zero-dependency; enforced by `pnpm build`. |
+| Dark Mode / High-Contrast Dark Mode specificity leaves dark cards or pale gold text on white paper | Redeclare all semantic & derived tokens as explicit 3-number `oklch(...)` literals on `[data-print-paper]` and on `body, [data-print-paper]` inside unlayered `@media print`, verified by OKLab contrast unit tests (`>= 4.5:1`). |
+| `ChartView`'s `text-base` or `flex` overrides print size / 2-column layout | Target `[data-print-paper] [data-testid='chart']` and `[data-print-size='...'] [data-testid='chart']` directly in unlayered `print.css` with `display: block`. |
+| Dense Stage Floor Sheet or long cues/notes spill onto page 2 on US Letter | Budget `SETLIST_NOTES_UNITS = 1.5` and `CUE_UNIT_WEIGHT = 0.45` within `MAX_FLOOR_UNITS_PER_PAGE = 15`, clamp notes/cues in CSS, tighten `md`/`sm` tiers, and verify actual 1-page Letter output via Chromium `page.pdf()`. |
+| Blank leading or trailing page in Chart Booklet | Apply `.print-page-break` (`break-before: page`) strictly via filtered `chartPages` index (`includeToc || chartIndex > 0`); never use `break-after: page`. |
+| `window.print()` behavior in installed iOS/iPadOS standalone PWA | Platform-neutral helper copy (*"Use your browser’s print dialog to print or save a PDF."*) and explicit physical-device check in `[Human Gate] E3` (including Share → Print if standalone PWA restricts `window.print()`). |
+| Hardcoded `@page { size: letter }` clips A4 users or vice versa | Omit fixed `size` in `@page`; use universal `margin: 12mm`. |
 
 ---
 
-## 7. `[Human Gate] E2` — Physical iOS/iPadOS & Mac Hardware Verification (Pending)
+## 6. Pending `[Human Gate] E3` — Manual Print & Save-to-PDF Device Check
 
-Because Playwright and synthetic waveforms cannot verify physical iOS Safari audio unlock, hardware silent-switch behavior, audio routing after microphone use, or real acoustics, Slice E2 requires owner verification on physical hardware (via `preview` deployment `v1.3.0-preview.<sha>`) before merging or deploying to production:
-- [ ] **iOS Safari Web Audio Unlock, Audible Sine Click & Silent Switch:** On physical iPhone and iPad (installed Home Screen PWA + Safari, offline in airplane mode), open Performance Mode on songs with `{tempo}`/`{time}` (including `4/4` and compound `6/8`), tap **Click** ON, and confirm crisp audible sine clicks on 1-bar count-in and steady beats (and that `6/8` pulses at the natural dotted-quarter feel). Toggle the hardware silent/ring switch to confirm `audioSession` playback behavior and verify the calm silent-switch hint in the Timing popover. Lock the screen / switch apps while running and confirm the pulse stops cleanly without background audio, then restarts cleanly on tap when returning.
-- [ ] **Stage Visual BPM Pulse & Drift Check:** Run the visual BPM pulse and 1-bar count-in (e.g., `72 BPM · 4/4` and `66 BPM · 6/8`) for 1–2 minutes against a reference metronome on physical iPhone/iPad; confirm zero audible/visual drift, smooth mid-bar Click ON/OFF transitions, and clear beat-pip hierarchy across Light, Dark, and High Contrast Performance themes (and with iOS Reduce Motion enabled).
-- [ ] **Physical Microphone Permission, Real-Instrument Tuning & Post-Mic Audio Routing:** Open the offline Tuner from both Performance Mode and Song View in airplane mode; tap **Start Tuner**, grant microphone access, and tune a real guitar, bass, ukulele, or violin (or external reference tone) across Chromatic and instrument presets (both Auto and locked string). Confirm steady cents gauge tracking (including on first permission grant), confirm the orange iOS microphone indicator disappears immediately on **Stop**, closing the dialog, or switching apps, and verify denying microphone permission displays calm recovery guidance. Immediately after closing the Tuner, turn **Click** ON in Performance Mode and confirm normal speaker volume (not stuck on low-volume earpiece routing).
-- [ ] **Responsive Stage Fit (iPhone Portrait/Landscape & iPad):** Confirm Performance Mode header, timing strip (including during 1-bar count-in and `12/8`), Timing popover, Tuner dialog (including scrolling cleanly on landscape iPhone), chart, and footer fit with zero horizontal overflow and comfortable 44×44 touch targets.
-
----
-
-## 8. Owner Addendum — Standalone Tools Tab (`/tools`, Replacing `Drafts` Tab)
-
-Added on owner request during `[Human Gate] E2` preview testing so both the drift-free metronome and offline tuner are directly accessible without opening a song or setlist:
-- **Navigation (`src/client/nav/items.ts`):** Replace the `Drafts` tab with **Tools** (`Library · Tools · Setlists · Settings`). Remove `DraftsView.vue`; keep drafts accessible via **Library → Filter → Status → Drafts** (including draft count and empty-drafts state in `SongList.vue`) and redirect `/drafts` → `/library?status=drafts`.
-- **Shared Tuner UI (`src/client/components/performance/TunerPanel.vue`):** Extract the tuner body from `TunerDialog.vue` so both the modal dialog and standalone `/tools` reuse identical UI, YIN pitch detection, and mic teardown logic with zero duplication.
-- **Standalone Tools screen (`src/client/views/ToolsView.vue`, registered in `LIGHT_SCREENS` & `SCREENS`):** Segmented **Metronome | Tuner** switcher on `/tools` (works offline without `LibraryGate`), reusing `StageMetronome`, `TunerPanel`, and device-local `perf.tunerPreset`, with mutual audio/mic teardown and `metronome.resetAudioContext()` on segment switch for clean iOS speaker routing.
-
+Matches Sections L & M in `docs/device-verification.md` (added as **Section N**). After Mini Council approval and green CI, deploy the PR branch to **preview** (`v1.4.0-preview.<short-sha>`) and pause for owner verification (do **not** merge or deploy to production):
+- [ ] **N.1 Single Transposed Chart & Dark-to-Light Ink Fidelity** (macOS Safari + physical iPhone/iPad Safari & installed Home Screen PWA): enable **Dark Mode** (and spot-check direct `Cmd+P` from Performance **High Contrast Dark**); open **Song View → More song actions → Print / Save PDF**, transpose key, set Guitar capo, test **1 column / 2 columns** and **Compact / Standard / Large**, switch to **Piano** (confirm capo hides), and export via macOS **Save as PDF** and iOS/iPadOS **Print → Share → Save to Files**. Confirm suggested filename, crisp black-on-white ink, anchored chords, zero clipped lines, and untouched canonical arrangement.
+- [ ] **N.2 Setlist Stage Floor Sheet (1 Page per Set):** print / Save-to-PDF both a typical 5–10 song setlist and a dense 12–15 song setlist (with notes/cues toggled on) on US Letter or A4; confirm it lands cleanly on **1 standing-distance page** with bold track numbers, titles, effective keys/capo, tempo, durations, and cues—and confirm an oversized marathon set (20+ songs) splits evenly (`Page 1 of 2`) without clipping.
+- [ ] **N.3 Setlist Chart Booklet (TOC, Pagination & Missing Entries):** print / Save-to-PDF a multi-song setlist with key/capo overrides and at least one archived or missing entry. Confirm Page 1 **Table of Contents** matches each chart's effective key/capo, BPM, duration, and truthful runtime total; every chart starts on a fresh page with matching `Setlist · #N of Total` header; missing entries stay in the TOC with no blank chart pages; and **zero blank leading or trailing pages** appear with TOC ON or TOC OFF.
+- [ ] **N.4 Offline Print & Responsive Preview Fit:** enable **Airplane Mode** on iPhone/iPad (installed Home Screen PWA), verify all three layouts load and preview with zero horizontal overflow at 390 px portrait and iPad sizes, comfortable 44×44 touch targets, and working native Print / Share → Print PDF export offline.

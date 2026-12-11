@@ -36,6 +36,7 @@ describe('build checks', () => {
     chunk('assets/SetlistsView.js', ['src/client/views/SetlistsView.vue']),
     chunk('assets/SetlistDetailView.js', ['src/client/views/SetlistDetailView.vue']),
     chunk('assets/PerformanceView.js', ['src/client/views/PerformanceView.vue']),
+    chunk('assets/PrintView.js', ['src/client/views/PrintView.vue']),
     chunk('assets/SettingsView.js', ['src/client/views/SettingsView.vue']),
     chunk('assets/ChartEditorView.js', ['src/client/views/ChartEditorView.vue'], {
       dynamicImports: ['assets/visual.js', 'assets/source.js'],
@@ -97,6 +98,7 @@ describe('build checks', () => {
       chunk('assets/SetlistsView.js', ['src/client/views/SetlistsView.vue']),
       chunk('assets/SetlistDetailView.js', ['src/client/views/SetlistDetailView.vue']),
       chunk('assets/PerformanceView.js', ['src/client/views/PerformanceView.vue']),
+      chunk('assets/PrintView.js', ['src/client/views/PrintView.vue']),
       chunk('assets/SettingsView.js', ['src/client/views/SettingsView.vue']),
       chunk('assets/music.js', [PARSER]),
       chunk('assets/jszip.js', [JSZIP]),

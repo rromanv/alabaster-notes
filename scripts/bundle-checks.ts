@@ -41,6 +41,7 @@ const LIGHT_SCREENS = [
   'SetlistsView',
   'SetlistDetailView',
   'PerformanceView',
+  'PrintView',
   'SettingsView',
 ] as const
 /** Screens that must keep JSZip lazy (never in their static import closure, C2 PLAN.md §3). */
@@ -56,6 +57,7 @@ const SCREENS = [
   'SetlistsView',
   'SetlistDetailView',
   'PerformanceView',
+  'PrintView',
   'SettingsView',
 ] as const
 

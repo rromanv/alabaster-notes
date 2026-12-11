@@ -1,6 +1,7 @@
 // Must stay the first import: it configures Zod before any schema is built (lib/zod-config.ts).
 import './lib/zod-config'
 import './styles/main.css'
+import './styles/print.css'
 
 import { createPinia } from 'pinia'
 import { createApp } from 'vue'

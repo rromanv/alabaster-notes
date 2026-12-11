@@ -737,6 +737,379 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
 
     expect(await session.violations()).toEqual([])
   })
+
+  test('2d. Slice E3: offline pure-CSS @media print layouts (Single Transposed Chart, Stage Floor Sheet, Chart Booklet), Dark-to-Light ink & Letter PDF page counts @webkit', async ({
+    browserName,
+  }) => {
+    const countPdfPages = (pdf: Buffer): number => {
+      const latin1 = pdf.toString('latin1')
+      const matches = latin1.match(/\/Type\s*\/Page\b(?!s)/g)
+      return matches?.length ?? 0
+    }
+
+    const ALICE_ARR_2 = '60000001-0000-4000-8000-000000000002'
+    const DENSE_SETLIST_ID = '70000001-0000-4000-8000-0000000000e3'
+    const BOOKLET_SETLIST_ID = '70000001-0000-4000-8000-0000000000e4'
+    const SONG_1_SOURCE = [
+      '{title: Song 1}',
+      '{artist: Traditional}',
+      '{copyright: Public Domain}',
+      '{key: G}',
+      '{tempo: 72}',
+      '{time: 4/4}',
+      '{duration: 4:15}',
+      '{start_of_verse: Verse 1}',
+      '[G]Amazing [C]grace, ¿cómo [D]suena?',
+      '{end_of_verse}',
+      '{start_of_chorus: Chorus}',
+      '[C]Every [G]note [D]rises',
+      '{end_of_chorus}',
+    ].join('\n')
+    const SONG_2_SOURCE = [
+      '{title: Song 2}',
+      '{key: E}',
+      '{tempo: 84}',
+      '{time: 4/4}',
+      '{duration: 3:50}',
+      '{start_of_verse: Verse 1}',
+      '[E]Praise [A]rises [B]high',
+      '{end_of_verse}',
+    ].join('\n')
+
+    // Enroll online, enrich local IndexedDB with realistic E3 fixtures, then switch offline.
+    session = await launch(profile)
+    await enrollAlice(session.page, proxy.origin)
+
+    // Switch Appearance to Dark Mode so we prove Dark-to-Light print ink override works end-to-end.
+    await openSettings(session.page)
+    await session.page.getByTestId('settings-appearance-dark').click()
+    await expect(session.page.locator('html')).toHaveAttribute('data-theme', 'dark')
+
+    await session.page.evaluate(
+      async ({
+        dbName,
+        libraryId,
+        arr1Id,
+        arr2Id,
+        song1Source,
+        song2Source,
+        denseId,
+        bookletId,
+      }) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const req = indexedDB.open(dbName)
+          req.onsuccess = () => {
+            resolve(req.result)
+          }
+          req.onerror = () => {
+            reject(req.error ?? new Error('Failed to open library database'))
+          }
+        })
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(['arrangements', 'setlists', 'setlistEntries'], 'readwrite')
+          const arrStore = tx.objectStore('arrangements')
+          const putUpdatedSource = (id: string, source: string) => {
+            const getReq = arrStore.get(id)
+            getReq.onsuccess = () => {
+              const rec = getReq.result as Record<string, unknown> | undefined
+              if (rec) arrStore.put({ ...rec, source })
+            }
+          }
+          putUpdatedSource(arr1Id, song1Source)
+          putUpdatedSource(arr2Id, song2Source)
+
+          const slStore = tx.objectStore('setlists')
+          slStore.put({
+            id: denseId,
+            libraryId,
+            name: 'Dense Worship Set',
+            date: '2026-12-20',
+            notes: 'Soundcheck at 8:00 AM — acoustic pad transitions between songs.',
+            isArchived: false,
+            revision: 1,
+            updatedAt: 1767225700000,
+            deletedAt: null,
+          })
+          slStore.put({
+            id: bookletId,
+            libraryId,
+            name: 'Sunday Booklet',
+            date: '2026-12-20',
+            notes: 'Keep transitions unhurried.',
+            isArchived: false,
+            revision: 1,
+            updatedAt: 1767225700001,
+            deletedAt: null,
+          })
+
+          // Dense setlist: 9 cued songs + notes = 1.5 + 9 * 1.45 = 14.55 weighted units (sm tier, <= 15).
+          const entryStore = tx.objectStore('setlistEntries')
+          for (let i = 0; i < 9; i += 1) {
+            entryStore.put({
+              id: `80000001-0000-4000-8000-000000000e3${i}`,
+              libraryId,
+              setlistId: denseId,
+              position: i,
+              arrangementId: i % 2 === 0 ? arr1Id : arr2Id,
+              keyOverride: i === 0 ? 'A' : null,
+              capoOverride: i === 0 ? 2 : null,
+              notes: `Cue ${i + 1}: Acoustic build into chorus`,
+              arrangementName: 'Original',
+              songTitle: i % 2 === 0 ? 'Song 1' : 'Song 2',
+              revision: 1,
+              updatedAt: 1767225700100 + i,
+              deletedAt: null,
+            })
+          }
+
+          // Booklet setlist: entry #1 missing, entry #2 Song 1 (A / Capo 2), entry #3 Song 2 (E).
+          entryStore.put({
+            id: '80000001-0000-4000-8000-000000000e40',
+            libraryId,
+            setlistId: bookletId,
+            position: 0,
+            arrangementId: 'fffffff0-0000-4000-8000-000000000099',
+            keyOverride: null,
+            capoOverride: null,
+            notes: null,
+            arrangementName: 'Old Intro',
+            songTitle: 'Missing Opener',
+            revision: 1,
+            updatedAt: 1767225700200,
+            deletedAt: null,
+          })
+          entryStore.put({
+            id: '80000001-0000-4000-8000-000000000e41',
+            libraryId,
+            setlistId: bookletId,
+            position: 1,
+            arrangementId: arr1Id,
+            keyOverride: 'A',
+            capoOverride: 2,
+            notes: 'Lead softly on keys',
+            arrangementName: 'Original',
+            songTitle: 'Song 1',
+            revision: 1,
+            updatedAt: 1767225700201,
+            deletedAt: null,
+          })
+          entryStore.put({
+            id: '80000001-0000-4000-8000-000000000e42',
+            libraryId,
+            setlistId: bookletId,
+            position: 2,
+            arrangementId: arr2Id,
+            keyOverride: null,
+            capoOverride: null,
+            notes: null,
+            arrangementName: 'Original',
+            songTitle: 'Song 2',
+            revision: 1,
+            updatedAt: 1767225700202,
+            deletedAt: null,
+          })
+
+          tx.oncomplete = () => {
+            resolve()
+          }
+          tx.onerror = () => {
+            reject(tx.error ?? new Error('IndexedDB seed transaction failed'))
+          }
+        })
+        db.close()
+      },
+      {
+        dbName: `alabaster-library-${ALICE_LIBRARY}`,
+        libraryId: ALICE_LIBRARY,
+        arr1Id: ALICE_ARR_1,
+        arr2Id: ALICE_ARR_2,
+        song1Source: SONG_1_SOURCE,
+        song2Source: SONG_2_SOURCE,
+        denseId: DENSE_SETLIST_ID,
+        bookletId: BOOKLET_SETLIST_ID,
+      },
+    )
+    await session.close()
+
+    // Reopen completely offline in Dark Mode
+    session = await launch(profile, {
+      offline: true,
+      viewport: { width: 1280, height: 900 },
+    })
+    const { page } = session
+    await page.addInitScript(() => {
+      ;(window as unknown as { __e3PrintCalls: number }).__e3PrintCalls = 0
+      window.print = () => {
+        ;(window as unknown as { __e3PrintCalls: number }).__e3PrintCalls += 1
+      }
+    })
+
+    // 1. Single Transposed Chart from Song View menu
+    await page.goto(`${proxy.origin}/songs/${ALICE_SONG_1}`)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await page.getByTestId('song-more').click()
+    await page.getByTestId('song-print').click()
+    await expect(page.getByTestId('print-sheet-single')).toBeVisible()
+
+    // Transpose to A + Guitar Capo 2, verify computed font-size toggle overrides ChartView's text-base
+    await page.getByTestId('print-key-select').selectOption('A')
+    await page.getByTestId('print-capo-select').selectOption('2')
+    await expect(page.getByTestId('print-chart-key')).toHaveText('A · Capo 2 (G)')
+    await expect(page).toHaveTitle('Song 1 (A · Capo 2) · Alabaster Notes')
+
+    await page.getByTestId('print-size-compact').click()
+    const compactPx = await page
+      .getByTestId('chart')
+      .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize))
+    await page.getByTestId('print-size-large').click()
+    const largePx = await page
+      .getByTestId('chart')
+      .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize))
+    expect(largePx).toBeGreaterThan(compactPx)
+
+    // Enable 2 columns, check axe & zero horizontal overflow across 390 / 820 / 1280 px
+    await page.getByTestId('print-columns-2').click()
+    expect(await seriousAxeViolations(page, 'e3-single-print-dark')).toEqual([])
+    for (const width of [390, 820, 1280]) {
+      await page.setViewportSize({ width, height: 900 })
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      )
+      expect(overflow).toBeLessThanOrEqual(0)
+    }
+
+    // Trigger window.print()
+    await page.getByTestId('print-trigger').click()
+    expect(
+      await page.evaluate(() => (window as unknown as { __e3PrintCalls: number }).__e3PrintCalls),
+    ).toBe(1)
+
+    // Emulate @media print: verify chrome hidden, crisp white paper & dark ink despite Dark Mode, 2-col block layout
+    await page.emulateMedia({ media: 'print' })
+    const singlePrintMetrics = await page.evaluate(() => {
+      const sidebar = document.querySelector<HTMLElement>("[data-testid='sidebar']")
+      const toolbar = document.querySelector<HTMLElement>("[data-testid='print-toolbar']")
+      const paper = document.querySelector<HTMLElement>("[data-testid='print-paper']")
+      const chartEl = document.querySelector<HTMLElement>("[data-testid='chart']")
+      const bodyStyle = getComputedStyle(document.body)
+      const paperStyle = paper ? getComputedStyle(paper) : null
+      const chartStyle = chartEl ? getComputedStyle(chartEl) : null
+      return {
+        sidebarDisplay: sidebar ? getComputedStyle(sidebar).display : 'missing',
+        toolbarDisplay: toolbar ? getComputedStyle(toolbar).display : 'missing',
+        bodyBg: bodyStyle.backgroundColor,
+        paperBg: paperStyle?.backgroundColor ?? null,
+        paperColor: paperStyle?.color ?? null,
+        chartDisplay: chartStyle?.display ?? null,
+        chartColumns: chartStyle?.columnCount ?? null,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      }
+    })
+    const isPureWhite = (color: string | null): boolean =>
+      color !== null &&
+      /^(?:rgb\(255,\s*255,\s*255\)|oklch\(1(?:\.0+)?\s+0\s+(?:0|none)\)|color\(srgb\s+1(?:\.0+)?\s+1(?:\.0+)?\s+1(?:\.0+)?\))$/.test(
+        color,
+      )
+    expect(singlePrintMetrics.sidebarDisplay).toBe('none')
+    expect(singlePrintMetrics.toolbarDisplay).toBe('none')
+    expect(isPureWhite(singlePrintMetrics.bodyBg)).toBe(true)
+    expect(isPureWhite(singlePrintMetrics.paperBg)).toBe(true)
+    expect(isPureWhite(singlePrintMetrics.paperColor)).toBe(false)
+    expect(singlePrintMetrics.chartDisplay).toBe('block')
+    expect(singlePrintMetrics.chartColumns).toBe('2')
+    expect(singlePrintMetrics.overflow).toBeLessThanOrEqual(0)
+    await page.emulateMedia({ media: 'screen' })
+
+    // Verify canonical Dexie arrangement source is untouched
+    const afterPrintArr = await readDatabase(page, `alabaster-library-${ALICE_LIBRARY}`, {
+      store: 'arrangements',
+      key: ALICE_ARR_1,
+    })
+    expect((afterPrintArr?.record as { source?: string } | undefined)?.source).toBe(SONG_1_SOURCE)
+
+    // 2. Dense Stage Floor Sheet (14.55 weighted units, sm tier -> strictly 1 physical Letter page!)
+    await page.goto(`${proxy.origin}/setlists/${DENSE_SETLIST_ID}`)
+    await page.getByTestId('setlist-more').click()
+    await page.getByTestId('setlist-print-floor').click()
+    await expect(page.getByTestId('stage-floor-sheet')).toBeVisible()
+    await expect(page.getByTestId('floor-sheet-page')).toHaveCount(1)
+    await expect(page.getByTestId('floor-sheet-page')).toHaveAttribute('data-floor-tier', 'sm')
+    await expect(page.getByTestId('floor-sheet-row')).toHaveCount(9)
+    expect(await seriousAxeViolations(page, 'e3-floor-dark')).toEqual([])
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0)
+    await page.setViewportSize({ width: 1280, height: 900 })
+
+    await page.emulateMedia({ media: 'print' })
+    const floorToolbarDisplay = await page
+      .getByTestId('print-toolbar')
+      .evaluate((el) => getComputedStyle(el).display)
+    expect(floorToolbarDisplay).toBe('none')
+    if (browserName === 'chromium') {
+      const floorPdf = await page.pdf({ format: 'Letter', printBackground: true })
+      expect(countPdfPages(floorPdf)).toBe(1)
+    }
+    await page.emulateMedia({ media: 'screen' })
+
+    // 3. Setlist Chart Booklet (TOC + 1 chart per page + missing entry #1 + zero blank pages)
+    await page.goto(`${proxy.origin}/setlists/${BOOKLET_SETLIST_ID}`)
+    await page.getByTestId('setlist-more').click()
+    await page.getByTestId('setlist-print-booklet').click()
+    await expect(page.getByTestId('setlist-booklet-sheet')).toBeVisible()
+    await expect(page.getByTestId('booklet-toc')).toBeVisible()
+    await expect(page.getByTestId('booklet-toc-row')).toHaveCount(3)
+    await expect(page.getByTestId('booklet-runtime')).toHaveText('8:05 (2 of 3 songs timed)')
+    await expect(page.getByTestId('booklet-chart-page')).toHaveCount(2)
+    expect(await seriousAxeViolations(page, 'e3-booklet-dark')).toEqual([])
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0)
+    await page.setViewportSize({ width: 1280, height: 900 })
+
+    await page.emulateMedia({ media: 'print' })
+    const bookletBreakStyles = await page.getByTestId('booklet-chart-page').evaluateAll((els) =>
+      els.map((el) => {
+        const cs = getComputedStyle(el)
+        return {
+          breakBefore: cs.breakBefore,
+          pageBreakBefore: cs.getPropertyValue('page-break-before'),
+        }
+      }),
+    )
+    expect(bookletBreakStyles).toHaveLength(2)
+    for (const st of bookletBreakStyles) {
+      expect(
+        st.breakBefore === 'page' || st.breakBefore === 'always' || st.pageBreakBefore === 'always',
+      ).toBe(true)
+    }
+    if (browserName === 'chromium') {
+      // TOC (page 1) + Song #2 (page 2) + Song #3 (page 3) = 3 exact Letter pages, zero blank trailing page
+      const bookletPdf = await page.pdf({ format: 'Letter', printBackground: true })
+      expect(countPdfPages(bookletPdf)).toBe(3)
+    }
+
+    // Turn TOC OFF -> entry #1 is missing, so Song #2 must start on page 1 (2 exact Letter pages!)
+    await page.emulateMedia({ media: 'screen' })
+    await page.getByTestId('print-booklet-toc-toggle').click()
+    await expect(page.getByTestId('booklet-toc')).toHaveCount(0)
+    await page.emulateMedia({ media: 'print' })
+    if (browserName === 'chromium') {
+      const noTocPdf = await page.pdf({ format: 'Letter', printBackground: true })
+      expect(countPdfPages(noTocPdf)).toBe(2)
+    }
+    await page.emulateMedia({ media: 'screen' })
+
+    expect(await session.violations()).toEqual([])
+  })
 })
 
 test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility', () => {

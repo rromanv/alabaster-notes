@@ -18,6 +18,7 @@ import {
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
@@ -548,6 +549,36 @@ function onExportDismiss(): void {
                     </DropdownMenuItem>
                     <DropdownMenuItem @select="onToggleArchived">
                       {{ setlist.isArchived ? t('setlist.restore') : t('setlist.archive') }}
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>{{ t('print.group.printExport') }}</DropdownMenuLabel>
+                    <DropdownMenuItem
+                      :disabled="entries.length === 0"
+                      data-testid="setlist-print-floor"
+                      @select="
+                        void router.replace({
+                          name: 'setlist-print',
+                          params: { setlistId: setlist.id },
+                          query: { mode: 'floor' },
+                        })
+                      "
+                    >
+                      {{ t('print.action.floorSheet') }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      :disabled="entries.length === 0"
+                      data-testid="setlist-print-booklet"
+                      @select="
+                        void router.replace({
+                          name: 'setlist-print',
+                          params: { setlistId: setlist.id },
+                          query: { mode: 'booklet' },
+                        })
+                      "
+                    >
+                      {{ t('print.action.booklet') }}
                     </DropdownMenuItem>
                     <DropdownMenuItem @select="startExport">
                       {{ t('setlist.exportBundle') }}

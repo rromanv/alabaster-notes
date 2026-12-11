@@ -155,6 +155,7 @@ export default defineConfigWithVueTs(
       'src/client/setlists/**/*.ts',
       'src/client/backup/**/*.ts',
       'src/client/sync/**/*.ts',
+      'src/client/print/layout.ts',
     ],
     plugins: { 'app-local': appLocalPlugin },
     rules: { 'app-local/light-engine-only': 'error' },

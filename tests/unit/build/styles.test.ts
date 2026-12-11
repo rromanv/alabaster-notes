@@ -3,9 +3,13 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-/** Theme tokens, Performance Mode parity, and motion rules in main.css (MR F15/F17, Slice E0). */
+/** Theme tokens, Performance Mode parity, print paper-ink contract, and motion rules (MR F15/F17, E0, E3). */
 const CSS = readFileSync(
   fileURLToPath(new URL('../../../src/client/styles/main.css', import.meta.url)),
+  'utf8',
+)
+const PRINT_CSS = readFileSync(
+  fileURLToPath(new URL('../../../src/client/styles/print.css', import.meta.url)),
   'utf8',
 )
 
@@ -85,13 +89,17 @@ function resolveOklab(block: string, name: string): Oklab {
   throw new Error(`--${name} has unsupported token expression: "${raw}"`)
 }
 
-function sliceBetween(startMarker: string, endMarker?: string): string {
-  const start = CSS.indexOf(startMarker)
+function sliceBetweenIn(source: string, startMarker: string, endMarker?: string): string {
+  const start = source.indexOf(startMarker)
   if (start === -1) throw new Error(`Marker not found: ${startMarker}`)
-  if (endMarker === undefined) return CSS.slice(start)
-  const end = CSS.indexOf(endMarker, start + startMarker.length)
+  if (endMarker === undefined) return source.slice(start)
+  const end = source.indexOf(endMarker, start + startMarker.length)
   if (end === -1) throw new Error(`End marker not found after ${startMarker}: ${endMarker}`)
-  return CSS.slice(start, end)
+  return source.slice(start, end)
+}
+
+function sliceBetween(startMarker: string, endMarker?: string): string {
+  return sliceBetweenIn(CSS, startMarker, endMarker)
 }
 
 const light = sliceBetween(
@@ -120,8 +128,14 @@ const perfHighDark = sliceBetween(
   "html[data-perf-contrast='high'][data-perf-theme='dark'],",
   "[data-perf-font='14']",
 )
+const printPaper = sliceBetweenIn(PRINT_CSS, '[data-print-paper] {', '/* Stage Floor Sheet')
+const printMediaBody = sliceBetweenIn(
+  PRINT_CSS,
+  'body,\n  [data-print-paper] {',
+  '/* Hide Performance Mode',
+)
 
-const ALL_EIGHT_CONTEXTS: ReadonlyArray<readonly [string, string]> = [
+const ALL_NINE_CONTEXTS: ReadonlyArray<readonly [string, string]> = [
   ['light (:root)', light],
   ['dark (@media)', dark],
   ['app dark ([data-theme="dark"])', appDark],
@@ -130,6 +144,7 @@ const ALL_EIGHT_CONTEXTS: ReadonlyArray<readonly [string, string]> = [
   ['perf high-contrast light/system', perfHighLight],
   ['perf high-contrast system dark', perfHighSystemDark],
   ['perf high-contrast dark', perfHighDark],
+  ['print paper-ink ([data-print-paper])', printPaper],
 ]
 
 const SHARED_BASE_TOKENS = [
@@ -188,7 +203,7 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + app dark + all 7 Perfo
     )
   })
 
-  it.each(ALL_EIGHT_CONTEXTS)('meets WCAG 2.2 AA contrast across %s', (_label, block) => {
+  it.each(ALL_NINE_CONTEXTS)('meets WCAG 2.2 AA contrast across %s', (_label, block) => {
     const bg = resolveOklab(block, 'background')
     const card = resolveOklab(block, 'card')
     const raised = resolveOklab(block, 'raised')
@@ -246,7 +261,7 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + app dark + all 7 Perfo
     expect(contrast(verseFg, verseBg)).toBeGreaterThanOrEqual(4.5)
   })
 
-  it.each(ALL_EIGHT_CONTEXTS)(
+  it.each(ALL_NINE_CONTEXTS)(
     'keeps Neutral, Warm, and High-contrast Performance chord colors distinct and >= 4.5:1 in %s',
     (_label, block) => {
       const bg = resolveOklab(block, 'background')
@@ -285,7 +300,7 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + app dark + all 7 Perfo
     )
   })
 
-  it('keeps App Dark, Performance Light/Dark, and High-Contrast System Dark tokens aligned with their paired blocks', () => {
+  it('keeps App Dark, Performance Light/Dark, High-Contrast System Dark, and Print Paper tokens aligned', () => {
     expect(oklchToken(perfHighLight, 'background').l).toBeGreaterThan(0.95)
     expect(oklchToken(perfHighSystemDark, 'background').l).toBeLessThan(0.15)
     for (const name of SHARED_BASE_TOKENS) {
@@ -293,6 +308,9 @@ describe('theme tokens (Hybrid Integrated Accent Bridge + app dark + all 7 Perfo
       expect(rawDecl(perfLight, name)).toBe(rawDecl(light, name))
       expect(rawDecl(perfDark, name)).toBe(rawDecl(dark, name))
       expect(rawDecl(perfHighSystemDark, name)).toBe(rawDecl(perfHighDark, name))
+      // Every paper-ink token must be a plain 3-number oklch literal (no inherited color-mix).
+      expect(oklchToken(printPaper, name)).toBeDefined()
+      expect(rawDecl(printMediaBody, name)).toBe(rawDecl(printPaper, name))
     }
   })
 
