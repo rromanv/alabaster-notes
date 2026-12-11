@@ -15,13 +15,15 @@ import { Field, FieldLabel } from '@/components/ui/field'
 import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t } from '@/copy/en'
+import { INSTRUMENT_OPTIONS } from '@/library/instrument-options'
+import { isInstrumentId, type InstrumentId } from '@/music/light'
 import { useReadinessStore } from '@/stores/readiness'
 
 const readiness = useReadinessStore()
 
 const props = defineProps<{
   open: boolean
-  instrument: 'guitar' | 'piano'
+  instrument: InstrumentId
   capoApplicable: boolean
   openingKeyLabel: string | null
   soundingKeyLabel: string | null
@@ -38,7 +40,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
-  'update:instrument': [value: 'guitar' | 'piano']
+  'update:instrument': [value: InstrumentId]
   selectKey: [value: string | null]
   stepSemitone: [delta: -1 | 1]
   selectCapo: [fret: number]
@@ -67,7 +69,7 @@ const shiftLabel = computed(() => {
 
 function onInstrumentChange(val: unknown): void {
   if (readiness.resuming) return
-  if (val === 'guitar' || val === 'piano') emit('update:instrument', val)
+  if (isInstrumentId(val)) emit('update:instrument', val)
 }
 
 function onKeySelect(val: unknown): void {
@@ -93,24 +95,29 @@ function onCapoSelect(val: unknown): void {
       </DialogHeader>
 
       <div class="flex flex-col gap-5" :inert="readiness.resuming">
-        <div class="flex items-center justify-between gap-3">
+        <div class="flex flex-col gap-2">
           <span id="perf-instrument-label" class="text-sm font-medium">
             {{ t('palette.instrument') }}
           </span>
           <ToggleGroup
             type="single"
             variant="filter"
+            :spacing="1"
             :disabled="readiness.resuming"
             :model-value="props.instrument"
             aria-labelledby="perf-instrument-label"
+            class="grid w-full grid-cols-2 sm:grid-cols-4"
             data-testid="perf-instrument"
             @update:model-value="onInstrumentChange"
           >
-            <ToggleGroupItem value="guitar" data-testid="perf-instrument-guitar">
-              {{ t('instrument.guitar') }}
-            </ToggleGroupItem>
-            <ToggleGroupItem value="piano" data-testid="perf-instrument-piano">
-              {{ t('instrument.piano') }}
+            <ToggleGroupItem
+              v-for="option in INSTRUMENT_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+              class="min-h-11 px-2"
+              :data-testid="`perf-instrument-${option.value}`"
+            >
+              {{ t(option.labelKey) }}
             </ToggleGroupItem>
           </ToggleGroup>
         </div>

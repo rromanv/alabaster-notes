@@ -2,14 +2,17 @@
 import { X } from '@lucide/vue'
 import { computed, ref, useId, useTemplateRef, watch } from 'vue'
 
+import BassChordDiagram from '@/components/music/BassChordDiagram.vue'
 import GuitarChordDiagram from '@/components/music/GuitarChordDiagram.vue'
 import PianoChordView from '@/components/music/PianoChordView.vue'
+import UkuleleChordDiagram from '@/components/music/UkuleleChordDiagram.vue'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t } from '@/copy/en'
+import { INSTRUMENT_OPTIONS } from '@/library/instrument-options'
+import { instrumentSupportsCapo, isInstrumentId, type InstrumentId } from '@/music/light'
 import type { ChordDiagramSelection } from '@/performance/chord-selection'
-import type { InstrumentId } from '@/performance/key-state'
 
 const props = defineProps<{
   selection: ChordDiagramSelection | null
@@ -63,10 +66,12 @@ watch(
   { flush: 'post' },
 )
 
+const previewSupportsCapo = computed(() => instrumentSupportsCapo(previewInstrument.value))
+
 const headerTitle = computed(() => {
   const sel = props.selection
   if (sel === null) return ''
-  if (previewInstrument.value === 'piano') {
+  if (!previewSupportsCapo.value) {
     return sel.soundingDisplayText ?? sel.soundingText ?? sel.displayText
   }
   return sel.displayText
@@ -75,7 +80,7 @@ const headerTitle = computed(() => {
 const soundingSubtitle = computed(() => {
   const sel = props.selection
   if (sel === null || sel.soundingText === null) return null
-  if (previewInstrument.value === 'guitar') {
+  if (previewSupportsCapo.value) {
     if (sel.capo > 0) {
       return format('diagram.popover.soundingWithCapo', {
         chord: sel.soundingText,
@@ -94,7 +99,7 @@ const soundingSubtitle = computed(() => {
 })
 
 function onInstrumentChange(value: unknown): void {
-  if (value === 'guitar' || value === 'piano') {
+  if (isInstrumentId(value)) {
     previewInstrument.value = value
   }
 }
@@ -188,23 +193,39 @@ function onCloseAutoFocus(event: Event): void {
           :chord="headerTitle"
           :hide-capo-caption="soundingSubtitle !== null"
         />
+        <UkuleleChordDiagram
+          v-else-if="previewInstrument === 'ukulele'"
+          :diagram="props.selection.ukuleleDiagram"
+          :chord="headerTitle"
+          :hide-capo-caption="soundingSubtitle !== null"
+        />
+        <BassChordDiagram
+          v-else-if="previewInstrument === 'bass'"
+          :diagram="props.selection.bassDiagram"
+          :chord="headerTitle"
+          :notation="props.selection.notation"
+        />
         <PianoChordView v-else :diagram="props.selection.pianoDiagram" :chord="headerTitle" />
       </div>
 
       <ToggleGroup
         type="single"
         variant="filter"
+        :spacing="1"
         :roving-focus="false"
         :model-value="previewInstrument"
         :aria-label="t('diagram.popover.instrumentSwitch')"
-        class="grid w-full grid-cols-2"
+        class="grid w-full grid-cols-4"
         @update:model-value="onInstrumentChange"
       >
-        <ToggleGroupItem value="guitar" class="min-h-11" data-testid="chord-popover-guitar">
-          {{ t('instrument.guitar') }}
-        </ToggleGroupItem>
-        <ToggleGroupItem value="piano" class="min-h-11" data-testid="chord-popover-piano">
-          {{ t('instrument.piano') }}
+        <ToggleGroupItem
+          v-for="option in INSTRUMENT_OPTIONS"
+          :key="option.value"
+          :value="option.value"
+          class="min-h-11 px-1.5 text-xs"
+          :data-testid="`chord-popover-${option.value}`"
+        >
+          {{ t(option.labelKey) }}
         </ToggleGroupItem>
       </ToggleGroup>
     </PopoverContent>

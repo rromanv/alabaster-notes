@@ -114,6 +114,16 @@ describe('Slice E4: notation switcher & directive rendering UI (MUS-10, EDT-11)'
       {
         chordText: (c, root, bass) => `${root}${c.suffix}${bass ? `/${bass}` : ''}`,
         guitar,
+        ukulele: {
+          id: 'ukulele',
+          supportsCapo: true,
+          diagram: () => ({ status: 'unavailable', reason: 'noVoicing' }),
+        },
+        bass: {
+          id: 'bass',
+          supportsCapo: false,
+          diagram: () => ({ status: 'unavailable', reason: 'noVoicing' }),
+        },
         piano: {
           id: 'piano',
           supportsCapo: false,

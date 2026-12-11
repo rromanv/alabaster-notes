@@ -42,7 +42,7 @@ import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
 import { useRouteHeading } from '@/library/use-route-heading'
 import { cn } from '@/lib/utils'
-import { formatDuration } from '@/music/light'
+import { formatDuration, instrumentSupportsCapo } from '@/music/light'
 import { exportSetlistBundle, SetlistBundleError } from '@/setlists/bundle'
 import { summarizeSetlistDuration } from '@/setlists/duration'
 import { useSetlistDetail } from '@/setlists/use-setlists'
@@ -69,8 +69,8 @@ useTitle(
 )
 
 const instrument = usePreference('instrument')
-// Guitar supports capo (`supportsCapo === true`); piano hides capo controls (MUS-07).
-const showCapo = computed(() => instrument.value.value === 'guitar')
+// Guitar and ukulele support capo; bass and piano hide capo controls (MUS-07, MUS-11).
+const showCapo = computed(() => instrumentSupportsCapo(instrument.value.value))
 
 const busy = ref(false)
 const message = ref<string | null>(null)

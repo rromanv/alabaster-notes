@@ -660,7 +660,7 @@ export const proposed = {
   'settings.build': 'Build',
   'settings.preferencesHeading': 'Preferences',
   'settings.instrumentHelp':
-    'Guitar shows capo controls and fret shapes; piano hides capo and shows sounding chords.',
+    'Guitar and ukulele show capo controls and fret shapes; bass and piano hide capo and show sounding chords.',
 
   'update.refresh': 'Refresh',
   'update.later': 'Later',
@@ -1385,6 +1385,15 @@ export const proposed = {
     'This custom chord definition can’t be read. Check the chord name and fret numbers.',
   'import.flag.keyNormalized':
     'Line {line}: a solfège key was converted to English so transposition and notation switching work.',
+
+  // Slice E5: Ukulele & Bass chord diagram adapters (MUS-11)
+  'instrument.ukulele': 'Ukulele',
+  'instrument.bass': 'Bass',
+  'diagram.ukulele.label': '{chord} on ukulele',
+  'diagram.ukulele.strings': 'Strings G, C, E, A: {frets}',
+  'diagram.bass.label': '{chord} on bass',
+  'diagram.bass.strings': 'Bass note {note}. Strings E, A, D, G: {frets}',
+  'diagram.bass.note': 'Bass {note}',
 } as const
 
 export const catalog = { ...approved, ...proposed } as const

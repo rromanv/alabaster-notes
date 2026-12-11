@@ -21,9 +21,10 @@ import { noticeLabel } from '@/legal/label'
 import { NOTICES } from '@/legal/notices.generated'
 import { useAppTheme } from '@/lib/theme'
 import { formatAppVersion } from '@/lib/version'
+import { INSTRUMENT_OPTIONS } from '@/library/instrument-options'
 import { NOTATION_OPTIONS } from '@/library/notation-options'
 import { usePreference } from '@/library/use-preference'
-import { isNotationSystem } from '@/music/light'
+import { isInstrumentId, isNotationSystem } from '@/music/light'
 import { formatPedalKey, type PedalBindings } from '@/performance/pedals'
 import { settingsReadinessView, type RecoveryAction } from '@/readiness/copy-map'
 import { useSongbookNotices } from '@/readiness/use-songbook-notices'
@@ -85,7 +86,7 @@ function onAppearanceChange(value: unknown): void {
 
 function onInstrumentChange(value: unknown): void {
   if (readiness.resuming) return
-  if (value === 'guitar' || value === 'piano') {
+  if (isInstrumentId(value)) {
     void instrument.set(value)
   }
 }
@@ -159,17 +160,22 @@ function onNotationChange(value: unknown): void {
           <ToggleGroup
             type="single"
             variant="filter"
+            :spacing="1"
             :disabled="readiness.resuming"
             :model-value="instrument.value.value"
             aria-labelledby="settings-instrument-label"
+            class="grid w-full grid-cols-2 sm:inline-flex sm:w-auto"
             data-testid="settings-instrument"
             @update:model-value="onInstrumentChange"
           >
-            <ToggleGroupItem value="guitar" data-testid="settings-instrument-guitar">
-              {{ t('instrument.guitar') }}
-            </ToggleGroupItem>
-            <ToggleGroupItem value="piano" data-testid="settings-instrument-piano">
-              {{ t('instrument.piano') }}
+            <ToggleGroupItem
+              v-for="option in INSTRUMENT_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+              class="min-h-11"
+              :data-testid="`settings-instrument-${option.value}`"
+            >
+              {{ t(option.labelKey) }}
             </ToggleGroupItem>
           </ToggleGroup>
         </div>

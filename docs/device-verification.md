@@ -422,3 +422,27 @@ Run on **preview** (`v1.5.0-preview.<sha>` in **Settings → About**) across des
 | O.3 `{define}` custom diagrams in Song View, Performance & Editor Palette + Source warning | | | Pending |
 | O.4 `{chorus}` recall, pre-lyric setup banner & `{soh}…{eoh}` vocal cues | | | Pending |
 | O.5 Visual ↔ Source round-trip safety with zero spurious custom-formatting warning | | | Pending |
+
+---
+
+## P. Slice E5 — Ukulele & Bass Chord Diagram Adapters (`[Human Gate] E5`)
+
+Run on **preview** (`v1.6.0-preview.<sha>` in **Settings → About**) across desktop and mobile/tablet browsers (including offline):
+
+1. **Instrument Preference & Capo Gating (`MUS-07`, `MUS-11`):**
+   - Switch **Instrument** across **Guitar**, **Ukulele**, **Bass**, and **Piano** in **Settings → Preferences**.
+   - Confirm **Guitar** and **Ukulele** show capo controls in Setlist Detail, Performance Mode Key & Capo Dialog, and Print Preview Options, while **Bass** and **Piano** hide capo controls and display sounding chords without deleting saved setlist capo overrides.
+2. **Ukulele & Bass Diagrams in Chord Popover (`MUS-11`):**
+   - In Song View and Performance Mode (including with transposition + capo active and non-English notation such as German or Solfège), tap common major, minor, 7th, and slash chords (`D/F#`, `G/B`, `Am/G`) and switch across all 4 popover tabs (**Guitar**, **Ukulele**, **Bass**, **Piano**).
+   - Confirm `G C E A` / `E A D G` string labels, distinct Bass root/bass square marker, notation-consistent Bass slash captions, capo-aware titles on Guitar/Ukulele vs sounding titles on Bass/Piano, consistent popover sizing, and calm unavailable fallback on unsupported chords (`C13`, `E/C#`).
+3. **Editor Chord Palette & Canonical Safety (`MUS-07`, `MUS-11`):**
+   - Open a song in the Chart Editor, switch the Chord Palette instrument to **Ukulele** and **Bass**, preview current and candidate chords, insert/replace a chord, and confirm canonical ChordPro source stays instrument-independent English.
+4. **Print Preview & Mobile Ergonomics:**
+   - Open Single Chart and Setlist Print Preview, switch to **Ukulele** (capo shown) and **Bass** (capo hidden), and confirm zero horizontal overflow and comfortable touch targets on iPhone/iPad across Settings, Popover, Key Dialog, Palette, and Print Options.
+
+| Check | Device / OS / Browser | Observation | Pass? |
+| --- | --- | --- | --- |
+| P.1 Four-instrument preference & capo gating (Ukulele shows capo; Bass hides capo & keeps saved overrides) | | | Pending |
+| P.2 Ukulele (GCEA) & Bass (EADG) diagrams in Chord Popover with capo, notation & unavailable fallback | | | Pending |
+| P.3 Editor Chord Palette Ukulele & Bass previews without mutating canonical ChordPro | | | Pending |
+| P.4 Print Preview instrument selector & mobile 390px ergonomics | | | Pending |

@@ -65,6 +65,7 @@ import type { ChartLayout, DisplayChord, ParsedChart } from '@/music'
 import {
   clampBpm,
   formatDuration,
+  instrumentSupportsCapo,
   parseDurationSeconds,
   readHeader,
   resolveChartTiming,
@@ -459,7 +460,9 @@ const capoApplicable = computed(() => resolvedDisplay.value?.capoApplicable ?? f
 const effectiveCapo = computed(() => resolvedDisplay.value?.effectiveCapo ?? 0)
 const hasSessionChanges = computed(
   () =>
-    sessionKey.value !== undefined || sessionSemitones.value !== 0 || sessionCapo.value !== null,
+    sessionKey.value !== undefined ||
+    sessionSemitones.value !== 0 ||
+    (capoApplicable.value && sessionCapo.value !== null),
 )
 const displayedSelectKey = computed(() => {
   const opening = resolvedDisplay.value?.openingKeyLabel ?? null
@@ -611,7 +614,7 @@ watch(
 )
 
 const stageCapoApplicable = computed(
-  () => resolvedDisplay.value?.capoApplicable ?? instrument.value.value === 'guitar',
+  () => resolvedDisplay.value?.capoApplicable ?? instrumentSupportsCapo(instrument.value.value),
 )
 
 const chartDurationSeconds = computed(() => {

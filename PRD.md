@@ -78,12 +78,12 @@ Paper charts are difficult to search, transpose, update, and organize. Proprieta
 | Visual refresh, compact lists, swipe actions, bulk management & Song/Chart view (`E0`) | P1 |
 | Stage popover, next-up footer, section jump, HID pedals, BPM pulse & offline tuner (`E1`–`E2`) | P1 |
 | Pure-CSS Print / PDF export (`E3`), multi-notation display & richer ChordPro directives (`E4`) | P1 |
-| Advanced guitar voicings, substitutions, Ukulele & Bass adapters (`E5`), Spanish UI (`E6`) | P1 |
+| Ukulele & Bass chord diagram adapters (`E5`), Spanish UI (`E6`) | P1 |
 | Catalog quality audit, mobile Source toolbar & importer polish (`E7`) | P1 |
 | Multi-set setlists, templates, stage annotations, revision history & linked translations (`F1`–`F2`) | P1 |
 | Camera/PDF-to-text OCR, batch conversion (`G1`, scheduled last in P1) | P1 |
 | Optional offline app lock (`AUTH-07`) | Excluded (owner decision) |
-| Additional alternate tunings, richer keyboard voicings, shared libraries | P2 |
+| Algorithmic guitar voicings, harmonic substitutions, alternate tunings, richer keyboard voicings, shared libraries | P2 |
 
 ### 2.4 Non-goals
 
@@ -211,8 +211,8 @@ The engine must distinguish three concepts: **transposition** (change the soundi
 | MUS-05 | P0 | Provide guitar chord diagrams from a small, validated open-source or original voicing collection; standard tuning and common chord types. Show unavailable rather than inventing unsupported fingerings. |
 | MUS-06 | P0 | Provide a basic piano chord view that displays chord tones on a keyboard. Chord labels and chart content are shared across instruments. |
 | MUS-07 | P0 | Save instrument preferences independently from canonical song harmony. Capo controls appear only where applicable. |
-| MUS-08 | P1 | Generate and rank playable guitar voicings by fret span, muted/open strings, bass note, finger feasibility, common tones, and transition movement. Allow saved favorites. |
-| MUS-09 | P1 | Suggest optional substitutions, inversions, extensions, and progression variations with an explanation of changed tones or function. Include acoustic, contemporary worship, simplified, and general presets based on original rules. |
+| MUS-08 | P2 (moved from P1/E5 per owner decision, December 11, 2026) | Generate and rank playable guitar voicings by fret span, muted/open strings, bass note, finger feasibility, common tones, and transition movement. Allow saved favorites. |
+| MUS-09 | P2 (moved from P1/E5 per owner decision, December 11, 2026) | Suggest optional substitutions, inversions, extensions, and progression variations with an explanation of changed tones or function. Include acoustic, contemporary worship, simplified, and general presets based on original rules. |
 | MUS-10 | P1 | Nashville Number System and Roman numeral views with correct major/minor context; provide explicit handling of unsupported notation. |
 | MUS-11 | P1 (Ukulele & Bass in `E5`) / P2 (other tunings & richer keyboard) | Extend instrument adapters to ukulele and bass in P1 (`E5`), and to alternate tunings and richer keyboard voicings in P2 without redesigning the song format. |
 
@@ -526,7 +526,7 @@ Each slice below is an independently reviewable PR built on top of the `v1.0.0` 
 | E2 — Stage timing & offline tuner | Drift-free Web Audio visual BPM pulse strip, optional audible sine click & 1-bar count-in driven by `{tempo}`/`{time}`, plus built-in offline chromatic/instrument microphone tuner (autocorrelation + cents gauge; guitar/bass/ukulele/violin presets; zero dependencies; microphone audio processed strictly in-memory on device and never recorded, stored, or transmitted). | Scheduler timing, silent fallback, and synthetic-waveform pitch-detection unit/component/E2E tests. **`[Human Gate] E2`:** physical iOS Safari audio unlock & microphone permission test. |
 | E3 — Print & PDF export (`BAK-06`) | Pure CSS `@media print` layouts (zero PDF library): Single Transposed Chart, Setlist Stage Floor Sheet (large-print 1 page per set), and Setlist Chart Booklet (TOC with effective keys/BPM/durations + one chart per page). | Print-layout calculation unit tests, `@media print` Playwright rendering tests, zero runtime dependency check. |
 | E4 — Notation systems & ChordPro directives (`MUS-10`, `EDT-11`) | Device-local display notation switcher (English, Latin/Solfège `Do Re Mi`, German `H`, Nashville `1 4 5`, Roman `I IV V`) keeping canonical English storage + Solfège key import normalization; `{define}` custom chord shapes, `{chorus}` recall expansion, pre-lyric `{comment}` setup banner, and `{soh}…{eoh}` vocal cues with Visual/Source round-trip safety. | 12-key notation conversion, `{define}`, `{chorus}` recall, Visual/Source round-trip, and E2E tests. |
-| E5 — Advanced voicings, substitutions, Ukulele & Bass (`MUS-08`, `MUS-09`, `MUS-11`) | Algorithmic playable guitar voicing generator/ranker with favorite shapes, deterministic harmonic substitutions/inversions with tone/function explanations and worship/acoustic/simplified/general presets, plus Ukulele and Bass chord diagram adapters. | Voicing feasibility/chord-tone/slash-bass validation, substitution rule tests, Ukulele/Bass adapter tests, and UI tests. |
+| E5 — Ukulele & Bass chord diagram adapters (`MUS-11`) | Standard-tuning Ukulele (GCEA) and Bass (EADG) chord diagram adapters integrated with the instrument selector, Song View / Performance Mode chord popovers, Editor chord palette, and Print options; instrument preferences kept independent from canonical song harmony with capo controls gated per instrument (`MUS-07`), and clean unavailable handling without inventing fingerings. | Ukulele and Bass chord-tone / slash-bass validation unit tests (all 12 roots), capo gating & preference persistence tests, and focused UI/E2E tests. **`[Human Gate] E5`:** manual verification of Ukulele & Bass diagrams, capo visibility, and instrument switching across Settings, Song View, Performance Mode, Print, and Editor. |
 | E6 — Spanish UI (`PRD §5.2`) | Complete `src/client/copy/es.ts` (type-checked 1:1 against `en.ts`), in-app English/Spanish language switcher, localized dates/numbers, and Spanish Playwright smoke coverage. | Catalog parity & typography tests for `es.ts`, language-switch component & E2E tests. |
 | E7 — Catalog quality audit, mobile Source toolbar, swipe customization & importer polish | Catalog Quality Audit & Artist/Tag Spelling Unifier (`"Hillsong"` vs `"HILLSONG"`), configurable Library/Setlists swipe actions option in Settings (choose which actions appear on swipe left/right and long-swipe), iOS keyboard-preserving pointer-down quick-insert bar + inline ChordPro cheat-sheet in Source Editor, and importer upgrades (`{new_song}` multi-song split, UTF-16/HTML entity cleanup, Setlist Helper CSV/HTML import). | Audit/unifier unit tests, atomic unification tests, swipe-preference tests, importer corpus tests, and Source toolbar E2E tests. |
 
@@ -545,7 +545,8 @@ Each slice below is an independently reviewable PR built on top of the `v1.0.0` 
 
 ### Future expansion (P2)
 
-- Additional instrument adapters, shared private libraries and role-based permissions.
+- Algorithmic playable guitar voicing generator/ranker & saved favorites (`MUS-08`) and deterministic harmonic substitutions, inversions & presets (`MUS-09`), moved from P1/E5 per owner decision (December 11, 2026).
+- Additional instrument adapters (alternate tunings, richer keyboard voicings), shared private libraries and role-based permissions.
 - Optional user-controlled collaboration or other integrations only if they do not compromise local-first operation or affordability.
 
 ## 10. MVP release acceptance checklist

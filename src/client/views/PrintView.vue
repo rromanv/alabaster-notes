@@ -27,6 +27,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { documentTitle, format, t } from '@/copy/en'
+import { INSTRUMENT_LABELS, INSTRUMENT_OPTIONS } from '@/library/instrument-options'
 import { NOTATION_OPTIONS, notationShortName } from '@/library/notation-options'
 import { usePreference } from '@/library/use-preference'
 import { useRouteHeading } from '@/library/use-route-heading'
@@ -34,8 +35,12 @@ import { useSongDetail } from '@/library/use-song'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { cn } from '@/lib/utils'
 import type { ChartNotice } from '@/music'
-import { isNotationSystem, type NotationSystem } from '@/music/light'
-import type { InstrumentId } from '@/performance/key-state'
+import {
+  isInstrumentId,
+  isNotationSystem,
+  type InstrumentId,
+  type NotationSystem,
+} from '@/music/light'
 import {
   buildFloorSheetPages,
   buildSetlistPrintQuery,
@@ -393,7 +398,7 @@ useTitle(pageTitle)
 const capoOptions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const
 
 function onInstrumentChange(value: unknown): void {
-  if (value === 'guitar' || value === 'piano') {
+  if (isInstrumentId(value)) {
     instrumentTouched.value = true
     printInstrument.value = value
   }
@@ -479,8 +484,7 @@ const textSizeLabel = computed(() => {
 
 const activeOptionsSummary = computed(() => {
   const sep = ` ${t('print.meta.separator')} `
-  const instLabel =
-    printInstrument.value === 'piano' ? t('instrument.piano') : t('instrument.guitar')
+  const instLabel = t(INSTRUMENT_LABELS[printInstrument.value])
   if (!isSetlistRoute.value) {
     const single = preparedSingle.value
     if (single === null) return null
@@ -833,23 +837,28 @@ function onPrintNow(): void {
               </div>
             </div>
 
-            <div class="flex flex-col gap-1">
+            <div class="flex w-full flex-col gap-1 sm:w-auto">
               <span id="print-single-inst" class="text-xs font-medium text-muted-foreground">
                 {{ t('print.option.instrument') }}
               </span>
               <ToggleGroup
                 type="single"
                 variant="filter"
+                :spacing="1"
                 :model-value="printInstrument"
                 aria-labelledby="print-single-inst"
+                class="grid w-full grid-cols-2 sm:inline-flex sm:w-auto"
                 data-testid="print-instrument"
                 @update:model-value="onInstrumentChange"
               >
-                <ToggleGroupItem value="guitar" data-testid="print-instrument-guitar">
-                  {{ t('instrument.guitar') }}
-                </ToggleGroupItem>
-                <ToggleGroupItem value="piano" data-testid="print-instrument-piano">
-                  {{ t('instrument.piano') }}
+                <ToggleGroupItem
+                  v-for="option in INSTRUMENT_OPTIONS"
+                  :key="option.value"
+                  :value="option.value"
+                  class="min-h-11"
+                  :data-testid="`print-instrument-${option.value}`"
+                >
+                  {{ t(option.labelKey) }}
                 </ToggleGroupItem>
               </ToggleGroup>
             </div>
@@ -980,23 +989,28 @@ function onPrintNow(): void {
             class="flex flex-wrap items-end gap-3"
             data-testid="print-setlist-controls"
           >
-            <div class="flex flex-col gap-1">
+            <div class="flex w-full flex-col gap-1 sm:w-auto">
               <span id="print-setlist-inst" class="text-xs font-medium text-muted-foreground">
                 {{ t('print.option.instrument') }}
               </span>
               <ToggleGroup
                 type="single"
                 variant="filter"
+                :spacing="1"
                 :model-value="printInstrument"
                 aria-labelledby="print-setlist-inst"
+                class="grid w-full grid-cols-2 sm:inline-flex sm:w-auto"
                 data-testid="print-instrument"
                 @update:model-value="onInstrumentChange"
               >
-                <ToggleGroupItem value="guitar" data-testid="print-instrument-guitar">
-                  {{ t('instrument.guitar') }}
-                </ToggleGroupItem>
-                <ToggleGroupItem value="piano" data-testid="print-instrument-piano">
-                  {{ t('instrument.piano') }}
+                <ToggleGroupItem
+                  v-for="option in INSTRUMENT_OPTIONS"
+                  :key="option.value"
+                  :value="option.value"
+                  class="min-h-11"
+                  :data-testid="`print-instrument-${option.value}`"
+                >
+                  {{ t(option.labelKey) }}
                 </ToggleGroupItem>
               </ToggleGroup>
             </div>
