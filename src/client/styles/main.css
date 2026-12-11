@@ -224,6 +224,11 @@ html[data-theme='dark'] {
     scroll-padding-bottom: calc(16rem + env(safe-area-inset-bottom));
   }
 
+  /* Keep focused Source lines clear of the sticky editor toolbar when jumping to a line. */
+  html:has([data-testid='chart-editor']) {
+    scroll-padding-top: 8rem;
+  }
+
   @media (min-width: 768px) {
     html:has([data-testid='bulk-action-bar']) {
       scroll-padding-bottom: 7.5rem;

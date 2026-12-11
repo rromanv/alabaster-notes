@@ -38,8 +38,7 @@ export function computeViewportPin(snapshot: ViewportSnapshot): ViewportPinState
   if (snapshot.scale > 1.05) {
     return { ...UNPINNED, visualHeight }
   }
-  const rawOffset = Math.max(snapshot.offsetTop, snapshot.pageTop - snapshot.scrollY)
-  const vvTop = rawOffset > 1 ? Math.floor(rawOffset) : 0
+  const vvTop = snapshot.offsetTop > 1 ? Math.floor(snapshot.offsetTop) : 0
   const keyboardOpen = snapshot.innerHeight - snapshot.height > KEYBOARD_HEIGHT_THRESHOLD
   if (
     (!keyboardOpen && vvTop === 0) ||

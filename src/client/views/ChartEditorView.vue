@@ -289,6 +289,10 @@ const cheatSheetMaxHeight = computed(() =>
   ),
 )
 
+function sourceScrollMarginTop(): number {
+  return (toolbarRef.value?.offsetHeight ?? 0) + 16
+}
+
 watch([mode, () => binding.value?.key ?? null], () => {
   void nextTick(syncToolbarPin)
 })
@@ -1583,6 +1587,7 @@ async function chooseArrangement(id: string): Promise<void> {
                   :session="binding.session"
                   :inert="inert"
                   :completions="completions"
+                  :scroll-margin-top="sourceScrollMarginTop"
                   @context="(context: SourceContext) => (sourceContext = context)"
                   @save="saveNow"
                   @refused="onSourceRefused"

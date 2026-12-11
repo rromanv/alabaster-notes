@@ -127,14 +127,19 @@ test('mobile Source toolbar stays pinned on long charts, preserves editor focus 
   const toolbar = page.getByTestId('source-toolbar')
   await expect(toolbar).toBeVisible()
 
-  // Populate a long chart so the page must scroll to reach the bottom line.
+  // Populate a long chart with a Line 7 section error so Go to Line 7 can be verified below the sticky toolbar.
   const cmContent = sourceHost.locator('.cm-content')
   await cmContent.click()
   await page.keyboard.press('ControlOrMeta+a')
   const longBody = [
     '{title: Long Stage Chart}',
     '{key: G}',
-    ...Array.from({ length: 45 }, (_, i) => `Line ${i + 1} of lyrics`),
+    'Line 3 of lyrics',
+    'Line 4 of lyrics',
+    'Line 5 of lyrics',
+    'Line 6 of lyrics',
+    '{end_of_chorus}',
+    ...Array.from({ length: 42 }, (_, i) => `Line ${i + 8} of lyrics`),
     'Final line ',
   ].join('\n')
   await page.keyboard.insertText(longBody)
@@ -194,6 +199,27 @@ test('mobile Source toolbar stays pinned on long charts, preserves editor focus 
   // Undo reverts the last snippet cleanly.
   await page.getByTestId('editor-undo').click()
   await expect(cmContent).not.toContainText('{chorus}')
+
+  // Close quick guide, scroll to bottom Issues, tap Go to Line 7, and verify Line 7 lands below the sticky toolbar.
+  await page.getByTestId('source-guide-toggle').click()
+  await expect(cheatSheet).toBeHidden()
+  const goToLine7 = page.getByTestId('source-issues').getByRole('button', { name: 'Go to Line 7' })
+  await expect(goToLine7).toBeVisible()
+  await goToLine7.scrollIntoViewIfNeeded()
+  await goToLine7.click()
+  await page.waitForTimeout(200)
+  const [afterToolbarBox, line7Top] = await Promise.all([
+    toolbar.boundingBox(),
+    page.evaluate(() => {
+      const host = document.querySelector('[data-testid="source-editor"]')
+      const lines = host?.shadowRoot?.querySelectorAll('.cm-line') ?? []
+      const line7 = lines[6]
+      return line7 ? line7.getBoundingClientRect().top : -1
+    }),
+  ])
+  expect(afterToolbarBox).not.toBeNull()
+  if (afterToolbarBox === null) throw new Error('missing toolbar box after Go to Line 7')
+  expect(line7Top).toBeGreaterThanOrEqual(afterToolbarBox.y + afterToolbarBox.height)
 })
 
 test('swipe customization, catalog quality audit & unifier, and importer upgrades work end-to-end on mobile', async () => {

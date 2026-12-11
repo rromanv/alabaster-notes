@@ -21,7 +21,11 @@ export const sourceTheme = EditorView.theme({
     padding: '0.75rem 0',
     caretColor: 'var(--foreground)',
   },
-  '.cm-line': { padding: '0 0.75rem' },
+  '.cm-line': {
+    padding: '0 0.75rem',
+    scrollMarginTop: '8rem',
+    scrollMarginBottom: '4rem',
+  },
   '.cm-gutters': {
     backgroundColor: 'var(--muted)',
     color: 'var(--muted-foreground)',
