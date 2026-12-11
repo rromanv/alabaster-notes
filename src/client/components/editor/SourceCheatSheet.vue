@@ -16,8 +16,9 @@ interface CheatSheetGroup {
   readonly items: readonly CheatSheetItem[]
 }
 
-defineProps<{
-  disabled?: boolean
+const props = defineProps<{
+  readonly disabled?: boolean
+  readonly maxHeight?: number | null
 }>()
 
 const emit = defineEmits<{
@@ -140,7 +141,12 @@ const GROUPS: readonly CheatSheetGroup[] = [
   <section
     id="source-cheat-sheet"
     aria-labelledby="source-cheat-sheet-heading"
-    class="flex flex-col gap-3 rounded-xl border bg-card p-4"
+    :style="
+      props.maxHeight !== undefined && props.maxHeight !== null
+        ? { maxHeight: `${props.maxHeight}px` }
+        : undefined
+    "
+    class="flex max-h-80 flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl border bg-card p-4"
     data-testid="source-cheat-sheet"
   >
     <div class="flex flex-col gap-0.5">

@@ -70,6 +70,7 @@ import {
   type OpenEditor,
   type Recovery,
 } from '@/editor/unsaved'
+import { computeCheatSheetMaxHeight, useViewportPin } from '@/editor/use-viewport-pin'
 import type { VisualContext } from '@/editor/visual/commands'
 import type { VisualRefusal } from '@/editor/visual/create'
 import { BOM, project } from '@/editor/visual/project'
@@ -267,7 +268,30 @@ const sourceRef = useTemplateRef<{
   focus(): void
 }>('source')
 const paletteRef = useTemplateRef<{ focusEntry(): Promise<void> }>('palette')
+const editorHeaderRef = useTemplateRef<HTMLElement>('editorHeader')
 const toolbarRef = useTemplateRef<HTMLElement>('toolbar')
+const { state: toolbarPin, sync: syncToolbarPin } = useViewportPin(editorHeaderRef, toolbarRef)
+
+const toolbarPinnedStyle = computed(() =>
+  toolbarPin.value.pinned
+    ? {
+        top: `${toolbarPin.value.top}px`,
+        left: `${toolbarPin.value.left}px`,
+        width: `${toolbarPin.value.width}px`,
+      }
+    : undefined,
+)
+
+const cheatSheetMaxHeight = computed(() =>
+  computeCheatSheetMaxHeight(
+    toolbarPin.value.visualHeight,
+    toolbarRef.value?.offsetHeight ?? toolbarPin.value.slotMinHeight,
+  ),
+)
+
+watch([mode, () => binding.value?.key ?? null], () => {
+  void nextTick(syncToolbarPin)
+})
 
 // Binding --------------------------------------------------------------------------------------
 
@@ -1233,7 +1257,7 @@ async function chooseArrangement(id: string): Promise<void> {
           </RouterLink>
         </div>
         <div v-else-if="binding !== null" class="flex flex-col gap-3" data-testid="chart-editor">
-          <header class="flex flex-col gap-2">
+          <header ref="editorHeader" class="flex flex-col gap-2">
             <div class="flex items-center justify-between gap-2">
               <div class="min-w-0 flex-1">
                 <h1
@@ -1325,8 +1349,20 @@ async function chooseArrangement(id: string): Promise<void> {
           </header>
 
           <div
+            v-if="toolbarPin.pinned"
+            aria-hidden="true"
+            :style="{ height: `${toolbarPin.slotMinHeight}px` }"
+          />
+
+          <div
             ref="toolbar"
-            class="sticky top-0 z-10 flex flex-col gap-1 border-b bg-background py-1.5 sm:py-2"
+            :data-viewport-pinned="toolbarPin.pinned ? 'true' : undefined"
+            :style="toolbarPinnedStyle"
+            :class="
+              toolbarPin.pinned
+                ? 'fixed z-30 flex flex-col gap-1 border-b bg-background py-1.5 shadow-sm sm:py-2'
+                : 'sticky top-0 z-10 flex flex-col gap-1 border-b bg-background py-1.5 sm:py-2'
+            "
           >
             <div
               role="toolbar"
@@ -1420,6 +1456,13 @@ async function chooseArrangement(id: string): Promise<void> {
               :guide-open="sourceGuideOpen"
               @insert="onSourceSnippet"
               @toggle-guide="sourceGuideOpen = !sourceGuideOpen"
+            />
+            <SourceCheatSheet
+              v-if="mode === 'source' && sourceGuideOpen"
+              :disabled="inert"
+              :max-height="cheatSheetMaxHeight"
+              class="absolute inset-x-0 top-full z-20 mt-1 shadow-lg"
+              @insert="onSourceSnippet"
             />
           </div>
 
@@ -1534,11 +1577,6 @@ async function chooseArrangement(id: string): Promise<void> {
                 >
                   {{ chartIssue }}
                 </p>
-                <SourceCheatSheet
-                  v-if="sourceGuideOpen"
-                  :disabled="inert"
-                  @insert="onSourceSnippet"
-                />
                 <SourceEditor
                   ref="source"
                   :key="binding.key"

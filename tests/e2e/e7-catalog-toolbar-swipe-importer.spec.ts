@@ -174,7 +174,13 @@ test('mobile Source toolbar stays pinned on long charts, preserves editor focus 
 
   // Toggle inline Cheat Sheet and tap an example snippet without blurring `.cm-content`.
   await page.getByTestId('source-guide-toggle').click()
-  await expect(page.getByTestId('source-cheat-sheet')).toBeVisible()
+  const cheatSheet = page.getByTestId('source-cheat-sheet')
+  await expect(cheatSheet).toBeVisible()
+  const guideBox = await cheatSheet.boundingBox()
+  expect(guideBox).not.toBeNull()
+  if (guideBox === null) throw new Error('missing cheat sheet box')
+  expect(guideBox.y).toBeGreaterThanOrEqual(0)
+  expect(guideBox.y + guideBox.height).toBeLessThanOrEqual(844)
   await assertNoHorizontalOverflow(page)
   expect(await interactiveTargetsUnder44(page)).toEqual([])
 
