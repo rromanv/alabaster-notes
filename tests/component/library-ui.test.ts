@@ -281,23 +281,37 @@ describe('Settings', () => {
     expect(links.map((link) => link.text())).toContain('jszip 3.10.2 · MIT')
     expect(links.map((link) => link.text())).toContain('esbuild · MIT')
     expect(text()).not.toMatch(/ChordSheetJS|General Public License|source code/i)
+    const current = app
     await links.find((link) => link.text() === 'dexie 4.4.7 · Apache-2.0')?.trigger('click')
-    await app.settle()
-    expect(app.wrapper.get('[data-testid="license-text"]').text()).toContain('Apache License')
+    await vi.waitFor(
+      () => {
+        expect(current.wrapper.get('[data-testid="license-text"]').text()).toContain(
+          'Apache License',
+        )
+      },
+      { timeout: 4000 },
+    )
   })
 
   it('opens each version of a package on its own page (§12 AM12)', async () => {
     for (const version of ['1.2.1', '2.1.1']) {
       app = await libraryApp(LIBRARY, '/settings')
-      const link = app.wrapper
+      const current = app
+      const link = current.wrapper
         .get('[data-testid="notices"]')
         .findAll('a')
         .find((candidate) => candidate.text() === `clsx ${version} · MIT`)
       await link?.trigger('click')
-      await app.settle()
-      expect(app.router.currentRoute.value.params.package).toBe(`clsx@${version}`)
+      await vi.waitFor(
+        () => {
+          expect(current.router.currentRoute.value.params.package).toBe(`clsx@${version}`)
+          expect(current.wrapper.get('[data-testid="license-text"]').text()).toContain(
+            'Luke Edwards',
+          )
+        },
+        { timeout: 4000 },
+      )
       expect(text()).toContain(`${version} · MIT`)
-      expect(app.wrapper.get('[data-testid="license-text"]').text()).toContain('Luke Edwards')
       app.close()
       app = null
     }
