@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import {
   ArrowLeft,
+  Check,
+  Copy,
   ExternalLink,
   Minus,
   Plus,
   Printer,
   RotateCcw,
+  Share2,
   SlidersHorizontal,
 } from '@lucide/vue'
 import { useTitle } from '@vueuse/core'
@@ -43,6 +46,7 @@ import {
   parseSetlistPrintMode,
   parseSetlistPrintQuery,
   parseSinglePrintQuery,
+  toIosSafariHref,
   type PrintColumns,
   type PrintDisplay,
   type PrintTextSize,
@@ -94,10 +98,14 @@ const engineLoadFailed = ref(false)
 const printError = ref<string | null>(null)
 const optionsOpen = ref(false)
 const iosStandalonePwa = isIosStandalonePwa()
+const canWebShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
+const copiedLink = ref(false)
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null
 
 let unmounted = false
 onUnmounted(() => {
   unmounted = true
+  if (copyResetTimer !== null) clearTimeout(copyResetTimer)
 })
 
 async function loadPrepareModule(): Promise<void> {
@@ -510,6 +518,34 @@ const safariPrintHref = computed(() => {
   return resolved.href
 })
 
+const safariLaunchHref = computed(() => toIosSafariHref(safariPrintHref.value))
+
+async function onSharePrintLink(): Promise<void> {
+  if (!canWebShare || !canPrint.value) return
+  try {
+    await navigator.share({
+      title: pageTitle.value,
+      url: safariPrintHref.value,
+    })
+  } catch (error: unknown) {
+    if (error instanceof DOMException && error.name === 'AbortError') return
+  }
+}
+
+async function onCopyPrintLink(): Promise<void> {
+  if (!canPrint.value) return
+  try {
+    await navigator.clipboard.writeText(safariPrintHref.value)
+    copiedLink.value = true
+    if (copyResetTimer !== null) clearTimeout(copyResetTimer)
+    copyResetTimer = setTimeout(() => {
+      if (!unmounted) copiedLink.value = false
+    }, 2000)
+  } catch {
+    // Clipboard unavailable; Open in Safari and Share remain available.
+  }
+}
+
 function onPrintNow(): void {
   printError.value = null
   if (!canPrint.value) return
@@ -563,9 +599,7 @@ function onPrintNow(): void {
 
             <a
               v-if="iosStandalonePwa && canPrint"
-              :href="safariPrintHref"
-              target="_blank"
-              rel="noopener noreferrer"
+              :href="safariLaunchHref"
               :class="cn(buttonVariants(), 'min-h-11 shrink-0 px-3 sm:px-4')"
               data-testid="print-open-safari"
             >
@@ -587,7 +621,6 @@ function onPrintNow(): void {
               type="button"
               class="min-h-11 shrink-0 px-3 sm:px-4"
               :disabled="!canPrint"
-              :aria-label="t('print.action.printNow')"
               data-testid="print-trigger"
               @click="onPrintNow"
             >
@@ -635,13 +668,40 @@ function onPrintNow(): void {
           </ToggleGroup>
         </div>
 
-        <p
+        <div
           v-if="iosStandalonePwa"
-          class="text-xs text-muted-foreground"
-          data-testid="print-ios-standalone-hint"
+          class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"
         >
-          {{ t('print.iosStandaloneHint') }}
-        </p>
+          <p class="min-w-0 flex-1" data-testid="print-ios-standalone-hint">
+            {{ t('print.iosStandaloneHint') }}
+          </p>
+          <div v-if="canPrint" class="flex shrink-0 items-center gap-1.5">
+            <Button
+              v-if="canWebShare"
+              type="button"
+              variant="outline"
+              class="min-h-11 px-3"
+              data-testid="print-share-link"
+              @click="onSharePrintLink"
+            >
+              <Share2 class="size-4" aria-hidden="true" />
+              <span>{{ t('print.action.shareLink') }}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              class="min-h-11 px-3"
+              data-testid="print-copy-link"
+              @click="onCopyPrintLink"
+            >
+              <Check v-if="copiedLink" class="size-4" aria-hidden="true" />
+              <Copy v-else class="size-4" aria-hidden="true" />
+              <span>{{
+                copiedLink ? t('print.action.linkCopied') : t('print.action.copyLink')
+              }}</span>
+            </Button>
+          </div>
+        </div>
 
         <LiveRegion role="alert" :text="printError" class="text-sm text-destructive" />
 

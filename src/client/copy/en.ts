@@ -1290,6 +1290,9 @@ export const proposed = {
   'print.action.printNow': 'Print / Save PDF',
   'print.action.printShort': 'Print / PDF',
   'print.action.openInSafari': 'Open in Safari',
+  'print.action.shareLink': 'Share link',
+  'print.action.copyLink': 'Copy link',
+  'print.action.linkCopied': 'Link copied',
   'print.action.options': 'Options',
   'print.action.floorSheet': 'Print Stage Floor Sheet',
   'print.action.booklet': 'Print Chart Booklet',
@@ -1298,7 +1301,7 @@ export const proposed = {
   'print.backToSetlist': 'Back to Setlist',
   'print.pdfHint': 'Use your browser’s print dialog to print or save a PDF.',
   'print.iosStandaloneHint':
-    'iPhone and iPad Home Screen apps can’t open the print dialog directly. Open this view in Safari to print or save a PDF.',
+    'iPhone and iPad Home Screen apps can’t open the print dialog directly. Open in Safari, or share or copy this link to print or save a PDF.',
   'print.nonDestructiveNote':
     'Changes here are for printing only. Your saved arrangement stays untouched.',
   'print.unavailable':

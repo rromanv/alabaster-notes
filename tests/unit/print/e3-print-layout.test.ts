@@ -20,6 +20,7 @@ import {
   parseSetlistPrintQuery,
   parseSinglePrintQuery,
   SETLIST_NOTES_UNITS,
+  toIosSafariHref,
   type FloorSheetRow,
 } from '@/print/layout'
 import {
@@ -484,11 +485,58 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
       showNotes: true,
     })
 
+    const floorQuery = buildSetlistPrintQuery({
+      mode: 'floor',
+      instrument: 'guitar',
+      display: 'chordsAndLyrics',
+      columns: 1,
+      size: 'standard',
+      includeToc: true,
+      showTiming: false,
+      showCues: false,
+      showNotes: false,
+    })
+    expect(parseSetlistPrintQuery(floorQuery)).toEqual({
+      mode: 'floor',
+      instrument: 'guitar',
+      display: 'chordsAndLyrics',
+      columns: 1,
+      size: 'standard',
+      includeToc: true,
+      showTiming: false,
+      showCues: false,
+      showNotes: false,
+    })
+
+    expect(parseSinglePrintQuery({ shift: '-2' }).shift).toBe(10)
+    expect(toIosSafariHref('https://alabaster-notes.example/songs/1/print?key=A')).toBe(
+      'x-safari-https://alabaster-notes.example/songs/1/print?key=A',
+    )
+    expect(toIosSafariHref('http://localhost:5173/songs/1/print')).toBe(
+      'http://localhost:5173/songs/1/print',
+    )
+
     const fakeStandaloneIos = {
       navigator: {
         standalone: true,
         userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
         maxTouchPoints: 5,
+      },
+      matchMedia: () => ({ matches: true }),
+    } as unknown as Window
+    const fakeStandaloneIpad = {
+      navigator: {
+        standalone: true,
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+        maxTouchPoints: 5,
+      },
+      matchMedia: () => ({ matches: true }),
+    } as unknown as Window
+    const fakeMacDockPwa = {
+      navigator: {
+        standalone: false,
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+        maxTouchPoints: 0,
       },
       matchMedia: () => ({ matches: true }),
     } as unknown as Window
@@ -501,6 +549,8 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
       matchMedia: () => ({ matches: false }),
     } as unknown as Window
     expect(isIosStandalonePwa(fakeStandaloneIos)).toBe(true)
+    expect(isIosStandalonePwa(fakeStandaloneIpad)).toBe(true)
+    expect(isIosStandalonePwa(fakeMacDockPwa)).toBe(false)
     expect(isIosStandalonePwa(fakeSafariIos)).toBe(false)
   })
 

@@ -402,6 +402,15 @@ export function buildSetlistPrintQuery(
 }
 
 /**
+ * Rewrites an `https://` URL to Apple's `x-safari-https://` scheme so an iOS/iPadOS Home Screen
+ * standalone PWA breaks out of `manifest.scope: "/"` and hands the page directly to Safari.
+ * Leaves non-HTTPS URLs untouched (iOS does not register `x-safari-http:`).
+ */
+export function toIosSafariHref(url: string): string {
+  return url.startsWith('https://') ? `x-safari-${url}` : url
+}
+
+/**
  * Detects an iOS/iPadOS Home Screen standalone PWA, where Apple WebKit silently ignores
  * `window.print()` without throwing or presenting a print dialog.
  */
