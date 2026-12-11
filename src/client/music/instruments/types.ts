@@ -1,3 +1,4 @@
+import type { InstrumentId } from '../source/instrument-types'
 import type { ChordSymbol, MusicKey } from '../types'
 import type { CustomChordDefinition } from './guitar/define'
 
@@ -17,11 +18,11 @@ export interface InstrumentContext {
 }
 
 /**
- * An instrument adapter (PLAN.md §7). Every adapter takes the **sounding** chord; guitar applies
- * the capo itself, so a caller can never shift a chord twice.
+ * An instrument adapter (PLAN.md §3). Every adapter takes the **sounding** chord; capo-supporting
+ * adapters apply the capo themselves, so a caller can never shift a chord twice.
  */
 export interface InstrumentAdapter<D> {
-  readonly id: 'guitar' | 'piano'
+  readonly id: InstrumentId
   readonly supportsCapo: boolean
   diagram(sounding: ChordSymbol, context: InstrumentContext): D | Unavailable
 }

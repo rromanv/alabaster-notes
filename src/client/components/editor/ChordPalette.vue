@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 
+import BassChordDiagram from '@/components/music/BassChordDiagram.vue'
 import GuitarChordDiagram from '@/components/music/GuitarChordDiagram.vue'
 import PianoChordView from '@/components/music/PianoChordView.vue'
+import UkuleleChordDiagram from '@/components/music/UkuleleChordDiagram.vue'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -10,15 +12,25 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t, type CopyKey } from '@/copy/en'
 import { chordsInSong, keyAt, paletteLists, readChordEntry } from '@/editor/chords'
+import { INSTRUMENT_OPTIONS } from '@/library/instrument-options'
 import { KEYS } from '@/library/key-options'
 import {
   analyzeChordForCustom,
+  bass,
   extractChordDefinitions,
   guitar,
+  isInstrumentId,
   parseKey,
   piano,
+  ukulele,
+  type BassDiagram,
+  type GuitarDiagram,
+  type InstrumentId,
   type MusicKey,
   type ParsedChart,
+  type PianoDiagram,
+  type UkuleleDiagram,
+  type Unavailable,
 } from '@/music'
 
 /**
@@ -35,7 +47,7 @@ export type PaletteTarget =
 const props = defineProps<{
   parsed: ParsedChart | null
   target: PaletteTarget
-  instrument: 'guitar' | 'piano'
+  instrument: InstrumentId
   /** Optional session-level key override (preserved when the mobile panel closes, Astra R13). */
   chosenKey?: string
   disabled?: boolean
@@ -46,7 +58,7 @@ const emit = defineEmits<{
   insert: [inner: string]
   replace: [inner: string]
   remove: []
-  instrument: [value: 'guitar' | 'piano']
+  instrument: [value: InstrumentId]
   'update:chosenKey': [value: string]
   /** Escape in the chord field: back to the editor. */
   done: []
@@ -100,10 +112,27 @@ function choose(name: string): void {
   candidate.value = name
 }
 
-interface Shown {
-  readonly name: string
-  readonly diagram: ReturnType<typeof guitar.diagram> | ReturnType<typeof piano.diagram>
-}
+type Shown =
+  | {
+      readonly name: string
+      readonly instrument: 'guitar'
+      readonly diagram: GuitarDiagram | Unavailable
+    }
+  | {
+      readonly name: string
+      readonly instrument: 'ukulele'
+      readonly diagram: UkuleleDiagram | Unavailable
+    }
+  | {
+      readonly name: string
+      readonly instrument: 'bass'
+      readonly diagram: BassDiagram | Unavailable
+    }
+  | {
+      readonly name: string
+      readonly instrument: 'piano'
+      readonly diagram: PianoDiagram | Unavailable
+    }
 
 const customChords = computed(() =>
   props.parsed === null ? [] : extractChordDefinitions(props.parsed).definitions,
@@ -112,16 +141,38 @@ const customChords = computed(() =>
 function diagramOf(name: string | null): Shown | null {
   if (name === null || name.startsWith('*')) return null
   const analysis = analyzeChordForCustom(name, customChords.value)
-  const unavailable = { status: 'unavailable', reason: 'notAChord' } as const
-  if (analysis.kind !== 'chord') return { name, diagram: unavailable }
+  const unavailable: Unavailable = { status: 'unavailable', reason: 'notAChord' }
   const context = { capo: 0, regionKey: key.value, customChords: customChords.value }
-  return {
-    name,
-    diagram:
-      props.instrument === 'guitar'
-        ? guitar.diagram(analysis, context)
-        : piano.diagram(analysis, context),
+  switch (props.instrument) {
+    case 'guitar':
+      return {
+        name,
+        instrument: 'guitar',
+        diagram: analysis.kind === 'chord' ? guitar.diagram(analysis, context) : unavailable,
+      }
+    case 'ukulele':
+      return {
+        name,
+        instrument: 'ukulele',
+        diagram: analysis.kind === 'chord' ? ukulele.diagram(analysis, context) : unavailable,
+      }
+    case 'bass':
+      return {
+        name,
+        instrument: 'bass',
+        diagram: analysis.kind === 'chord' ? bass.diagram(analysis, context) : unavailable,
+      }
+    case 'piano':
+      return {
+        name,
+        instrument: 'piano',
+        diagram: analysis.kind === 'chord' ? piano.diagram(analysis, context) : unavailable,
+      }
   }
+}
+
+function onInstrumentChange(value: unknown): void {
+  if (isInstrumentId(value)) emit('instrument', value)
 }
 
 const candidateDiagram = computed(() => diagramOf(candidate.value))
@@ -227,15 +278,21 @@ defineExpose({ focusEntry })
       <ToggleGroup
         type="single"
         variant="filter"
-        :spacing="2"
+        :spacing="1"
         aria-labelledby="palette-instrument"
+        class="grid w-full grid-cols-2 sm:grid-cols-4"
         :model-value="instrument"
-        @update:model-value="
-          (value) => (value === 'guitar' || value === 'piano') && emit('instrument', value)
-        "
+        @update:model-value="onInstrumentChange"
       >
-        <ToggleGroupItem value="guitar">{{ t('instrument.guitar') }}</ToggleGroupItem>
-        <ToggleGroupItem value="piano">{{ t('instrument.piano') }}</ToggleGroupItem>
+        <ToggleGroupItem
+          v-for="option in INSTRUMENT_OPTIONS"
+          :key="option.value"
+          :value="option.value"
+          class="min-h-11 px-2"
+          :data-testid="`palette-instrument-${option.value}`"
+        >
+          {{ t(option.labelKey) }}
+        </ToggleGroupItem>
       </ToggleGroup>
     </div>
 
@@ -249,30 +306,42 @@ defineExpose({ focusEntry })
           {{ format('palette.current', { chord: currentDiagram.name }) }}
         </figcaption>
         <GuitarChordDiagram
-          v-if="instrument === 'guitar'"
-          :diagram="currentDiagram.diagram as ReturnType<typeof guitar.diagram>"
+          v-if="currentDiagram.instrument === 'guitar'"
+          :diagram="currentDiagram.diagram"
           :chord="currentDiagram.name"
         />
-        <PianoChordView
-          v-else
-          :diagram="currentDiagram.diagram as ReturnType<typeof piano.diagram>"
+        <UkuleleChordDiagram
+          v-else-if="currentDiagram.instrument === 'ukulele'"
+          :diagram="currentDiagram.diagram"
           :chord="currentDiagram.name"
         />
+        <BassChordDiagram
+          v-else-if="currentDiagram.instrument === 'bass'"
+          :diagram="currentDiagram.diagram"
+          :chord="currentDiagram.name"
+        />
+        <PianoChordView v-else :diagram="currentDiagram.diagram" :chord="currentDiagram.name" />
       </figure>
       <figure class="flex flex-col gap-1">
         <figcaption class="text-sm font-medium">
           {{ format('palette.candidate', { chord: candidateDiagram.name }) }}
         </figcaption>
         <GuitarChordDiagram
-          v-if="instrument === 'guitar'"
-          :diagram="candidateDiagram.diagram as ReturnType<typeof guitar.diagram>"
+          v-if="candidateDiagram.instrument === 'guitar'"
+          :diagram="candidateDiagram.diagram"
           :chord="candidateDiagram.name"
         />
-        <PianoChordView
-          v-else
-          :diagram="candidateDiagram.diagram as ReturnType<typeof piano.diagram>"
+        <UkuleleChordDiagram
+          v-else-if="candidateDiagram.instrument === 'ukulele'"
+          :diagram="candidateDiagram.diagram"
           :chord="candidateDiagram.name"
         />
+        <BassChordDiagram
+          v-else-if="candidateDiagram.instrument === 'bass'"
+          :diagram="candidateDiagram.diagram"
+          :chord="candidateDiagram.name"
+        />
+        <PianoChordView v-else :diagram="candidateDiagram.diagram" :chord="candidateDiagram.name" />
       </figure>
     </div>
 

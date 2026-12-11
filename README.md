@@ -231,6 +231,13 @@ Slice E4 lets you switch chord notation locally on this device and brings richer
 - **`{define}` custom guitar chord shapes (`EDT-11`):** Standard ChordPro `{define}` (and `{define-guitar}` / SongBook positional) 6-string shapes override or extend built-in guitar diagrams in Song View, Performance Mode, and the Editor Chord Palette (clearly labeled **Custom shape**), with inline Source warnings for unreadable fret definitions.
 - **`{chorus}` recall expansion, pre-lyric setup banner & `{soh}…{eoh}` vocal cues (`EDT-11`):** Standalone `{chorus}` directives outside sections expand the previous chorus body (honoring transposition, capo, and notation) without duplicating source text; leading pre-lyric `{comment}` notes appear as a quiet **Notes** banner above the first section; and `{soh}…{eoh}` renders as top-level or nested vocal-cue blocks (while inline SongBook `{soh}…{eoh}` pairs stay intact inside lyric lines). These standalone directives round-trip byte-for-byte between Visual and Source modes without triggering custom-formatting warnings. Preview verification (`[Human Gate] E4`) is tracked in section O of [`docs/device-verification.md`](docs/device-verification.md).
 
+## What Slice E5 adds (`v1.6.0`)
+
+Slice E5 brings standard-tuning **Ukulele (`G C E A`)** and **Bass (`E A D G`)** chord diagrams to your songbook—keeping your instrument preference separate from your saved charts, with zero database migrations and zero new dependencies:
+
+- **Ukulele & Bass chord diagrams (`MUS-11`):** Switch between **Guitar**, **Ukulele**, **Bass**, and **Piano** from **Settings → Preferences**, the **Song View** and **Performance Mode** chord diagram popover, **Performance Mode → Key & Capo**, the **Editor Chord Palette**, and **Print Preview → Options**. Ukulele diagrams show standard re-entrant `G C E A` fingerings with barres and capo support; Bass diagrams show standard `E A D G` chord-tone positions anchored on the chord’s bass note (marked with a distinct square indicator alongside a `Bass [note]` caption on slash chords formatted to match your active notation). Unsupported chords stay preserved and display a calm unavailable notice rather than inventing fingerings.
+- **Per-instrument capo gating (`MUS-07`):** **Guitar** and **Ukulele** show capo controls and fret shapes; **Bass** and **Piano** hide capo controls and show sounding chords while keeping saved setlist capo overrides untouched. Preview verification (`[Human Gate] E5`) is tracked in section P of [`docs/device-verification.md`](docs/device-verification.md).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -304,7 +311,7 @@ pnpm exec playwright install webkit
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the active slice (Slice E4)
+- `PLAN.md` — approved technical implementation plan for the active slice (Slice E5)
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, Slice E2 in §M, Slice E3 in §N, and Slice E4 in §O)
+- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, Slice E2 in §M, Slice E3 in §N, Slice E4 in §O, and Slice E5 in §P)

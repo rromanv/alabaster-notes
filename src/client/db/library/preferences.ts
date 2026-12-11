@@ -1,7 +1,12 @@
 import type { Dexie } from 'dexie'
 import { z } from 'zod'
 
-import { NOTATION_SYSTEMS, type NotationSystem } from '@/music/light'
+import {
+  INSTRUMENTS,
+  NOTATION_SYSTEMS,
+  type InstrumentId,
+  type NotationSystem,
+} from '@/music/light'
 import {
   DEFAULT_PEDAL_BINDINGS,
   PEDAL_ACTIONS,
@@ -46,7 +51,7 @@ export const MAX_SONG_STAGE_OVERRIDES = 500
 
 export interface PreferenceValues {
   'app.theme': AppTheme
-  instrument: 'guitar' | 'piano'
+  instrument: InstrumentId
   notation: NotationSystem
   'editor.mode': 'visual' | 'source'
   'perf.fontSize': PerfFontSize
@@ -206,7 +211,7 @@ export const PREFERENCE_SCHEMAS: {
   readonly [K in PreferenceKey]: z.ZodType<PreferenceValues[K]>
 } = {
   'app.theme': z.enum(['system', 'light', 'dark']),
-  instrument: z.enum(['guitar', 'piano']),
+  instrument: z.enum(INSTRUMENTS),
   notation: z.enum(NOTATION_SYSTEMS),
   'editor.mode': z.enum(['visual', 'source']),
   'perf.fontSize': FontSizeSchema,

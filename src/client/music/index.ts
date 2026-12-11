@@ -45,8 +45,16 @@ export {
   type ExtractedChordDefinitions,
   type ParseDefineResult,
 } from './instruments/guitar/define'
+export { ukulele, type UkuleleDiagram, type UkuleleFrets } from './instruments/ukulele/adapter'
+export { bass, type BassDiagram, type BassFrets } from './instruments/bass/adapter'
 export { piano, type PianoDiagram, type PianoKey } from './instruments/piano/adapter'
 export type { InstrumentAdapter, InstrumentContext, Unavailable } from './instruments/types'
+export {
+  INSTRUMENTS,
+  instrumentSupportsCapo,
+  isInstrumentId,
+  type InstrumentId,
+} from './source/instrument-types'
 export { MAX_CHART_CHARS } from './limits'
 export {
   formatKeyLabelInNotation,

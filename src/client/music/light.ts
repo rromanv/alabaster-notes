@@ -41,6 +41,12 @@ export {
 } from './source/directives-edit'
 export { isKeyValue, KEY_VALUE, normalizeSolfegeKey } from './source/key-grammar'
 export {
+  INSTRUMENTS,
+  instrumentSupportsCapo,
+  isInstrumentId,
+  type InstrumentId,
+} from './source/instrument-types'
+export {
   formatKeyLabelInNotation,
   isNotationSystem,
   NOTATION_SYSTEMS,

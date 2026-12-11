@@ -1,20 +1,30 @@
 import { KEYS } from '@/library/key-options'
 import {
+  bass,
   formatKey,
   guitar,
   parseKey,
   piano,
+  ukulele,
   type DisplayOptions,
   type InstrumentAdapter,
+  type InstrumentId,
   type MusicKey,
   type ParsedChart,
   type TransposeRequest,
 } from '@/music'
 
-export type InstrumentId = 'guitar' | 'piano'
+export type { InstrumentId } from '@/music'
+
+const ADAPTERS = {
+  guitar,
+  ukulele,
+  bass,
+  piano,
+} satisfies Record<InstrumentId, InstrumentAdapter<unknown>>
 
 export function adapterFor(instrument: InstrumentId): InstrumentAdapter<unknown> {
-  return instrument === 'piano' ? piano : guitar
+  return ADAPTERS[instrument]
 }
 
 export function supportsCapoFor(instrument: InstrumentId): boolean {

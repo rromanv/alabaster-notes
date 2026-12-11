@@ -1,4 +1,5 @@
 import type {
+  BassDiagram,
   ChordSymbol,
   CustomChordDefinition,
   DisplayChord,
@@ -8,19 +9,23 @@ import type {
   NotationFormatResult,
   NotationSystem,
   PianoDiagram,
+  UkuleleDiagram,
   Unavailable,
 } from '@/music'
 
 export interface ChordDiagramSelection {
   readonly anchor: HTMLElement
-  /** Chord label as shown on the chart (guitar shape when capo > 0, in active notation). */
+  /** Chord label as shown on the chart (shape when capo > 0, in active notation). */
   readonly displayText: string
-  /** Sounding chord formatted in the active notation system (for Piano tab title). */
+  /** Sounding chord formatted in the active notation system (for non-capo tabs). */
   readonly soundingDisplayText: string | null
   /** Canonical English sounding chord name (for subtitle when notation/capo differs). */
   readonly soundingText: string | null
+  readonly notation: NotationSystem
   readonly capo: number
   readonly guitarDiagram: GuitarDiagram | Unavailable
+  readonly ukuleleDiagram: UkuleleDiagram | Unavailable
+  readonly bassDiagram: BassDiagram | Unavailable
   readonly pianoDiagram: PianoDiagram | Unavailable
 }
 
@@ -34,6 +39,8 @@ export interface DiagramMusicApi {
     options?: { readonly unchanged?: boolean },
   ) => NotationFormatResult
   readonly guitar: InstrumentAdapter<GuitarDiagram>
+  readonly ukulele: InstrumentAdapter<UkuleleDiagram>
+  readonly bass: InstrumentAdapter<BassDiagram>
   readonly piano: InstrumentAdapter<PianoDiagram>
 }
 
@@ -44,7 +51,7 @@ export interface ChordSelectionOptions {
 
 const NOT_A_CHORD: Unavailable = { status: 'unavailable', reason: 'notAChord' }
 
-/** Builds guitar + piano diagram projections from a lazily loaded `@/music` module without static imports. */
+/** Builds chord diagram projections across all instruments from a lazily loaded `@/music` module. */
 export function buildChordDiagramSelection(
   music: DiagramMusicApi,
   mark: DisplayChord,
@@ -70,6 +77,14 @@ export function buildChordDiagramSelection(
           regionKey: mark.regionKey,
           ...(options.customChords === undefined ? {} : { customChords: options.customChords }),
         })
+  const ukuleleDiagram =
+    sounding === null
+      ? NOT_A_CHORD
+      : music.ukulele.diagram(sounding, { capo, regionKey: mark.regionKey })
+  const bassDiagram =
+    sounding === null
+      ? NOT_A_CHORD
+      : music.bass.diagram(sounding, { capo: 0, regionKey: mark.regionKey })
   const pianoDiagram =
     sounding === null
       ? NOT_A_CHORD
@@ -79,8 +94,11 @@ export function buildChordDiagramSelection(
     displayText: mark.text,
     soundingDisplayText,
     soundingText,
+    notation,
     capo,
     guitarDiagram,
+    ukuleleDiagram,
+    bassDiagram,
     pianoDiagram,
   }
 }

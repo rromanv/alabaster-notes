@@ -1,13 +1,20 @@
 import type { LocationQuery } from 'vue-router'
 
 import { documentTitleFor, format, t } from '@/copy/en'
-import { formatDuration, isKeyValue, isNotationSystem, type NotationSystem } from '@/music/light'
+import {
+  formatDuration,
+  isInstrumentId,
+  isKeyValue,
+  isNotationSystem,
+  type InstrumentId,
+  type NotationSystem,
+} from '@/music/light'
 import type { SetlistDurationSummary } from '@/setlists/duration'
 
 export type PrintTextSize = 'compact' | 'standard' | 'large'
 export type PrintColumns = 1 | 2
 export type PrintDisplay = 'chordsAndLyrics' | 'lyricsOnly'
-export type PrintInstrumentOption = 'guitar' | 'piano'
+export type PrintInstrumentOption = InstrumentId
 export type SetlistPrintMode = 'floor' | 'booklet'
 export type FloorDensityTier = 'xl' | 'lg' | 'md' | 'sm'
 
@@ -281,8 +288,7 @@ function firstQueryString(query: LocationQuery, key: string): string | null {
 }
 
 function parseInstrumentParam(raw: string | null): PrintInstrumentOption | null {
-  if (raw === 'guitar' || raw === 'piano') return raw
-  return null
+  return isInstrumentId(raw) ? raw : null
 }
 
 function parseNotationParam(raw: string | null): NotationSystem | null {

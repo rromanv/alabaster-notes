@@ -1324,6 +1324,112 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     expect(storedAfter).toBe(E4_SOURCE)
     expect(await session.violations()).toEqual([])
   })
+
+  test('13. Slice E5: Ukulele & Bass preferences, capo gating & 4-instrument chord popover offline', async () => {
+    session = await launch(profile)
+    const { page: setupPage } = session
+    await enrollAlice(setupPage, proxy.origin)
+    await session.close()
+
+    session = await launch(profile, { offline: true, viewport: { width: 1280, height: 900 } })
+    const { page } = session
+
+    // Create a setlist with a capo override on Song 1
+    await page.goto(`${proxy.origin}/setlists`)
+    await page.getByTestId('create-setlist').click()
+    await page.getByTestId('setlist-name-input').fill('E5 Instrument Check')
+    await page.getByTestId('setlist-form-submit').click()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('E5 Instrument Check')
+    const setlistUrl = page.url()
+
+    await page.getByTestId('add-song-to-setlist').click()
+    await expect(page.getByTestId('song-picker-row').first()).toBeVisible()
+    await page.getByTestId('song-picker-select').first().click()
+    await page.getByRole('button', { name: t('action.done') }).click()
+    await page.getByTestId('entry-expand').first().click()
+    await page.getByTestId('entry-capo-select').first().selectOption('2')
+    await expect(page.getByTestId('entry-capo-badge').first()).toContainText('Capo 2')
+
+    // Switch Settings -> Instrument to Ukulele: persists in IndexedDB and keeps capo controls visible
+    const readInstrument = async (): Promise<unknown> => {
+      const rec = await readDatabase(page, `alabaster-library-${ALICE_LIBRARY}`, {
+        store: 'preferences',
+        key: 'instrument',
+      })
+      return (rec?.record as { value?: unknown } | undefined)?.value
+    }
+
+    await openSettings(page)
+    await page.getByTestId('settings-instrument-ukulele').click()
+    await expect(page.getByTestId('settings-instrument-ukulele')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await expect.poll(readInstrument).toBe('ukulele')
+    await page.goto(setlistUrl)
+    await expect(page.getByTestId('entry-capo-badge').first()).toContainText('Capo 2')
+
+    // Switch Settings -> Instrument to Bass: capo badge hides, saved capoOverride stays preserved
+    await openSettings(page)
+    await page.getByTestId('settings-instrument-bass').click()
+    await expect.poll(readInstrument).toBe('bass')
+    await page.goto(setlistUrl)
+    await expect(page.getByTestId('entry-capo-badge')).toHaveCount(0)
+
+    // Switch back to Ukulele -> saved Capo 2 reappears intact
+    await openSettings(page)
+    await page.getByTestId('settings-instrument-ukulele').click()
+    await expect.poll(readInstrument).toBe('ukulele')
+    await page.goto(setlistUrl)
+    await expect(page.getByTestId('entry-capo-badge').first()).toContainText('Capo 2')
+
+    // Start Performance Mode with Ukulele + Capo 2 -> tap chord and verify all 4 diagram tabs
+    await page.getByTestId('start-performance').click()
+    await expect(page.getByTestId('performance-view')).toBeVisible()
+    await page.getByTestId('chart-chord').first().click()
+    const popover = page.getByTestId('chord-diagram-popover')
+    await expect(popover).toBeVisible()
+    await expect(popover.getByTestId('ukulele-diagram')).toBeVisible()
+    const ukeWidth = await popover.evaluate((el) => (el as HTMLElement).offsetWidth)
+    const clippedButtons = await popover.evaluate((el) => {
+      const bad: string[] = []
+      for (const btn of el.querySelectorAll<HTMLElement>('button[data-slot="toggle-group-item"]')) {
+        if (
+          btn.scrollWidth > btn.clientWidth + 1 ||
+          btn.offsetWidth < 44 ||
+          btn.offsetHeight < 44
+        ) {
+          bad.push(`${btn.textContent.trim()}:${btn.scrollWidth}/${btn.clientWidth}`)
+        }
+      }
+      return bad
+    })
+    expect(clippedButtons).toEqual([])
+
+    await popover.getByTestId('chord-popover-bass').click()
+    await expect(popover.getByTestId('bass-diagram')).toBeVisible()
+    await expect(popover.getByTestId('chord-popover-subtitle')).toHaveCount(0)
+    const bassWidth = await popover.evaluate((el) => (el as HTMLElement).offsetWidth)
+    expect(bassWidth).toBe(ukeWidth)
+
+    await popover.getByTestId('chord-popover-guitar').click()
+    await expect(popover.getByTestId('guitar-diagram')).toBeVisible()
+
+    await popover.getByTestId('chord-popover-piano').click()
+    await expect(popover.getByTestId('piano-diagram')).toBeVisible()
+
+    // Axe accessibility check with 4-instrument popover open
+    expect(await seriousAxeViolations(page, 'e5-popover')).toEqual([])
+    await page.keyboard.press('Escape')
+
+    // Open Performance Key Dialog -> switch to Bass hides Capo field immediately
+    await page.getByTestId('perf-open-key').click()
+    await expect(page.getByTestId('perf-capo-field')).toBeVisible()
+    await page.getByTestId('perf-instrument-bass').click()
+    await expect(page.getByTestId('perf-capo-field')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    expect(await session.violations()).toEqual([])
+  })
 })
 
 test.describe('Slice C1: multi-tab Update Ready guard & SemVer About visibility', () => {
