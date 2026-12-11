@@ -40,7 +40,7 @@ function titleClampClass(tier: FloorSheetPage['tier']): string {
     <section
       v-for="(page, pageIndex) in props.pages"
       :key="`${page.setName}-${page.pageInSet}`"
-      :class="['flex flex-col', pageIndex > 0 ? 'print-page-break' : '']"
+      :class="['flex flex-col print:block', pageIndex > 0 ? 'print-page-break' : '']"
       :data-floor-tier="page.tier"
       data-testid="floor-sheet-page"
     >
@@ -93,7 +93,7 @@ function titleClampClass(tier: FloorSheetPage['tier']): string {
         >
           <div class="flex min-w-0 flex-1 items-baseline gap-3">
             <span
-              class="print-floor-number w-8 shrink-0 text-right font-bold text-muted-foreground tabular-nums"
+              class="print-floor-number min-w-[2.2ch] shrink-0 text-right font-bold text-muted-foreground tabular-nums"
             >
               {{ row.position }}
             </span>

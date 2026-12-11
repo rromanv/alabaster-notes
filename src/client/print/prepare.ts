@@ -4,10 +4,10 @@ import {
   formatKey,
   layoutChart,
   parseChart,
+  planTransposition,
   shapeKey as shapeKeyOf,
   type ChartLayout,
   type ChartNotice,
-  type MusicKey,
   type ParsedChart,
 } from '@/music'
 import { formatDuration, parseDurationSeconds, parseTempoBpm } from '@/music/light'
@@ -139,20 +139,6 @@ function extractTimingAndDuration(parsed: ParsedChart): {
   return { tempo, tempoIsBpm, time, durationLabel }
 }
 
-/**
- * Computes the effective sounding key from `resolvePerformanceDisplay` using the exact same
- * `conventionalKey` math as `layoutChart` (guaranteeing Floor Sheet === Booklet TOC === Chart).
- */
-function soundingKeyFromDisplay(resolved: ResolvedPerformanceDisplay): MusicKey | null {
-  const opening = resolved.openingKey
-  if (opening === null) return null
-  const req = resolved.transposeRequest
-  if (req === null) return opening
-  if ('toKey' in req) return req.toKey
-  const steps = ((req.semitones % 12) + 12) % 12
-  return steps === 0 ? opening : shapeKeyOf(opening, (12 - steps) % 12)
-}
-
 function entryDisplayTitle(item: ResolvedSetlistEntry, fallbackArrangementName: string): string {
   return (
     item.song?.title ??
@@ -180,7 +166,9 @@ function resolveEntryPrintMeta(
   cache: ChartParseCache,
 ): ResolvedEntryMeta {
   const title = entryDisplayTitle(item, fallbackArrangementName)
-  const arrangementName = item.arrangement?.name ?? item.entry.arrangementName ?? null
+  const rawArrangementName = item.arrangement?.name ?? item.entry.arrangementName ?? null
+  const arrangementName =
+    item.status === 'missing' || item.siblings.length > 1 ? rawArrangementName : null
   const cue = item.entry.notes?.trim() || null
 
   if (item.status === 'missing' || item.arrangement === null) {
@@ -216,7 +204,8 @@ function resolveEntryPrintMeta(
     sessionCapo: null,
     display,
   })
-  const sounding = soundingKeyFromDisplay(resolved)
+  const plan = planTransposition(parsed.keyEvents, resolved.options.transpose)
+  const sounding = plan.target(plan.opening)
   const shape = resolved.effectiveCapo > 0 ? shapeKeyOf(sounding, resolved.effectiveCapo) : null
   const timing = extractTimingAndDuration(parsed)
 
@@ -361,7 +350,7 @@ export function prepareSetlistBooklet(
       title: meta.row.title,
       alternateTitle: item.song?.alternateTitle?.trim() || null,
       credits,
-      arrangementName: item.siblings.length > 1 ? meta.row.arrangementName : null,
+      arrangementName: meta.row.arrangementName,
       soundingKeyLabel: layout.soundingKey === null ? null : formatKey(layout.soundingKey),
       openingKeyLabel: meta.resolved.openingKeyLabel,
       effectiveCapo: layout.capo,

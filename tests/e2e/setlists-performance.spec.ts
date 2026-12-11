@@ -990,9 +990,11 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       const sidebar = document.querySelector<HTMLElement>("[data-testid='sidebar']")
       const toolbar = document.querySelector<HTMLElement>("[data-testid='print-toolbar']")
       const paper = document.querySelector<HTMLElement>("[data-testid='print-paper']")
+      const singleSheet = document.querySelector<HTMLElement>("[data-testid='print-sheet-single']")
       const chartEl = document.querySelector<HTMLElement>("[data-testid='chart']")
       const bodyStyle = getComputedStyle(document.body)
       const paperStyle = paper ? getComputedStyle(paper) : null
+      const sheetStyle = singleSheet ? getComputedStyle(singleSheet) : null
       const chartStyle = chartEl ? getComputedStyle(chartEl) : null
       return {
         sidebarDisplay: sidebar ? getComputedStyle(sidebar).display : 'missing',
@@ -1000,6 +1002,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
         bodyBg: bodyStyle.backgroundColor,
         paperBg: paperStyle?.backgroundColor ?? null,
         paperColor: paperStyle?.color ?? null,
+        sheetDisplay: sheetStyle?.display ?? null,
         chartDisplay: chartStyle?.display ?? null,
         chartColumns: chartStyle?.columnCount ?? null,
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -1007,7 +1010,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     })
     const isPureWhite = (color: string | null): boolean =>
       color !== null &&
-      /^(?:rgb\(255,\s*255,\s*255\)|oklch\(1(?:\.0+)?\s+0\s+(?:0|none)\)|color\(srgb\s+1(?:\.0+)?\s+1(?:\.0+)?\s+1(?:\.0+)?\))$/.test(
+      /^(?:rgb\(255,\s*255,\s*255\)|oklch\(1(?:\.0+)?\s+0(?:\.0+)?\s+(?:0(?:\.0+)?|none)\)|color\(srgb\s+1(?:\.0+)?\s+1(?:\.0+)?\s+1(?:\.0+)?\))$/.test(
         color,
       )
     expect(singlePrintMetrics.sidebarDisplay).toBe('none')
@@ -1015,6 +1018,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     expect(isPureWhite(singlePrintMetrics.bodyBg)).toBe(true)
     expect(isPureWhite(singlePrintMetrics.paperBg)).toBe(true)
     expect(isPureWhite(singlePrintMetrics.paperColor)).toBe(false)
+    expect(singlePrintMetrics.sheetDisplay).toBe('block')
     expect(singlePrintMetrics.chartDisplay).toBe('block')
     expect(singlePrintMetrics.chartColumns).toBe('2')
     expect(singlePrintMetrics.overflow).toBeLessThanOrEqual(0)
@@ -1046,10 +1050,16 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.setViewportSize({ width: 1280, height: 900 })
 
     await page.emulateMedia({ media: 'print' })
-    const floorToolbarDisplay = await page
-      .getByTestId('print-toolbar')
-      .evaluate((el) => getComputedStyle(el).display)
-    expect(floorToolbarDisplay).toBe('none')
+    const floorPrintMetrics = await page.evaluate(() => {
+      const toolbar = document.querySelector<HTMLElement>("[data-testid='print-toolbar']")
+      const floorPage = document.querySelector<HTMLElement>("[data-testid='floor-sheet-page']")
+      return {
+        toolbarDisplay: toolbar ? getComputedStyle(toolbar).display : 'missing',
+        floorPageDisplay: floorPage ? getComputedStyle(floorPage).display : 'missing',
+      }
+    })
+    expect(floorPrintMetrics.toolbarDisplay).toBe('none')
+    expect(floorPrintMetrics.floorPageDisplay).toBe('block')
     if (browserName === 'chromium') {
       const floorPdf = await page.pdf({ format: 'Letter', printBackground: true })
       expect(countPdfPages(floorPdf)).toBe(1)
@@ -1076,10 +1086,15 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.setViewportSize({ width: 1280, height: 900 })
 
     await page.emulateMedia({ media: 'print' })
+    const tocDisplay = await page
+      .getByTestId('booklet-toc')
+      .evaluate((el) => getComputedStyle(el).display)
+    expect(tocDisplay).toBe('block')
     const bookletBreakStyles = await page.getByTestId('booklet-chart-page').evaluateAll((els) =>
       els.map((el) => {
         const cs = getComputedStyle(el)
         return {
+          display: cs.display,
           breakBefore: cs.breakBefore,
           pageBreakBefore: cs.getPropertyValue('page-break-before'),
         }
@@ -1087,6 +1102,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     )
     expect(bookletBreakStyles).toHaveLength(2)
     for (const st of bookletBreakStyles) {
+      expect(st.display).toBe('block')
       expect(
         st.breakBefore === 'page' || st.breakBefore === 'always' || st.pageBreakBefore === 'always',
       ).toBe(true)

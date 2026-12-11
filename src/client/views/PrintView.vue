@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowLeft, Minus, Plus, Printer, RotateCcw } from '@lucide/vue'
 import { useTitle } from '@vueuse/core'
-import { computed, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -71,18 +71,28 @@ watch(
 const prepareMod = shallowRef<PrepareModule | null>(null)
 const parseCache = shallowRef<ChartParseCache | null>(null)
 const loadingEngine = ref(true)
+const engineLoadFailed = ref(false)
 const printError = ref<string | null>(null)
+
+let unmounted = false
+onUnmounted(() => {
+  unmounted = true
+})
 
 async function loadPrepareModule(): Promise<void> {
   loadingEngine.value = true
+  engineLoadFailed.value = false
   try {
     const mod = await import('@/print/prepare')
+    if (unmounted) return
     prepareMod.value = mod
     parseCache.value = mod.createChartParseCache()
   } catch (error: unknown) {
+    if (unmounted) return
+    engineLoadFailed.value = true
     if (isChunkLoadError(error)) readiness.reportChunkFailure()
   } finally {
-    loadingEngine.value = false
+    if (!unmounted) loadingEngine.value = false
   }
 }
 
@@ -273,14 +283,16 @@ const bookletNothingToPrint = computed(
     preparedBooklet.value.chartPages.length === 0,
 )
 
-const canPrint = computed(() => {
-  if (loadingEngine.value || readiness.resuming) return false
+const hasPrintableContent = computed(() => {
+  if (loadingEngine.value) return false
   if (!isSetlistRoute.value) return preparedSingle.value !== null
   if (setlist.value === null || setlistEntries.value.length === 0) return false
   if (setlistMode.value === 'floor') return floorPages.value.length > 0
   if (preparedBooklet.value === null) return false
   return includeToc.value || preparedBooklet.value.chartPages.length > 0
 })
+
+const canPrint = computed(() => !readiness.resuming && hasPrintableContent.value)
 
 const backLocation = computed(() => {
   if (isSetlistRoute.value) {
@@ -870,7 +882,7 @@ function onPrintNow(): void {
       <div
         v-if="
           loadingEngine ||
-          (!isSetlistRoute && songDetail === null) ||
+          (!isSetlistRoute && songDetail === undefined) ||
           (isSetlistRoute && setlistDetail === null)
         "
         class="flex items-center justify-center gap-2 rounded-xl border bg-card p-8 text-sm text-muted-foreground print:hidden"
@@ -879,6 +891,31 @@ function onPrintNow(): void {
         <Spinner />
         <span>{{ t('print.loading') }}</span>
       </div>
+
+      <!-- Engine load error fallback -->
+      <Alert
+        v-else-if="engineLoadFailed && readiness.shell === 'outdated'"
+        role="status"
+        class="flex flex-wrap items-center justify-between gap-3 print:hidden"
+        data-testid="print-engine-error"
+      >
+        <p>{{ t('readiness.appOutdated') }}</p>
+        <Button type="button" class="min-h-11" @click="readiness.reload()">
+          {{ t('action.reload') }}
+        </Button>
+      </Alert>
+
+      <Alert
+        v-else-if="engineLoadFailed"
+        role="alert"
+        class="flex flex-wrap items-center justify-between gap-3 print:hidden"
+        data-testid="print-engine-error"
+      >
+        <p>{{ t('recovery.chunkFailed') }}</p>
+        <Button type="button" class="min-h-11" @click="readiness.reload()">
+          {{ t('action.reload') }}
+        </Button>
+      </Alert>
 
       <!-- Not found / Empty states -->
       <div
@@ -915,7 +952,7 @@ function onPrintNow(): void {
 
       <!-- WYSIWYG Printable Paper Container -->
       <div
-        v-else-if="canPrint"
+        v-else-if="hasPrintableContent"
         class="mx-auto w-full max-w-[8.5in] rounded-xl border border-border p-4 sm:p-8"
         data-print-paper=""
         data-testid="print-paper"

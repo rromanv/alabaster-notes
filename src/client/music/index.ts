@@ -30,7 +30,7 @@ export {
   type ChordSuggestion,
   type SuggestionResult,
 } from './theory/suggestions'
-export type { TransposeRequest } from './theory/transpose'
+export { planTransposition, type TransposeRequest } from './theory/transpose'
 export { guitar, type GuitarDiagram } from './instruments/guitar/adapter'
 export { piano, type PianoDiagram, type PianoKey } from './instruments/piano/adapter'
 export type { InstrumentAdapter, InstrumentContext, Unavailable } from './instruments/types'

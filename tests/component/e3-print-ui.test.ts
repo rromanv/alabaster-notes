@@ -66,7 +66,7 @@ async function waitForSelector(root: HTMLElement, selector: string): Promise<HTM
 }
 
 describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
-  it('renders Single Transposed Chart from SongView, transposes non-destructively, handles Piano capo hiding, updates document.title, and triggers window.print()', async () => {
+  it('renders Single Transposed Chart route, transposes non-destructively, handles Piano capo hiding, updates document.title, and triggers window.print()', async () => {
     const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {})
     const source =
       '{title: Grace Alone}\n{artist: Traditional}\n{key: G}\n{tempo: 72}\n{time: 4/4}\n{duration: 4:15}\n{start_of_verse: Verse 1}\n[G]Grace [C]alone [D]saves\n{end_of_verse}'

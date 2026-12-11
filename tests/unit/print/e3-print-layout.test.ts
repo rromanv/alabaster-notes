@@ -298,6 +298,13 @@ describe('Slice E3: Single Chart & Setlist Booklet preparation (canonical key/ca
         keyOverride: 'D',
         capoOverride: 2,
       }),
+      makeResolvedEntry(5, {
+        title: 'Enharmonic Zero-Shift',
+        source: '{key: Gb}\n[Gb]Flat [Db]tonic',
+        keyOverride: 'F#',
+        arrangementName: 'Acoustic',
+        siblingCount: 2,
+      }),
     ]
 
     const cache = createChartParseCache()
@@ -310,11 +317,11 @@ describe('Slice E3: Single Chart & Setlist Booklet preparation (canonical key/ca
     })
 
     expect(bookletGuitar.missingCount).toBe(1)
-    expect(bookletGuitar.tocRows).toHaveLength(4)
-    expect(bookletGuitar.chartPages).toHaveLength(3)
+    expect(bookletGuitar.tocRows).toHaveLength(5)
+    expect(bookletGuitar.chartPages).toHaveLength(4)
     // Entry #1 was missing, so filtered chartPages[0] keeps original position 2 (and chartIndex 0 => no leading break).
     expect(bookletGuitar.chartPages[0]?.position).toBe(2)
-    expect(bookletGuitar.chartPages[0]?.totalEntries).toBe(4)
+    expect(bookletGuitar.chartPages[0]?.totalEntries).toBe(5)
 
     for (let i = 0; i < entries.length; i += 1) {
       expect(floorGuitar[i]?.effectiveKey).toBe(bookletGuitar.tocRows[i]?.effectiveKey)
@@ -322,11 +329,13 @@ describe('Slice E3: Single Chart & Setlist Booklet preparation (canonical key/ca
       expect(floorGuitar[i]?.shapeKey).toBe(bookletGuitar.tocRows[i]?.shapeKey)
     }
 
-    // Keyed override: Bb with Capo 3 -> G shapes
+    // Keyed override: Bb with Capo 3 -> G shapes; single-arrangement TOC omits redundant name
     expect(bookletGuitar.tocRows[1]?.effectiveKey).toBe('Bb')
     expect(bookletGuitar.tocRows[1]?.shapeKey).toBe('G')
+    expect(bookletGuitar.tocRows[1]?.arrangementName).toBeNull()
     expect(bookletGuitar.chartPages[0]?.soundingKeyLabel).toBe('Bb')
     expect(bookletGuitar.chartPages[0]?.shapeKeyLabel).toBe('G')
+    expect(bookletGuitar.chartPages[0]?.arrangementName).toBeNull()
 
     // Mode mismatch (Am chart with C major override): preserves minor mode -> Cm, Capo 2 -> Bbm shapes
     expect(bookletGuitar.tocRows[2]?.effectiveKey).toBe('Cm')
@@ -340,9 +349,18 @@ describe('Slice E3: Single Chart & Setlist Booklet preparation (canonical key/ca
     expect(bookletGuitar.tocRows[3]?.effectiveCapo).toBe(2)
     expect(bookletGuitar.tocRows[3]?.shapeKey).toBeNull()
 
-    // Truthful partial duration summary (2 of 4 timed = 7:30)
+    // Enharmonic zero-shift ({key: Gb} + override F#): Floor, TOC, and chart page all resolve Gb;
+    // multi-arrangement entry preserves arrangementName in both TOC and chart page.
+    expect(floorGuitar[4]?.effectiveKey).toBe('Gb')
+    expect(bookletGuitar.tocRows[4]?.effectiveKey).toBe('Gb')
+    expect(bookletGuitar.chartPages[3]?.soundingKeyLabel).toBe('Gb')
+    expect(bookletGuitar.tocRows[4]?.arrangementName).toBe('Acoustic')
+    expect(bookletGuitar.chartPages[3]?.arrangementName).toBe('Acoustic')
+    expect(bookletGuitar.tocRows[0]?.arrangementName).toBe('Standard')
+
+    // Truthful partial duration summary (2 of 5 timed = 7:30)
     expect(formatSetlistRuntimeSummary(bookletGuitar.durationSummary)).toBe(
-      '7:30 (2 of 4 songs timed)',
+      '7:30 (2 of 5 songs timed)',
     )
 
     // Piano suppresses capo across all rows

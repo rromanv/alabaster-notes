@@ -244,7 +244,8 @@
   [data-testid='app-shell'],
   main#main,
   [data-testid='performance-view'],
-  [data-testid='perf-scroll-area'] {
+  [data-testid='perf-scroll-area'],
+  [data-testid='perf-scroll-area'] > div {
     display: block !important;
     height: auto !important;
     min-height: 0 !important;

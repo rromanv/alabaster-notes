@@ -49,7 +49,10 @@ const metaItems = computed(() => {
 
 <template>
   <article
-    :class="['flex flex-col gap-4', props.pageBreak ? 'print-page-break' : '']"
+    :class="[
+      'flex flex-col gap-4 print:block print:space-y-4',
+      props.pageBreak ? 'print-page-break' : '',
+    ]"
     data-testid="print-chart-sheet"
   >
     <header class="flex flex-col gap-1.5 border-b border-border pb-3">

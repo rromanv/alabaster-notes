@@ -36,7 +36,11 @@ function rowTempoText(row: FloorSheetRow): string {
 
 <template>
   <div class="flex flex-col gap-8 print:block" data-testid="setlist-booklet-sheet">
-    <section v-if="props.includeToc" class="flex flex-col gap-4" data-testid="booklet-toc">
+    <section
+      v-if="props.includeToc"
+      class="flex flex-col gap-4 print:block print:space-y-4"
+      data-testid="booklet-toc"
+    >
       <header class="flex flex-col gap-1.5 border-b-2 border-foreground pb-3">
         <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <h2 class="text-2xl font-bold tracking-tight text-foreground wrap-anywhere">
