@@ -7,6 +7,7 @@ import type { SetlistDurationSummary } from '@/setlists/duration'
 export type PrintTextSize = 'compact' | 'standard' | 'large'
 export type PrintColumns = 1 | 2
 export type PrintDisplay = 'chordsAndLyrics' | 'lyricsOnly'
+export type PrintInstrumentOption = 'guitar' | 'piano'
 export type SetlistPrintMode = 'floor' | 'booklet'
 export type FloorDensityTier = 'xl' | 'lg' | 'md' | 'sm'
 
@@ -54,8 +55,24 @@ export interface FloorSheetOptions {
 export interface SinglePrintQuery {
   readonly arrangementId: string | null
   readonly key: string | null
+  readonly shift: number
   readonly capo: number | null
+  readonly instrument: PrintInstrumentOption | null
   readonly display: PrintDisplay
+  readonly columns: PrintColumns
+  readonly size: PrintTextSize
+}
+
+export interface SetlistPrintQuery {
+  readonly mode: SetlistPrintMode
+  readonly instrument: PrintInstrumentOption | null
+  readonly display: PrintDisplay
+  readonly columns: PrintColumns
+  readonly size: PrintTextSize
+  readonly includeToc: boolean
+  readonly showTiming: boolean
+  readonly showCues: boolean
+  readonly showNotes: boolean
 }
 
 function rowUnitWeight(row: FloorSheetRow, includeCues: boolean): number {
@@ -261,14 +278,55 @@ function firstQueryString(query: LocationQuery, key: string): string | null {
   return null
 }
 
+function parseInstrumentParam(raw: string | null): PrintInstrumentOption | null {
+  if (raw === 'guitar' || raw === 'piano') return raw
+  return null
+}
+
+function parseColumnsParam(raw: string | null): PrintColumns {
+  return raw === '2' ? 2 : 1
+}
+
+function parseTextSizeParam(raw: string | null): PrintTextSize {
+  if (raw === 'compact' || raw === 'large') return raw
+  return 'standard'
+}
+
+function parseBoolDefaultTrue(raw: string | null): boolean {
+  return raw !== '0'
+}
+
 export function parseSetlistPrintMode(query: LocationQuery): SetlistPrintMode {
   return firstQueryString(query, 'mode') === 'booklet' ? 'booklet' : 'floor'
+}
+
+export function parseSetlistPrintQuery(query: LocationQuery): SetlistPrintQuery {
+  const showRaw = firstQueryString(query, 'show')
+  return {
+    mode: parseSetlistPrintMode(query),
+    instrument: parseInstrumentParam(firstQueryString(query, 'instrument')),
+    display: showRaw === 'lyricsOnly' ? 'lyricsOnly' : 'chordsAndLyrics',
+    columns: parseColumnsParam(firstQueryString(query, 'columns')),
+    size: parseTextSizeParam(firstQueryString(query, 'size')),
+    includeToc: parseBoolDefaultTrue(firstQueryString(query, 'toc')),
+    showTiming: parseBoolDefaultTrue(firstQueryString(query, 'timing')),
+    showCues: parseBoolDefaultTrue(firstQueryString(query, 'cues')),
+    showNotes: parseBoolDefaultTrue(firstQueryString(query, 'notes')),
+  }
 }
 
 export function parseSinglePrintQuery(query: LocationQuery): SinglePrintQuery {
   const arrangementId = firstQueryString(query, 'arrangement')
   const rawKey = firstQueryString(query, 'key')
   const key = rawKey !== null && isKeyValue(rawKey) ? rawKey : null
+  const rawShift = firstQueryString(query, 'shift')
+  let shift = 0
+  if (rawShift !== null && /^-?\d{1,2}$/.test(rawShift)) {
+    const parsed = Number(rawShift)
+    if (Number.isInteger(parsed) && parsed >= -11 && parsed <= 11) {
+      shift = ((parsed % 12) + 12) % 12
+    }
+  }
   const rawCapo = firstQueryString(query, 'capo')
   let capo: number | null = null
   if (rawCapo !== null && /^\d{1,2}$/.test(rawCapo)) {
@@ -277,5 +335,87 @@ export function parseSinglePrintQuery(query: LocationQuery): SinglePrintQuery {
   }
   const showRaw = firstQueryString(query, 'show')
   const display: PrintDisplay = showRaw === 'lyricsOnly' ? 'lyricsOnly' : 'chordsAndLyrics'
-  return { arrangementId, key, capo, display }
+  return {
+    arrangementId,
+    key,
+    shift,
+    capo,
+    instrument: parseInstrumentParam(firstQueryString(query, 'instrument')),
+    display,
+    columns: parseColumnsParam(firstQueryString(query, 'columns')),
+    size: parseTextSizeParam(firstQueryString(query, 'size')),
+  }
+}
+
+export function buildSinglePrintQuery(
+  state: Readonly<{
+    arrangementId: string | null
+    key: string | null
+    shift: number
+    capo: number | null
+    instrument: PrintInstrumentOption
+    display: PrintDisplay
+    columns: PrintColumns
+    size: PrintTextSize
+  }>,
+): Record<string, string> {
+  const query: Record<string, string> = {}
+  if (state.arrangementId !== null) query.arrangement = state.arrangementId
+  if (state.key !== null) query.key = state.key
+  if (state.shift !== 0) query.shift = String(((state.shift % 12) + 12) % 12)
+  if (state.capo !== null && state.capo > 0) query.capo = String(state.capo)
+  query.instrument = state.instrument
+  if (state.display !== 'chordsAndLyrics') query.show = state.display
+  if (state.columns !== 1) query.columns = String(state.columns)
+  if (state.size !== 'standard') query.size = state.size
+  return query
+}
+
+export function buildSetlistPrintQuery(
+  state: Readonly<{
+    mode: SetlistPrintMode
+    instrument: PrintInstrumentOption
+    display: PrintDisplay
+    columns: PrintColumns
+    size: PrintTextSize
+    includeToc: boolean
+    showTiming: boolean
+    showCues: boolean
+    showNotes: boolean
+  }>,
+): Record<string, string> {
+  const query: Record<string, string> = {
+    mode: state.mode,
+    instrument: state.instrument,
+  }
+  if (state.mode === 'floor') {
+    if (!state.showTiming) query.timing = '0'
+    if (!state.showCues) query.cues = '0'
+    if (!state.showNotes) query.notes = '0'
+  } else {
+    if (state.display !== 'chordsAndLyrics') query.show = state.display
+    if (state.columns !== 1) query.columns = String(state.columns)
+    if (state.size !== 'standard') query.size = state.size
+    if (!state.includeToc) query.toc = '0'
+  }
+  return query
+}
+
+/**
+ * Detects an iOS/iPadOS Home Screen standalone PWA, where Apple WebKit silently ignores
+ * `window.print()` without throwing or presenting a print dialog.
+ */
+export function isIosStandalonePwa(
+  win: Window | undefined = typeof window === 'undefined' ? undefined : window,
+): boolean {
+  if (win === undefined) return false
+  const nav = win.navigator as Navigator & { readonly standalone?: boolean }
+  const standalone =
+    nav.standalone === true ||
+    (typeof win.matchMedia === 'function' &&
+      (win.matchMedia('(display-mode: standalone)').matches ||
+        win.matchMedia('(display-mode: fullscreen)').matches))
+  if (!standalone) return false
+  const ua = nav.userAgent
+  return /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && nav.maxTouchPoints > 1)
 }

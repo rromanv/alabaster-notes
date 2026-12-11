@@ -78,6 +78,9 @@ describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
 
     await waitForSelector(app.wrapper.element as HTMLElement, "[data-testid='print-sheet-single']")
 
+    // Options drawer starts collapsed so the chart preview leads immediately
+    expect(app.wrapper.find('[data-testid="print-options-panel"]').exists()).toBe(false)
+    expect(app.wrapper.get('[data-testid="print-options-summary"]').text()).toContain('G')
     expect(app.wrapper.get('[data-testid="print-chart-key"]').text()).toBe('G')
     expect(document.title).toBe('Grace Alone (G) · Alabaster Notes')
     expect(app.wrapper.findAll('[data-testid="chart-chord"]').map((n) => n.text())).toEqual([
@@ -86,7 +89,10 @@ describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
       'D',
     ])
 
-    // Transpose to A and set Guitar Capo 2 -> sounding A, shapes G
+    // Open Options, transpose to A and set Guitar Capo 2 -> sounding A, shapes G
+    await app.wrapper.get('[data-testid="print-options-toggle"]').trigger('click')
+    await nextTick()
+    expect(app.wrapper.find('[data-testid="print-options-panel"]').exists()).toBe(true)
     await app.wrapper.get('[data-testid="print-key-select"]').setValue('A')
     await app.wrapper.get('[data-testid="print-capo-select"]').setValue('2')
     await nextTick()
@@ -181,7 +187,9 @@ describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
       'Sunday Service · #2 of 3',
     )
 
-    // Turn TOC off -> first printable chart (position #2) must NOT get print-page-break!
+    // Open Options and turn TOC off -> first printable chart (position #2) must NOT get print-page-break!
+    await app.wrapper.get('[data-testid="print-options-toggle"]').trigger('click')
+    await nextTick()
     await app.wrapper.get('[data-testid="print-booklet-toc-toggle"]').trigger('click')
     await nextTick()
     expect(app.wrapper.find('[data-testid="booklet-toc"]').exists()).toBe(false)
@@ -209,11 +217,52 @@ describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
     await waitForSelector(app.wrapper.element as HTMLElement, "[data-testid='booklet-toc']")
     expect(app.wrapper.get('[data-testid="print-trigger"]').attributes('disabled')).toBeUndefined()
 
+    await app.wrapper.get('[data-testid="print-options-toggle"]').trigger('click')
+    await nextTick()
     await app.wrapper.get('[data-testid="print-booklet-toc-toggle"]').trigger('click')
     await nextTick()
     expect(app.wrapper.get('[data-testid="print-booklet-nothing"]').text()).toBe(
       t('print.bookletNothingToPrint'),
     )
     expect(app.wrapper.get('[data-testid="print-trigger"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('offers Open in Safari with full query options when running inside an iOS standalone Home Screen PWA', async () => {
+    const uaSpy = vi
+      .spyOn(window.navigator, 'userAgent', 'get')
+      .mockReturnValue(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+      )
+    Object.defineProperty(window.navigator, 'standalone', { configurable: true, value: true })
+    try {
+      const source = '{title: Grace Alone}\n{key: G}\n[G]Grace [C]alone'
+      const arrId = '60000000-0000-4000-8000-000000000001'
+      app = await libraryApp(
+        [song(1, { title: 'Grace Alone' }), chart(1, 1, source, 'Acoustic')],
+        `/songs/${songId(1)}/print?arrangement=${arrId}&key=A&capo=2&columns=2&size=compact`,
+      )
+      await waitForSelector(
+        app.wrapper.element as HTMLElement,
+        "[data-testid='print-sheet-single']",
+      )
+
+      expect(app.wrapper.find('[data-testid="print-trigger"]').exists()).toBe(false)
+      const safariLink = app.wrapper.get('[data-testid="print-open-safari"]')
+      expect(safariLink.attributes('target')).toBe('_blank')
+      const href = safariLink.attributes('href') ?? ''
+      expect(href).toContain('key=A')
+      expect(href).toContain('capo=2')
+      expect(href).toContain('columns=2')
+      expect(href).toContain('size=compact')
+      expect(app.wrapper.get('[data-testid="print-ios-standalone-hint"]').text()).toBe(
+        t('print.iosStandaloneHint'),
+      )
+      expect(app.wrapper.get('[data-testid="print-chart-key"]').text()).toBe('A · Capo 2 (G)')
+      expect(app.wrapper.get('[data-print-chart]').attributes('data-print-columns')).toBe('2')
+      expect(app.wrapper.get('[data-print-chart]').attributes('data-print-size')).toBe('compact')
+    } finally {
+      uaSpy.mockRestore()
+      Reflect.deleteProperty(window.navigator, 'standalone')
+    }
   })
 })

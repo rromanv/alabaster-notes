@@ -1288,12 +1288,17 @@ export const proposed = {
   // Slice E3: Print & PDF export (BAK-06)
   'print.title': 'Print & PDF',
   'print.action.printNow': 'Print / Save PDF',
+  'print.action.printShort': 'Print / PDF',
+  'print.action.openInSafari': 'Open in Safari',
+  'print.action.options': 'Options',
   'print.action.floorSheet': 'Print Stage Floor Sheet',
   'print.action.booklet': 'Print Chart Booklet',
   'print.group.printExport': 'Print & Export',
   'print.backToSong': 'Back to Song',
   'print.backToSetlist': 'Back to Setlist',
   'print.pdfHint': 'Use your browser’s print dialog to print or save a PDF.',
+  'print.iosStandaloneHint':
+    'iPhone and iPad Home Screen apps can’t open the print dialog directly. Open this view in Safari to print or save a PDF.',
   'print.nonDestructiveNote':
     'Changes here are for printing only. Your saved arrangement stays untouched.',
   'print.unavailable':
@@ -1325,8 +1330,6 @@ export const proposed = {
   'print.option.columns': 'Columns',
   'print.option.oneColumn': '1 column',
   'print.option.twoColumns': '2 columns',
-  'print.option.twoColumnsMobileHint':
-    'Two-column layout applies on wider screens and when printing.',
   'print.option.textSize': 'Text size',
   'print.option.sizeCompact': 'Compact',
   'print.option.sizeStandard': 'Standard',

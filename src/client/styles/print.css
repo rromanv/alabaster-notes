@@ -163,9 +163,64 @@
   line-height: 1.55;
 }
 
+/*
+ * Unlayered 2-column chart layout: renders 2 columns on all screen sizes (including phones)
+ * and in @media print so selecting "2 columns" immediately previews the printed layout.
+ */
+[data-print-columns='2'] [data-testid='chart'] {
+  column-count: 2;
+  column-gap: 0.625rem;
+}
+
+[data-print-columns='2'] [data-testid='chart'] > section {
+  -webkit-column-break-inside: avoid;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+@media screen and (max-width: 767px) {
+  [data-print-paper] [data-print-columns='2'][data-print-size='compact'] [data-testid='chart'] {
+    font-size: 7.5pt;
+    line-height: 1.3;
+  }
+
+  [data-print-paper] [data-print-columns='2'][data-print-size='standard'] [data-testid='chart'] {
+    font-size: 8.5pt;
+    line-height: 1.35;
+  }
+
+  [data-print-paper] [data-print-columns='2'][data-print-size='large'] [data-testid='chart'] {
+    font-size: 9.5pt;
+    line-height: 1.4;
+  }
+
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart'] > section {
+    margin-bottom: 0.5rem;
+  }
+
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'] {
+    padding: 0.45rem 0.55rem;
+    border-radius: 0.5rem;
+  }
+
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-section-card'] > h3 {
+    margin-bottom: 0.35rem;
+    font-size: 0.625rem;
+  }
+
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-unit'] {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  [data-print-paper] [data-print-columns='2'] [data-testid='chart-text'] {
+    white-space: pre-wrap;
+  }
+}
+
 @media (min-width: 768px) {
   [data-print-columns='2'] [data-testid='chart'] {
-    column-count: 2;
     column-gap: 6mm;
   }
 }

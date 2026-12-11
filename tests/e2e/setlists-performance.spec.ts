@@ -949,8 +949,12 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByTestId('song-more').click()
     await page.getByTestId('song-print').click()
     await expect(page.getByTestId('print-sheet-single')).toBeVisible()
+    // Options drawer starts collapsed so the chart preview leads immediately
+    await expect(page.getByTestId('print-options-panel')).toHaveCount(0)
 
-    // Transpose to A + Guitar Capo 2, verify computed font-size toggle overrides ChartView's text-base
+    // Open Options, transpose to A + Guitar Capo 2, verify computed font-size toggle overrides ChartView's text-base
+    await page.getByTestId('print-options-toggle').click()
+    await expect(page.getByTestId('print-options-panel')).toBeVisible()
     await page.getByTestId('print-key-select').selectOption('A')
     await page.getByTestId('print-capo-select').selectOption('2')
     await expect(page.getByTestId('print-chart-key')).toHaveText('A · Capo 2 (G)')
@@ -966,16 +970,43 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize))
     expect(largePx).toBeGreaterThan(compactPx)
 
-    // Enable 2 columns, check axe & zero horizontal overflow across 390 / 820 / 1280 px
+    // Enable 2 columns, check axe & zero horizontal overflow across 390 / 820 / 1280 px,
+    // plus verify 2 columns render immediately and Key controls stay on 1 row at 390 px!
     await page.getByTestId('print-columns-2').click()
     expect(await seriousAxeViolations(page, 'e3-single-print-dark')).toEqual([])
     for (const width of [390, 820, 1280]) {
       await page.setViewportSize({ width, height: 900 })
-      const overflow = await page.evaluate(
-        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      )
-      expect(overflow).toBeLessThanOrEqual(0)
+      const metrics = await page.evaluate(() => {
+        const chartEl = document.querySelector<HTMLElement>("[data-testid='chart']")
+        const down = document.querySelector<HTMLElement>("[data-testid='print-transpose-down']")
+        const select = document.querySelector<HTMLElement>("[data-testid='print-key-select']")
+        const up = document.querySelector<HTMLElement>("[data-testid='print-transpose-up']")
+        return {
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          chartColumns: chartEl ? getComputedStyle(chartEl).columnCount : null,
+          downTop: down ? down.getBoundingClientRect().top : null,
+          selectTop: select ? select.getBoundingClientRect().top : null,
+          upTop: up ? up.getBoundingClientRect().top : null,
+        }
+      })
+      expect(metrics.overflow).toBeLessThanOrEqual(0)
+      expect(metrics.chartColumns).toBe('2')
+      expect(metrics.downTop).not.toBeNull()
+      expect(metrics.selectTop).not.toBeNull()
+      expect(metrics.upTop).not.toBeNull()
+      expect(Math.abs((metrics.downTop ?? 0) - (metrics.selectTop ?? 0))).toBeLessThanOrEqual(4)
+      expect(Math.abs((metrics.upTop ?? 0) - (metrics.selectTop ?? 0))).toBeLessThanOrEqual(4)
     }
+
+    // Collapse Options back on 390 px mobile -> header stays compact so preview leads above the fold
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.getByTestId('print-options-toggle').click()
+    await expect(page.getByTestId('print-options-panel')).toHaveCount(0)
+    const collapsedToolbarHeight = await page
+      .getByTestId('print-toolbar')
+      .evaluate((el) => el.getBoundingClientRect().height)
+    expect(collapsedToolbarHeight).toBeLessThan(160)
+    await page.setViewportSize({ width: 1280, height: 900 })
 
     // Trigger window.print()
     await page.getByTestId('print-trigger').click()
@@ -1114,6 +1145,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
 
     // Turn TOC OFF -> entry #1 is missing, so Song #2 must start on page 1 (2 exact Letter pages!)
     await page.emulateMedia({ media: 'screen' })
+    await page.getByTestId('print-options-toggle').click()
     await page.getByTestId('print-booklet-toc-toggle').click()
     await expect(page.getByTestId('booklet-toc')).toHaveCount(0)
     await page.emulateMedia({ media: 'print' })

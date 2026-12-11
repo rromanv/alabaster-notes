@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { ArrowLeft, Minus, Plus, Printer, RotateCcw } from '@lucide/vue'
+import {
+  ArrowLeft,
+  ExternalLink,
+  Minus,
+  Plus,
+  Printer,
+  RotateCcw,
+  SlidersHorizontal,
+} from '@lucide/vue'
 import { useTitle } from '@vueuse/core'
 import { computed, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -25,10 +33,15 @@ import type { ChartNotice } from '@/music'
 import type { InstrumentId } from '@/performance/key-state'
 import {
   buildFloorSheetPages,
+  buildSetlistPrintQuery,
   buildSetlistPrintTitle,
+  buildSinglePrintQuery,
   buildSinglePrintTitle,
+  formatPrintKeySummary,
   formatSetlistRuntimeSummary,
+  isIosStandalonePwa,
   parseSetlistPrintMode,
+  parseSetlistPrintQuery,
   parseSinglePrintQuery,
   type PrintColumns,
   type PrintDisplay,
@@ -56,9 +69,15 @@ const setlistDetail = useSetlistDetail(setlistId)
 const headingEl = useTemplateRef<HTMLElement>('headingEl')
 useRouteHeading(headingEl)
 
+const initialSingleQuery = parseSinglePrintQuery(route.query)
+const initialSetlistQuery = parseSetlistPrintQuery(route.query)
+const initialQueryInstrument = isSetlistRoute.value
+  ? initialSetlistQuery.instrument
+  : initialSingleQuery.instrument
+
 const instrumentPref = usePreference('instrument')
-const printInstrument = ref<InstrumentId>('guitar')
-const instrumentTouched = ref(false)
+const printInstrument = ref<InstrumentId>(initialQueryInstrument ?? 'guitar')
+const instrumentTouched = ref(initialQueryInstrument !== null)
 
 watch(
   () => instrumentPref.value.value,
@@ -73,6 +92,8 @@ const parseCache = shallowRef<ChartParseCache | null>(null)
 const loadingEngine = ref(true)
 const engineLoadFailed = ref(false)
 const printError = ref<string | null>(null)
+const optionsOpen = ref(false)
+const iosStandalonePwa = isIosStandalonePwa()
 
 let unmounted = false
 onUnmounted(() => {
@@ -100,24 +121,29 @@ onMounted(() => {
   void loadPrepareModule()
 })
 
-// --- Single Chart print state ---
-const initialSingleQuery = parseSinglePrintQuery(route.query)
+// --- Single Chart & shared print state ---
 const selectedArrangementId = ref<string | null>(initialSingleQuery.arrangementId)
 const sessionKey = ref<string | null | undefined>(
   initialSingleQuery.key === null ? undefined : initialSingleQuery.key,
 )
-const sessionSemitones = ref(0)
+const sessionSemitones = ref(initialSingleQuery.shift)
 const sessionCapo = ref<number | null>(initialSingleQuery.capo)
-const displayMode = ref<PrintDisplay>(initialSingleQuery.display)
-const columns = ref<PrintColumns>(1)
-const textSize = ref<PrintTextSize>('standard')
+const displayMode = ref<PrintDisplay>(
+  isSetlistRoute.value ? initialSetlistQuery.display : initialSingleQuery.display,
+)
+const columns = ref<PrintColumns>(
+  isSetlistRoute.value ? initialSetlistQuery.columns : initialSingleQuery.columns,
+)
+const textSize = ref<PrintTextSize>(
+  isSetlistRoute.value ? initialSetlistQuery.size : initialSingleQuery.size,
+)
 
 // --- Setlist print state ---
-const setlistMode = ref<SetlistPrintMode>(parseSetlistPrintMode(route.query))
-const includeToc = ref(true)
-const showTiming = ref(true)
-const showCues = ref(true)
-const showSetlistNotes = ref(true)
+const setlistMode = ref<SetlistPrintMode>(initialSetlistQuery.mode)
+const includeToc = ref(initialSetlistQuery.includeToc)
+const showTiming = ref(initialSetlistQuery.showTiming)
+const showCues = ref(initialSetlistQuery.showCues)
+const showSetlistNotes = ref(initialSetlistQuery.showNotes)
 
 watch(
   () => route.query,
@@ -398,6 +424,92 @@ function onTextSizeChange(value: unknown): void {
   }
 }
 
+const hasOptionsPanel = computed(() =>
+  isSetlistRoute.value
+    ? setlist.value !== null && setlistEntries.value.length > 0
+    : preparedSingle.value !== null,
+)
+
+const textSizeLabel = computed(() => {
+  if (textSize.value === 'compact') return t('print.option.sizeCompact')
+  if (textSize.value === 'large') return t('print.option.sizeLarge')
+  return t('print.option.sizeStandard')
+})
+
+const activeOptionsSummary = computed(() => {
+  const sep = ` ${t('print.meta.separator')} `
+  const instLabel =
+    printInstrument.value === 'piano' ? t('instrument.piano') : t('instrument.guitar')
+  if (!isSetlistRoute.value) {
+    const single = preparedSingle.value
+    if (single === null) return null
+    const parts: string[] = []
+    const keyText =
+      formatPrintKeySummary(single.soundingKeyLabel, single.effectiveCapo, single.shapeKeyLabel) ??
+      singleShiftLabel.value
+    if (keyText !== null) parts.push(keyText)
+    parts.push(instLabel)
+    if (displayMode.value === 'lyricsOnly') parts.push(t('print.option.lyricsOnly'))
+    parts.push(columns.value === 2 ? t('print.option.twoColumns') : t('print.option.oneColumn'))
+    parts.push(textSizeLabel.value)
+    return parts.join(sep)
+  }
+  if (setlist.value === null || setlistEntries.value.length === 0) return null
+  if (setlistMode.value === 'floor') return instLabel
+  const parts = [
+    instLabel,
+    ...(displayMode.value === 'lyricsOnly' ? [t('print.option.lyricsOnly')] : []),
+    columns.value === 2 ? t('print.option.twoColumns') : t('print.option.oneColumn'),
+    textSizeLabel.value,
+  ]
+  return parts.join(sep)
+})
+
+const safariPrintHref = computed(() => {
+  const resolved = isSetlistRoute.value
+    ? router.resolve({
+        name: 'setlist-print',
+        params: { setlistId: setlistId.value },
+        query: buildSetlistPrintQuery({
+          mode: setlistMode.value,
+          instrument: printInstrument.value,
+          display: displayMode.value,
+          columns: columns.value,
+          size: textSize.value,
+          includeToc: includeToc.value,
+          showTiming: showTiming.value,
+          showCues: showCues.value,
+          showNotes: showSetlistNotes.value,
+        }),
+      })
+    : router.resolve({
+        name: 'song-print',
+        params: { songId: songId.value },
+        query: buildSinglePrintQuery({
+          arrangementId: activeArrangement.value?.id ?? null,
+          key:
+            preparedSingle.value?.soundingKeyLabel &&
+            preparedSingle.value.soundingKeyLabel !== preparedSingle.value.openingKeyLabel
+              ? preparedSingle.value.soundingKeyLabel
+              : null,
+          shift: preparedSingle.value?.openingKeyLabel === null ? sessionSemitones.value : 0,
+          capo: preparedSingle.value?.capoApplicable ? preparedSingle.value.effectiveCapo : null,
+          instrument: printInstrument.value,
+          display: displayMode.value,
+          columns: columns.value,
+          size: textSize.value,
+        }),
+      })
+  if (
+    typeof window !== 'undefined' &&
+    window.location.origin &&
+    window.location.origin !== 'null'
+  ) {
+    return new URL(resolved.href, window.location.origin).href
+  }
+  return resolved.href
+})
+
 function onPrintNow(): void {
   printError.value = null
   if (!canPrint.value) return
@@ -414,355 +526,258 @@ function onPrintNow(): void {
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-4xl flex-col gap-6 print:block print:max-w-none">
+  <div class="mx-auto flex w-full max-w-4xl flex-col gap-3 sm:gap-5 print:block print:max-w-none">
     <LibraryGate>
-      <!-- Screen-only toolbar -->
+      <!-- Compact screen-only toolbar: content leads immediately; Options expand on demand -->
       <header
-        class="flex flex-col gap-4 rounded-xl border bg-card p-4 print:hidden"
+        class="flex flex-col gap-2.5 rounded-xl border bg-card p-3 sm:p-4 print:hidden"
         data-testid="print-toolbar"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <RouterLink
             :to="backLocation"
             replace
-            :class="cn(buttonVariants({ variant: 'ghost' }), 'min-h-11 px-2.5')"
+            :aria-label="backLabel"
+            :class="cn(buttonVariants({ variant: 'ghost' }), 'min-h-11 shrink-0 px-2 sm:px-2.5')"
             data-testid="print-back"
           >
             <ArrowLeft class="size-4" aria-hidden="true" />
-            <span>{{ backLabel }}</span>
+            <span class="sm:hidden">{{ t('action.back') }}</span>
+            <span class="hidden sm:inline">{{ backLabel }}</span>
           </RouterLink>
 
-          <Button
-            type="button"
-            class="min-h-11 px-4"
-            :disabled="!canPrint"
-            data-testid="print-trigger"
-            @click="onPrintNow"
-          >
-            <Printer aria-hidden="true" />
-            <span>{{ t('print.action.printNow') }}</span>
-          </Button>
+          <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <Button
+              v-if="hasOptionsPanel"
+              type="button"
+              :variant="optionsOpen ? 'secondary' : 'outline'"
+              class="min-h-11 shrink-0 px-2.5 sm:px-3"
+              :aria-expanded="optionsOpen"
+              aria-controls="print-options-panel"
+              data-testid="print-options-toggle"
+              @click="optionsOpen = !optionsOpen"
+            >
+              <SlidersHorizontal class="size-4" aria-hidden="true" />
+              <span>{{ t('print.action.options') }}</span>
+            </Button>
+
+            <a
+              v-if="iosStandalonePwa && canPrint"
+              :href="safariPrintHref"
+              target="_blank"
+              rel="noopener noreferrer"
+              :class="cn(buttonVariants(), 'min-h-11 shrink-0 px-3 sm:px-4')"
+              data-testid="print-open-safari"
+            >
+              <ExternalLink class="size-4" aria-hidden="true" />
+              <span>{{ t('print.action.openInSafari') }}</span>
+            </a>
+            <Button
+              v-else-if="iosStandalonePwa"
+              type="button"
+              class="min-h-11 shrink-0 px-3 sm:px-4"
+              disabled
+              data-testid="print-open-safari"
+            >
+              <ExternalLink class="size-4" aria-hidden="true" />
+              <span>{{ t('print.action.openInSafari') }}</span>
+            </Button>
+            <Button
+              v-else
+              type="button"
+              class="min-h-11 shrink-0 px-3 sm:px-4"
+              :disabled="!canPrint"
+              :aria-label="t('print.action.printNow')"
+              data-testid="print-trigger"
+              @click="onPrintNow"
+            >
+              <Printer class="size-4" aria-hidden="true" />
+              <span class="sm:hidden">{{ t('print.action.printShort') }}</span>
+              <span class="hidden sm:inline">{{ t('print.action.printNow') }}</span>
+            </Button>
+          </div>
         </div>
 
-        <div class="flex flex-col gap-1">
-          <h1
-            ref="headingEl"
-            tabindex="-1"
-            class="text-xl font-semibold tracking-tight text-foreground"
-            data-testid="print-heading"
-          >
-            {{ t('print.title') }}
-          </h1>
-          <p class="text-sm text-muted-foreground">{{ t('print.pdfHint') }}</p>
-          <p
-            v-if="!isSetlistRoute && preparedSingle !== null"
-            class="text-xs text-muted-foreground"
-          >
-            {{ t('print.nonDestructiveNote') }}
-          </p>
-        </div>
-
-        <LiveRegion role="alert" :text="printError" class="text-sm text-destructive" />
-
-        <!-- Single Chart controls -->
-        <div
-          v-if="!isSetlistRoute && preparedSingle !== null"
-          class="flex flex-wrap items-end gap-3 border-t pt-3"
-          data-testid="print-single-controls"
-        >
-          <label
-            v-if="arrangements.length > 1 && activeArrangement !== null"
-            class="flex min-w-40 flex-col gap-1 text-xs font-medium text-muted-foreground"
-          >
-            <span>{{ t('print.option.arrangement') }}</span>
-            <NativeSelect
-              :model-value="activeArrangement.id"
-              data-testid="print-arrangement-select"
-              @update:model-value="onArrangementChange"
+        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <div class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <h1
+              ref="headingEl"
+              tabindex="-1"
+              class="text-base font-semibold tracking-tight text-foreground"
+              data-testid="print-heading"
             >
-              <option v-for="arr in arrangements" :key="arr.id" :value="arr.id">
-                {{ arr.name }}
-              </option>
-            </NativeSelect>
-          </label>
-
-          <div class="flex flex-col gap-1">
-            <span class="text-xs font-medium text-muted-foreground">{{
-              t('print.option.key')
-            }}</span>
-            <div class="flex flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                class="size-11"
-                :aria-label="t('print.option.keyDown')"
-                data-testid="print-transpose-down"
-                @click="onStepSemitone(-1)"
-              >
-                <Minus aria-hidden="true" />
-              </Button>
-              <NativeSelect
-                v-if="preparedSingle.openingKeyLabel !== null"
-                class="min-w-32"
-                :aria-label="t('print.option.key')"
-                :model-value="displayedKeySelectValue"
-                data-testid="print-key-select"
-                @update:model-value="onKeySelect"
-              >
-                <option value="">
-                  {{ format('setlist.entry.keyOriginal', { key: preparedSingle.openingKeyLabel }) }}
-                </option>
-                <option v-for="k in singleSelectableKeys" :key="k" :value="k">{{ k }}</option>
-              </NativeSelect>
-              <span
-                v-else
-                class="inline-flex min-h-11 min-w-20 items-center justify-center rounded-md border bg-background px-2.5 text-sm font-medium tabular-nums"
-                data-testid="print-keyless-shift"
-              >
-                {{ singleShiftLabel ?? t('setlist.entry.keyOriginalUnset') }}
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                class="size-11"
-                :aria-label="t('print.option.keyUp')"
-                data-testid="print-transpose-up"
-                @click="onStepSemitone(1)"
-              >
-                <Plus aria-hidden="true" />
-              </Button>
-            </div>
+              {{ t('print.title') }}
+            </h1>
+            <p
+              v-if="activeOptionsSummary"
+              class="text-xs text-muted-foreground tabular-nums"
+              data-testid="print-options-summary"
+            >
+              {{ activeOptionsSummary }}
+            </p>
           </div>
 
-          <div class="flex flex-col gap-1">
-            <span id="print-single-inst" class="text-xs font-medium text-muted-foreground">
-              {{ t('print.option.instrument') }}
-            </span>
-            <ToggleGroup
-              type="single"
-              variant="filter"
-              :model-value="printInstrument"
-              aria-labelledby="print-single-inst"
-              data-testid="print-instrument"
-              @update:model-value="onInstrumentChange"
-            >
-              <ToggleGroupItem value="guitar" data-testid="print-instrument-guitar">
-                {{ t('instrument.guitar') }}
-              </ToggleGroupItem>
-              <ToggleGroupItem value="piano" data-testid="print-instrument-piano">
-                {{ t('instrument.piano') }}
-              </ToggleGroupItem>
-            </ToggleGroup>
-          </div>
-
-          <label
-            v-if="preparedSingle.capoApplicable"
-            class="flex min-w-28 flex-col gap-1 text-xs font-medium text-muted-foreground"
-            data-testid="print-capo-field"
+          <ToggleGroup
+            v-if="isSetlistRoute && setlist !== null && setlistEntries.length > 0"
+            type="single"
+            variant="filter"
+            :model-value="setlistMode"
+            :aria-label="t('print.mode.label')"
+            data-testid="print-setlist-mode"
+            @update:model-value="onModeChange"
           >
-            <span>{{ t('print.option.capo') }}</span>
-            <NativeSelect
-              :model-value="String(preparedSingle.effectiveCapo)"
-              data-testid="print-capo-select"
-              @update:model-value="onCapoSelect"
-            >
-              <option v-for="fret in capoOptions" :key="fret" :value="String(fret)">
-                {{
-                  fret === 0
-                    ? t('print.option.capoNone')
-                    : format('setlist.entry.capoFret', { fret })
-                }}
-              </option>
-            </NativeSelect>
-          </label>
-
-          <div class="flex flex-col gap-1">
-            <span id="print-single-show" class="text-xs font-medium text-muted-foreground">
-              {{ t('print.option.display') }}
-            </span>
-            <ToggleGroup
-              type="single"
-              variant="filter"
-              :model-value="displayMode"
-              aria-labelledby="print-single-show"
-              data-testid="print-display"
-              @update:model-value="onDisplayChange"
-            >
-              <ToggleGroupItem value="chordsAndLyrics" data-testid="print-display-chords">
-                {{ t('print.option.chordsAndLyrics') }}
-              </ToggleGroupItem>
-              <ToggleGroupItem value="lyricsOnly" data-testid="print-display-lyrics">
-                {{ t('print.option.lyricsOnly') }}
-              </ToggleGroupItem>
-            </ToggleGroup>
-          </div>
-
-          <div class="flex flex-col gap-1">
-            <span id="print-single-cols" class="text-xs font-medium text-muted-foreground">
-              {{ t('print.option.columns') }}
-            </span>
-            <ToggleGroup
-              type="single"
-              variant="filter"
-              :model-value="String(columns)"
-              aria-labelledby="print-single-cols"
-              data-testid="print-columns"
-              @update:model-value="onColumnsChange"
-            >
-              <ToggleGroupItem value="1" data-testid="print-columns-1">
-                {{ t('print.option.oneColumn') }}
-              </ToggleGroupItem>
-              <ToggleGroupItem value="2" data-testid="print-columns-2">
-                {{ t('print.option.twoColumns') }}
-              </ToggleGroupItem>
-            </ToggleGroup>
-          </div>
-
-          <div class="flex flex-col gap-1">
-            <span id="print-single-size" class="text-xs font-medium text-muted-foreground">
-              {{ t('print.option.textSize') }}
-            </span>
-            <ToggleGroup
-              type="single"
-              variant="filter"
-              :model-value="textSize"
-              aria-labelledby="print-single-size"
-              data-testid="print-text-size"
-              @update:model-value="onTextSizeChange"
-            >
-              <ToggleGroupItem value="compact" data-testid="print-size-compact">
-                {{ t('print.option.sizeCompact') }}
-              </ToggleGroupItem>
-              <ToggleGroupItem value="standard" data-testid="print-size-standard">
-                {{ t('print.option.sizeStandard') }}
-              </ToggleGroupItem>
-              <ToggleGroupItem value="large" data-testid="print-size-large">
-                {{ t('print.option.sizeLarge') }}
-              </ToggleGroupItem>
-            </ToggleGroup>
-          </div>
-
-          <Button
-            v-if="hasSingleChanges"
-            type="button"
-            variant="outline"
-            class="min-h-11"
-            data-testid="print-reset-single"
-            @click="onResetSingle"
-          >
-            <RotateCcw aria-hidden="true" />
-            <span>{{ t('print.option.reset') }}</span>
-          </Button>
+            <ToggleGroupItem value="floor" data-testid="print-mode-floor">
+              {{ t('print.mode.floor') }}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="booklet" data-testid="print-mode-booklet">
+              {{ t('print.mode.booklet') }}
+            </ToggleGroupItem>
+          </ToggleGroup>
         </div>
 
         <p
-          v-if="!isSetlistRoute && columns === 2"
-          class="text-xs text-muted-foreground md:hidden"
-          data-testid="print-two-col-hint"
+          v-if="iosStandalonePwa"
+          class="text-xs text-muted-foreground"
+          data-testid="print-ios-standalone-hint"
         >
-          {{ t('print.option.twoColumnsMobileHint') }}
+          {{ t('print.iosStandaloneHint') }}
         </p>
 
-        <Alert
-          v-for="(notice, idx) in singleNotices"
-          :key="`single-notice-${idx}`"
-          role="status"
-          class="text-sm"
-          data-testid="print-toolbar-notice"
-        >
-          <p>{{ notice }}</p>
-        </Alert>
+        <LiveRegion role="alert" :text="printError" class="text-sm text-destructive" />
 
-        <!-- Setlist controls -->
+        <!-- Collapsible print options panel -->
         <div
-          v-if="isSetlistRoute && setlist !== null && setlistEntries.length > 0"
-          class="flex flex-wrap items-end gap-3 border-t pt-3"
-          data-testid="print-setlist-controls"
+          v-if="optionsOpen && hasOptionsPanel"
+          id="print-options-panel"
+          class="flex flex-col gap-3 border-t pt-3"
+          data-testid="print-options-panel"
         >
-          <div class="flex flex-col gap-1">
-            <span id="print-mode-label" class="text-xs font-medium text-muted-foreground">
-              {{ t('print.mode.label') }}
-            </span>
-            <ToggleGroup
-              type="single"
-              variant="filter"
-              :model-value="setlistMode"
-              aria-labelledby="print-mode-label"
-              data-testid="print-setlist-mode"
-              @update:model-value="onModeChange"
-            >
-              <ToggleGroupItem value="floor" data-testid="print-mode-floor">
-                {{ t('print.mode.floor') }}
-              </ToggleGroupItem>
-              <ToggleGroupItem value="booklet" data-testid="print-mode-booklet">
-                {{ t('print.mode.booklet') }}
-              </ToggleGroupItem>
-            </ToggleGroup>
-          </div>
-
-          <div class="flex flex-col gap-1">
-            <span id="print-setlist-inst" class="text-xs font-medium text-muted-foreground">
-              {{ t('print.option.instrument') }}
-            </span>
-            <ToggleGroup
-              type="single"
-              variant="filter"
-              :model-value="printInstrument"
-              aria-labelledby="print-setlist-inst"
-              data-testid="print-instrument"
-              @update:model-value="onInstrumentChange"
-            >
-              <ToggleGroupItem value="guitar" data-testid="print-instrument-guitar">
-                {{ t('instrument.guitar') }}
-              </ToggleGroupItem>
-              <ToggleGroupItem value="piano" data-testid="print-instrument-piano">
-                {{ t('instrument.piano') }}
-              </ToggleGroupItem>
-            </ToggleGroup>
-          </div>
-
-          <template v-if="setlistMode === 'floor'">
-            <label class="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
-              <Checkbox
-                :model-value="showTiming"
-                data-testid="print-floor-timing-toggle"
-                @update:model-value="(v) => (showTiming = v === true)"
-              />
-              <span>{{ t('print.option.showTiming') }}</span>
-            </label>
-            <label class="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
-              <Checkbox
-                :model-value="showCues"
-                data-testid="print-floor-cues-toggle"
-                @update:model-value="(v) => (showCues = v === true)"
-              />
-              <span>{{ t('print.option.showCues') }}</span>
-            </label>
+          <!-- Single Chart controls -->
+          <div
+            v-if="!isSetlistRoute && preparedSingle !== null"
+            class="flex flex-wrap items-end gap-3"
+            data-testid="print-single-controls"
+          >
             <label
-              v-if="setlist.notes"
-              class="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm"
+              v-if="arrangements.length > 1 && activeArrangement !== null"
+              class="flex min-w-40 flex-col gap-1 text-xs font-medium text-muted-foreground"
             >
-              <Checkbox
-                :model-value="showSetlistNotes"
-                data-testid="print-floor-notes-toggle"
-                @update:model-value="(v) => (showSetlistNotes = v === true)"
-              />
-              <span>{{ t('print.option.showNotes') }}</span>
+              <span>{{ t('print.option.arrangement') }}</span>
+              <NativeSelect
+                :model-value="activeArrangement.id"
+                data-testid="print-arrangement-select"
+                @update:model-value="onArrangementChange"
+              >
+                <option v-for="arr in arrangements" :key="arr.id" :value="arr.id">
+                  {{ arr.name }}
+                </option>
+              </NativeSelect>
             </label>
-          </template>
 
-          <template v-else>
+            <div class="flex w-full flex-col gap-1 sm:w-auto">
+              <span class="text-xs font-medium text-muted-foreground">{{
+                t('print.option.key')
+              }}</span>
+              <div class="flex flex-nowrap items-center gap-1.5" data-testid="print-key-row">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  class="size-11 shrink-0"
+                  :aria-label="t('print.option.keyDown')"
+                  data-testid="print-transpose-down"
+                  @click="onStepSemitone(-1)"
+                >
+                  <Minus aria-hidden="true" />
+                </Button>
+                <NativeSelect
+                  v-if="preparedSingle.openingKeyLabel !== null"
+                  class="min-w-0 flex-1 sm:w-40 sm:flex-none"
+                  :aria-label="t('print.option.key')"
+                  :model-value="displayedKeySelectValue"
+                  data-testid="print-key-select"
+                  @update:model-value="onKeySelect"
+                >
+                  <option value="">
+                    {{
+                      format('setlist.entry.keyOriginal', { key: preparedSingle.openingKeyLabel })
+                    }}
+                  </option>
+                  <option v-for="k in singleSelectableKeys" :key="k" :value="k">{{ k }}</option>
+                </NativeSelect>
+                <span
+                  v-else
+                  class="inline-flex min-h-11 min-w-0 flex-1 items-center justify-center rounded-md border bg-background px-2.5 text-sm font-medium tabular-nums sm:w-28 sm:flex-none"
+                  data-testid="print-keyless-shift"
+                >
+                  {{ singleShiftLabel ?? t('setlist.entry.keyOriginalUnset') }}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  class="size-11 shrink-0"
+                  :aria-label="t('print.option.keyUp')"
+                  data-testid="print-transpose-up"
+                  @click="onStepSemitone(1)"
+                >
+                  <Plus aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+
             <div class="flex flex-col gap-1">
-              <span id="print-booklet-show" class="text-xs font-medium text-muted-foreground">
+              <span id="print-single-inst" class="text-xs font-medium text-muted-foreground">
+                {{ t('print.option.instrument') }}
+              </span>
+              <ToggleGroup
+                type="single"
+                variant="filter"
+                :model-value="printInstrument"
+                aria-labelledby="print-single-inst"
+                data-testid="print-instrument"
+                @update:model-value="onInstrumentChange"
+              >
+                <ToggleGroupItem value="guitar" data-testid="print-instrument-guitar">
+                  {{ t('instrument.guitar') }}
+                </ToggleGroupItem>
+                <ToggleGroupItem value="piano" data-testid="print-instrument-piano">
+                  {{ t('instrument.piano') }}
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+
+            <label
+              v-if="preparedSingle.capoApplicable"
+              class="flex flex-col gap-1 text-xs font-medium text-muted-foreground"
+              data-testid="print-capo-field"
+            >
+              <span>{{ t('print.option.capo') }}</span>
+              <NativeSelect
+                class="w-36"
+                :model-value="String(preparedSingle.effectiveCapo)"
+                data-testid="print-capo-select"
+                @update:model-value="onCapoSelect"
+              >
+                <option v-for="fret in capoOptions" :key="fret" :value="String(fret)">
+                  {{
+                    fret === 0
+                      ? t('print.option.capoNone')
+                      : format('setlist.entry.capoFret', { fret })
+                  }}
+                </option>
+              </NativeSelect>
+            </label>
+
+            <div class="flex flex-col gap-1">
+              <span id="print-single-show" class="text-xs font-medium text-muted-foreground">
                 {{ t('print.option.display') }}
               </span>
               <ToggleGroup
                 type="single"
                 variant="filter"
                 :model-value="displayMode"
-                aria-labelledby="print-booklet-show"
+                aria-labelledby="print-single-show"
                 data-testid="print-display"
                 @update:model-value="onDisplayChange"
               >
@@ -776,14 +791,14 @@ function onPrintNow(): void {
             </div>
 
             <div class="flex flex-col gap-1">
-              <span id="print-booklet-cols" class="text-xs font-medium text-muted-foreground">
+              <span id="print-single-cols" class="text-xs font-medium text-muted-foreground">
                 {{ t('print.option.columns') }}
               </span>
               <ToggleGroup
                 type="single"
                 variant="filter"
                 :model-value="String(columns)"
-                aria-labelledby="print-booklet-cols"
+                aria-labelledby="print-single-cols"
                 data-testid="print-columns"
                 @update:model-value="onColumnsChange"
               >
@@ -797,14 +812,14 @@ function onPrintNow(): void {
             </div>
 
             <div class="flex flex-col gap-1">
-              <span id="print-booklet-size" class="text-xs font-medium text-muted-foreground">
+              <span id="print-single-size" class="text-xs font-medium text-muted-foreground">
                 {{ t('print.option.textSize') }}
               </span>
               <ToggleGroup
                 type="single"
                 variant="filter"
                 :model-value="textSize"
-                aria-labelledby="print-booklet-size"
+                aria-labelledby="print-single-size"
                 data-testid="print-text-size"
                 @update:model-value="onTextSizeChange"
               >
@@ -820,23 +835,168 @@ function onPrintNow(): void {
               </ToggleGroup>
             </div>
 
-            <label class="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
-              <Checkbox
-                :model-value="includeToc"
-                data-testid="print-booklet-toc-toggle"
-                @update:model-value="(v) => (includeToc = v === true)"
-              />
-              <span>{{ t('print.option.includeToc') }}</span>
-            </label>
-          </template>
+            <Button
+              v-if="hasSingleChanges"
+              type="button"
+              variant="outline"
+              class="min-h-11"
+              data-testid="print-reset-single"
+              @click="onResetSingle"
+            >
+              <RotateCcw aria-hidden="true" />
+              <span>{{ t('print.option.reset') }}</span>
+            </Button>
+          </div>
+
+          <!-- Setlist controls -->
+          <div
+            v-if="isSetlistRoute && setlist !== null && setlistEntries.length > 0"
+            class="flex flex-wrap items-end gap-3"
+            data-testid="print-setlist-controls"
+          >
+            <div class="flex flex-col gap-1">
+              <span id="print-setlist-inst" class="text-xs font-medium text-muted-foreground">
+                {{ t('print.option.instrument') }}
+              </span>
+              <ToggleGroup
+                type="single"
+                variant="filter"
+                :model-value="printInstrument"
+                aria-labelledby="print-setlist-inst"
+                data-testid="print-instrument"
+                @update:model-value="onInstrumentChange"
+              >
+                <ToggleGroupItem value="guitar" data-testid="print-instrument-guitar">
+                  {{ t('instrument.guitar') }}
+                </ToggleGroupItem>
+                <ToggleGroupItem value="piano" data-testid="print-instrument-piano">
+                  {{ t('instrument.piano') }}
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+
+            <template v-if="setlistMode === 'floor'">
+              <label class="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                <Checkbox
+                  :model-value="showTiming"
+                  data-testid="print-floor-timing-toggle"
+                  @update:model-value="(v) => (showTiming = v === true)"
+                />
+                <span>{{ t('print.option.showTiming') }}</span>
+              </label>
+              <label class="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                <Checkbox
+                  :model-value="showCues"
+                  data-testid="print-floor-cues-toggle"
+                  @update:model-value="(v) => (showCues = v === true)"
+                />
+                <span>{{ t('print.option.showCues') }}</span>
+              </label>
+              <label
+                v-if="setlist.notes"
+                class="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm"
+              >
+                <Checkbox
+                  :model-value="showSetlistNotes"
+                  data-testid="print-floor-notes-toggle"
+                  @update:model-value="(v) => (showSetlistNotes = v === true)"
+                />
+                <span>{{ t('print.option.showNotes') }}</span>
+              </label>
+            </template>
+
+            <template v-else>
+              <div class="flex flex-col gap-1">
+                <span id="print-booklet-show" class="text-xs font-medium text-muted-foreground">
+                  {{ t('print.option.display') }}
+                </span>
+                <ToggleGroup
+                  type="single"
+                  variant="filter"
+                  :model-value="displayMode"
+                  aria-labelledby="print-booklet-show"
+                  data-testid="print-display"
+                  @update:model-value="onDisplayChange"
+                >
+                  <ToggleGroupItem value="chordsAndLyrics" data-testid="print-display-chords">
+                    {{ t('print.option.chordsAndLyrics') }}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="lyricsOnly" data-testid="print-display-lyrics">
+                    {{ t('print.option.lyricsOnly') }}
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              </div>
+
+              <div class="flex flex-col gap-1">
+                <span id="print-booklet-cols" class="text-xs font-medium text-muted-foreground">
+                  {{ t('print.option.columns') }}
+                </span>
+                <ToggleGroup
+                  type="single"
+                  variant="filter"
+                  :model-value="String(columns)"
+                  aria-labelledby="print-booklet-cols"
+                  data-testid="print-columns"
+                  @update:model-value="onColumnsChange"
+                >
+                  <ToggleGroupItem value="1" data-testid="print-columns-1">
+                    {{ t('print.option.oneColumn') }}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="2" data-testid="print-columns-2">
+                    {{ t('print.option.twoColumns') }}
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              </div>
+
+              <div class="flex flex-col gap-1">
+                <span id="print-booklet-size" class="text-xs font-medium text-muted-foreground">
+                  {{ t('print.option.textSize') }}
+                </span>
+                <ToggleGroup
+                  type="single"
+                  variant="filter"
+                  :model-value="textSize"
+                  aria-labelledby="print-booklet-size"
+                  data-testid="print-text-size"
+                  @update:model-value="onTextSizeChange"
+                >
+                  <ToggleGroupItem value="compact" data-testid="print-size-compact">
+                    {{ t('print.option.sizeCompact') }}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="standard" data-testid="print-size-standard">
+                    {{ t('print.option.sizeStandard') }}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="large" data-testid="print-size-large">
+                    {{ t('print.option.sizeLarge') }}
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              </div>
+
+              <label class="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                <Checkbox
+                  :model-value="includeToc"
+                  data-testid="print-booklet-toc-toggle"
+                  @update:model-value="(v) => (includeToc = v === true)"
+                />
+                <span>{{ t('print.option.includeToc') }}</span>
+              </label>
+            </template>
+          </div>
+
+          <p v-if="!isSetlistRoute || !iosStandalonePwa" class="text-xs text-muted-foreground">
+            {{ !isSetlistRoute ? t('print.nonDestructiveNote') : t('print.pdfHint') }}
+          </p>
         </div>
 
-        <p
-          v-if="isSetlistRoute && setlistMode === 'booklet' && columns === 2"
-          class="text-xs text-muted-foreground md:hidden"
+        <Alert
+          v-for="(notice, idx) in singleNotices"
+          :key="`single-notice-${idx}`"
+          role="status"
+          class="text-sm"
+          data-testid="print-toolbar-notice"
         >
-          {{ t('print.option.twoColumnsMobileHint') }}
-        </p>
+          <p>{{ notice }}</p>
+        </Alert>
 
         <p
           v-if="isSetlistRoute && setlistMode === 'floor' && floorPages.length > 1"

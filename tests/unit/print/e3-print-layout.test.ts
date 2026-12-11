@@ -7,13 +7,17 @@ import type { ResolvedSetlistEntry } from '@/db/library/live'
 import type { ArrangementRecord, SetlistEntryRecord, SongRecord } from '@/db/records'
 import {
   buildFloorSheetPages,
+  buildSetlistPrintQuery,
   buildSetlistPrintTitle,
+  buildSinglePrintQuery,
   buildSinglePrintTitle,
   CUE_UNIT_WEIGHT,
   formatPrintKeySummary,
   formatSetlistRuntimeSummary,
+  isIosStandalonePwa,
   MAX_FLOOR_UNITS_PER_PAGE,
   parseSetlistPrintMode,
+  parseSetlistPrintQuery,
   parseSinglePrintQuery,
   SETLIST_NOTES_UNITS,
   type FloorSheetRow,
@@ -391,28 +395,113 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
     )
   })
 
-  it('validates print URL query params safely', () => {
+  it('validates print URL query params and round-trips Safari handoff options safely', () => {
     expect(parseSetlistPrintMode({ mode: 'booklet' })).toBe('booklet')
     expect(parseSetlistPrintMode({ mode: 'invalid' })).toBe('floor')
     expect(
       parseSinglePrintQuery({
         arrangement: 'arr-1',
         key: 'F#m',
+        shift: '2',
         capo: '4',
+        instrument: 'piano',
         show: 'lyricsOnly',
+        columns: '2',
+        size: 'compact',
       }),
     ).toEqual({
       arrangementId: 'arr-1',
       key: 'F#m',
+      shift: 2,
       capo: 4,
+      instrument: 'piano',
       display: 'lyricsOnly',
+      columns: 2,
+      size: 'compact',
     })
-    expect(parseSinglePrintQuery({ key: 'NOT_A_KEY', capo: '99', show: 'other' })).toEqual({
+    expect(
+      parseSinglePrintQuery({
+        key: 'NOT_A_KEY',
+        shift: '99',
+        capo: '99',
+        instrument: 'drums',
+        show: 'other',
+        columns: '3',
+        size: 'huge',
+      }),
+    ).toEqual({
       arrangementId: null,
       key: null,
+      shift: 0,
       capo: null,
+      instrument: null,
       display: 'chordsAndLyrics',
+      columns: 1,
+      size: 'standard',
     })
+
+    const singleQuery = buildSinglePrintQuery({
+      arrangementId: 'arr-1',
+      key: 'A',
+      shift: 0,
+      capo: 2,
+      instrument: 'guitar',
+      display: 'lyricsOnly',
+      columns: 2,
+      size: 'large',
+    })
+    expect(parseSinglePrintQuery(singleQuery)).toEqual({
+      arrangementId: 'arr-1',
+      key: 'A',
+      shift: 0,
+      capo: 2,
+      instrument: 'guitar',
+      display: 'lyricsOnly',
+      columns: 2,
+      size: 'large',
+    })
+
+    const setlistQuery = buildSetlistPrintQuery({
+      mode: 'booklet',
+      instrument: 'piano',
+      display: 'lyricsOnly',
+      columns: 2,
+      size: 'compact',
+      includeToc: false,
+      showTiming: true,
+      showCues: true,
+      showNotes: true,
+    })
+    expect(parseSetlistPrintQuery(setlistQuery)).toEqual({
+      mode: 'booklet',
+      instrument: 'piano',
+      display: 'lyricsOnly',
+      columns: 2,
+      size: 'compact',
+      includeToc: false,
+      showTiming: true,
+      showCues: true,
+      showNotes: true,
+    })
+
+    const fakeStandaloneIos = {
+      navigator: {
+        standalone: true,
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+        maxTouchPoints: 5,
+      },
+      matchMedia: () => ({ matches: true }),
+    } as unknown as Window
+    const fakeSafariIos = {
+      navigator: {
+        standalone: false,
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+        maxTouchPoints: 5,
+      },
+      matchMedia: () => ({ matches: false }),
+    } as unknown as Window
+    expect(isIosStandalonePwa(fakeStandaloneIos)).toBe(true)
+    expect(isIosStandalonePwa(fakeSafariIos)).toBe(false)
   })
 
   it('enforces structural @media print rules in src/client/styles/print.css', () => {
@@ -422,6 +511,9 @@ describe('Slice E3: key summaries, document titles, query parsing & print.css co
     expect(PRINT_CSS).toContain('@media print {')
     expect(PRINT_CSS).toContain("[data-print-size='compact'] [data-testid='chart']")
     expect(PRINT_CSS).toContain("[data-print-size='large'] [data-testid='chart']")
+    expect(PRINT_CSS).toContain(
+      "[data-print-columns='2'] [data-testid='chart'] {\n  column-count: 2;",
+    )
     expect(PRINT_CSS).toContain(
       '.print-page-break {\n    break-before: page;\n    page-break-before: always;\n  }',
     )
