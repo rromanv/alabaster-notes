@@ -181,7 +181,7 @@ function onCloseAutoFocus(event: Event): void {
         </Button>
       </div>
 
-      <div class="flex min-h-36 items-center justify-center py-0.5">
+      <div class="flex h-44 items-center justify-center">
         <GuitarChordDiagram
           v-if="previewInstrument === 'guitar'"
           :diagram="props.selection.guitarDiagram"

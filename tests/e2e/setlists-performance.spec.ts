@@ -1252,19 +1252,23 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
 
     // Switch across all 5 notation systems on Song View
     const chords = () => page.getByTestId('chart-chord').allTextContents()
+    const pickSongNotation = async (system: string): Promise<void> => {
+      await page.getByTestId('song-notation').click()
+      await page.getByTestId(`song-notation-${system}`).click()
+    }
     expect(await chords()).toContain('D/F#')
 
-    await page.getByTestId('song-notation').selectOption('solfege')
+    await pickSongNotation('solfege')
     await expect(page.getByTestId('song-key-pill')).toHaveText('Sol')
     expect(await chords()).toContain('Re/Fa#')
 
-    await page.getByTestId('song-notation').selectOption('german')
+    await pickSongNotation('german')
     expect(await chords()).toContain('Hm7')
 
-    await page.getByTestId('song-notation').selectOption('nashville')
+    await pickSongNotation('nashville')
     expect(await chords()).toContain('5/7')
 
-    await page.getByTestId('song-notation').selectOption('roman')
+    await pickSongNotation('roman')
     expect(await chords()).toContain('V/7')
 
     // Tap custom-defined Cadd9 (`IVadd9`) -> opens Custom shape popover with sounding English subtitle
@@ -1283,10 +1287,10 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.keyboard.press('Escape')
 
     // Open Performance Mode -> verify Display Dialog notation switch + untouched canonical Dexie source
-    await page.getByTestId('song-perform').click()
+    await page.getByTestId('perform-song').click()
     await expect(page.getByTestId('performance-view')).toBeVisible()
     expect(await page.getByTestId('chart-chord').allTextContents()).toContain('V/7')
-    await page.getByTestId('perf-display-button').click()
+    await page.getByTestId('perf-open-display').click()
     await page.getByTestId('perf-notation').selectOption('english')
     await page.getByRole('button', { name: t('action.done') }).click()
     expect(await page.getByTestId('chart-chord').allTextContents()).toContain('D/F#')

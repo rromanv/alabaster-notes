@@ -132,20 +132,24 @@ describe('Slice E4: notation switcher & directive rendering UI (MUS-10, EDT-11)'
     await waitForSelector(app.wrapper.element as HTMLElement, "[data-testid='song-notation']")
     await waitForSelector(app.wrapper.element as HTMLElement, "[data-testid='chart-setup-banner']")
 
+    const selectSongNotation = async (system: string): Promise<void> => {
+      await app?.wrapper.get('[data-testid="song-notation"]').trigger('click')
+      const item = await waitForSelector(document.body, `[data-testid='song-notation-${system}']`)
+      item.click()
+      await app?.settle()
+    }
+
     expect(app.wrapper.get('[data-testid="song-key-pill"]').text()).toBe('G')
-    await app.wrapper.get('[data-testid="song-notation"]').setValue('solfege')
-    await nextTick()
+    await selectSongNotation('solfege')
     expect(app.wrapper.get('[data-testid="song-key-pill"]').text()).toBe('Sol')
     expect(app.wrapper.findAll('[data-testid="chart-chord"]').map((n) => n.text())).toContain(
       'Re/Fa#',
     )
 
-    await app.wrapper.get('[data-testid="song-notation"]').setValue('german')
-    await nextTick()
+    await selectSongNotation('german')
     expect(app.wrapper.findAll('[data-testid="chart-chord"]').map((n) => n.text())).toContain('Hm7')
 
-    await app.wrapper.get('[data-testid="song-notation"]').setValue('roman')
-    await nextTick()
+    await selectSongNotation('roman')
     expect(app.wrapper.findAll('[data-testid="chart-chord"]').map((n) => n.text())).toContain('V/7')
 
     // Tap custom-defined Cadd9 (`IVadd9`) -> opens unclipped popover showing Custom shape & Sounds Cadd9

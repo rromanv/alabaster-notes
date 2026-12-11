@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, ChevronDown, Ellipsis, Pencil, Play, Star } from '@lucide/vue'
+import { ArrowLeft, Check, ChevronDown, Ellipsis, Pencil, Play, Star } from '@lucide/vue'
 import { useTitle } from '@vueuse/core'
 import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -43,7 +43,7 @@ import { resolveConflict } from '@/db/library/sync-operations'
 import type { WriteResult } from '@/db/library/writes'
 import type { ExportKind } from '@/export/batch'
 import { failureKey, languageName } from '@/library/messages'
-import { NOTATION_OPTIONS } from '@/library/notation-options'
+import { NOTATION_LABELS, NOTATION_OPTIONS } from '@/library/notation-options'
 import { buildSongMap } from '@/library/section-map'
 import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
@@ -956,25 +956,37 @@ function prepareActive() {
                     </option>
                   </NativeSelect>
                 </label>
-                <label class="flex items-center gap-2 sm:ml-auto">
-                  <span class="sr-only">{{ t('settings.notation') }}</span>
-                  <NativeSelect
-                    class="min-h-11 w-full sm:w-52"
-                    :disabled="readiness.resuming"
-                    :model-value="notation.value.value"
-                    :aria-label="t('settings.notation')"
-                    data-testid="song-notation"
-                    @update:model-value="onNotationChange"
-                  >
-                    <option
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      class="min-h-11 gap-1.5 sm:ml-auto"
+                      :disabled="readiness.resuming"
+                      data-testid="song-notation"
+                    >
+                      <span class="sr-only">{{ t('settings.notation') }}</span>
+                      <span>{{ t(NOTATION_LABELS[notation.value.value]) }}</span>
+                      <ChevronDown class="size-4 text-muted-foreground" aria-hidden="true" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" data-testid="song-notation-menu">
+                    <DropdownMenuLabel>{{ t('settings.notation') }}</DropdownMenuLabel>
+                    <DropdownMenuItem
                       v-for="option in NOTATION_OPTIONS"
                       :key="option.value"
-                      :value="option.value"
+                      :data-testid="`song-notation-${option.value}`"
+                      @select="onNotationChange(option.value)"
                     >
-                      {{ t(option.labelKey) }}
-                    </option>
-                  </NativeSelect>
-                </label>
+                      <Check
+                        class="size-4"
+                        :class="notation.value.value === option.value ? 'opacity-100' : 'opacity-0'"
+                        aria-hidden="true"
+                      />
+                      <span>{{ t(option.labelKey) }}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
               <SongMapRibbon
                 v-if="layout && songMapEntries.length >= 2"
