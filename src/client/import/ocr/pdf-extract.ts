@@ -1,4 +1,5 @@
 import { hasSelectablePdfText, pdfItemsToPositionedPage, type PdfTextItemLike } from './align'
+import { flatFieldNormalizeCanvas } from './ocr-worker'
 import type { TempAssetRegistry } from './temp-registry'
 import {
   MAX_OCR_IMAGE_DIM,
@@ -181,6 +182,7 @@ export async function extractPdfFile(
           if (ctx === null) throw new ScanExtractionError('unreadable')
           await page.render({ canvas: ocrCanvas, canvasContext: ctx, viewport: ocrViewport })
             .promise
+          flatFieldNormalizeCanvas(ctx, ocrWidth, ocrHeight)
           const ocrBlob = await canvasToBlob(ocrCanvas)
           ocrBytes = new Uint8Array(await ocrBlob.arrayBuffer())
         } finally {

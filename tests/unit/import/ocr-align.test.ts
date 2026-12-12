@@ -6,6 +6,7 @@ import {
   ocrFlagsFromTokens,
   pdfItemsToPositionedPage,
 } from '@/import/ocr/align'
+import { flatFieldNormalizePixels } from '@/import/ocr/ocr-worker'
 import { TempAssetRegistry } from '@/import/ocr/temp-registry'
 import type { PositionedPage, PositionedToken } from '@/import/ocr/types'
 import { downloadOcrPacks } from '@/pwa/ocr-assets'
@@ -211,5 +212,47 @@ describe('TempAssetRegistry cleanup contract (G1 IMP-07)', () => {
     controller.abort()
     const result = await downloadOcrPacks(['pdf', 'core', 'spa'], { signal: controller.signal })
     expect(result).toEqual({ ok: false, reason: 'cancelled', status: null })
+  })
+
+  it('flatFieldNormalizePixels rescues shadowed paper ink and inverts dark-mode captures', () => {
+    // Left half shadowed paper (140) with dark ink (35); right half bright paper (225) with ink (35).
+    const w = 80
+    const h = 40
+    const rgba = new Uint8ClampedArray(w * h * 4)
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const bg = x < 40 ? 140 : 225
+        const isInk = (x === 10 || x === 60) && y >= 15 && y <= 25
+        const v = isInk ? 35 : bg
+        const p = (y * w + x) * 4
+        rgba[p] = v
+        rgba[p + 1] = v
+        rgba[p + 2] = v
+        rgba[p + 3] = 255
+      }
+    }
+    flatFieldNormalizePixels(rgba, w, h)
+    // Both shadowed paper (5,5) and bright paper (70,5) normalize to clean white (255).
+    expect(rgba[(5 * w + 5) * 4]).toBe(255)
+    expect(rgba[(5 * w + 70) * 4]).toBe(255)
+    // Both shadowed ink (10,20) and bright ink (60,20) normalize to crisp black (0).
+    expect(rgba[(20 * w + 10) * 4]).toBe(0)
+    expect(rgba[(20 * w + 60) * 4]).toBe(0)
+
+    // Dark-mode screenshot (white text 235 on dark background 25) inverts cleanly to black-on-white.
+    const dark = new Uint8ClampedArray(w * h * 4)
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const v = x === 30 && y >= 15 && y <= 25 ? 235 : 25
+        const p = (y * w + x) * 4
+        dark[p] = v
+        dark[p + 1] = v
+        dark[p + 2] = v
+        dark[p + 3] = 255
+      }
+    }
+    flatFieldNormalizePixels(dark, w, h)
+    expect(dark[(5 * w + 5) * 4]).toBe(255)
+    expect(dark[(20 * w + 30) * 4]).toBe(0)
   })
 })

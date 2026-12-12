@@ -92,9 +92,101 @@ async function decodeImageSizeAndBitmap(file: Blob): Promise<{
 }
 
 /**
- * Normalizes photos/images for OCR: bakes EXIF orientation into upright PNG pixels (since
- * Leptonica's libjpeg ignores EXIF orientation tags) and downscales images larger than `maxDim`,
- * freeing the temporary canvas immediately in `finally`.
+ * Flat-field illumination normalization for phone photos and scanned PDFs: removes uneven paper
+ * shadows via an O(N) summed-area table, inverts dark-mode screenshots automatically, and stretches
+ * ink/paper contrast into clean grayscale for Tesseract LSTM.
+ */
+export function flatFieldNormalizePixels(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+): void {
+  const n = width * height
+  if (n <= 0 || data.length < n * 4) return
+
+  const gray = new Uint8Array(n)
+  const hist = new Uint32Array(256)
+  for (let i = 0, p = 0; i < n; i += 1, p += 4) {
+    const g = Math.round(
+      0.299 * (data[p] ?? 0) + 0.587 * (data[p + 1] ?? 0) + 0.114 * (data[p + 2] ?? 0),
+    )
+    gray[i] = g
+    hist[g] = (hist[g] ?? 0) + 1
+  }
+
+  let acc = 0
+  let median = 128
+  const half = n / 2
+  for (let i = 0; i < 256; i += 1) {
+    acc += hist[i] ?? 0
+    if (acc >= half) {
+      median = i
+      break
+    }
+  }
+  if (median < 110) {
+    for (let i = 0; i < n; i += 1) {
+      gray[i] = 255 - (gray[i] ?? 0)
+    }
+  }
+
+  const radius = Math.max(24, Math.min(96, Math.round(Math.min(width, height) / 12)))
+  const stride = width + 1
+  const satLen = (width + 1) * (height + 1)
+  const sat = n * 255 <= 0xffff_ffff ? new Uint32Array(satLen) : new Float64Array(satLen)
+
+  for (let y = 0; y < height; y += 1) {
+    let rowSum = 0
+    const rowOff = (y + 1) * stride
+    const prevOff = y * stride
+    const gOff = y * width
+    for (let x = 0; x < width; x += 1) {
+      rowSum += gray[gOff + x] ?? 0
+      sat[rowOff + x + 1] = (sat[prevOff + x + 1] ?? 0) + rowSum
+    }
+  }
+
+  for (let y = 0; y < height; y += 1) {
+    const y0 = Math.max(0, y - radius)
+    const y1 = Math.min(height, y + radius + 1)
+    const r0 = y0 * stride
+    const r1 = y1 * stride
+    const gOff = y * width
+    for (let x = 0; x < width; x += 1) {
+      const x0 = Math.max(0, x - radius)
+      const x1 = Math.min(width, x + radius + 1)
+      const area = (x1 - x0) * (y1 - y0)
+      const boxSum =
+        (sat[r1 + x1] ?? 0) - (sat[r0 + x1] ?? 0) - (sat[r1 + x0] ?? 0) + (sat[r0 + x0] ?? 0)
+      const localMean = boxSum / area
+      const ratio = (gray[gOff + x] ?? 0) / Math.max(48, localMean)
+      let out: number
+      if (ratio >= 0.9) out = 255
+      else if (ratio <= 0.45) out = 0
+      else out = Math.round(((ratio - 0.45) / 0.45) * 255)
+      const p = (gOff + x) * 4
+      data[p] = out
+      data[p + 1] = out
+      data[p + 2] = out
+      data[p + 3] = 255
+    }
+  }
+}
+
+export function flatFieldNormalizeCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+): void {
+  const imageData = ctx.getImageData(0, 0, width, height)
+  flatFieldNormalizePixels(imageData.data, width, height)
+  ctx.putImageData(imageData, 0, 0)
+}
+
+/**
+ * Normalizes photos/images for OCR: bakes EXIF orientation into upright PNG pixels, removes uneven
+ * paper shadows via flat-field normalization, and downscales images larger than `maxDim`, freeing
+ * the temporary canvas immediately in `finally`.
  */
 export async function normalizeImageForOcr(
   file: Blob,
@@ -105,10 +197,6 @@ export async function normalizeImageForOcr(
     const { width, height } = decoded
     if (width <= 0 || height <= 0) throw new ScanExtractionError('unreadable')
     const longest = Math.max(width, height)
-    if (longest <= maxDim && file.type === 'image/png') {
-      const bytes = new Uint8Array(await file.arrayBuffer())
-      return { bytes, width, height }
-    }
     const scale = longest > maxDim ? maxDim / longest : 1
     const targetW = Math.max(1, Math.round(width * scale))
     const targetH = Math.max(1, Math.round(height * scale))
@@ -119,6 +207,7 @@ export async function normalizeImageForOcr(
       const ctx = canvas.getContext('2d')
       if (ctx === null) throw new ScanExtractionError('unreadable')
       decoded.draw(ctx, targetW, targetH)
+      flatFieldNormalizeCanvas(ctx, targetW, targetH)
       const blob = await canvasToBlob(canvas, 'image/png')
       const bytes = new Uint8Array(await blob.arrayBuffer())
       return { bytes, width: targetW, height: targetH }
@@ -216,7 +305,7 @@ export async function createLocalOcrSession(
   },
 ): Promise<LocalOcrSession> {
   throwIfAborted(options?.signal)
-  const { createWorker, OEM } = await import('tesseract.js')
+  const { createWorker, OEM, PSM } = await import('tesseract.js')
   throwIfAborted(options?.signal)
 
   const simd = supportsWasmSimd()
@@ -247,6 +336,22 @@ export async function createLocalOcrSession(
     if (terminated) return
     terminated = true
     await worker.terminate().catch(() => undefined)
+  }
+
+  if (options?.signal?.aborted) {
+    await terminate()
+    throw new ScanExtractionError('cancelled')
+  }
+
+  try {
+    // Treat chord sheets as a single uniform text block so wide chord spacing is never split into bogus columns.
+    await worker.setParameters({
+      tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
+      preserve_interword_spaces: '1',
+    })
+  } catch {
+    await terminate()
+    throw new ScanExtractionError('unreadable')
   }
 
   if (options?.signal?.aborted) {
