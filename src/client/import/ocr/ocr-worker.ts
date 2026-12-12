@@ -93,8 +93,8 @@ async function decodeImageSizeAndBitmap(file: Blob): Promise<{
 
 /**
  * Flat-field illumination normalization for phone photos and scanned PDFs: removes uneven paper
- * shadows via an O(N) summed-area table, inverts dark-mode screenshots automatically, and stretches
- * ink/paper contrast into clean grayscale for Tesseract LSTM.
+ * shadows via an O(N) summed-area table and stretches ink/paper contrast into clean grayscale for
+ * Tesseract LSTM (preserving ink on dim captures and paper photographed on dark music stands).
  */
 export function flatFieldNormalizePixels(
   data: Uint8ClampedArray,
@@ -105,29 +105,10 @@ export function flatFieldNormalizePixels(
   if (n <= 0 || data.length < n * 4) return
 
   const gray = new Uint8Array(n)
-  const hist = new Uint32Array(256)
   for (let i = 0, p = 0; i < n; i += 1, p += 4) {
-    const g = Math.round(
+    gray[i] = Math.round(
       0.299 * (data[p] ?? 0) + 0.587 * (data[p + 1] ?? 0) + 0.114 * (data[p + 2] ?? 0),
     )
-    gray[i] = g
-    hist[g] = (hist[g] ?? 0) + 1
-  }
-
-  let acc = 0
-  let median = 128
-  const half = n / 2
-  for (let i = 0; i < 256; i += 1) {
-    acc += hist[i] ?? 0
-    if (acc >= half) {
-      median = i
-      break
-    }
-  }
-  if (median < 110) {
-    for (let i = 0; i < n; i += 1) {
-      gray[i] = 255 - (gray[i] ?? 0)
-    }
   }
 
   const radius = Math.max(24, Math.min(96, Math.round(Math.min(width, height) / 12)))
@@ -206,6 +187,9 @@ export async function normalizeImageForOcr(
     try {
       const ctx = canvas.getContext('2d')
       if (ctx === null) throw new ScanExtractionError('unreadable')
+      // Composite transparent PNG/WebP/GIF charts onto white paper before flat-field normalization.
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, targetW, targetH)
       decoded.draw(ctx, targetW, targetH)
       flatFieldNormalizeCanvas(ctx, targetW, targetH)
       const blob = await canvasToBlob(canvas, 'image/png')

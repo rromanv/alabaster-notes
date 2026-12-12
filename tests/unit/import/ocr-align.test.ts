@@ -206,7 +206,9 @@ describe('TempAssetRegistry cleanup contract (G1 IMP-07)', () => {
     expect(registry.revokeAll()).toBe(0)
     expect(revoked).toEqual([u1, u2, u3])
   })
+})
 
+describe('OCR asset download abort & flat-field normalization', () => {
   it('downloadOcrPacks returns status: null on abort so cached pack state is not overwritten', async () => {
     const controller = new AbortController()
     controller.abort()
@@ -214,45 +216,47 @@ describe('TempAssetRegistry cleanup contract (G1 IMP-07)', () => {
     expect(result).toEqual({ ok: false, reason: 'cancelled', status: null })
   })
 
-  it('flatFieldNormalizePixels rescues shadowed paper ink and inverts dark-mode captures', () => {
-    // Left half shadowed paper (140) with dark ink (35); right half bright paper (225) with ink (35).
-    const w = 80
-    const h = 40
-    const rgba = new Uint8ClampedArray(w * h * 4)
-    for (let y = 0; y < h; y += 1) {
-      for (let x = 0; x < w; x += 1) {
-        const bg = x < 40 ? 140 : 225
-        const isInk = (x === 10 || x === 60) && y >= 15 && y <= 25
-        const v = isInk ? 35 : bg
-        const p = (y * w + x) * 4
-        rgba[p] = v
-        rgba[p + 1] = v
-        rgba[p + 2] = v
-        rgba[p + 3] = 255
+  it('flatFieldNormalizePixels rescues uneven shadows, paper on dark music stands, and dim photos', () => {
+    const w = 100
+    const h = 80
+    const fillScene = (pixelAt: (x: number, y: number) => number): Uint8ClampedArray => {
+      const rgba = new Uint8ClampedArray(w * h * 4)
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          const v = pixelAt(x, y)
+          const p = (y * w + x) * 4
+          rgba[p] = v
+          rgba[p + 1] = v
+          rgba[p + 2] = v
+          rgba[p + 3] = 255
+        }
       }
+      flatFieldNormalizePixels(rgba, w, h)
+      return rgba
     }
-    flatFieldNormalizePixels(rgba, w, h)
-    // Both shadowed paper (5,5) and bright paper (70,5) normalize to clean white (255).
-    expect(rgba[(5 * w + 5) * 4]).toBe(255)
-    expect(rgba[(5 * w + 70) * 4]).toBe(255)
-    // Both shadowed ink (10,20) and bright ink (60,20) normalize to crisp black (0).
-    expect(rgba[(20 * w + 10) * 4]).toBe(0)
-    expect(rgba[(20 * w + 60) * 4]).toBe(0)
 
-    // Dark-mode screenshot (white text 235 on dark background 25) inverts cleanly to black-on-white.
-    const dark = new Uint8ClampedArray(w * h * 4)
-    for (let y = 0; y < h; y += 1) {
-      for (let x = 0; x < w; x += 1) {
-        const v = x === 30 && y >= 15 && y <= 25 ? 235 : 25
-        const p = (y * w + x) * 4
-        dark[p] = v
-        dark[p + 1] = v
-        dark[p + 2] = v
-        dark[p + 3] = 255
-      }
-    }
-    flatFieldNormalizePixels(dark, w, h)
-    expect(dark[(5 * w + 5) * 4]).toBe(255)
-    expect(dark[(20 * w + 30) * 4]).toBe(0)
+    // 1. Uneven shadow across paper (left 140, right 225, ink 35).
+    const shadowed = fillScene((x, y) => {
+      if ((x === 15 || x === 80) && y >= 30 && y <= 50) return 35
+      return x < 50 ? 140 : 225
+    })
+    expect(shadowed[(10 * w + 10) * 4]).toBe(255)
+    expect(shadowed[(10 * w + 85) * 4]).toBe(255)
+    expect(shadowed[(40 * w + 15) * 4]).toBe(0)
+    expect(shadowed[(40 * w + 80) * 4]).toBe(0)
+
+    // 2. Paper covering < 50% (40%) of a dark music stand (stand 20, paper 180, ink 35).
+    const onDarkStand = fillScene((x, y) => {
+      const onPaper = x >= 25 && x < 75 && y >= 8 && y < 72
+      if (!onPaper) return 20
+      return x === 50 && y >= 30 && y <= 50 ? 35 : 180
+    })
+    expect(onDarkStand[(40 * w + 40) * 4]).toBe(255)
+    expect(onDarkStand[(40 * w + 50) * 4]).toBe(0)
+
+    // 3. Dim full-frame capture (paper 95, ink 25).
+    const dimPhoto = fillScene((x, y) => (x === 50 && y >= 30 && y <= 50 ? 25 : 95))
+    expect(dimPhoto[(10 * w + 10) * 4]).toBe(255)
+    expect(dimPhoto[(40 * w + 50) * 4]).toBe(0)
   })
 })
