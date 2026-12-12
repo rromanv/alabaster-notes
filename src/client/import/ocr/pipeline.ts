@@ -124,13 +124,20 @@ export async function runScanBatch(
   items: readonly ProcessScanInput[],
   options: BatchPipelineOptions,
 ): Promise<void> {
-  const sessionHolder: { current: LocalOcrSession | null; checked: boolean; allowed: boolean } = {
+  const sessionHolder: {
+    current: LocalOcrSession | null
+    checked: boolean
+    allowed: boolean
+    activeItemId: string
+  } = {
     current: null,
     checked: false,
     allowed: false,
+    activeItemId: '',
   }
 
   const getSession = async (activeId: string): Promise<LocalOcrSession | null> => {
+    sessionHolder.activeItemId = activeId
     if (!sessionHolder.checked) {
       sessionHolder.checked = true
       sessionHolder.allowed = await options.ensureOcrReady()
@@ -139,7 +146,7 @@ export async function runScanBatch(
     if (sessionHolder.current === null) {
       sessionHolder.current = await createLocalOcrSession(options.lang, {
         signal: options.signal,
-        onProgress: (event) => options.onOcrProgress?.(activeId, event),
+        onProgress: (event) => options.onOcrProgress?.(sessionHolder.activeItemId, event),
       })
     }
     return sessionHolder.current
@@ -184,8 +191,10 @@ export async function runScanBatch(
           }
           options.onItemPage?.(item.id, 1, 1)
           const preview = await buildImagePreviewBlob(item.file)
+          if (options.signal?.aborted) throw new ScanExtractionError('cancelled')
           const previewUrl = options.registry.register(item.id, preview.blob)
           const normalized = await normalizeImageForOcr(item.file)
+          if (options.signal?.aborted) throw new ScanExtractionError('cancelled')
           const page = await session.recognize(
             normalized.bytes,
             1,
@@ -211,7 +220,10 @@ export async function runScanBatch(
         }
       } catch (error: unknown) {
         if (error instanceof ScanExtractionError) {
-          if (error.reason === 'cancelled') break
+          if (error.reason === 'cancelled') {
+            options.registry.revokeItem(item.id)
+            break
+          }
           // When a scanned PDF needed opt-in assets not yet downloaded, pause as waiting-assets.
           if (error.reason === 'offline' && !sessionHolder.allowed) {
             options.registry.revokeItem(item.id)

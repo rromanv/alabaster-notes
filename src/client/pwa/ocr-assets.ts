@@ -27,7 +27,8 @@ export interface OcrDownloadProgress {
 
 export interface OcrDownloadResult {
   readonly ok: boolean
-  readonly status: OcrAssetsState
+  /** Populated from an authoritative SW reply; `null` on client-side abort/timeout/post failure. */
+  readonly status: OcrAssetsState | null
   readonly reason?: OcrDownloadErrorReason | 'cancelled' | 'no-sw'
 }
 
@@ -168,7 +169,7 @@ export async function downloadOcrPacks(
 ): Promise<OcrDownloadResult> {
   const simd = supportsWasmSimd()
   if (options?.signal?.aborted) {
-    return { ok: false, reason: 'cancelled', status: await getOcrAssetsStatus() }
+    return { ok: false, reason: 'cancelled', status: null }
   }
   const worker = await resolveController()
   if (worker === null) {
@@ -179,27 +180,33 @@ export async function downloadOcrPacks(
   const channel = new MessageChannel()
   return new Promise<OcrDownloadResult>((resolve) => {
     let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
     const finish = (result: OcrDownloadResult): void => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
+      if (timer !== undefined) clearTimeout(timer)
       options?.signal?.removeEventListener('abort', onAbort)
       channel.port1.onmessage = null
       channel.port1.close()
       resolve(result)
     }
-    const onAbort = (): void => {
-      finish({ ok: false, reason: 'cancelled', status: emptyState(simd, true) })
+    const resetTimer = (): void => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => {
+        finish({ ok: false, reason: 'failed', status: null })
+      }, OCR_DOWNLOAD_TIMEOUT_MS)
     }
-    const timer = setTimeout(() => {
-      finish({ ok: false, reason: 'failed', status: emptyState(simd, true) })
-    }, OCR_DOWNLOAD_TIMEOUT_MS)
+    const onAbort = (): void => {
+      finish({ ok: false, reason: 'cancelled', status: null })
+    }
+    resetTimer()
 
     options?.signal?.addEventListener('abort', onAbort, { once: true })
     channel.port1.onmessage = (event: MessageEvent<unknown>) => {
       const parsed = parseOcrDownloadMessage(event.data, nonce)
       if (parsed === null) return
       if (parsed.type === OCR_DOWNLOAD_PROGRESS) {
+        resetTimer()
         options?.onProgress?.({
           completed: parsed.completed,
           total: parsed.total,
@@ -218,7 +225,7 @@ export async function downloadOcrPacks(
     try {
       worker.postMessage(downloadOcrAssetsMessage(nonce, packs, simd), [channel.port2])
     } catch {
-      finish({ ok: false, reason: 'failed', status: emptyState(simd, false) })
+      finish({ ok: false, reason: 'failed', status: null })
     }
   })
 }

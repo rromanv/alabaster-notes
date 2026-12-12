@@ -1615,6 +1615,7 @@ export const proposed = {
   'import.scan.review.batchPosition': '{current} of {total}',
   'import.scan.review.prevItem': 'Previous',
   'import.scan.review.nextItem': 'Next',
+  'import.scan.review.viewModeLabel': 'Review layout',
   'import.scan.review.pane.both': 'Side by side',
   'import.scan.review.pane.original': 'Original',
   'import.scan.review.pane.chart': 'Editable chart',

@@ -8,6 +8,7 @@ import {
 } from '@/import/ocr/align'
 import { TempAssetRegistry } from '@/import/ocr/temp-registry'
 import type { PositionedPage, PositionedToken } from '@/import/ocr/types'
+import { downloadOcrPacks } from '@/pwa/ocr-assets'
 
 function tok(
   text: string,
@@ -203,5 +204,12 @@ describe('TempAssetRegistry cleanup contract (G1 IMP-07)', () => {
     expect(registry.activeCount()).toBe(0)
     expect(registry.revokeAll()).toBe(0)
     expect(revoked).toEqual([u1, u2, u3])
+  })
+
+  it('downloadOcrPacks returns status: null on abort so cached pack state is not overwritten', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const result = await downloadOcrPacks(['pdf', 'core', 'spa'], { signal: controller.signal })
+    expect(result).toEqual({ ok: false, reason: 'cancelled', status: null })
   })
 })

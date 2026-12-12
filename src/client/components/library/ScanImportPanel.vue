@@ -82,7 +82,8 @@ const assetsStatus = ref<OcrAssetsState>({
 })
 
 let nextScanId = 0
-let activeAbort: AbortController | null = null
+let batchAbort: AbortController | null = null
+let downloadAbort: AbortController | null = null
 let mounted = true
 
 function syncTempCount(): void {
@@ -186,8 +187,11 @@ function releaseItem(id: string): void {
 }
 
 function cancelAndReleaseAll(): void {
-  activeAbort?.abort()
-  activeAbort = null
+  const hadDownload = downloadAbort !== null
+  batchAbort?.abort()
+  batchAbort = null
+  downloadAbort?.abort()
+  downloadAbort = null
   processing.value = false
   downloading.value = false
   downloadProgress.value = null
@@ -202,6 +206,9 @@ function cancelAndReleaseAll(): void {
   bannerError.value = null
   registry.revokeAll()
   syncTempCount()
+  if (hadDownload && mounted) {
+    void refreshAssetsStatus()
+  }
 }
 
 onBeforeUnmount(() => {
@@ -223,11 +230,20 @@ watch(
 function onLanguageChange(value: unknown): void {
   if (value === 'eng' || value === 'spa' || value === 'eng+spa') {
     selectedLang.value = value
+    if (
+      !processing.value &&
+      !downloading.value &&
+      waitingItems.value.length > 0 &&
+      isLanguageAvailableOffline(value, assetsStatus.value)
+    ) {
+      promptDownload.value = false
+      void processPending(waitingItems.value.map((item) => item.id))
+    }
   }
 }
 
 async function downloadLanguage(choice: ScanLanguageChoice): Promise<boolean> {
-  if (downloading.value || props.disabled) return false
+  if (downloading.value || processing.value || props.disabled) return false
   await refreshAssetsStatus()
   if (!assetsStatus.value.swAvailable) return true
   const packs = packsNeededForLanguage(choice, assetsStatus.value)
@@ -237,7 +253,7 @@ async function downloadLanguage(choice: ScanLanguageChoice): Promise<boolean> {
   downloading.value = true
   downloadProgress.value = { completed: 0, total: packs.length, bytesLoaded: 0, bytesTotal: 0 }
   const controller = new AbortController()
-  activeAbort = controller
+  downloadAbort = controller
   try {
     const result = await downloadOcrPacks(packs, {
       signal: controller.signal,
@@ -246,7 +262,11 @@ async function downloadLanguage(choice: ScanLanguageChoice): Promise<boolean> {
       },
     })
     if (!mounted) return false
-    assetsStatus.value = result.status
+    if (result.status !== null) {
+      assetsStatus.value = result.status
+    } else {
+      void refreshAssetsStatus()
+    }
     if (!result.ok) {
       if (result.reason === 'offline') bannerError.value = t('import.scan.error.offline')
       else if (result.reason === 'auth') bannerError.value = t('import.scan.error.auth')
@@ -258,11 +278,23 @@ async function downloadLanguage(choice: ScanLanguageChoice): Promise<boolean> {
     }
     return true
   } finally {
-    if (activeAbort === controller) activeAbort = null
+    if (downloadAbort === controller) downloadAbort = null
     if (mounted) {
       downloading.value = false
       downloadProgress.value = null
     }
+  }
+}
+
+async function onDownloadPackRow(lang: 'eng' | 'spa'): Promise<void> {
+  const ok = await downloadLanguage(lang)
+  if (!ok || !mounted) return
+  if (
+    waitingItems.value.length > 0 &&
+    isLanguageAvailableOffline(selectedLang.value, assetsStatus.value)
+  ) {
+    promptDownload.value = false
+    await processPending(waitingItems.value.map((item) => item.id))
   }
 }
 
@@ -287,7 +319,7 @@ async function processPending(ids?: readonly string[]): Promise<void> {
   processing.value = true
   bannerError.value = null
   const controller = new AbortController()
-  activeAbort = controller
+  batchAbort = controller
 
   try {
     const { runScanBatch } = await import('@/import/ocr/pipeline')
@@ -359,7 +391,7 @@ async function processPending(ids?: readonly string[]): Promise<void> {
     )
     await refreshAssetsStatus()
   } finally {
-    if (activeAbort === controller) activeAbort = null
+    if (batchAbort === controller) batchAbort = null
     if (mounted) processing.value = false
     syncTempCount()
   }
@@ -432,6 +464,7 @@ async function onFilesPicked(event: Event): Promise<void> {
 }
 
 async function onConfirmDownloadAndConvert(): Promise<void> {
+  if (processing.value || downloading.value || props.disabled) return
   const ok = await downloadLanguage(selectedLang.value)
   if (!ok || !mounted) return
   promptDownload.value = false
@@ -469,6 +502,9 @@ async function acceptItem(id: string): Promise<boolean> {
   if (isEmptyChart(text)) {
     item.status = 'failed'
     item.errorReason = 'empty'
+    item.previewPages = []
+    registry.revokeItem(item.id)
+    syncTempCount()
     return false
   }
 
@@ -478,6 +514,9 @@ async function acceptItem(id: string): Promise<boolean> {
   if (validSegments.length === 0) {
     item.status = 'failed'
     item.errorReason = 'unreadable'
+    item.previewPages = []
+    registry.revokeItem(item.id)
+    syncTempCount()
     return false
   }
 
@@ -640,6 +679,7 @@ defineExpose({
           :disabled="disabled || processing || downloading"
           :model-value="selectedLang"
           aria-labelledby="scan-language-label"
+          class="flex-wrap"
           data-testid="scan-language-toggle"
           @update:model-value="onLanguageChange"
         >
@@ -693,7 +733,7 @@ defineExpose({
                 class="min-h-11"
                 :disabled="disabled || processing || downloading"
                 data-testid="scan-pack-eng-download"
-                @click="downloadLanguage('eng')"
+                @click="onDownloadPackRow('eng')"
               >
                 <Download class="size-4" aria-hidden="true" />
                 <span>{{
@@ -744,7 +784,7 @@ defineExpose({
                 class="min-h-11"
                 :disabled="disabled || processing || downloading"
                 data-testid="scan-pack-spa-download"
-                @click="downloadLanguage('spa')"
+                @click="onDownloadPackRow('spa')"
               >
                 <Download class="size-4" aria-hidden="true" />
                 <span>{{
@@ -770,7 +810,13 @@ defineExpose({
 
     <!-- Explicit opt-in confirmation banner before first image/scanned-PDF download (IMP-08) -->
     <Alert
-      v-if="promptDownload && waitingItems.length > 0 && !downloading"
+      v-if="
+        promptDownload &&
+        waitingItems.length > 0 &&
+        !downloading &&
+        !processing &&
+        selectedMissingBytes > 0
+      "
       data-testid="scan-download-prompt"
     >
       <div class="col-start-2 flex flex-col gap-3">
@@ -789,7 +835,7 @@ defineExpose({
           <Button
             type="button"
             class="min-h-11"
-            :disabled="disabled"
+            :disabled="disabled || processing || downloading"
             data-testid="scan-download-confirm"
             @click="onConfirmDownloadAndConvert"
           >
@@ -800,6 +846,7 @@ defineExpose({
             type="button"
             variant="outline"
             class="min-h-11"
+            :disabled="processing || downloading"
             data-testid="scan-download-cancel"
             @click="onCancelPrompt"
           >
@@ -809,10 +856,9 @@ defineExpose({
       </div>
     </Alert>
 
-    <!-- Download progress indicator -->
+    <!-- Download progress indicator (announced via LiveRegion below) -->
     <div
       v-if="downloading && downloadProgress !== null"
-      role="status"
       class="flex items-center gap-2 text-sm text-muted-foreground"
       data-testid="scan-download-progress"
     >

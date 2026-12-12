@@ -205,17 +205,27 @@ function rectH(token: UncertainToken): number {
           variant="filter"
           :spacing="1"
           :model-value="mobilePane"
+          :aria-label="t('import.scan.review.viewModeLabel')"
           class="grid w-full grid-cols-3"
           data-testid="scan-review-mobile-pane"
           @update:model-value="onMobilePaneChange"
         >
-          <ToggleGroupItem value="both" class="min-h-11 text-xs">
+          <ToggleGroupItem
+            value="both"
+            class="min-h-11 min-w-0 px-2 text-center text-xs leading-tight whitespace-normal"
+          >
             {{ t('import.scan.review.pane.both') }}
           </ToggleGroupItem>
-          <ToggleGroupItem value="original" class="min-h-11 text-xs">
+          <ToggleGroupItem
+            value="original"
+            class="min-h-11 min-w-0 px-2 text-center text-xs leading-tight whitespace-normal"
+          >
             {{ t('import.scan.review.pane.original') }}
           </ToggleGroupItem>
-          <ToggleGroupItem value="chart" class="min-h-11 text-xs">
+          <ToggleGroupItem
+            value="chart"
+            class="min-h-11 min-w-0 px-2 text-center text-xs leading-tight whitespace-normal"
+          >
             {{ t('import.scan.review.pane.chart') }}
           </ToggleGroupItem>
         </ToggleGroup>
@@ -368,7 +378,7 @@ function rectH(token: UncertainToken): number {
             rows="12"
             :aria-label="t('import.chartText')"
             :class="[
-              'min-h-56 flex-1 resize-none font-mono text-sm',
+              'min-h-56 flex-1 resize-none font-mono text-sm md:min-h-0',
               chartPreview ? 'hidden' : 'block',
             ]"
             data-testid="scan-review-textarea"
@@ -377,7 +387,7 @@ function rectH(token: UncertainToken): number {
 
           <div
             v-if="chartPreview && layout !== null"
-            class="min-h-56 flex-1 overflow-auto rounded-md border border-border bg-background p-4"
+            class="min-h-56 flex-1 overflow-auto rounded-md border border-border bg-background p-4 md:min-h-0"
             data-testid="scan-review-chart-preview"
           >
             <ChartView :layout="layout" />

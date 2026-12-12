@@ -507,7 +507,7 @@ Run on **preview** (`v1.9.0-preview.<sha>` in **Settings → About**) on a physi
 
 1. **Zero Initial Download & Opt-In Language Packs (`IMP-08`, `OFF-01`):**
    - Open **Import Charts** before downloading any scan language and confirm **English** and **Español** both show **Not downloaded** with realistic combined MB sizes.
-   - Download **English** (and **Español** if testing Spanish charts), confirm download progress completes cleanly and status updates to **Available offline**, then test **Remove** and re-download once to verify cleanup.
+   - Download **English** (and **Español** if testing Spanish charts), confirm download progress completes cleanly (and `*.traineddata.gz` passes SHA-384 without Cloudflare double-encoding `Content-Encoding: gzip`), confirm status updates to **Available offline**, then test **Remove** and re-download once to verify cleanup.
 2. **Physical iOS Camera Capture & Paper-Chart OCR (`IMP-05`, `IMP-06`, `IMP-07`):**
    - Tap **Take photo** on iPhone/iPad, photograph a real printed paper chord chart (ideally including slash chords such as `D/F#`, accidentals such as `F#m`/`Bb`, and light handwritten notes), and confirm the camera returns cleanly without crashing or locking Safari.
    - Open **Review side by side**, verify temporary image preview, zoom, highlight boxes, and **Lines to check** flags, edit any misread chord or word, accept to the import list, and save to the library.

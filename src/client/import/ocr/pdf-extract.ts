@@ -143,6 +143,7 @@ export async function extractPdfFile(
               viewport: previewViewport,
             }).promise
             const previewBlob = await canvasToBlob(previewCanvas)
+            throwIfAborted(options.signal)
             const previewUrl = options.registry.register(options.itemId, previewBlob)
             previewPages.push({
               pageNumber,
@@ -206,6 +207,7 @@ export async function extractPdfFile(
 
     return { pages, previewPages, sourceKind, pageCount: pdf.numPages }
   } catch (error: unknown) {
+    options.registry.revokeItem(options.itemId)
     if (error instanceof ScanExtractionError) throw error
     if (options.signal?.aborted) throw new ScanExtractionError('cancelled')
     throw new ScanExtractionError('unreadable')

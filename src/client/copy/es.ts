@@ -1641,6 +1641,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.review.batchPosition': '{current} de {total}',
   'import.scan.review.prevItem': 'Anterior',
   'import.scan.review.nextItem': 'Siguiente',
+  'import.scan.review.viewModeLabel': 'Vista de revisión',
   'import.scan.review.pane.both': 'Lado a lado',
   'import.scan.review.pane.original': 'Original',
   'import.scan.review.pane.chart': 'Cifrado editable',

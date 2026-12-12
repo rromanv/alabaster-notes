@@ -275,10 +275,6 @@ function isSolfegeChord(text: string): boolean {
   return SOLFEGE_CHORD_RE.test(text)
 }
 
-function isChordLikeToken(text: string): boolean {
-  return isChordToken(text) || OCR_CHORD_CANDIDATE_RE.test(text) || isSolfegeChord(text)
-}
-
 function isChordRow(row: VisualRow, nextRow: VisualRow | undefined, medianH: number): boolean {
   if (row.tokens.length === 0) return false
   const nonMarkers = row.tokens.filter((token) => !isMarker(token.text))
@@ -439,11 +435,7 @@ function reasonForChordToken(
       return 'slashChord'
     }
   }
-  if (!isChordToken(token.text)) {
-    return isSolfegeChord(token.text) || isChordLikeToken(token.text)
-      ? 'ambiguousChord'
-      : 'ambiguousChord'
-  }
+  if (!isChordToken(token.text)) return 'ambiguousChord'
   if (ACCIDENTAL_RE.test(token.text) && token.confidence < ACCIDENTAL_CONFIDENCE_THRESHOLD) {
     return 'accidental'
   }

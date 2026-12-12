@@ -112,11 +112,13 @@ self.addEventListener('message', (event) => {
   if (accepted.request.type === OCR_ASSETS_STATUS) {
     const req = accepted.request
     event.waitUntil(
-      ocrAssetsStatusReply(req.nonce, req.simd, self.caches, origin, __OCR_ASSET_MANIFEST__).then(
-        (reply) => {
+      ocrAssetsStatusReply(req.nonce, req.simd, self.caches, origin, __OCR_ASSET_MANIFEST__)
+        .then((reply) => {
           accepted.port.postMessage(reply)
-        },
-      ),
+        })
+        .catch(() => {
+          accepted.port.close()
+        }),
     )
     return
   }
@@ -125,18 +127,26 @@ self.addEventListener('message', (event) => {
     event.waitUntil(
       downloadOcrAssets(req, accepted.sourceId, ctx, updateGuard, __OCR_ASSET_MANIFEST__, (p) => {
         accepted.port.postMessage(p)
-      }).then((reply) => {
-        accepted.port.postMessage(reply)
-      }),
+      })
+        .then((reply) => {
+          accepted.port.postMessage(reply)
+        })
+        .catch(() => {
+          accepted.port.close()
+        }),
     )
     return
   }
   if (accepted.request.type === REMOVE_OCR_ASSETS) {
     const req = accepted.request
     event.waitUntil(
-      removeOcrAssets(req, self.caches, origin, __OCR_ASSET_MANIFEST__).then((reply) => {
-        accepted.port.postMessage(reply)
-      }),
+      removeOcrAssets(req, self.caches, origin, __OCR_ASSET_MANIFEST__)
+        .then((reply) => {
+          accepted.port.postMessage(reply)
+        })
+        .catch(() => {
+          accepted.port.close()
+        }),
     )
     return
   }

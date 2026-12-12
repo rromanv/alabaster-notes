@@ -92,8 +92,9 @@ async function decodeImageSizeAndBitmap(file: Blob): Promise<{
 }
 
 /**
- * Downscales large camera photos (such as 12 MP iPhone images) to <= maxDim px, freeing the
- * temporary canvas immediately in `finally` and returning strict `Uint8Array` bytes.
+ * Normalizes photos/images for OCR: bakes EXIF orientation into upright PNG pixels (since
+ * Leptonica's libjpeg ignores EXIF orientation tags) and downscales images larger than `maxDim`,
+ * freeing the temporary canvas immediately in `finally`.
  */
 export async function normalizeImageForOcr(
   file: Blob,
@@ -103,11 +104,12 @@ export async function normalizeImageForOcr(
   try {
     const { width, height } = decoded
     if (width <= 0 || height <= 0) throw new ScanExtractionError('unreadable')
-    if (Math.max(width, height) <= maxDim) {
+    const longest = Math.max(width, height)
+    if (longest <= maxDim && file.type === 'image/png') {
       const bytes = new Uint8Array(await file.arrayBuffer())
       return { bytes, width, height }
     }
-    const scale = maxDim / Math.max(width, height)
+    const scale = longest > maxDim ? maxDim / longest : 1
     const targetW = Math.max(1, Math.round(width * scale))
     const targetH = Math.max(1, Math.round(height * scale))
     const canvas = document.createElement('canvas')
@@ -255,14 +257,26 @@ export async function createLocalOcrSession(
   return {
     async recognize(bytes, pageNumber, width, height, signal): Promise<PositionedPage> {
       throwIfAborted(signal)
-      const onAbort = (): void => {
-        void terminate()
-      }
-      signal?.addEventListener('abort', onAbort, { once: true })
+      const abortCleanup: { fn: (() => void) | null } = { fn: null }
+      // tesseract.js `terminate()` does not reject in-flight `recognize()` promises; race against abort.
+      const abortPromise =
+        signal === undefined
+          ? null
+          : new Promise<never>((_resolve, reject) => {
+              abortCleanup.fn = (): void => {
+                void terminate()
+                reject(new ScanExtractionError('cancelled'))
+              }
+              signal.addEventListener('abort', abortCleanup.fn, { once: true })
+            })
       try {
         // Pass a Blob (never a blob: URL string) so loadImage uses FileReader without fetch().
         const inputBlob = new Blob([new Uint8Array(bytes)], { type: 'image/png' })
-        const result = await worker.recognize(inputBlob, {}, { text: true, blocks: true })
+        const recognition = worker.recognize(inputBlob, {}, { text: true, blocks: true })
+        const result =
+          abortPromise === null
+            ? await recognition
+            : await Promise.race([recognition, abortPromise])
         throwIfAborted(signal)
         const tokens = tokensFromBlocks(result.data.blocks)
         return { pageNumber, width, height, tokens }
@@ -272,7 +286,7 @@ export async function createLocalOcrSession(
         }
         throw new ScanExtractionError('unreadable')
       } finally {
-        signal?.removeEventListener('abort', onAbort)
+        if (abortCleanup.fn !== null) signal?.removeEventListener('abort', abortCleanup.fn)
       }
     },
     dispose: terminate,
