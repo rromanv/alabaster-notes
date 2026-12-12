@@ -147,6 +147,9 @@ test('10. CSP positive control: an injected inline script is blocked and reporte
   expect(
     await page.evaluate(() => (window as unknown as { __inlineRan?: boolean }).__inlineRan),
   ).toBeUndefined()
-  await expect.poll(() => session.violations()).toEqual([expect.stringMatching(/^script-src/)])
+  // Both the HTTP CSP header (STATIC_HEADERS) and <meta> CSP enforce and report the violation.
+  await expect
+    .poll(async () => [...new Set(await session.violations())])
+    .toEqual([expect.stringMatching(/^script-src/)])
   await session.close()
 })

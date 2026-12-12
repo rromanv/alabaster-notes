@@ -498,3 +498,29 @@ Run on **preview** (`v1.8.0-preview.<sha>` in **Settings → About**) on physica
 | R.2 Settings swipe customization across Library & Setlists, offline persistence & Reset to defaults | | | Pending |
 | R.3 Catalog Quality Audit, atomic artist/tag unification, search, sync & backup export→restore round-trip | | | Pending |
 | R.4 `{new_song}` split, UTF-16, entity cleanup, Setlist Helper CSV/HTML import & EN/ES 390 px layout | | | Pending |
+
+---
+
+## S. Slice G1 — Temporary Camera / Image / PDF OCR & Batch Conversion (`[Human Gate] G1`)
+
+Run on **preview** (`v1.9.0-preview.<sha>` in **Settings → About**) on a physical iPhone/iPad (installed Home Screen PWA & Safari) and desktop (including airplane mode):
+
+1. **Zero Initial Download & Opt-In Language Packs (`IMP-08`, `OFF-01`):**
+   - Open **Import Charts** before downloading any scan language and confirm **English** and **Español** both show **Not downloaded** with realistic combined MB sizes.
+   - Download **English** (and **Español** if testing Spanish charts), confirm download progress completes cleanly and status updates to **Available offline**, then test **Remove** and re-download once to verify cleanup.
+2. **Physical iOS Camera Capture & Paper-Chart OCR (`IMP-05`, `IMP-06`, `IMP-07`):**
+   - Tap **Take photo** on iPhone/iPad, photograph a real printed paper chord chart (ideally including slash chords such as `D/F#`, accidentals such as `F#m`/`Bb`, and light handwritten notes), and confirm the camera returns cleanly without crashing or locking Safari.
+   - Open **Review side by side**, verify temporary image preview, zoom, highlight boxes, and **Lines to check** flags, edit any misread chord or word, accept to the import list, and save to the library.
+3. **Selectable & Scanned PDF Import + Batch Conversion (`IMP-05`, `IMP-08`):**
+   - Before downloading a scan language (or after removing it), import a selectable-text PDF from Files / iCloud Drive and verify it converts as **Text from PDF** without prompting to download a scan language.
+   - Queue a multi-file batch mixing a scanned PDF and a photo, verify **Previous / Next** review navigation, test **Discard scan** on one item and **Cancel conversion** on a running batch, and confirm discarded/cancelled items never appear in the library.
+4. **Offline Scanning & Zero Persistent Scans (`OFF-01`, `IMP-07`):**
+   - With **English** (or **Español**) showing **Available offline**, enable **Airplane Mode**, capture/select a photo and a PDF, verify both convert completely offline, and confirm Settings → About lists all third-party notices (including `tesseract.js`, `tesseract.js-core`, `pdfjs-dist`, `@tesseract.js-data/eng`, `@tesseract.js-data/spa`, and the IJG attribution).
+   - Spot-check **Scan paper chart or import PDF** and **Review side by side** in both **English** and **Español** at 390 px (iPhone) and iPad width with zero horizontal overflow.
+
+| Check | Device / OS / Browser | Observation | Pass? |
+| --- | --- | --- | --- |
+| S.1 Opt-in English / Español pack download, truthful sizes, Available offline & Remove | | | Pending |
+| S.2 Physical iPhone/iPad camera capture, real paper-chart alignment, Lines to check & side-by-side edit | | | Pending |
+| S.3 Selectable PDF skips OCR download; scanned PDF + photo batch, Discard & Cancel cleanup | | | Pending |
+| S.4 Airplane-mode offline scanning, EN/ES 390 px layout & Settings → About license notices | | | Pending |

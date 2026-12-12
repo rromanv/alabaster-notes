@@ -585,6 +585,8 @@ defineExpose({
         type="file"
         accept="image/*"
         capture="environment"
+        tabindex="-1"
+        :aria-label="t('import.scan.takePhoto')"
         class="sr-only"
         :disabled="disabled || processing || downloading"
         data-testid="import-scan-camera"
@@ -595,6 +597,8 @@ defineExpose({
         type="file"
         multiple
         accept="image/*,.pdf"
+        tabindex="-1"
+        :aria-label="t('import.scan.chooseFiles')"
         class="sr-only"
         :disabled="disabled || processing || downloading"
         data-testid="import-scan-files"
