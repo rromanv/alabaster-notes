@@ -897,14 +897,18 @@ defineExpose({
         <li
           v-for="item in queue"
           :key="item.id"
-          class="flex flex-wrap items-center justify-between gap-3 px-3 py-3"
+          class="flex flex-col gap-3 px-3 py-3 sm:flex-row sm:items-center sm:justify-between"
           :data-testid="`scan-item-${item.status}`"
         >
           <div class="flex min-w-0 flex-1 flex-col gap-1">
             <div class="flex flex-wrap items-center gap-2">
               <FileText class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span class="min-w-0 truncate text-sm font-medium">{{ item.name }}</span>
-              <Badge v-if="itemSourceBadgeKey(item) !== null" variant="secondary">
+              <Badge
+                v-if="itemSourceBadgeKey(item) !== null"
+                variant="secondary"
+                class="shrink-0 whitespace-nowrap"
+              >
                 {{ t(itemSourceBadgeKey(item)!) }}
               </Badge>
             </div>
@@ -920,7 +924,7 @@ defineExpose({
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex shrink-0 flex-wrap items-center gap-2">
             <Button
               v-if="item.status === 'ready'"
               type="button"

@@ -153,7 +153,11 @@ function rectH(token: UncertainToken): number {
           <DialogTitle class="min-w-0 truncate text-lg font-semibold">
             {{ item?.name ?? '' }}
           </DialogTitle>
-          <Badge v-if="sourceBadgeKey !== null" variant="secondary">
+          <Badge
+            v-if="sourceBadgeKey !== null"
+            variant="secondary"
+            class="shrink-0 whitespace-nowrap"
+          >
             {{ t(sourceBadgeKey) }}
           </Badge>
           <div
