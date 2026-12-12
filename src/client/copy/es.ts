@@ -1573,10 +1573,10 @@ export const proposed: Record<keyof typeof enProposed, string> = {
 
   // Slice G1 — Temporary camera/image/PDF scanning & batch conversion (IMP-05–08)
   'import.flag.ocrUncertain':
-    'Línea {line}: algunos acordes o palabras escaneadas necesitan una revisión rápida.',
+    'Línea {line}: algunos acordes o palabras del escaneo necesitan una revisión rápida.',
   'import.scan.heading': 'Escanear cifrado en papel o importar PDF',
   'import.scan.intro':
-    'Convertido localmente en este dispositivo. Las imágenes y los PDF originales son temporales y nunca se guardan ni se sincronizan.',
+    'Todo se convierte en este dispositivo. Las imágenes y los PDF originales son temporales y nunca se guardan ni se sincronizan.',
   'import.scan.takePhoto': 'Tomar foto',
   'import.scan.chooseFiles': 'Elegir imágenes o PDF',
   'import.scan.languageLabel': 'Idioma de escaneo',
@@ -1594,7 +1594,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.pack.remove': 'Quitar',
   'import.scan.pack.downloading': 'Descargando archivos de escaneo ({completed} de {total})…',
   'import.scan.pack.sizeMb': '{mb} MB',
-  'import.scan.prompt.title': '¿Descargar compatibilidad de escaneo en {language} ({size})?',
+  'import.scan.prompt.title': '¿Descargar archivos de escaneo para {language} ({size})?',
   'import.scan.prompt.body':
     'Esto descarga el lector local una sola vez desde esta app para que las imágenes y los PDF escaneados se conviertan en este dispositivo, incluso sin conexión.',
   'import.scan.prompt.confirm': 'Descargar y convertir',
@@ -1612,11 +1612,11 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.action.review': 'Revisar lado a lado',
   'import.scan.action.accept': 'Aceptar',
   'import.scan.action.discard': 'Descartar',
-  'import.scan.action.acceptAll': 'Aceptar todo a la lista de importación',
+  'import.scan.action.acceptAll': 'Agregar todo a la lista de importación',
   'import.scan.action.cancel': 'Cancelar conversión',
   'import.scan.action.clearAll': 'Limpiar todos los escaneos',
   'import.scan.reviewWarning':
-    'Los cifrados escaneados pueden leer mal acordes o palabras. Revisa cada cifrado antes de guardarlo.',
+    'Al escanear pueden leerse mal algunos acordes o palabras. Revisa cada cifrado antes de guardarlo.',
   'import.scan.error.type': '{name}: elige un archivo PNG, JPEG, WebP, BMP, GIF o PDF.',
   'import.scan.error.tooLarge': '{name}: este archivo supera los 20 MB.',
   'import.scan.error.tooMany': 'Solo se pueden poner en espera {max} imágenes o PDF a la vez.',
@@ -1624,15 +1624,14 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Este PDF tiene {pages} páginas. Divídelo en archivos de {max} páginas o menos.',
   'import.scan.error.unreadable':
     'No se pudo leer este archivo. Intenta con una foto más clara o expórtalo como texto sin formato.',
-  'import.scan.error.empty': 'No se encontró texto legible del cifrado en esta página.',
+  'import.scan.error.empty': 'No se encontró texto legible del cifrado en este archivo.',
   'import.scan.error.offline':
     'Conéctate a internet una vez para descargar este idioma de escaneo y usarlo sin conexión.',
   'import.scan.error.auth':
-    'Vuelve a iniciar sesión o actualiza la app para descargar los archivos de escaneo. Tu cancionero local sigue seguro.',
+    'Tu cancionero local sigue seguro. Vuelve a iniciar sesión o recarga la app para descargar los archivos de escaneo.',
   'import.scan.error.storageFull':
     'Este dispositivo tiene poco espacio disponible. Libera espacio o exporta un respaldo antes de descargar idiomas de escaneo.',
-  'import.scan.error.performing':
-    'Sal del Modo de presentación antes de descargar archivos de escaneo.',
+  'import.scan.error.performing': 'Sal del Modo escenario antes de descargar archivos de escaneo.',
   'import.scan.error.failed':
     'No se pudieron descargar los archivos de escaneo en este momento. Revisa tu conexión e intenta de nuevo.',
   'import.scan.error.acceptOverflow':
@@ -1656,7 +1655,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.review.noPreview': 'La vista previa original no está disponible para este archivo.',
   'import.scan.review.editText': 'Editar texto',
   'import.scan.review.previewChart': 'Vista previa',
-  'import.scan.review.acceptToList': 'Aceptar a la lista de importación',
+  'import.scan.review.acceptToList': 'Agregar a la lista de importación',
   'import.scan.review.discardScan': 'Descartar escaneo',
   'import.scan.review.close': 'Cerrar',
   'import.scan.review.previewAlt': 'Vista previa temporal de {name}, página {page}',

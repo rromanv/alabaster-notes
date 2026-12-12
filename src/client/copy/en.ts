@@ -1590,7 +1590,7 @@ export const proposed = {
   'import.scan.action.cancel': 'Cancel conversion',
   'import.scan.action.clearAll': 'Clear all scans',
   'import.scan.reviewWarning':
-    'Scanned charts can misread chords or words. Review each chart before saving.',
+    'Scanning can misread chords or words. Review each chart before saving.',
   'import.scan.error.type': '{name}: choose a PNG, JPEG, WebP, BMP, GIF, or PDF file.',
   'import.scan.error.tooLarge': '{name}: this file is larger than 20 MB.',
   'import.scan.error.tooMany': 'Only {max} images or PDFs can be queued at once.',
@@ -1598,11 +1598,11 @@ export const proposed = {
     'This PDF has {pages} pages. Split it into files of {max} pages or fewer.',
   'import.scan.error.unreadable':
     'This file couldn’t be read. Try a clearer photo or export it as plain text.',
-  'import.scan.error.empty': 'No readable chart text was found on this page.',
+  'import.scan.error.empty': 'No readable chart text was found in this file.',
   'import.scan.error.offline':
     'Connect to the internet once to download this scan language for offline use.',
   'import.scan.error.auth':
-    'Sign in again or refresh the app to download scan files. Your local songbook stays safe.',
+    'Your local songbook stays safe. Sign in again or refresh the app to download scan files.',
   'import.scan.error.storageFull':
     'This device is running low on storage. Free some space or export a backup before downloading scan languages.',
   'import.scan.error.performing': 'Finish Performance Mode before downloading scan files.',

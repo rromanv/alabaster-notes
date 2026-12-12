@@ -513,7 +513,7 @@ Run on **preview** (`v1.9.0-preview.<sha>` in **Settings → About**) on a physi
    - Open **Review side by side**, verify temporary image preview, zoom, highlight boxes, and **Lines to check** flags, edit any misread chord or word, accept to the import list, and save to the library.
 3. **Selectable & Scanned PDF Import + Batch Conversion (`IMP-05`, `IMP-08`):**
    - Before downloading a scan language (or after removing it), import a selectable-text PDF from Files / iCloud Drive and verify it converts as **Text from PDF** without prompting to download a scan language.
-   - Queue a multi-file batch mixing a scanned PDF and a photo, verify **Previous / Next** review navigation, test **Discard scan** on one item and **Cancel conversion** on a running batch, and confirm discarded/cancelled items never appear in the library.
+   - Queue a multi-file batch mixing a scanned PDF and a photo, verify **Previous / Next** review navigation, test **Discard scan** on one item and **Cancel conversion** on a running batch, and confirm discarded/canceled items never appear in the library.
 4. **Offline Scanning & Zero Persistent Scans (`OFF-01`, `IMP-07`):**
    - With **English** (or **Español**) showing **Available offline**, enable **Airplane Mode**, capture/select a photo and a PDF, verify both convert completely offline, and confirm Settings → About lists all third-party notices (including `tesseract.js`, `tesseract.js-core`, `pdfjs-dist`, `@tesseract.js-data/eng`, `@tesseract.js-data/spa`, and the IJG attribution).
    - Spot-check **Scan paper chart or import PDF** and **Review side by side** in both **English** and **Español** at 390 px (iPhone) and iPad width with zero horizontal overflow.
