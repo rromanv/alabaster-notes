@@ -19,6 +19,10 @@ export interface WorkerContext {
    * published cache exists anymore. A failure leaves every existing cache untouched.
    */
   readonly reinstall: () => Promise<void>
+  /** CacheStorage handle used by opt-in `/ocr/**` routes and messages (G1). */
+  readonly caches?: CacheStorage
+  /** Build-injected same-origin `/ocr/**` asset manifest (G1). */
+  readonly ocrManifest?: OcrAssetManifestGlobal
 }
 
 /** Workbox's PrecacheController, used for bookkeeping only (PLAN.md §17 A3). */

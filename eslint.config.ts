@@ -59,6 +59,20 @@ const editorLibraries = {
     'Editor libraries are used only in src/client/editor and src/client/components/editor (B3 PLAN.md §12).',
 }
 
+/** Local OCR and PDF libraries stay lazy and isolated inside src/client/import/ocr (G1 PLAN.md §2). */
+const ocrLibraries = {
+  group: [
+    'tesseract.js',
+    'tesseract.js/*',
+    'tesseract.js-core',
+    'tesseract.js-core/*',
+    'pdfjs-dist',
+    'pdfjs-dist/*',
+    '@tesseract.js-data/*',
+  ],
+  message: 'OCR and PDF libraries are used only in src/client/import/ocr (G1 PLAN.md §2).',
+}
+
 /** Static locale catalogs stay behind `@/copy` so UI switches stay reactive (E6 PLAN.md §2). */
 const copySubpathBan = [
   {
@@ -139,6 +153,19 @@ export default defineConfigWithVueTs(
         'error',
         {
           paths: [...pageImportBoundaries.paths, noDexieOutsideDb],
+          patterns: [...pageImportBoundaries.patterns, editorLibraries, ocrLibraries],
+        },
+      ],
+    },
+  },
+  {
+    name: 'app/client-import-ocr',
+    files: ['src/client/import/ocr/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [...pageImportBoundaries.paths, noDexieOutsideDb],
           patterns: [...pageImportBoundaries.patterns, editorLibraries],
         },
       ],
@@ -152,7 +179,7 @@ export default defineConfigWithVueTs(
         'error',
         {
           paths: [...pageImportBoundaries.paths, noDexieOutsideDb],
-          patterns: pageImportBoundaries.patterns,
+          patterns: [...pageImportBoundaries.patterns, ocrLibraries],
         },
       ],
     },

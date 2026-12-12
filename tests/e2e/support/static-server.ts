@@ -3,15 +3,17 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Socket } from 'node:net'
 import { extname, join, normalize, sep } from 'node:path'
 
+import { STATIC_HEADERS } from '../../../scripts/csp.ts'
 import { RESERVED } from '../../../src/client/sw/reserved.ts'
 
 /**
- * A static server that mimics Cloudflare static assets (PLAN.md §12 E2E):
+ * A static server that mimics Cloudflare static assets (PLAN.md §12 E2E; G1 AM5/Opus Minor 5):
  * - `/index.html` answers 307 → `/`;
  * - SPA fallback for navigations, except RESERVED paths, which always get a
  *   distinct response (`/api/*` a signed-out 401 envelope, `/cdn-cgi/*` a fixture) and
  *   are logged;
- * - correct media types; `Cache-Control: no-cache` on `/`, `sw.js` and the manifest;
+ * - correct media types and `STATIC_HEADERS` (including CSP on scripts/workers);
+ * - `Cache-Control: no-cache` on `/`, `sw.js` and the manifest;
  * - `Vary: Accept` on every file response, so offline tests prove the worker's
  *   lookups ignore request headers;
  * - per-path fault injection.
@@ -19,12 +21,15 @@ import { RESERVED } from '../../../src/client/sw/reserved.ts'
 const MEDIA_TYPES: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
   '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+  '.gz': 'application/gzip',
   '.txt': 'text/plain; charset=utf-8',
 }
 
@@ -59,14 +64,14 @@ function sendBody(
   extra: Record<string, string> = {},
 ): void {
   response.writeHead(status, {
+    ...STATIC_HEADERS,
     'content-type': mediaType(pathname),
     'cache-control': NO_CACHE.has(pathname)
       ? 'no-cache'
-      : pathname.startsWith('/assets/')
+      : pathname.startsWith('/assets/') || pathname.startsWith('/ocr/')
         ? 'public, max-age=31536000, immutable'
         : 'no-cache',
     vary: 'Accept',
-    'x-content-type-options': 'nosniff',
     ...extra,
   })
   response.end(body)

@@ -17,6 +17,10 @@ import ImportCard, {
   type BatchTargetOption,
   type TargetStatus,
 } from '@/components/library/ImportCard.vue'
+import ScanImportPanel, {
+  type AcceptedScanEntry,
+  type AcceptScansResult,
+} from '@/components/library/ScanImportPanel.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldLabel, FieldSet } from '@/components/ui/field'
@@ -121,19 +125,19 @@ onUnmounted(() => {
   sessionGeneration += 1
 })
 
-watch(
-  () =>
-    library.session === null ? null : `${library.session.userId}:${library.session.libraryId}`,
-  () => {
-    sessionGeneration += 1
-    invalidations++
-    readAt = -1
-    index.value = null
-    reading = null
-    backgroundRefresh = null
-    readingStatus.value = null
-  },
+const sessionKey = computed(() =>
+  library.session === null ? null : `${library.session.userId}:${library.session.libraryId}`,
 )
+
+watch(sessionKey, () => {
+  sessionGeneration += 1
+  invalidations++
+  readAt = -1
+  index.value = null
+  reading = null
+  backgroundRefresh = null
+  readingStatus.value = null
+})
 
 type Outcome =
   | { kind: 'idle' }
@@ -562,6 +566,7 @@ interface PendingTextEntry {
   readonly groupKey?: string
   readonly suggestedArrangementName?: string
   readonly songTitleHint?: string
+  readonly ocrFlags?: Candidate['ocrFlags']
   readonly extension: Candidate['extension']
   readonly text: string
 }
@@ -611,6 +616,9 @@ async function addTexts(
         ? {}
         : { suggestedArrangementName: entry.suggestedArrangementName }),
       ...(entry.songTitleHint === undefined ? {} : { songTitleHint: entry.songTitleHint }),
+      ...(entry.ocrFlags === undefined || entry.ocrFlags.length === 0
+        ? {}
+        : { ocrFlags: entry.ocrFlags }),
     }
     const candidate = candidateFrom(`c${++counter}`, entry.name, entry.extension, entry.text, hints)
     candidates.push(candidate)
@@ -743,6 +751,23 @@ async function onPaste(): Promise<void> {
   rejected.value = mergeRejections(pasteRejected, overflow)
   // Clear the paste box whenever at least one song card was added.
   if (added > 0) pasted.value = ''
+}
+
+async function onAcceptScans(entries: readonly AcceptedScanEntry[]): Promise<AcceptScansResult> {
+  if (importing.value || entries.length === 0) return { added: 0, overflowCount: 0 }
+  const gen = sessionGeneration
+  const pending: PendingTextEntry[] = entries.map((entry) => ({
+    name: entry.name,
+    extension: null,
+    text: entry.text,
+    ...(entry.ocrFlags === undefined || entry.ocrFlags.length === 0
+      ? {}
+      : { ocrFlags: entry.ocrFlags }),
+  }))
+  const { added, overflow } = await addTexts(pending, gen)
+  if (!isSessionCurrent(gen)) return { added: 0, overflowCount: 0 }
+  if (overflow.length > 0) rejected.value = mergeRejections(rejected.value, overflow)
+  return { added: Math.max(0, added), overflowCount: overflow.length }
 }
 
 function isConfirmedAutoSkip(candidate: Candidate): boolean {
@@ -1382,6 +1407,12 @@ const importLabel = computed(() =>
             </div>
           </Field>
         </FieldSet>
+
+        <ScanImportPanel
+          :disabled="importing || readingFiles"
+          :session-key="sessionKey"
+          :accept-scans="onAcceptScans"
+        />
 
         <LiveRegion role="alert" :text="failureLine" data-testid="import-failure" />
 

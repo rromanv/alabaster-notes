@@ -254,6 +254,15 @@ Slice E7 polishes library hygiene, mobile Source editing, touch swipe ergonomics
 - **Mobile Source editor quick-insert bar & ChordPro quick guide:** Adds a sticky quick-insert row (`[ ]`, `/`, `#`, `{ }`, Verse, Chorus, Bridge, Note, Vocal) to **Source** mode designed to preserve focus and keep the iOS software keyboard open on tap, paired with a collapsible inline ChordPro quick guide where tapping any example inserts it directly at the cursor.
 - **Importer upgrades:** Splits `{new_song}` / `{ns}` multi-song files, archives, and pasted songbooks cleanly into separate review cards; decodes UTF-16 `.txt`/`.cho`/`.chordpro` files; cleans web text symbols (`&amp;`, `&#39;`, `&oacute;`, etc.) in a single pass with a clear review note; and upgrades **Setlists → Import Setlist** to import **Setlist Helper** `.csv` and `.html` setlist exports alongside Alabaster `.zip` bundles, matching songs in your library and preserving key, capo, and note overrides. Preview verification (`[Human Gate] E7`) is tracked in section R of [`docs/device-verification.md`](docs/device-verification.md).
 
+## What Slice G1 adds (`v1.9.0`)
+
+Slice G1 brings temporary camera, image, and PDF digitization directly into **Import Charts**—keeping your songbook text-first with zero database migrations, zero external CDNs, and zero permanently stored scans:
+
+- **Camera capture, image & PDF import (`IMP-05`):** Tap **Take photo** on iPhone or iPad to photograph a paper chord chart, or choose images (PNG, JPEG, WebP, BMP, GIF) and PDFs (up to 15 files per batch, 20 MB per file, 20 pages per PDF). PDFs with selectable text extract immediately on your device without loading image scanning; photos and scanned PDFs (including copier CCITT/JBIG2 and JPEG2000 pages) convert locally in a browser worker.
+- **Opt-in offline scan languages (`IMP-08`, `OFF-01`):** Scan workers, WebAssembly decoders, and English (`eng`) / Spanish (`spa`) language packs are hosted same-origin and never downloaded during initial installation. Choose **English**, **Español**, or **English + Español** and download only when you ask—showing the real combined download size and marking a language **Available offline** only when both the PDF/image reader and language pack are verified on this device. Remove packs anytime to reclaim storage.
+- **Chord-to-lyric alignment & review highlights (`IMP-06`):** Uses word bounding boxes to place chords above the right syllables (supporting start-of-word snaps, mid-word anchors, trailing turnaround chords, EN/ES section headings, and top metadata), while flagging uncertain slash chords, accidentals, Spanish solfège rows, low-confidence words, and handwritten marks under **Lines to check**.
+- **Side-by-side review & guaranteed temporary cleanup (`IMP-07`):** Compare the temporary original preview (with zoom, page switcher, and optional highlight boxes) beside the editable ChordPro text and live chart preview. Accepting moves only the verified text into your import list; accepting, discarding, canceling, switching accounts, or leaving the screen immediately clears temporary previews, stops active scan workers, and leaves no scan files in browser storage or cloud sync. Physical iOS camera and paper-chart verification (`[Human Gate] G1`) is tracked in section S of [`docs/device-verification.md`](docs/device-verification.md).
+
 ## Requirements
 
 - **Node.js 26** (`>=26` in `package.json`; see `.node-version`)
@@ -327,7 +336,7 @@ pnpm exec playwright install webkit
 - `PRD.md` — product requirements, acceptance criteria, and release roadmap
 - `AGENTS.md` — engineering, security, local-data integrity, and delivery rules
 - `COPY.md` — brand voice and approved UI strings
-- `PLAN.md` — approved technical implementation plan for the active slice (Slice E7)
+- `PLAN.md` — approved technical implementation plan for the active slice (Slice G1)
 - `PLAN-MIDREVIEW.md` — approved plan for the mid-review cleanup (fixes, accessibility, shadcn-vue components, test cleanup)
 - `docs/cloudflare-access-setup.md` — owner's checklist for setting up Cloudflare Access and deploying (`[Human Gate] A2`)
-- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, Slice E2 in §M, Slice E3 in §N, Slice E4 in §O, Slice E5 in §P, Slice E6 in §Q, and Slice E7 in §R)
+- `docs/device-verification.md` — owner’s checklists for installing and testing on real devices (`[Human Gate]` A3, B3 in §E, C1/C2/C3 in §F–§H, Milestone D in §I, Slice E0 in §J, Brand icon & splash in §K, Slice E1 in §L, Slice E2 in §M, Slice E3 in §N, Slice E4 in §O, Slice E5 in §P, Slice E6 in §Q, Slice E7 in §R, and Slice G1 in §S)

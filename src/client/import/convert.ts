@@ -36,6 +36,7 @@ export type FlagCode =
   | 'readAsDetails'
   | 'keyNormalized'
   | 'entitiesCleaned'
+  | 'ocrUncertain'
 
 export interface Flag {
   /** 1-based line in the original text. */

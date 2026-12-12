@@ -1,4 +1,5 @@
 import type { WorkerContext } from './context'
+import { handleOcrFetch, ocrAssetForPathname } from './ocr-cache'
 import { checkPrecacheResponse } from './precache-guard'
 import { isReservedPath } from './reserved'
 
@@ -92,6 +93,8 @@ export function routeFetch(request: Request, ctx: WorkerContext): Promise<Respon
   if (url.origin !== ctx.origin || isReservedPath(url.pathname)) return undefined
   if (request.mode === 'navigate') return handleNavigation(request, ctx)
   const cacheKey = ctx.index.cacheKeyFor(url.href)
-  if (cacheKey === undefined) return undefined
-  return handleAsset(url.href, cacheKey, ctx)
+  if (cacheKey !== undefined) return handleAsset(url.href, cacheKey, ctx)
+  const ocrAsset = ocrAssetForPathname(url.pathname, ctx.ocrManifest)
+  if (ocrAsset !== undefined) return handleOcrFetch(url.href, ocrAsset, ctx)
+  return undefined
 }

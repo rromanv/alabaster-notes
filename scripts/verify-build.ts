@@ -15,11 +15,13 @@ import {
   identityHeaderMentions,
   isForeignUrl,
 } from './html-checks.ts'
+import { resolveOcrBundle } from './ocr-assets.ts'
 
-// `_headers` is Cloudflare config; `splash/**` PNGs are cached natively by iOS SpringBoard.
+// `_headers` is Cloudflare config; `splash/**` PNGs are cached natively by iOS SpringBoard;
+// `ocr/**` holds opt-in local OCR/PDF workers, WASM decoders and language packs (G1 IMP-08).
 const NOT_PRECACHED = new Set(['sw.js', 'robots.txt', '_headers'])
 const isNotPrecached = (file: string): boolean =>
-  NOT_PRECACHED.has(file) || file.startsWith('splash/')
+  NOT_PRECACHED.has(file) || file.startsWith('splash/') || file.startsWith('ocr/')
 // Minifiers may emit the define as a "", '' or `` string literal.
 const BUILD_ID_LITERAL = /["'`](\d{14}-[0-9a-f]{8})["'`]/g
 const MANIFEST_START = '[{"integrity":"sha384-'
@@ -184,15 +186,44 @@ async function verifyPlacement(dist: string, sw: string): Promise<void> {
   for (const failure of checkPlacement(chunks, precached)) fail(failure)
 }
 
+/** Opt-in `/ocr/**` assets exist, match node_modules SHA-384, and stay out of initial precache (G1). */
+async function verifyOcrAssets(dist: string, files: string[], sw: string): Promise<void> {
+  const root = join(import.meta.dirname, '..')
+  const bundle = resolveOcrBundle(root)
+  const expected = new Map(bundle.files.map((item) => [item.entry.file, item]))
+  const precached = new Set((extractManifest(sw) ?? []).map((entry) => entry.url))
+  const emittedOcr = files.filter((file) => file.startsWith('ocr/'))
+
+  for (const [file, item] of expected) {
+    if (!files.includes(file)) {
+      fail(`Missing opt-in OCR/PDF asset ${file}.`)
+      continue
+    }
+    const bytes = await readFile(join(dist, file))
+    const actualIntegrity = `sha384-${digest('sha384', bytes, 'base64')}`
+    if (actualIntegrity !== item.entry.integrity) {
+      fail(`Integrity mismatch for opt-in OCR/PDF asset ${file}.`)
+    }
+    if (precached.has(item.entry.url)) {
+      fail(`Opt-in OCR/PDF asset ${item.entry.url} must not be precached on initial install.`)
+    }
+  }
+  for (const file of emittedOcr) {
+    if (!expected.has(file)) fail(`Unexpected file under dist/ocr/: ${file}.`)
+  }
+}
+
 /**
- * Complete notices (B2 PLAN.md §6.4; B1.1 PLAN.md §4.3): every shipped piece is in the provenance
- * inventory, every license is allowed and has its texts, every emitted file is accounted for,
- * nothing mentions ChordSheetJS, and the committed notices list exactly what this build ships.
+ * Complete notices (B2 PLAN.md §6.4; B1.1 PLAN.md §4.3; G1 PLAN.md §2): every shipped piece is in
+ * the provenance inventory, every license is allowed (or owner-approved for tesseract.js-core
+ * embeds) and has its texts, every emitted file is accounted for, nothing mentions ChordSheetJS,
+ * and the committed notices list exactly what this build ships.
  */
 async function verifyNotices(dist: string, files: string[]): Promise<void> {
   const notices = await import('./notices.ts')
   const { BUILD_OUTPUTS } = await import('./provenance.ts')
   const root = join(import.meta.dirname, '..')
+  const bundle = resolveOcrBundle(root)
   const facts = notices.readBuild(dist)
   const collected = notices.collectEntries(facts)
   for (const failure of collected.failures) fail(failure)
@@ -206,9 +237,18 @@ async function verifyNotices(dist: string, files: string[]): Promise<void> {
   for (const file of await listFiles(join(root, 'public'))) {
     publicFiles.set(file, await hash(join(root, 'public', file)))
   }
+  const staticFiles = new Map<string, string>()
+  for (const item of bundle.files) staticFiles.set(item.entry.file, item.sha384Hex)
   const emitted = new Map<string, string>()
   for (const file of files) emitted.set(file, await hash(join(dist, file)))
-  for (const failure of notices.checkEmitted(files, facts, publicFiles, emitted, BUILD_OUTPUTS)) {
+  for (const failure of notices.checkEmitted(
+    files,
+    facts,
+    publicFiles,
+    emitted,
+    BUILD_OUTPUTS,
+    staticFiles,
+  )) {
     fail(failure)
   }
 
@@ -251,6 +291,7 @@ async function main(): Promise<void> {
   await verifyCss(dist, files)
   await verifyHeadersFile(dist)
   await verifyNoIdentityHeaders(dist, files)
+  await verifyOcrAssets(dist, files, sw)
   await verifyPlacement(dist, sw)
   await verifyNotices(dist, files)
 

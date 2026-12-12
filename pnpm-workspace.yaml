@@ -14,6 +14,9 @@ minimumReleaseAge: 1440
 # a fallback that downloads the platform binary when the optional platform package
 # (@esbuild/<platform>, @cloudflare/workerd-<platform>) is missing. pnpm installs
 # those packages directly, so the scripts are not needed and stay denied.
+# Reviewed for G1 (2026-12-11): tesseract.js runs `opencollective-postinstall` (funding banner
+# only); deny its build script.
 allowBuilds:
   esbuild: false
   workerd: false
+  tesseract.js: false

@@ -1,9 +1,9 @@
-/** Baseline CSP (PLAN.md §9), shared by vite.config.ts and scripts/verify-build.ts. */
+/** Baseline CSP (PLAN.md §9; G1 PLAN.md §3.1), shared by vite.config.ts and scripts/verify-build.ts. */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self'",
-  "img-src 'self'",
+  "img-src 'self' blob:",
   "font-src 'self'",
   "connect-src 'self'",
   "worker-src 'self'",

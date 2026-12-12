@@ -9,6 +9,12 @@ const define = {
   __APP_VERSION__: JSON.stringify('0.0.0-test'),
   __GIT_SHA__: JSON.stringify('0007e57'),
   __DEPLOY_CHANNEL__: JSON.stringify('production'),
+  __OCR_ASSET_MANIFEST__: JSON.stringify({
+    pdfDir: '/ocr/pdf-00000000',
+    coreDir: '/ocr/core-00000000',
+    langDir: '/ocr/lang-00000000',
+    assets: [],
+  }),
 }
 
 export default defineConfig({

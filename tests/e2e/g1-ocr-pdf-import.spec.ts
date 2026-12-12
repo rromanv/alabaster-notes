@@ -1,0 +1,641 @@
+import { expect, test, type Page } from '@playwright/test'
+
+import { t as tEn } from '../../src/client/copy/en.ts'
+
+import { AccessProxy, signedIn } from './support/access-proxy.ts'
+import {
+  ALICE_SONGS,
+  enrollAlice,
+  launch,
+  newProfile,
+  removeProfile,
+  type AppSession,
+} from './support/app.ts'
+import { auditCaches } from './support/cache-audit.ts'
+import { BUILD_A } from './support/builds.ts'
+import { startWranglerDev, type WranglerDev } from './support/wrangler-dev.ts'
+
+let dev: WranglerDev
+let proxy: AccessProxy
+let profile: string
+let session: AppSession | undefined
+
+test.beforeAll(async () => {
+  dev = await startWranglerDev({
+    name: 'g1-ocr',
+    env: 'production',
+    assets: BUILD_A.dir,
+    vars: { ENVIRONMENT: 'local', ALLOW_MOCK_AUTH: 'true' },
+    seeds: ['tests/fixtures/d1/seed-content.sql'],
+  })
+  proxy = await AccessProxy.start(dev.origin)
+})
+
+test.afterAll(async () => {
+  await proxy.stop()
+  await dev.stop()
+})
+
+test.beforeEach(async () => {
+  proxy.mode = signedIn('alice')
+  proxy.log.length = 0
+  profile = await newProfile()
+})
+
+test.afterEach(async () => {
+  await session?.close()
+  session = undefined
+  await removeProfile(profile)
+})
+
+/** Builds a valid minimal PDF-1.4 document with selectable chords-over-lyrics text. */
+function buildSelectableChordPdf(): Buffer {
+  const contentStream = [
+    'BT',
+    '/F1 14 Tf',
+    '1 0 0 1 72 720 Tm (Key: G) Tj',
+    '1 0 0 1 72 680 Tm (Verse 1) Tj',
+    '1 0 0 1 72 650 Tm (G              C) Tj',
+    '1 0 0 1 72 632 Tm (Amazing grace how sweet) Tj',
+    'ET',
+  ].join('\n')
+  const streamBytes = Buffer.from(contentStream, 'utf8')
+
+  const objects: string[] = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n',
+    `5 0 obj\n<< /Length ${streamBytes.byteLength} >>\nstream\n${contentStream}\nendstream\nendobj\n`,
+  ]
+
+  let pdf = '%PDF-1.4\n'
+  const offsets: number[] = [0]
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(pdf, 'utf8'))
+    pdf += obj
+  }
+  const xrefPos = Buffer.byteLength(pdf, 'utf8')
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (let i = 1; i <= objects.length; i += 1) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`
+  return Buffer.from(pdf, 'utf8')
+}
+
+// Standard ITU-T T.4 Group 3 1D Huffman tables for encoding a real CCITT scanned PDF fixture (AM5).
+const WHITE_TERM: readonly string[] = [
+  '00110101',
+  '000111',
+  '0111',
+  '1000',
+  '1011',
+  '1100',
+  '1110',
+  '1111',
+  '10011',
+  '10100',
+  '00111',
+  '01000',
+  '001000',
+  '000011',
+  '110100',
+  '110101',
+  '101010',
+  '101011',
+  '0100111',
+  '0001100',
+  '0001000',
+  '0010111',
+  '0000011',
+  '0000100',
+  '0101000',
+  '0101011',
+  '0010011',
+  '0100100',
+  '0011000',
+  '00000010',
+  '00000011',
+  '00011010',
+  '00011011',
+  '00010010',
+  '00010011',
+  '00010100',
+  '00010101',
+  '00010110',
+  '00010111',
+  '00101000',
+  '00101001',
+  '00101010',
+  '00101011',
+  '00101100',
+  '00101101',
+  '00000100',
+  '00000101',
+  '00001010',
+  '00001011',
+  '01010010',
+  '01010011',
+  '01010100',
+  '01010101',
+  '00100100',
+  '00100101',
+  '01011000',
+  '01011001',
+  '01011010',
+  '01011011',
+  '01001010',
+  '01001011',
+  '00110010',
+  '00110011',
+  '00110100',
+]
+const BLACK_TERM: readonly string[] = [
+  '0000110111',
+  '010',
+  '11',
+  '10',
+  '011',
+  '0011',
+  '0010',
+  '00011',
+  '000101',
+  '000100',
+  '0000100',
+  '0000101',
+  '0000111',
+  '00000100',
+  '00000111',
+  '000011000',
+  '0000010111',
+  '0000011000',
+  '0000001000',
+  '00001100111',
+  '00001101000',
+  '00001101100',
+  '00000110111',
+  '00000101000',
+  '00000010111',
+  '00000011000',
+  '000011001010',
+  '000011001011',
+  '000011001100',
+  '000011001101',
+  '000001101000',
+  '000001101001',
+  '000001101010',
+  '000001101011',
+  '000011010010',
+  '000011010011',
+  '000011010100',
+  '000011010101',
+  '000011010110',
+  '000011010111',
+  '000001101100',
+  '000001101101',
+  '000011011010',
+  '000011011011',
+  '000001010100',
+  '000001010101',
+  '000001010110',
+  '000001010111',
+  '000001100100',
+  '000001100101',
+  '000001010010',
+  '000001010011',
+  '000000100100',
+  '000000110111',
+  '000000111000',
+  '000000100111',
+  '000000101000',
+  '000001011000',
+  '000001011001',
+  '000000101011',
+  '000000101100',
+  '000001011010',
+  '000001100110',
+  '000001100111',
+]
+const WHITE_MAKEUP: Readonly<Record<number, string>> = {
+  64: '11011',
+  128: '10010',
+  192: '010111',
+  256: '0110111',
+  320: '00110110',
+  384: '00110111',
+  448: '01100100',
+  512: '01100101',
+  576: '01101000',
+  640: '01100111',
+  704: '011001100',
+  768: '011001101',
+  832: '011010010',
+  896: '011010011',
+  960: '011010100',
+  1024: '011010101',
+}
+const BLACK_MAKEUP: Readonly<Record<number, string>> = {
+  64: '0000001111',
+  128: '000011001000',
+  192: '000011001001',
+  256: '000001011011',
+  320: '000000110011',
+  384: '000000110100',
+  448: '000000110101',
+  512: '0000001101100',
+  576: '0000001101101',
+  640: '0000001001010',
+  704: '0000001001011',
+  768: '0000001001100',
+  832: '0000001001101',
+  896: '0000001110010',
+  960: '0000001110011',
+  1024: '0000001110100',
+}
+
+function encodeCcittG31D(monoRows: readonly Uint8Array[], width: number): Buffer {
+  const bytes: number[] = []
+  let acc = 0
+  let bitCount = 0
+  const pushBits = (bits: string): void => {
+    for (let i = 0; i < bits.length; i += 1) {
+      acc = (acc << 1) | (bits[i] === '1' ? 1 : 0)
+      bitCount += 1
+      if (bitCount === 8) {
+        bytes.push(acc)
+        acc = 0
+        bitCount = 0
+      }
+    }
+  }
+  const emitRun = (len: number, isBlack: boolean): void => {
+    let rem = len
+    const makeup = isBlack ? BLACK_MAKEUP : WHITE_MAKEUP
+    const term = isBlack ? BLACK_TERM : WHITE_TERM
+    while (rem >= 64) {
+      const step = Math.min(1024, Math.floor(rem / 64) * 64)
+      pushBits(makeup[step] ?? '')
+      rem -= step
+    }
+    pushBits(term[rem] ?? '')
+  }
+
+  for (const row of monoRows) {
+    let x = 0
+    let expectingBlack = false
+    while (x < width) {
+      let run = 0
+      const target = expectingBlack ? 1 : 0
+      while (x + run < width && row[x + run] === target) run += 1
+      emitRun(run, expectingBlack)
+      x += run
+      expectingBlack = !expectingBlack
+    }
+    // Byte-align each scanline (EncodedByteAlign true).
+    if (bitCount > 0) {
+      bytes.push(acc << (8 - bitCount))
+      acc = 0
+      bitCount = 0
+    }
+  }
+  return Buffer.from(bytes)
+}
+
+/** Builds a valid scanned PDF containing ONLY a /CCITTFaxDecode bi-level image XObject (triggers jbig2.wasm). */
+function buildCcittScannedPdf(
+  monoRows: readonly Uint8Array[],
+  width: number,
+  height: number,
+): Buffer {
+  const ccitt = encodeCcittG31D(monoRows, width)
+  const drawCmd = Buffer.from(`q\n${width} 0 0 ${height} 0 0 cm\n/Im0 Do\nQ\n`, 'utf8')
+
+  const headObjs = [
+    Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'utf8'),
+    Buffer.from('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n', 'utf8'),
+    Buffer.from(
+      `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`,
+      'utf8',
+    ),
+    Buffer.concat([
+      Buffer.from(
+        `4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K 0 /Columns ${width} /Rows ${height} /BlackIs1 true /EncodedByteAlign true >> /Length ${ccitt.byteLength} >>\nstream\n`,
+        'utf8',
+      ),
+      ccitt,
+      Buffer.from('\nendstream\nendobj\n', 'utf8'),
+    ]),
+    Buffer.concat([
+      Buffer.from(`5 0 obj\n<< /Length ${drawCmd.byteLength} >>\nstream\n`, 'utf8'),
+      drawCmd,
+      Buffer.from('\nendstream\nendobj\n', 'utf8'),
+    ]),
+  ]
+
+  const header = Buffer.from('%PDF-1.4\n', 'utf8')
+  const parts: Buffer[] = [header]
+  const offsets: number[] = [0]
+  let cursor = header.byteLength
+  for (const obj of headObjs) {
+    offsets.push(cursor)
+    parts.push(obj)
+    cursor += obj.byteLength
+  }
+  const xrefPos = cursor
+  let trailer = `xref\n0 ${headObjs.length + 1}\n0000000000 65535 f \n`
+  for (let i = 1; i <= headObjs.length; i += 1) {
+    trailer += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
+  }
+  trailer += `trailer\n<< /Size ${headObjs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`
+  parts.push(Buffer.from(trailer, 'utf8'))
+  return Buffer.concat(parts)
+}
+
+/** Renders crisp printed chords-over-lyrics onto a browser Canvas and returns PNG + monochrome rows. */
+async function renderChartFixture(
+  page: Page,
+  lines: readonly string[],
+): Promise<{ png: Buffer; monoRows: Uint8Array[]; width: number; height: number }> {
+  const result = await page.evaluate(async (textLines) => {
+    const width = 768
+    const height = 260
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (ctx === null) throw new Error('missing 2d context')
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, width, height)
+    ctx.fillStyle = '#000000'
+    ctx.font = 'bold 34px "Liberation Mono", "DejaVu Sans Mono", monospace'
+    ctx.textBaseline = 'top'
+    let y = 32
+    for (const line of textLines) {
+      ctx.fillText(line, 40, y)
+      y += 48
+    }
+    const imgData = ctx.getImageData(0, 0, width, height).data
+    const rows: number[][] = []
+    for (let row = 0; row < height; row += 1) {
+      const bits: number[] = []
+      for (let col = 0; col < width; col += 1) {
+        const idx = (row * width + col) * 4
+        const lum = imgData[idx] ?? 255
+        bits.push(lum < 128 ? 1 : 0)
+      }
+      rows.push(bits)
+    }
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((b) => {
+        if (b === null) reject(new Error('toBlob returned null'))
+        else resolve(b)
+      }, 'image/png')
+    })
+    const pngBytes = [...new Uint8Array(await blob.arrayBuffer())]
+    return { pngBytes, rows, width, height }
+  }, lines)
+
+  return {
+    png: Buffer.from(result.pngBytes),
+    monoRows: result.rows.map((r) => Uint8Array.from(r)),
+    width: result.width,
+    height: result.height,
+  }
+}
+
+async function openImport(page: Page): Promise<void> {
+  await page.getByRole('link', { name: tEn('action.importCharts') }).click()
+  await expect(page.getByTestId('scan-import-panel')).toBeVisible()
+}
+
+test('@webkit zero initial OCR fetch & selectable PDF extracts locally without downloading OCR packs', async () => {
+  session = await launch(profile)
+  const { page } = session
+  const foreignUrls: string[] = []
+  const cspConsoleErrors: string[] = []
+  page.on('request', (req) => {
+    const u = req.url()
+    if (!u.startsWith(proxy.origin) && !u.startsWith('blob:')) foreignUrls.push(u)
+  })
+  page.on('console', (msg) => {
+    if (msg.type() === 'error' && /content security policy/i.test(msg.text())) {
+      cspConsoleErrors.push(msg.text())
+    }
+  })
+
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+
+  // IMP-08: Zero /ocr/** assets downloaded on initial visit, and alabaster-ocr-v1 absent.
+  expect(proxy.log.filter((e) => e.path.startsWith('/ocr/'))).toEqual([])
+  const initialCaches = await page.evaluate(async () => await caches.keys())
+  expect(initialCaches).not.toContain('alabaster-ocr-v1')
+
+  // Upload a selectable-text PDF: extracts immediately without OCR pack prompt or traineddata fetch.
+  await page.getByTestId('import-scan-files').setInputFiles({
+    name: 'grace-selectable.pdf',
+    mimeType: 'application/pdf',
+    buffer: buildSelectableChordPdf(),
+  })
+
+  await expect(page.getByTestId('scan-item-ready')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByTestId('scan-download-prompt')).toBeHidden()
+  expect(proxy.log.some((e) => e.path.includes('pdf.worker.min.mjs') && e.status === 200)).toBe(
+    true,
+  )
+  expect(proxy.log.some((e) => e.path.includes('traineddata'))).toBe(false)
+  expect(proxy.log.some((e) => e.path.includes('tesseract-core'))).toBe(false)
+
+  // Side-by-side review displays temporary blob preview and editable ChordPro.
+  await page.getByTestId('scan-item-review-btn').click()
+  await expect(page.getByTestId('scan-review-dialog')).toBeVisible()
+  await expect(page.getByTestId('scan-review-image')).toHaveAttribute('src', /^blob:/)
+  const textarea = page.getByTestId('scan-review-textarea')
+  await expect(textarea).toHaveValue(/\{key: G\}/)
+  await expect(textarea).toHaveValue(/\[G\]Amazing/)
+
+  // Accept into import list -> temporary preview object URL revoked immediately (IMP-07).
+  await page.getByTestId('scan-review-accept').click()
+  await expect(page.getByTestId('scan-review-dialog')).toBeHidden()
+  await expect(page.getByTestId('scan-import-panel')).toHaveAttribute('data-temp-url-count', '0')
+
+  // Commit text-only song to Dexie and confirm library count increments cleanly.
+  await page.getByRole('button', { name: tEn('action.importOne') }).click()
+  await expect(page.getByTestId('import-done')).toBeVisible({ timeout: 15_000 })
+
+  expect(foreignUrls).toEqual([])
+  expect(cspConsoleErrors).toEqual([])
+  expect(await session.violations()).toEqual([])
+})
+
+test('@webkit opt-in English download (AM1), batch PNG + CCITT scanned PDF (AM5 jbig2.wasm), discard/accept cleanup, offline OCR & zero stored scans', async () => {
+  test.setTimeout(120_000)
+  session = await launch(profile)
+  const { page, context } = session
+  const foreignUrls: string[] = []
+  const cspConsoleErrors: string[] = []
+  page.on('request', (req) => {
+    const u = req.url()
+    if (!u.startsWith(proxy.origin) && !u.startsWith('blob:')) foreignUrls.push(u)
+  })
+  page.on('console', (msg) => {
+    if (msg.type() === 'error' && /content security policy/i.test(msg.text())) {
+      cspConsoleErrors.push(msg.text())
+    }
+  })
+
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+
+  // AM1: Clicking Download on English BEFORE any PDF is opened must cache pdf (including jbig2.wasm), core, and eng!
+  await page.getByTestId('scan-pack-eng-download').click()
+  await expect(page.getByTestId('scan-pack-eng-ready')).toBeVisible({ timeout: 60_000 })
+  const ocrCachedAfterDirectDownload = await page.evaluate(async () => {
+    const cache = await caches.open('alabaster-ocr-v1')
+    return (await cache.keys()).map((r) => new URL(r.url).pathname)
+  })
+  expect(ocrCachedAfterDirectDownload.some((p) => p.endsWith('/pdf.worker.min.mjs'))).toBe(true)
+  expect(ocrCachedAfterDirectDownload.some((p) => p.endsWith('/jbig2.wasm'))).toBe(true)
+  expect(ocrCachedAfterDirectDownload.some((p) => p.endsWith('/openjpeg.wasm'))).toBe(true)
+  expect(ocrCachedAfterDirectDownload.some((p) => p.endsWith('/eng.traineddata.gz'))).toBe(true)
+  expect(proxy.log.some((e) => e.path.endsWith('/jbig2.wasm') && e.status === 200)).toBe(true)
+
+  // Remove English pack so we also verify the explicit opt-in prompt flow on batch upload.
+  await page.getByTestId('scan-pack-eng-remove').click()
+  await expect(page.getByTestId('scan-pack-eng-download')).toBeVisible({ timeout: 15_000 })
+  proxy.log.length = 0
+
+  // Build crisp printed fixtures right in the browser canvas.
+  const pngFixture = await renderChartFixture(page, ['Verse 1', 'G       D/F#', 'Amazing grace'])
+  const scannedPdfFixture = await renderChartFixture(page, ['Chorus', 'C       G', 'Holy    Lord'])
+  const ccittPdfBuffer = buildCcittScannedPdf(
+    scannedPdfFixture.monoRows,
+    scannedPdfFixture.width,
+    scannedPdfFixture.height,
+  )
+
+  // Queue a 2-file batch (1 PNG + 1 CCITT scanned PDF).
+  await page.getByTestId('import-scan-files').setInputFiles([
+    { name: 'paper-photo.png', mimeType: 'image/png', buffer: pngFixture.png },
+    { name: 'copier-scan.pdf', mimeType: 'application/pdf', buffer: ccittPdfBuffer },
+  ])
+
+  // Explicit opt-in download prompt must appear BEFORE any Tesseract core/lang download (IMP-08).
+  await expect(page.getByTestId('scan-download-prompt')).toBeVisible({ timeout: 20_000 })
+  expect(proxy.log.some((e) => e.path.includes('traineddata'))).toBe(false)
+  expect(proxy.log.some((e) => e.path.includes('tesseract-core'))).toBe(false)
+
+  // Confirm opt-in download & convert.
+  await page.getByTestId('scan-download-confirm').click()
+  await expect(page.getByTestId('scan-pack-eng-ready')).toBeVisible({ timeout: 60_000 })
+
+  // Cryptographically verify every single Shell + OCR cache entry against BUILD_A.dir.
+  await auditCaches(page, proxy.origin, BUILD_A.dir)
+
+  // Both batch items complete local OCR and become ready to review!
+  await expect(page.getByTestId('scan-item-ready')).toHaveCount(2, { timeout: 60_000 })
+
+  // Review item 1 side by side, verify batch nav & discard releases preview without importing.
+  await page.getByTestId('scan-item-review-btn').first().click()
+  await expect(page.getByTestId('scan-review-dialog')).toBeVisible()
+  await expect(page.getByTestId('scan-review-batch-nav')).toBeVisible()
+  await expect(page.getByTestId('scan-review-image')).toHaveAttribute('src', /^blob:/)
+  await expect(page.getByTestId('scan-review-textarea')).toHaveValue(/Amazing/i)
+  await page.getByTestId('scan-review-discard').click()
+
+  // Item 2 (CCITT scanned PDF decoded via jbig2.wasm + local OCR) must recognize the printed text!
+  await expect(page.getByTestId('scan-item-ready')).toHaveCount(1)
+  await expect(page.getByTestId('scan-review-textarea')).toHaveValue(/Holy|Lord|Chorus/i)
+  await page.getByTestId('scan-review-accept').click()
+  await expect(page.getByTestId('scan-review-dialog')).toBeHidden()
+  await expect(page.getByTestId('scan-import-panel')).toHaveAttribute('data-temp-url-count', '0')
+
+  await page.getByRole('button', { name: tEn('action.importOne') }).click()
+  await expect(page.getByTestId('import-done')).toBeVisible({ timeout: 15_000 })
+
+  // Offline OCR check (OFF-01, IMP-08): disconnect network and convert another image locally.
+  await context.setOffline(true)
+  await page.getByTestId('import-scan-files').setInputFiles({
+    name: 'offline-chart.png',
+    mimeType: 'image/png',
+    buffer: pngFixture.png,
+  })
+  await expect(page.getByTestId('scan-item-ready')).toHaveCount(1, { timeout: 45_000 })
+  await page.getByTestId('scan-clear-all-btn').click()
+  await expect(page.getByTestId('scan-import-panel')).toHaveAttribute('data-temp-url-count', '0')
+  await context.setOffline(false)
+
+  // Zero-stored-scan verification (IMP-07): no keyval-store DB, no binary blobs or blob: URLs in IndexedDB.
+  const idbAudit = await page.evaluate(async () => {
+    const dbs = (await indexedDB.databases()).map((d) => d.name ?? '')
+    let binaryHits = 0
+    for (const dbName of dbs) {
+      if (dbName === '') continue
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open(dbName)
+        req.onsuccess = () => {
+          resolve(req.result)
+        }
+        req.onerror = () => {
+          reject(req.error ?? new Error('open failed'))
+        }
+      })
+      const stores = [...db.objectStoreNames]
+      if (stores.length > 0) {
+        const tx = db.transaction(stores, 'readonly')
+        await Promise.all(
+          stores.map(
+            (storeName) =>
+              new Promise<void>((resolve, reject) => {
+                const req = tx.objectStore(storeName).getAll()
+                req.onsuccess = () => {
+                  const walk = (val: unknown): void => {
+                    if (
+                      val instanceof Blob ||
+                      val instanceof ArrayBuffer ||
+                      ArrayBuffer.isView(val)
+                    ) {
+                      binaryHits += 1
+                      return
+                    }
+                    if (typeof val === 'string' && val.startsWith('blob:')) {
+                      binaryHits += 1
+                      return
+                    }
+                    if (val !== null && typeof val === 'object') {
+                      for (const child of Object.values(val as Record<string, unknown>)) walk(child)
+                    }
+                  }
+                  walk(req.result)
+                  resolve()
+                }
+                req.onerror = () => {
+                  reject(req.error ?? new Error('read failed'))
+                }
+              }),
+          ),
+        )
+      }
+      db.close()
+    }
+    return { dbs, binaryHits }
+  })
+
+  expect(
+    idbAudit.dbs.every(
+      (name) => name === 'alabaster-device' || name.startsWith('alabaster-library-'),
+    ),
+  ).toBe(true)
+  expect(idbAudit.dbs).not.toContain('keyval-store')
+  expect(idbAudit.binaryHits).toBe(0)
+
+  // Verify library count grew by exactly +1 (only the accepted song, never the discarded one).
+  await page.getByRole('link', { name: tEn('nav.library'), exact: true }).click()
+  await expect(page.getByTestId('song-count')).toContainText(String(ALICE_SONGS + 1))
+
+  // Zero external requests & zero CSP violations on page or workers (OFF-01, AM8).
+  expect(foreignUrls).toEqual([])
+  expect(cspConsoleErrors).toEqual([])
+  expect(await session.violations()).toEqual([])
+})

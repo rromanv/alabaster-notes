@@ -167,6 +167,39 @@ describe('license checks (B1.1 PLAN.md §4.3)', () => {
     ])
   })
 
+  it('allows owner-approved non-standard licenses strictly on entries that declare approvedLicenses (G1 AM3)', () => {
+    expect(
+      checkEntries([
+        entry({
+          id: 'libpng@1.6.38.git',
+          name: 'libpng',
+          license: 'libpng-2.0',
+          declared: 'libpng-2.0',
+          approvedLicenses: ['libpng-2.0'],
+        }),
+      ]),
+    ).toEqual([])
+    expect(
+      checkEntries([
+        entry({
+          id: 'other-pkg@1.0.0',
+          name: 'other-pkg',
+          license: 'libpng-2.0',
+          declared: 'libpng-2.0',
+        }),
+        entry({
+          id: 'other-jpeg@1.0.0',
+          name: 'other-jpeg',
+          license: 'IJG',
+          declared: 'IJG',
+        }),
+      ]),
+    ).toEqual([
+      "other-pkg@1.0.0 is licensed libpng-2.0, which AGENTS.md doesn't allow.",
+      "other-jpeg@1.0.0 is licensed IJG, which AGENTS.md doesn't allow.",
+    ])
+  })
+
   it('needs a reviewed choice for an OR license', () => {
     const declared = '(MIT OR GPL-3.0-or-later)'
     expect(checkEntries([entry({ declared })])).toEqual([

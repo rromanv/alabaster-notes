@@ -9,9 +9,36 @@ export const APPLY_UPDATE = 'ALABASTER_APPLY_UPDATE'
 export const UPDATE_APPLIED = 'ALABASTER_UPDATE_APPLIED'
 export const CHECK_PERFORMING = 'ALABASTER_CHECK_PERFORMING'
 export const PERFORMING_STATUS = 'ALABASTER_PERFORMING_STATUS'
+export const OCR_ASSETS_STATUS = 'ALABASTER_OCR_ASSETS_STATUS'
+export const OCR_ASSETS_STATUS_REPLY = 'ALABASTER_OCR_ASSETS_STATUS_REPLY'
+export const DOWNLOAD_OCR_ASSETS = 'ALABASTER_DOWNLOAD_OCR_ASSETS'
+export const OCR_DOWNLOAD_PROGRESS = 'ALABASTER_OCR_DOWNLOAD_PROGRESS'
+export const OCR_DOWNLOAD_DONE = 'ALABASTER_OCR_DOWNLOAD_DONE'
+export const REMOVE_OCR_ASSETS = 'ALABASTER_REMOVE_OCR_ASSETS'
 
 /** Shared Web Lock held by any window on a `/perform/*` route (C1 AM1). */
 export const PERFORMING_LOCK = 'alabaster-performing'
+
+export type OcrPackId = 'pdf' | 'core' | 'eng' | 'spa'
+export const OCR_PACK_IDS: readonly OcrPackId[] = ['pdf', 'core', 'eng', 'spa']
+
+export type OcrDownloadErrorReason = 'offline' | 'auth' | 'storage-full' | 'performing' | 'failed'
+
+export interface OcrPackBytes {
+  readonly pdf: number
+  readonly core: number
+  readonly eng: number
+  readonly spa: number
+}
+
+export interface OcrAssetsSnapshot {
+  readonly pdf: boolean
+  readonly core: boolean
+  readonly eng: boolean
+  readonly spa: boolean
+  readonly cachedBytes: number
+  readonly packBytes: OcrPackBytes
+}
 
 /** Asks the worker to count this build's missing app files. */
 export interface CheckPrecacheMessage {
@@ -63,8 +90,56 @@ export interface PerformingStatusMessage {
   readonly performing: boolean
 }
 
+export interface OcrAssetsStatusRequest {
+  readonly type: typeof OCR_ASSETS_STATUS
+  readonly nonce: string
+  readonly simd: boolean
+}
+
+export interface OcrAssetsStatusReply extends OcrAssetsSnapshot {
+  readonly type: typeof OCR_ASSETS_STATUS_REPLY
+  readonly nonce: string
+}
+
+export interface DownloadOcrAssetsRequest {
+  readonly type: typeof DOWNLOAD_OCR_ASSETS
+  readonly nonce: string
+  readonly packs: readonly OcrPackId[]
+  readonly simd: boolean
+}
+
+export interface OcrDownloadProgressMessage {
+  readonly type: typeof OCR_DOWNLOAD_PROGRESS
+  readonly nonce: string
+  readonly completed: number
+  readonly total: number
+  readonly bytesLoaded: number
+  readonly bytesTotal: number
+}
+
+export interface OcrDownloadDoneMessage {
+  readonly type: typeof OCR_DOWNLOAD_DONE
+  readonly nonce: string
+  readonly ok: boolean
+  readonly status: OcrAssetsSnapshot
+  readonly reason?: OcrDownloadErrorReason
+}
+
+export interface RemoveOcrAssetsRequest {
+  readonly type: typeof REMOVE_OCR_ASSETS
+  readonly nonce: string
+  readonly packs: readonly OcrPackId[]
+  readonly simd: boolean
+}
+
 /** Every message the worker accepts from a WindowClient. */
-export type WorkerRequest = CheckPrecacheMessage | RepairPrecacheMessage | ApplyUpdateMessage
+export type WorkerRequest =
+  | CheckPrecacheMessage
+  | RepairPrecacheMessage
+  | ApplyUpdateMessage
+  | OcrAssetsStatusRequest
+  | DownloadOcrAssetsRequest
+  | RemoveOcrAssetsRequest
 
 export function checkPrecacheMessage(nonce: string): CheckPrecacheMessage {
   return { type: CHECK_PRECACHE, nonce }
@@ -89,12 +164,78 @@ export function performingStatusMessage(
   return { type: PERFORMING_STATUS, nonce, performing }
 }
 
+export function ocrAssetsStatusMessage(nonce: string, simd: boolean): OcrAssetsStatusRequest {
+  return { type: OCR_ASSETS_STATUS, nonce, simd }
+}
+
+export function downloadOcrAssetsMessage(
+  nonce: string,
+  packs: readonly OcrPackId[],
+  simd: boolean,
+): DownloadOcrAssetsRequest {
+  return { type: DOWNLOAD_OCR_ASSETS, nonce, packs, simd }
+}
+
+export function removeOcrAssetsMessage(
+  nonce: string,
+  packs: readonly OcrPackId[],
+  simd: boolean,
+): RemoveOcrAssetsRequest {
+  return { type: REMOVE_OCR_ASSETS, nonce, packs, simd }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function parsePackList(value: unknown): OcrPackId[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null
+  const out: OcrPackId[] = []
+  for (const item of value) {
+    if (item !== 'pdf' && item !== 'core' && item !== 'eng' && item !== 'spa') return null
+    if (!out.includes(item)) out.push(item)
+  }
+  return out
+}
+
+function parseOcrSnapshot(value: unknown): OcrAssetsSnapshot | null {
+  if (!isRecord(value)) return null
+  const { pdf, core, eng, spa, cachedBytes, packBytes } = value
+  if (
+    typeof pdf !== 'boolean' ||
+    typeof core !== 'boolean' ||
+    typeof eng !== 'boolean' ||
+    typeof spa !== 'boolean' ||
+    !isCount(cachedBytes) ||
+    !isRecord(packBytes)
+  ) {
+    return null
+  }
+  if (
+    !isCount(packBytes.pdf) ||
+    !isCount(packBytes.core) ||
+    !isCount(packBytes.eng) ||
+    !isCount(packBytes.spa)
+  ) {
+    return null
+  }
+  return {
+    pdf,
+    core,
+    eng,
+    spa,
+    cachedBytes,
+    packBytes: {
+      pdf: packBytes.pdf,
+      core: packBytes.core,
+      eng: packBytes.eng,
+      spa: packBytes.spa,
+    },
+  }
 }
 
 /** Parses a page → worker message. Unknown shapes return null and are ignored. */
@@ -108,6 +249,67 @@ export function parseWorkerRequest(data: unknown): WorkerRequest | null {
     const { buildId } = data
     if (typeof buildId !== 'string' || buildId.length === 0) return null
     return { type: APPLY_UPDATE, nonce, buildId }
+  }
+  if (type === OCR_ASSETS_STATUS) {
+    if (typeof data.simd !== 'boolean') return null
+    return { type: OCR_ASSETS_STATUS, nonce, simd: data.simd }
+  }
+  if (type === DOWNLOAD_OCR_ASSETS) {
+    const packs = parsePackList(data.packs)
+    if (packs === null || typeof data.simd !== 'boolean') return null
+    return { type: DOWNLOAD_OCR_ASSETS, nonce, packs, simd: data.simd }
+  }
+  if (type === REMOVE_OCR_ASSETS) {
+    const packs = parsePackList(data.packs)
+    if (packs === null || typeof data.simd !== 'boolean') return null
+    return { type: REMOVE_OCR_ASSETS, nonce, packs, simd: data.simd }
+  }
+  return null
+}
+
+export function parseOcrAssetsStatusReply(
+  data: unknown,
+  nonce: string,
+): OcrAssetsStatusReply | null {
+  if (!isRecord(data) || data.type !== OCR_ASSETS_STATUS_REPLY || data.nonce !== nonce) return null
+  const snapshot = parseOcrSnapshot(data)
+  if (snapshot === null) return null
+  return { type: OCR_ASSETS_STATUS_REPLY, nonce, ...snapshot }
+}
+
+const OCR_ERROR_REASONS = new Set<OcrDownloadErrorReason>([
+  'offline',
+  'auth',
+  'storage-full',
+  'performing',
+  'failed',
+])
+
+export function parseOcrDownloadMessage(
+  data: unknown,
+  nonce: string,
+): OcrDownloadProgressMessage | OcrDownloadDoneMessage | null {
+  if (!isRecord(data) || data.nonce !== nonce) return null
+  if (data.type === OCR_DOWNLOAD_PROGRESS) {
+    const { completed, total, bytesLoaded, bytesTotal } = data
+    if (!isCount(completed) || !isCount(total) || !isCount(bytesLoaded) || !isCount(bytesTotal)) {
+      return null
+    }
+    return { type: OCR_DOWNLOAD_PROGRESS, nonce, completed, total, bytesLoaded, bytesTotal }
+  }
+  if (data.type === OCR_DOWNLOAD_DONE) {
+    const { ok, reason } = data
+    const status = parseOcrSnapshot(data.status)
+    if (typeof ok !== 'boolean' || status === null) return null
+    if (
+      reason !== undefined &&
+      (typeof reason !== 'string' || !OCR_ERROR_REASONS.has(reason as OcrDownloadErrorReason))
+    ) {
+      return null
+    }
+    return reason === undefined
+      ? { type: OCR_DOWNLOAD_DONE, nonce, ok, status }
+      : { type: OCR_DOWNLOAD_DONE, nonce, ok, status, reason: reason as OcrDownloadErrorReason }
   }
   return null
 }

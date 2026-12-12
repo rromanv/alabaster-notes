@@ -155,7 +155,7 @@ jobs:
       - run: node scripts/build-e2e.ts --only-a
       # B3 PLAN.md §18 AM14, Milestone D AM6, E0 & E3: mobile/accessibility editor, performance, backup,
       # E0 swipe/bulk-bar, and E3 @media print specs on WebKit, the engine Safari uses. Adds evidence; never replaces Human Gates.
-      - run: pnpm exec playwright test tests/e2e/editor.spec.ts tests/e2e/milestone-d-webkit.spec.ts tests/e2e/e0-visual-revamp.spec.ts --grep @webkit
+      - run: pnpm exec playwright test tests/e2e/editor.spec.ts tests/e2e/milestone-d-webkit.spec.ts tests/e2e/e0-visual-revamp.spec.ts tests/e2e/g1-ocr-pdf-import.spec.ts --grep @webkit
         env:
           E2E_BROWSER: webkit
       - run: pnpm exec playwright test tests/e2e/setlists-performance.spec.ts --grep "Slice E3.*@webkit"

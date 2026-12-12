@@ -9,6 +9,7 @@ import {
 import { dirname, join, relative, resolve } from 'node:path'
 
 import { chunkMapPath, type ChunkMap } from './chunk-map.ts'
+import { resolveOcrBundle } from './ocr-assets.ts'
 import {
   ALLOWED_LICENSES,
   COPIED,
@@ -16,6 +17,7 @@ import {
   HELPER_PACKAGES,
   HELPERS,
   PACKAGES,
+  STATIC_ASSET_PACKAGES,
   type Embedded,
   type Review,
   type TextSource,
@@ -74,6 +76,11 @@ export interface BuildFacts {
   readonly unresolvedCss: readonly string[]
   /** The stylesheets read inside each CSS package, for the credit check. */
   readonly cssPackageFiles: ReadonlyMap<string, readonly string[]>
+  /** Packages shipped verbatim as same-origin static assets (e.g. `/ocr/**`), by `name@version`. */
+  readonly staticPackages?: ReadonlyMap<
+    string,
+    { readonly dir: string; readonly files: readonly string[] }
+  >
 }
 
 function versionOf(dir: string): string {
@@ -356,10 +363,19 @@ export function readBuild(outDir: string, root = ROOT): BuildFacts {
   }
   const { cssPackages, cssPackageFiles, unresolvedCss } = readCssImports(cssModules, root)
   addStylesheets(stylesheets, cssPackages, cssPackageFiles, root)
+  const staticPackages = new Map<string, { dir: string; files: string[] }>()
+  for (const item of resolveOcrBundle(root).files) {
+    const dir = realpathSync(join(root, 'node_modules', item.spec.packageName))
+    const id = `${item.spec.packageName}@${versionOf(dir)}`
+    const entry = staticPackages.get(id) ?? { dir, files: [] }
+    if (!entry.files.includes(item.spec.packagePath)) entry.files.push(item.spec.packagePath)
+    staticPackages.set(id, entry)
+  }
   return {
     packages,
     cssPackages,
     cssPackageFiles,
+    staticPackages,
     injected,
     chunkFiles,
     cssModules,
@@ -374,6 +390,8 @@ export interface Entry extends Notice {
   readonly declared: string
   /** The reviewed `OR` choice, when there is one. */
   readonly reviewedDeclared: string | undefined
+  /** Owner-approved non-standard permissive licenses scoped strictly to this entry (G1 AM3). */
+  readonly approvedLicenses?: readonly string[]
 }
 
 function nameOf(id: string): string {
@@ -433,6 +451,9 @@ function embeddedEntry(embedded: Embedded, dir: string | null, owner: string | n
     texts: embedded.texts.map((source) => readText(dir ?? owner, source)),
     declared: dir === null ? embedded.license : declaredLicenseOf(dir),
     reviewedDeclared: undefined,
+    ...(embedded.approvedLicenses === undefined
+      ? {}
+      : { approvedLicenses: embedded.approvedLicenses }),
   }
 }
 
@@ -476,6 +497,10 @@ export function collectEntries(facts: BuildFacts): Collected {
     add(() => packageEntry(id, dir, CSS_PACKAGES[id]))
     addEmbeds(id, dir, CSS_PACKAGES[id])
   }
+  for (const [id, { dir }] of facts.staticPackages ?? []) {
+    add(() => packageEntry(id, dir, STATIC_ASSET_PACKAGES[id]))
+    addEmbeds(id, dir, STATIC_ASSET_PACKAGES[id])
+  }
   const helperNames = new Set([...facts.injected].flatMap((module) => HELPERS[module] ?? []))
   for (const [id, review] of Object.entries(HELPER_PACKAGES)) {
     if (!helperNames.has(nameOf(id))) continue
@@ -512,11 +537,13 @@ export function checkInventory(
   inventory: {
     readonly packages: Readonly<Record<string, Review>>
     readonly cssPackages: Readonly<Record<string, Review>>
+    readonly staticPackages?: Readonly<Record<string, Review>>
     readonly helpers: Readonly<Record<string, string>>
     readonly helperPackages: Readonly<Record<string, unknown>>
   } = {
     packages: PACKAGES,
     cssPackages: CSS_PACKAGES,
+    staticPackages: STATIC_ASSET_PACKAGES,
     helpers: HELPERS,
     helperPackages: HELPER_PACKAGES,
   },
@@ -549,6 +576,18 @@ export function checkInventory(
   for (const id of Object.keys(inventory.cssPackages)) {
     if (!facts.cssPackages.has(id))
       failures.push(`${id} is in scripts/provenance.ts but no stylesheet imports it.`)
+  }
+  const staticBuilt = facts.staticPackages ?? new Map()
+  const staticReviewed = inventory.staticPackages ?? {}
+  for (const id of staticBuilt.keys()) {
+    if (staticReviewed[id] === undefined) {
+      failures.push(`${id} ships static assets but has no entry in STATIC_ASSET_PACKAGES.`)
+    }
+  }
+  for (const id of Object.keys(staticReviewed)) {
+    if (!staticBuilt.has(id)) {
+      failures.push(`${id} is in STATIC_ASSET_PACKAGES but ships no static assets.`)
+    }
   }
   for (const module of facts.injected) {
     if (inventory.helpers[module] === undefined) {
@@ -617,7 +656,7 @@ export function checkEntries(entries: readonly Entry[]): string[] {
     if (shown.operator === 'OR')
       failures.push(`${entry.id} is shown with an unresolved OR license.`)
     for (const part of shown.parts) {
-      if (!ALLOWED_LICENSES.has(part)) {
+      if (!ALLOWED_LICENSES.has(part) && !(entry.approvedLicenses?.includes(part) ?? false)) {
         failures.push(`${entry.id} is licensed ${part}, which AGENTS.md doesn't allow.`)
       }
     }
@@ -640,6 +679,7 @@ export function checkEmitted(
   publicFiles: ReadonlyMap<string, string>,
   emittedHashes: ReadonlyMap<string, string>,
   buildOutputs: Readonly<Record<string, string>>,
+  staticFiles: ReadonlyMap<string, string> = new Map(),
 ): string[] {
   const failures: string[] = []
   const reviewedCss = [...facts.cssModules].every(
@@ -654,6 +694,12 @@ export function checkEmitted(
     if (fromPublic !== undefined) {
       if (fromPublic !== emittedHashes.get(file))
         failures.push(`${file} differs from public/${file}.`)
+      continue
+    }
+    const fromStatic = staticFiles.get(file)
+    if (fromStatic !== undefined) {
+      if (fromStatic !== emittedHashes.get(file))
+        failures.push(`${file} differs from its static package source.`)
       continue
     }
     if (buildOutputs[file] !== undefined) continue
@@ -702,16 +748,24 @@ export function creditLines(dir: string, files: readonly string[]): string[] {
  * reviewed one must still be there (PR Round 2).
  */
 export function checkCredits(
-  facts: Pick<BuildFacts, 'packages' | 'cssPackages' | 'cssPackageFiles'>,
+  facts: Pick<BuildFacts, 'packages' | 'cssPackages' | 'cssPackageFiles' | 'staticPackages'>,
   reviewed: Readonly<Record<string, Readonly<Record<string, string>>>> = REVIEWED_CREDITS,
   read: (dir: string, files: readonly string[]) => string[] = creditLines,
 ): string[] {
   const failures: string[] = []
-  // JS packages by the files the chunk maps list; CSS packages by the stylesheets the build reads.
+  // JS packages by the files the chunk maps list; CSS packages by the stylesheets the build reads;
+  // static OCR/PDF packages by their JS/MJS text files only (never scanning binary .wasm/.gz, AM9).
   const shipped = new Map<string, { dir: string; files: readonly string[] }>(facts.packages)
   for (const [id, dir] of facts.cssPackages) {
     const css = facts.cssPackageFiles.get(id) ?? []
     shipped.set(id, { dir, files: [...(shipped.get(id)?.files ?? []), ...css] })
+  }
+  for (const [id, { dir, files }] of facts.staticPackages ?? []) {
+    const textFiles = files.filter((file) => /\.(?:m?js|cjs)$/.test(file))
+    if (textFiles.length === 0) continue
+    const existing = shipped.get(id)?.files ?? []
+    const merged = [...new Set([...existing, ...textFiles])]
+    shipped.set(id, { dir, files: merged })
   }
   for (const [id, { dir, files }] of shipped) {
     const known = Object.keys(reviewed[id] ?? {})

@@ -16,12 +16,15 @@ export type GuardVerdict = { readonly ok: true } | { readonly ok: false; readonl
 const MEDIA_TYPES: Readonly<Record<string, readonly string[]>> = {
   '.html': ['text/html'],
   '.js': ['text/javascript', 'application/javascript'],
+  '.mjs': ['text/javascript', 'application/javascript'],
   '.css': ['text/css'],
   '.svg': ['image/svg+xml'],
   '.png': ['image/png'],
   '.ico': ['image/x-icon', 'image/vnd.microsoft.icon'],
   '.webmanifest': ['application/manifest+json'],
   '.woff2': ['font/woff2'],
+  '.wasm': ['application/wasm'],
+  '.gz': ['application/gzip', 'application/x-gzip', 'application/octet-stream'],
 }
 
 /** Allowed media types for a pathname, or null for an unknown extension. */
