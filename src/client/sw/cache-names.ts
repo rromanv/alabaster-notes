@@ -5,6 +5,7 @@
  * (install.ts), never BUILD_ID or the attempt timestamp (PR Council Rounds 1–2).
  */
 export const SHELL_CACHE_PREFIX = 'alabaster-shell-'
+export const OCR_CACHE_NAME = 'alabaster-ocr-v1'
 export const COMPLETE_MARKER_PATH = '/__alabaster/complete'
 
 const SHELL_CACHE_NAME = /^alabaster-shell-(\d{14}-[0-9a-f]{8})--(\d{15}-[0-9a-f]{8})$/

@@ -1570,6 +1570,102 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'editor.cheatSheet.item.comment': 'Nota de interpretación o indicación',
   'editor.cheatSheet.item.harmony': 'Armonía vocal o coro de apoyo',
   'editor.cheatSheet.item.define': 'Posición personalizada de guitarra',
+
+  // Slice G1 — Temporary camera/image/PDF scanning & batch conversion (IMP-05–08)
+  'import.flag.ocrUncertain':
+    'Línea {line}: algunos acordes o palabras escaneadas necesitan una revisión rápida.',
+  'import.scan.heading': 'Escanear cifrado en papel o importar PDF',
+  'import.scan.intro':
+    'Convertido localmente en este dispositivo. Las imágenes y los PDF originales son temporales y nunca se guardan ni se sincronizan.',
+  'import.scan.takePhoto': 'Tomar foto',
+  'import.scan.chooseFiles': 'Elegir imágenes o PDF',
+  'import.scan.languageLabel': 'Idioma de escaneo',
+  'import.scan.lang.eng': 'Inglés',
+  'import.scan.lang.spa': 'Español',
+  'import.scan.lang.both': 'Inglés + Español',
+  'import.scan.packsHeading': 'Idiomas para escanear sin conexión',
+  'import.scan.packsDevNote':
+    'Los paquetes de idioma sin conexión no se guardan en este modo, pero aún puedes convertir archivos con conexión.',
+  'import.scan.pack.available': 'Disponible sin conexión',
+  'import.scan.pack.updateNeeded': 'Actualización necesaria ({size})',
+  'import.scan.pack.notDownloaded': 'Sin descargar ({size})',
+  'import.scan.pack.download': 'Descargar',
+  'import.scan.pack.update': 'Actualizar',
+  'import.scan.pack.remove': 'Quitar',
+  'import.scan.pack.downloading': 'Descargando archivos de escaneo ({completed} de {total})…',
+  'import.scan.pack.sizeMb': '{mb} MB',
+  'import.scan.prompt.title': '¿Descargar compatibilidad de escaneo en {language} ({size})?',
+  'import.scan.prompt.body':
+    'Esto descarga el lector local una sola vez desde esta app para que las imágenes y los PDF escaneados se conviertan en este dispositivo, incluso sin conexión.',
+  'import.scan.prompt.confirm': 'Descargar y convertir',
+  'import.scan.prompt.cancel': 'Cancelar',
+  'import.scan.status.queued': 'En espera',
+  'import.scan.status.waitingAssets': 'Esperando la descarga del idioma de escaneo',
+  'import.scan.status.reading': 'Leyendo página {current} de {total}…',
+  'import.scan.status.converting': 'Convirtiendo…',
+  'import.scan.status.ready': 'Listo para revisar',
+  'import.scan.status.readyCheck.one': 'Listo · 1 detalle por revisar',
+  'import.scan.status.readyCheck.other': 'Listo · {count} detalles por revisar',
+  'import.scan.source.pdfText': 'Texto del PDF',
+  'import.scan.source.image': 'Leído de la imagen',
+  'import.scan.source.mixed': 'Texto de PDF e imagen',
+  'import.scan.action.review': 'Revisar lado a lado',
+  'import.scan.action.accept': 'Aceptar',
+  'import.scan.action.discard': 'Descartar',
+  'import.scan.action.acceptAll': 'Aceptar todo a la lista de importación',
+  'import.scan.action.cancel': 'Cancelar conversión',
+  'import.scan.action.clearAll': 'Limpiar todos los escaneos',
+  'import.scan.reviewWarning':
+    'Los cifrados escaneados pueden leer mal acordes o palabras. Revisa cada cifrado antes de guardarlo.',
+  'import.scan.error.type': '{name}: elige un archivo PNG, JPEG, WebP, BMP, GIF o PDF.',
+  'import.scan.error.tooLarge': '{name}: este archivo supera los 20 MB.',
+  'import.scan.error.tooMany': 'Solo se pueden poner en espera {max} imágenes o PDF a la vez.',
+  'import.scan.error.tooManyPages':
+    'Este PDF tiene {pages} páginas. Divídelo en archivos de {max} páginas o menos.',
+  'import.scan.error.unreadable':
+    'No se pudo leer este archivo. Intenta con una foto más clara o expórtalo como texto sin formato.',
+  'import.scan.error.empty': 'No se encontró texto legible del cifrado en esta página.',
+  'import.scan.error.offline':
+    'Conéctate a internet una vez para descargar este idioma de escaneo y usarlo sin conexión.',
+  'import.scan.error.auth':
+    'Vuelve a iniciar sesión o actualiza la app para descargar los archivos de escaneo. Tu cancionero local sigue seguro.',
+  'import.scan.error.storageFull':
+    'Este dispositivo tiene poco espacio disponible. Libera espacio o exporta un respaldo antes de descargar idiomas de escaneo.',
+  'import.scan.error.performing':
+    'Sal del Modo de presentación antes de descargar archivos de escaneo.',
+  'import.scan.error.failed':
+    'No se pudieron descargar los archivos de escaneo en este momento. Revisa tu conexión e intenta de nuevo.',
+  'import.scan.error.acceptOverflow':
+    'Tu lista de importación está llena ({max} cifrados). Importa o quita algunos cifrados primero; tu escaneo revisado sigue aquí.',
+  'import.scan.review.description':
+    'Compara el original temporal con el cifrado editable. Los archivos temporales se eliminan al aceptar o descartar.',
+  'import.scan.review.batchPosition': '{current} de {total}',
+  'import.scan.review.prevItem': 'Anterior',
+  'import.scan.review.nextItem': 'Siguiente',
+  'import.scan.review.pane.both': 'Lado a lado',
+  'import.scan.review.pane.original': 'Original',
+  'import.scan.review.pane.chart': 'Cifrado editable',
+  'import.scan.review.pagePosition': 'Página {current} de {total}',
+  'import.scan.review.prevPage': 'Página anterior',
+  'import.scan.review.nextPage': 'Página siguiente',
+  'import.scan.review.zoomIn': 'Acercar',
+  'import.scan.review.fitView': 'Ajustar a la vista',
+  'import.scan.review.showHighlights': 'Mostrar marcas',
+  'import.scan.review.tempNote':
+    'Vista previa temporal: se elimina automáticamente al aceptar o descartar.',
+  'import.scan.review.noPreview': 'La vista previa original no está disponible para este archivo.',
+  'import.scan.review.editText': 'Editar texto',
+  'import.scan.review.previewChart': 'Vista previa',
+  'import.scan.review.acceptToList': 'Aceptar a la lista de importación',
+  'import.scan.review.discardScan': 'Descartar escaneo',
+  'import.scan.review.close': 'Cerrar',
+  'import.scan.review.previewAlt': 'Vista previa temporal de {name}, página {page}',
+  'import.scan.reason.slashChord': 'Revisar acorde con bajo',
+  'import.scan.reason.accidental': 'Revisar sostenido o bemol',
+  'import.scan.reason.handwrittenMark': 'Posible marca manuscrita',
+  'import.scan.reason.lowConfidence': 'Difícil de leer con claridad',
+  'import.scan.reason.ambiguousChord': 'Revisar símbolo de acorde',
+  'import.scan.review.flagLine': 'Línea {line} · {token} · {reason}',
 }
 
 export const catalog: Record<CopyKey, string> = { ...approved, ...proposed }

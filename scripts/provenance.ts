@@ -32,6 +32,11 @@ export interface Embedded {
   readonly version: string | null
   readonly license: string
   /**
+   * Owner-approved non-standard permissive licenses scoped strictly to this embed
+   * (G1 Plan Gate owner decision, 2026-12-11 — global ALLOWED_LICENSES stays unchanged).
+   */
+  readonly approvedLicenses?: readonly string[]
+  /**
    * For an installed package: the dependency path from the parent's real `.pnpm` directory
    * (`['lie', 'immediate']`), never root `node_modules`. `null` when the code has no installed
    * package; its texts are then repository texts.
@@ -185,6 +190,7 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
   // Reka's toggle-group value comparison; no dependencies or embedded code (MR, 2026-12-05).
   'ohash@2.0.12': MIT,
   'orderedmap@2.1.1': MIT,
+  'pdfjs-dist@6.5.438': { license: 'Apache-2.0', embeds: [] },
   'pinia@4.1.0': {
     license: 'MIT',
     embeds: [
@@ -206,6 +212,7 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
   'prosemirror-state@1.4.4': MIT,
   'prosemirror-transform@1.12.8': MIT,
   'prosemirror-view@1.44.1': MIT,
+  'regenerator-runtime@0.13.11': MIT,
   'reka-ui@2.12.0': {
     license: 'MIT',
     embeds: [
@@ -248,6 +255,7 @@ export const PACKAGES: Readonly<Record<string, Review>> = {
       },
     ],
   },
+  'tesseract.js@7.0.0': { license: 'Apache-2.0', embeds: [] },
   'vue-router@5.6.0': MIT,
   'w3c-keyname@2.2.8': MIT,
   'workbox-core@7.4.1': MIT,
@@ -273,6 +281,234 @@ export const CSS_PACKAGES: Readonly<Record<string, Review>> = {
     ],
   },
   'tw-animate-css@1.4.0': MIT,
+}
+
+/**
+ * Packages copied verbatim from `node_modules` into same-origin static `/ocr/**` assets
+ * (G1 PLAN.md §2, §3.1; AM1–AM3). Every emitted file is SHA-384 verified against its package
+ * source, and every compiled-in or bundled embed is listed here.
+ */
+export const STATIC_ASSET_PACKAGES: Readonly<Record<string, Review>> = {
+  '@tesseract.js-data/eng@1.0.0': {
+    license: 'MIT',
+    texts: [{ repo: 'src/client/legal/texts/tesseract-js-data-1.0.0.LICENSE' }],
+    embeds: [
+      {
+        name: 'tesseract-ocr/tessdata_best (eng 4.0.0 int8)',
+        version: '4.0.0',
+        license: 'Apache-2.0',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/tessdata-best-4.0.0.LICENSE' }],
+        note: 'Quantized int8 LSTM English traineddata (4.0.0_best_int/eng.traineddata.gz) derived from tesseract-ocr/tessdata_best (Apache-2.0).',
+      },
+    ],
+  },
+  '@tesseract.js-data/spa@1.0.0': {
+    license: 'MIT',
+    texts: [{ repo: 'src/client/legal/texts/tesseract-js-data-1.0.0.LICENSE' }],
+    embeds: [
+      {
+        name: 'tesseract-ocr/tessdata_best (spa 4.0.0 int8)',
+        version: '4.0.0',
+        license: 'Apache-2.0',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/tessdata-best-4.0.0.LICENSE' }],
+        note: 'Quantized int8 LSTM Spanish traineddata (4.0.0_best_int/spa.traineddata.gz) derived from tesseract-ocr/tessdata_best (Apache-2.0).',
+      },
+    ],
+  },
+  'pdfjs-dist@6.5.438': {
+    license: 'Apache-2.0',
+    embeds: [
+      {
+        name: 'PDFium JBIG2 decoder (pdfjs-dist wasm)',
+        version: null,
+        license: 'BSD-3-Clause AND Apache-2.0',
+        path: null,
+        texts: [{ file: 'wasm/LICENSE_JBIG2' }, { file: 'wasm/LICENSE_PDFJS_JBIG2' }],
+        note: 'jbig2.wasm and jbig2_nowasm_fallback.js shipped under /ocr/pdf-*/ for scanned PDF decoding.',
+      },
+      {
+        name: 'OpenJPEG decoder (pdfjs-dist wasm)',
+        version: null,
+        license: 'BSD-2-Clause',
+        path: null,
+        texts: [{ file: 'wasm/LICENSE_OPENJPEG' }, { file: 'wasm/LICENSE_PDFJS_OPENJPEG' }],
+        note: 'openjpeg.wasm and openjpeg_nowasm_fallback.js shipped under /ocr/pdf-*/ for JPEG2000 PDF decoding.',
+      },
+      {
+        name: 'qcms color management (pdfjs-dist wasm)',
+        version: null,
+        license: 'MIT',
+        path: null,
+        texts: [{ file: 'wasm/LICENSE_QCMS' }, { file: 'wasm/LICENSE_PDFJS_QCMS' }],
+        note: 'qcms_bg.wasm shipped under /ocr/pdf-*/ for ICC color conversion.',
+      },
+    ],
+  },
+  'tesseract.js@7.0.0': {
+    license: 'Apache-2.0',
+    embeds: [
+      {
+        name: 'buffer',
+        version: '6.0.3',
+        license: 'MIT',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/buffer-6.0.3.LICENSE' }],
+        note: 'Bundled into dist/worker.min.js per worker.min.js.LICENSE.txt and worker.min.js.map.',
+      },
+      {
+        name: 'ieee754',
+        version: '1.2.1',
+        license: 'BSD-3-Clause',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/ieee754-1.2.1.LICENSE' }],
+        note: 'Bundled into dist/worker.min.js per worker.min.js.LICENSE.txt and worker.min.js.map.',
+      },
+      {
+        name: 'base64-js',
+        version: '1.5.1',
+        license: 'MIT',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/base64-js-1.5.1.LICENSE' }],
+        note: 'Bundled into dist/worker.min.js (used by buffer) per worker.min.js.map.',
+      },
+      {
+        name: 'bmp-js',
+        version: '0.1.0',
+        license: 'MIT',
+        path: ['bmp-js'],
+        texts: [{ file: 'LICENSE' }],
+        note: 'Bundled into dist/worker.min.js per worker.min.js.map.',
+      },
+      {
+        name: 'idb-keyval',
+        version: '6.3.0',
+        license: 'Apache-2.0',
+        path: ['idb-keyval'],
+        texts: [{ file: 'LICENCE' }],
+        note: 'Bundled into dist/worker.min.js (unused at runtime because cacheMethod: none is always set).',
+      },
+      {
+        name: 'is-url',
+        version: '1.2.4',
+        license: 'MIT',
+        path: ['is-url'],
+        texts: [{ file: 'LICENSE-MIT' }],
+        note: 'Bundled into dist/worker.min.js per worker.min.js.map.',
+      },
+      {
+        name: 'regenerator-runtime',
+        version: '0.13.11',
+        license: 'MIT',
+        path: ['regenerator-runtime'],
+        texts: [{ file: 'LICENSE' }],
+        note: 'Bundled into dist/worker.min.js and dist/tesseract.esm.min.js.',
+      },
+      {
+        name: 'wasm-feature-detect',
+        version: '1.10.1',
+        license: 'Apache-2.0',
+        path: ['wasm-feature-detect'],
+        texts: [{ file: 'LICENSE' }],
+        note: 'Bundled into dist/worker.min.js per worker.min.js.map.',
+      },
+      {
+        name: 'zlibjs',
+        version: '0.3.1',
+        license: 'MIT',
+        path: ['zlibjs'],
+        texts: [{ file: 'LICENSE' }],
+        note: 'Bundled into dist/worker.min.js per worker.min.js.LICENSE.txt.',
+      },
+      {
+        name: 'arrayBufferToBase64 (Jon Leighton)',
+        version: null,
+        license: 'MIT',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/jonleighton-base64.LICENSE' }],
+        note: 'src/worker-script/utils/arrayBufferToBase64.js copied from gist.github.com/jonleighton/958841 (Copyright 2011 Jon Leighton, MIT License).',
+      },
+    ],
+  },
+  'tesseract.js-core@7.0.0': {
+    license: 'Apache-2.0',
+    embeds: [
+      {
+        name: 'leptonica',
+        version: '1.83.0',
+        license: 'BSD-2-Clause',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/leptonica-1.83.0.LICENSE' }],
+        note: 'Statically linked in tesseract.js-core v7.0.0 WASM (submodule 4af068b).',
+      },
+      {
+        name: 'zlib',
+        version: '1.2.12',
+        license: 'Zlib',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/zlib-1.2.12.LICENSE' }],
+        note: 'Statically linked in tesseract.js-core v7.0.0 WASM (submodule 21767c6).',
+      },
+      {
+        name: 'giflib',
+        version: '5.1.4',
+        license: 'MIT',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/giflib-5.1.4.LICENSE' }],
+        note: 'Statically linked in tesseract.js-core v7.0.0 WASM (submodule fa37672).',
+      },
+      {
+        name: 'libwebp',
+        version: '1.2.2',
+        license: 'BSD-3-Clause',
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/libwebp-1.2.2.LICENSE' }],
+        note: 'Statically linked in tesseract.js-core v7.0.0 WASM (submodule 20ef03e).',
+      },
+      {
+        name: 'libpng',
+        version: '1.6.38.git',
+        license: 'libpng-2.0',
+        approvedLicenses: ['libpng-2.0'],
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/libpng-1.6.38.LICENSE' }],
+        note: 'Statically linked in tesseract.js-core v7.0.0 WASM (submodule a37d483). Owner-approved at G1 Plan Gate (2026-12-11) scoped to tesseract.js-core@7.0.0.',
+      },
+      {
+        name: 'libtiff',
+        version: '4.3.0',
+        license: 'libtiff',
+        approvedLicenses: ['libtiff'],
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/libtiff-4.3.0.LICENSE' }],
+        note: 'Statically linked in tesseract.js-core v7.0.0 WASM (submodule b51bb15). Owner-approved at G1 Plan Gate (2026-12-11) scoped to tesseract.js-core@7.0.0.',
+      },
+      {
+        name: 'libjpeg (Independent JPEG Group)',
+        version: '9a',
+        license: 'IJG',
+        approvedLicenses: ['IJG'],
+        path: null,
+        texts: [{ repo: 'src/client/legal/texts/libjpeg-9a.LICENSE' }],
+        note: 'Statically linked in tesseract.js-core v7.0.0 WASM (submodule 6c0fcb8); carries required credit "this software is based in part on the work of the Independent JPEG Group". Owner-approved at G1 Plan Gate (2026-12-11) scoped to tesseract.js-core@7.0.0.',
+      },
+      {
+        name: 'openlibm',
+        version: '0.8.0',
+        license: 'MIT AND ISC AND BSD-2-Clause AND SunPro',
+        approvedLicenses: ['SunPro'],
+        path: null,
+        texts: [
+          { repo: 'src/client/legal/texts/openlibm-0.8.0-mit.LICENSE' },
+          { repo: 'src/client/legal/texts/openlibm-0.8.0-isc.LICENSE' },
+          { repo: 'src/client/legal/texts/openlibm-0.8.0-bsd2.LICENSE' },
+          { repo: 'src/client/legal/texts/openlibm-0.8.0-sunpro.LICENSE' },
+        ],
+        note: 'Runtime libopenlibm.a statically linked in tesseract.js-core v7.0.0 WASM (submodule ae2d916; LGPL test files are not compiled or linked). SunPro owner-approved at G1 Plan Gate (2026-12-11) scoped to tesseract.js-core@7.0.0.',
+      },
+    ],
+  },
 }
 
 /** Modules the build tools inject, by the id the chunk map records, with the package that owns them. */
@@ -383,6 +619,31 @@ export const REVIEWED_CREDITS: Readonly<Record<string, Readonly<Record<string, s
     'The result is a list of suggested modified search queries, derived from':
       'describes the algorithm, not a credit',
   },
+  'pdfjs-dist@6.5.438': {
+    'Copyright 2012 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2014 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2015 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2017 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2018 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2020 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2021 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2022 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2023 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2024 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2025 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2026 Mozilla Foundation': 'PDF.js’s own notice; Apache-2.0 text is listed',
+    'Copyright 2014 Opera Software ASA':
+      'src/shared/murmurhash3.js contributed to PDF.js under Apache-2.0; Apache-2.0 text is listed',
+    'Based on https://code.google.com/p/smhasher/wiki/MurmurHash3.':
+      'MurmurHash3 algorithm (public domain); Opera Software ASA’s JS implementation is Apache-2.0',
+    'This getFilenameFromContentDispositionHeader function is adapted from':
+      'adapted by PDF.js maintainer Rob Wu from his open-in-browser utility and contributed to PDF.js under Apache-2.0',
+    "Don't add the id when copying because the pasted editor mustn't be":
+      'comment about copying PDF annotations, not a credit',
+  },
+  'regenerator-runtime@0.13.11': {
+    'Copyright (c) 2014-present, Facebook, Inc.': 'the package’s own notice; MIT text is listed',
+  },
   'reka-ui@2.12.0': {
     'Credit: https://github.com/discord/focus-layers': 'listed: embed focus-layers',
   },
@@ -392,6 +653,15 @@ export const REVIEWED_CREDITS: Readonly<Record<string, Readonly<Record<string, s
     'Original code has MIT license: Copyright (c) Luke Edwards': 'listed: embed clsx@1.2.1',
     'The code in this file is copied from https://github.com/lukeed/clsx':
       'listed: embed clsx@1.2.1',
+  },
+  'tesseract.js@7.0.0': {
+    'Copyright (c) 2014-present, Facebook, Inc.': 'regenerator-runtime (MIT), listed',
+    'Copied from https://gist.github.com/jonleighton/958841':
+      'listed: embed arrayBufferToBase64 (Jon Leighton, MIT)',
+    'Copyright 2011 Jon Leighton, MIT LICENSE':
+      'listed: embed arrayBufferToBase64 (Jon Leighton, MIT)',
+    'Based on http://stackoverflow.com/a/22747272/680742, the browser with':
+      'comment inside buffer@6.0.3 citing Chrome’s Function.apply argument limit, not copied code; buffer MIT text is listed',
   },
   'vue-router@5.6.0': {
     '- https://stackoverflow.com/questions/1634271':

@@ -29,10 +29,16 @@ const EDITORS: readonly { readonly label: string; readonly pattern: RegExp }[] =
     pattern: /node_modules\/(?:@codemirror\/|@lezer\/|style-mod\/)/,
   },
 ]
+/** Local scan/PDF libraries load lazily only when scanning or opening a PDF (G1 PLAN.md §2, AM10). */
+const OCR_LIBS: readonly { readonly label: string; readonly pattern: RegExp }[] = [
+  { label: 'Tesseract.js', pattern: /node_modules\/tesseract\.js\// },
+  { label: 'PDF.js', pattern: /node_modules\/pdfjs-dist\// },
+]
 /** Lazy chunks that must exist and be precached. */
 const LAZY = [
   ...HEAVY.filter((entry) => entry.label === PARSER || entry.label === 'JSZip'),
   ...EDITORS,
+  ...OCR_LIBS,
 ]
 /** Screens that must not statically pull the full music engine (`PerformanceView` loads it dynamically). */
 const LIGHT_SCREENS = [
@@ -91,7 +97,7 @@ export function checkPlacement(
   const entry = chunks.find((chunk) => chunk.isEntry)
   if (entry === undefined) return ['The build has no entry chunk.']
   const first = staticClosure(chunks, entry)
-  for (const { label, pattern } of [...HEAVY, ...EDITORS]) {
+  for (const { label, pattern } of [...HEAVY, ...EDITORS, ...OCR_LIBS]) {
     if (holds(first, pattern)) failures.push(`The entry chunk loads ${label}; it must stay lazy.`)
   }
   for (const screen of LIGHT_SCREENS) {
@@ -133,6 +139,13 @@ export function checkPlacement(
     for (const { label, pattern } of EDITORS) {
       if (holds(staticClosure(chunks, view), pattern)) {
         failures.push(`${screen} loads ${label}; it must load only when an editor opens.`)
+      }
+    }
+    for (const { label, pattern } of OCR_LIBS) {
+      if (holds(staticClosure(chunks, view), pattern)) {
+        failures.push(
+          `${screen} loads ${label}; it must load only when scanning or importing PDFs.`,
+        )
       }
     }
   }

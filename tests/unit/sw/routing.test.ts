@@ -10,9 +10,24 @@ import {
 
 import { describe, expect, it } from 'vitest'
 
-import { CHECK_PRECACHE, PRECACHE_STATUS, REPAIR_PRECACHE } from '@/pwa/protocol'
+import {
+  CHECK_PRECACHE,
+  DOWNLOAD_OCR_ASSETS,
+  PERFORMING_LOCK,
+  PRECACHE_STATUS,
+  REMOVE_OCR_ASSETS,
+  REPAIR_PRECACHE,
+  type OcrDownloadProgressMessage,
+} from '@/pwa/protocol'
+import { OCR_CACHE_NAME } from '@/sw/cache-names'
 import { activateBuild, createActiveCacheResolver, installBuild } from '@/sw/install'
 import { acceptMessage, precacheStatus, respond } from '@/sw/messages'
+import {
+  downloadOcrAssets,
+  ocrAssetsSnapshot,
+  pruneOcrCache,
+  removeOcrAssets,
+} from '@/sw/ocr-cache'
 import { lookup, routeFetch } from '@/sw/routing'
 
 import { browserResponse, sri } from '../../support/responses'
@@ -482,5 +497,239 @@ describe('CacheStorage errors are misses, never failed requests', () => {
       match: () => Promise.reject(new DOMException('busy', 'UnknownError')),
     })
     expect(await lookup(throwing, a.index.cacheKeyFor(url('/')) ?? '')).toBeUndefined()
+  })
+})
+
+describe('opt-in OCR/PDF asset cache (G1 IMP-08, AM1, AM9)', () => {
+  const PDF_WORKER_BODY = '// pdf.worker'
+  const JBIG2_BODY = 'wasm-jbig2'
+  const CORE_WORKER_BODY = '// tesseract.worker'
+  const CORE_SIMD_JS_BODY = '// simd core'
+  const CORE_SIMD_WASM_BODY = 'wasm-simd'
+  const ENG_BODY = 'gz-eng-data'
+  const SPA_BODY = 'gz-spa-data'
+
+  const ocrManifest: OcrAssetManifestGlobal = {
+    pdfDir: '/ocr/pdf-11111111',
+    coreDir: '/ocr/core-22222222',
+    langDir: '/ocr/lang-33333333',
+    assets: [
+      {
+        url: '/ocr/pdf-11111111/pdf.worker.min.mjs',
+        file: 'ocr/pdf-11111111/pdf.worker.min.mjs',
+        integrity: sri(PDF_WORKER_BODY),
+        bytes: PDF_WORKER_BODY.length,
+        pack: 'pdf',
+      },
+      {
+        url: '/ocr/pdf-11111111/jbig2.wasm',
+        file: 'ocr/pdf-11111111/jbig2.wasm',
+        integrity: sri(JBIG2_BODY),
+        bytes: JBIG2_BODY.length,
+        pack: 'pdf',
+      },
+      {
+        url: '/ocr/core-22222222/worker.min.js',
+        file: 'ocr/core-22222222/worker.min.js',
+        integrity: sri(CORE_WORKER_BODY),
+        bytes: CORE_WORKER_BODY.length,
+        pack: 'core',
+        variant: 'common',
+      },
+      {
+        url: '/ocr/core-22222222/tesseract-core-simd-lstm.js',
+        file: 'ocr/core-22222222/tesseract-core-simd-lstm.js',
+        integrity: sri(CORE_SIMD_JS_BODY),
+        bytes: CORE_SIMD_JS_BODY.length,
+        pack: 'core',
+        variant: 'simd',
+      },
+      {
+        url: '/ocr/core-22222222/tesseract-core-simd-lstm.wasm',
+        file: 'ocr/core-22222222/tesseract-core-simd-lstm.wasm',
+        integrity: sri(CORE_SIMD_WASM_BODY),
+        bytes: CORE_SIMD_WASM_BODY.length,
+        pack: 'core',
+        variant: 'simd',
+      },
+      {
+        url: '/ocr/lang-33333333/eng.traineddata.gz',
+        file: 'ocr/lang-33333333/eng.traineddata.gz',
+        integrity: sri(ENG_BODY),
+        bytes: ENG_BODY.length,
+        pack: 'eng',
+      },
+      {
+        url: '/ocr/lang-33333333/spa.traineddata.gz',
+        file: 'ocr/lang-33333333/spa.traineddata.gz',
+        integrity: sri(SPA_BODY),
+        bytes: SPA_BODY.length,
+        pack: 'spa',
+      },
+    ],
+  }
+
+  async function ocrHarness(): Promise<WorkerHarness> {
+    const a = await installed()
+    a.server.serve('/ocr/pdf-11111111/pdf.worker.min.mjs', PDF_WORKER_BODY, {
+      contentType: 'text/javascript',
+    })
+    a.server.serve('/ocr/pdf-11111111/jbig2.wasm', JBIG2_BODY, {
+      contentType: 'application/wasm',
+    })
+    a.server.serve('/ocr/core-22222222/worker.min.js', CORE_WORKER_BODY, {
+      contentType: 'text/javascript',
+    })
+    a.server.serve('/ocr/core-22222222/tesseract-core-simd-lstm.js', CORE_SIMD_JS_BODY, {
+      contentType: 'text/javascript',
+    })
+    a.server.serve('/ocr/core-22222222/tesseract-core-simd-lstm.wasm', CORE_SIMD_WASM_BODY, {
+      contentType: 'application/wasm',
+    })
+    a.server.serve('/ocr/lang-33333333/eng.traineddata.gz', ENG_BODY, {
+      contentType: 'application/gzip',
+    })
+    a.server.serve('/ocr/lang-33333333/spa.traineddata.gz', SPA_BODY, {
+      contentType: 'application/gzip',
+    })
+    return {
+      ...a,
+      ctx: {
+        ...a.ctx,
+        caches: a.storage.asCacheStorage(),
+        ocrManifest,
+      },
+    }
+  }
+
+  const idleGuard = {
+    queryLocks: () => Promise.resolve({ held: [], pending: [] }),
+    activateWaiting: () => Promise.resolve(),
+  }
+
+  it('never precaches /ocr/** during initial install and keeps core/lang read-only in routeFetch', async () => {
+    const a = await ocrHarness()
+    const caches = a.storage.asCacheStorage()
+    expect(await caches.keys()).not.toContain(OCR_CACHE_NAME)
+
+    // routeFetch serves verified core/lang bytes without mutating alabaster-ocr-v1.
+    expect(
+      await body(routeFetch(subresource('/ocr/lang-33333333/eng.traineddata.gz'), a.ctx)),
+    ).toBe(ENG_BODY)
+    expect(await caches.keys()).not.toContain(OCR_CACHE_NAME)
+
+    // routeFetch caches pdf pack assets on first verified use.
+    expect(await body(routeFetch(subresource('/ocr/pdf-11111111/pdf.worker.min.mjs'), a.ctx))).toBe(
+      PDF_WORKER_BODY,
+    )
+    expect(await caches.keys()).toContain(OCR_CACHE_NAME)
+  })
+
+  it('downloads requested packs with SHA-384 verification, serves offline, and removes cleanly', async () => {
+    const a = await ocrHarness()
+    const caches = a.storage.asCacheStorage()
+    const progress: OcrDownloadProgressMessage[] = []
+
+    const done = await downloadOcrAssets(
+      { type: DOWNLOAD_OCR_ASSETS, nonce: 'dl-1', packs: ['pdf', 'core', 'eng'], simd: true },
+      'win-1',
+      a.ctx,
+      idleGuard,
+      ocrManifest,
+      (msg) => progress.push(msg),
+    )
+
+    expect(done.ok).toBe(true)
+    expect(done.status).toMatchObject({ pdf: true, core: true, eng: true, spa: false })
+    expect(progress.at(-1)).toMatchObject({ completed: 6, total: 6 })
+
+    // Offline serve from alabaster-ocr-v1 without touching the network.
+    a.server.offline = true
+    a.server.requests.length = 0
+    expect(
+      await body(routeFetch(subresource('/ocr/lang-33333333/eng.traineddata.gz'), a.ctx)),
+    ).toBe(ENG_BODY)
+    expect(await body(routeFetch(subresource('/ocr/pdf-11111111/jbig2.wasm'), a.ctx))).toBe(
+      JBIG2_BODY,
+    )
+    expect(a.server.requests).toEqual([])
+
+    // Removing the last language pack also drops core automatically.
+    const afterRemove = await removeOcrAssets(
+      { type: REMOVE_OCR_ASSETS, nonce: 'rm-1', packs: ['eng'], simd: true },
+      caches,
+      a.ctx.origin,
+      ocrManifest,
+    )
+    expect(afterRemove).toMatchObject({ pdf: true, core: false, eng: false, spa: false })
+  })
+
+  it('rejects Access HTML redirects with atomic rollback and refuses downloads while performing (PERF-08)', async () => {
+    const a = await ocrHarness()
+    const caches = a.storage.asCacheStorage()
+
+    // Performing lock blocks download cleanly.
+    const blocked = await downloadOcrAssets(
+      { type: DOWNLOAD_OCR_ASSETS, nonce: 'dl-perf', packs: ['pdf', 'core', 'eng'], simd: true },
+      'win-1',
+      a.ctx,
+      {
+        queryLocks: () =>
+          Promise.resolve({ held: [{ name: PERFORMING_LOCK, mode: 'shared' }], pending: [] }),
+        activateWaiting: () => Promise.resolve(),
+      },
+      ocrManifest,
+      () => {},
+    )
+    expect(blocked).toMatchObject({ ok: false, reason: 'performing' })
+    expect(await caches.keys()).not.toContain(OCR_CACHE_NAME)
+
+    // Access sign-in HTML on the last asset rolls back every file written during this download.
+    a.server.serve('/ocr/lang-33333333/eng.traineddata.gz', '<html>Sign in</html>', {
+      contentType: 'text/html',
+    })
+    const authFail = await downloadOcrAssets(
+      { type: DOWNLOAD_OCR_ASSETS, nonce: 'dl-auth', packs: ['pdf', 'core', 'eng'], simd: true },
+      'win-1',
+      a.ctx,
+      idleGuard,
+      ocrManifest,
+      () => {},
+    )
+    expect(authFail).toMatchObject({ ok: false, reason: 'auth' })
+    expect(authFail.status).toMatchObject({ pdf: false, core: false, eng: false })
+    expect(await caches.keys()).not.toContain(OCR_CACHE_NAME)
+  })
+
+  it('prunes stale hashed /ocr/** URLs on upgrade while preserving unchanged traineddata', async () => {
+    const a = await ocrHarness()
+    const caches = a.storage.asCacheStorage()
+    await downloadOcrAssets(
+      { type: DOWNLOAD_OCR_ASSETS, nonce: 'dl-up', packs: ['pdf', 'core', 'eng'], simd: true },
+      'win-1',
+      a.ctx,
+      idleGuard,
+      ocrManifest,
+      () => {},
+    )
+
+    // Simulate a new build where core hash changed but lang hash stayed identical.
+    const nextManifest: OcrAssetManifestGlobal = {
+      ...ocrManifest,
+      coreDir: '/ocr/core-99999999',
+      assets: ocrManifest.assets.map((entry) =>
+        entry.pack === 'core'
+          ? {
+              ...entry,
+              url: entry.url.replace('core-22222222', 'core-99999999'),
+              file: entry.file.replace('core-22222222', 'core-99999999'),
+            }
+          : entry,
+      ),
+    }
+
+    await pruneOcrCache(caches, a.ctx.origin, nextManifest)
+    const snap = await ocrAssetsSnapshot(true, caches, a.ctx.origin, nextManifest)
+    expect(snap).toMatchObject({ pdf: true, core: false, eng: true, spa: false })
   })
 })

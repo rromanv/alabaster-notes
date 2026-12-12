@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
@@ -7,13 +7,7 @@ import { NOTICES } from '@/legal/notices.generated'
 
 const ROOT = process.cwd()
 
-const FORBIDDEN_PACKAGES = [
-  'tesseract.js',
-  'pdfjs-dist',
-  'chordsheetjs',
-  '@cloudflare/r2',
-  'webmidi',
-] as const
+const FORBIDDEN_PACKAGES = ['chordsheetjs', '@cloudflare/r2', 'webmidi'] as const
 
 /** Slice E3 (BAK-06): print & PDF export uses pure CSS @media print with zero PDF generation libraries. */
 const FORBIDDEN_PDF_GENERATION_PACKAGES = [
@@ -35,10 +29,17 @@ const FORBIDDEN_WRANGLER_BINDINGS = [
   'ai',
 ] as const
 
-const FORBIDDEN_CLIENT_APIS = [
-  /\bnavigator\.bluetooth\b/,
-  /\brequestMIDIAccess\b/,
-  /\bTesseract\b/,
+const FORBIDDEN_CLIENT_APIS = [/\bnavigator\.bluetooth\b/, /\brequestMIDIAccess\b/] as const
+
+/** Slice G1 (AM4): OCR/PDF libraries stay strictly confined to src/client/import/ocr/**. */
+const OCR_ONLY_PATTERNS = [/\btesseract\.js\b/, /\bpdfjs-dist\b/, /\bTesseract\b/] as const
+
+/** OFF-01 / IMP-08: zero external CDN references anywhere in src/client/**. */
+const EXTERNAL_CDN_PATTERNS = [
+  /\bcdn\.jsdelivr\.net\b/i,
+  /\bunpkg\.com\b/i,
+  /\bcdnjs\.cloudflare\.com\b/i,
+  /\btessdata\.projectnaptha\.com\b/i,
 ] as const
 
 function walkSourceFiles(dir: string): string[] {
@@ -51,7 +52,7 @@ function walkSourceFiles(dir: string): string[] {
   return out
 }
 
-describe('MVP boundary & P1/P2 exclusion checks (PRD §10 #20, Milestone D AM9)', () => {
+describe('MVP boundary & P1/P2 exclusion checks (PRD §10 #20, Milestone D AM9, G1 AM4)', () => {
   it('excludes paid/non-MVP Cloudflare bindings in wrangler.json', () => {
     const wrangler = JSON.parse(readFileSync(resolve(ROOT, 'wrangler.json'), 'utf8')) as Record<
       string,
@@ -67,7 +68,7 @@ describe('MVP boundary & P1/P2 exclusion checks (PRD §10 #20, Milestone D AM9)'
     }
   })
 
-  it('has no forbidden P1/P2 or GPL dependencies in package.json or pnpm-lock.yaml', () => {
+  it('has no forbidden P2 or GPL dependencies in package.json or pnpm-lock.yaml', () => {
     const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>
       devDependencies?: Record<string, string>
@@ -107,13 +108,26 @@ describe('MVP boundary & P1/P2 exclusion checks (PRD §10 #20, Milestone D AM9)'
     }
   })
 
-  it('contains no Web Bluetooth, Web MIDI, or OCR APIs in src/client/', () => {
-    const files = walkSourceFiles(resolve(ROOT, 'src/client'))
+  it('contains no Web Bluetooth or Web MIDI APIs, confines OCR/PDF code to import/ocr, and avoids CDNs', () => {
+    const clientRoot = resolve(ROOT, 'src/client')
+    const files = walkSourceFiles(clientRoot)
     expect(files.length).toBeGreaterThan(0)
     for (const file of files) {
+      const rel = relative(clientRoot, file).replaceAll('\\', '/')
       const content = readFileSync(file, 'utf8')
       for (const pattern of FORBIDDEN_CLIENT_APIS) {
-        expect(pattern.test(content), `${file} matched ${String(pattern)}`).toBe(false)
+        expect(pattern.test(content), `${rel} matched ${String(pattern)}`).toBe(false)
+      }
+      if (rel === 'legal/notices.generated.ts') continue
+      for (const pattern of EXTERNAL_CDN_PATTERNS) {
+        expect(pattern.test(content), `${rel} matched CDN ${String(pattern)}`).toBe(false)
+      }
+      if (!rel.startsWith('import/ocr/')) {
+        for (const pattern of OCR_ONLY_PATTERNS) {
+          expect(pattern.test(content), `${rel} matched ${String(pattern)} outside import/ocr/`).toBe(
+            false,
+          )
+        }
       }
     }
   })

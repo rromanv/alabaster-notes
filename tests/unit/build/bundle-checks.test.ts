@@ -27,8 +27,17 @@ describe('build checks', () => {
   const TIPTAP = 'node_modules/.pnpm/@tiptap+core@3/node_modules/@tiptap/core/dist/index.js'
   const PM_VIEW = 'node_modules/.pnpm/prosemirror-view@1/node_modules/prosemirror-view/dist/index.js'
   const CM_VIEW = 'node_modules/.pnpm/@codemirror+view@6/node_modules/@codemirror/view/dist/index.js'
-  const LAZY = ['/assets/music.js', '/assets/jszip.js', '/assets/visual.js', '/assets/source.js']
-  /** The screens and editor chunks every passing build has (B3 PLAN.md §2.3, C1 §6, C2 §3). */
+  const TESSERACT = 'node_modules/.pnpm/tesseract.js@7/node_modules/tesseract.js/src/index.js'
+  const PDFJS = 'node_modules/.pnpm/pdfjs-dist@6/node_modules/pdfjs-dist/build/pdf.mjs'
+  const LAZY = [
+    '/assets/music.js',
+    '/assets/jszip.js',
+    '/assets/visual.js',
+    '/assets/source.js',
+    '/assets/tesseract.js',
+    '/assets/pdf.js',
+  ]
+  /** The screens and lazy chunks every passing build has (B3 §2.3, C1 §6, C2 §3, G1 §2). */
   const editorChunks = (): ChunkRecord[] => [
     chunk('assets/ToolsView.js', ['src/client/views/ToolsView.vue']),
     chunk('assets/SongView.js', ['src/client/views/SongView.vue']),
@@ -44,6 +53,8 @@ describe('build checks', () => {
     }),
     chunk('assets/visual.js', ['src/client/components/editor/VisualEditor.vue', TIPTAP, PM_VIEW]),
     chunk('assets/source.js', ['src/client/components/editor/SourceEditor.vue', CM_VIEW]),
+    chunk('assets/tesseract.js', [TESSERACT]),
+    chunk('assets/pdf.js', [PDFJS]),
   ]
 
   it('passes a build with the engine and JSZip lazy and precached', () => {
@@ -109,8 +120,15 @@ describe('build checks', () => {
       }),
       chunk('assets/ChartEditorView.js', ['src/client/views/ChartEditorView.vue', CM_VIEW]),
       chunk('assets/visual.js', [TIPTAP]),
+      chunk('assets/tesseract.js', [TESSERACT]),
+      chunk('assets/pdf.js', [PDFJS]),
     ]
-    expect(checkPlacement(chunks, new Set(['/assets/music.js', '/assets/jszip.js']))).toEqual([
+    expect(
+      checkPlacement(
+        chunks,
+        new Set(['/assets/music.js', '/assets/jszip.js', '/assets/tesseract.js', '/assets/pdf.js']),
+      ),
+    ).toEqual([
       'SongView loads the visual editor (Tiptap and ProseMirror); it must load only when an editor opens.',
       'ChartEditorView loads the source editor (CodeMirror and Lezer); it must load only when an editor opens.',
       "assets/visual.js (the visual editor (Tiptap and ProseMirror)) isn't precached, so it wouldn't work offline.",
@@ -132,7 +150,12 @@ describe('build checks', () => {
       chunk('assets/music.js', [PARSER]),
       ...editorChunks(),
     ]
-    expect(checkPlacement(chunks, new Set(['/assets/visual.js', '/assets/source.js']))).toEqual([
+    expect(
+      checkPlacement(
+        chunks,
+        new Set(['/assets/visual.js', '/assets/source.js', '/assets/tesseract.js', '/assets/pdf.js']),
+      ),
+    ).toEqual([
       'The entry chunk loads Tonal; it must stay lazy.',
       'The entry chunk loads MiniSearch; it must stay lazy.',
       'LibraryView loads Tonal; it must use @/music/light only.',
@@ -154,6 +177,26 @@ describe('build checks', () => {
     ]
     expect(checkPlacement(chunks, new Set(LAZY))).toEqual([
       'The entry chunk loads the chart parser; it must stay lazy.',
+    ])
+  })
+
+  it('fails when ImportView or entry statically imports Tesseract.js or PDF.js (G1 §2)', () => {
+    const chunks = [
+      chunk('assets/index.js', ['src/client/main.ts'], {
+        isEntry: true,
+        imports: ['assets/pdf.js'],
+      }),
+      chunk('assets/LibraryView.js', ['src/client/views/LibraryView.vue']),
+      chunk('assets/music.js', [PARSER]),
+      chunk('assets/jszip.js', [JSZIP]),
+      ...editorChunks().filter((c) => c.fileName !== 'assets/ImportView.js'),
+      chunk('assets/ImportView.js', ['src/client/views/ImportView.vue'], {
+        imports: ['assets/tesseract.js'],
+      }),
+    ]
+    expect(checkPlacement(chunks, new Set(LAZY))).toEqual([
+      'The entry chunk loads PDF.js; it must stay lazy.',
+      'ImportView loads Tesseract.js; it must load only when scanning or importing PDFs.',
     ])
   })
 

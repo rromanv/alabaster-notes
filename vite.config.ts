@@ -13,10 +13,12 @@ import type { ManifestTransform } from 'workbox-build'
 import pkg from './package.json' with { type: 'json' }
 import { chunkMap } from './scripts/chunk-map.ts'
 import { CONTENT_SECURITY_POLICY } from './scripts/csp.ts'
+import { ocrAssetsPlugin, resolveOcrBundle } from './scripts/ocr-assets.ts'
 import { approved } from './src/client/copy/en.ts'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const outDir = process.env.OUT_DIR ?? 'dist'
+const ocrBundle = resolveOcrBundle(root)
 
 /**
  * BUILD_ID (PLAN.md §17 A1): `<UTC yyyymmddHHMMss>-<8 hex>`, generated once per build
@@ -113,6 +115,7 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(pkg.version),
     __GIT_SHA__: JSON.stringify(gitSha),
     __DEPLOY_CHANNEL__: JSON.stringify(deployChannel),
+    __OCR_ASSET_MANIFEST__: JSON.stringify(ocrBundle.manifest),
   },
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src/client', import.meta.url)) },
@@ -127,6 +130,7 @@ export default defineConfig({
     vue(),
     tailwindcss(),
     contentSecurityPolicy(),
+    ocrAssetsPlugin(root, outDir, ocrBundle),
     chunkMap(root, outDir, 'main'),
     VitePWA({
       strategies: 'injectManifest',
@@ -164,7 +168,7 @@ export default defineConfig({
       injectManifest: {
         rollupFormat: 'iife',
         globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest,woff2}'],
-        globIgnores: ['sw.js', 'splash/**'],
+        globIgnores: ['sw.js', 'splash/**', 'ocr/**'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         manifestTransforms: [integrityTransform(resolve(root, outDir))],
         // The worker's packages need notices too (B2 PLAN.md §17 AM18).

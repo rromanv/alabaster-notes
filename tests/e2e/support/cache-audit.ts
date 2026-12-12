@@ -53,7 +53,7 @@ export async function auditCaches(page: Page, origin: string, buildDir: string):
   const entries = await cachedEntries(page)
   for (const entry of entries) {
     const url = new URL(entry.url)
-    expect(entry.cache, entry.url).toMatch(/^alabaster-shell-/)
+    expect(entry.cache, entry.url).toMatch(/^alabaster-(?:shell-|ocr-)/)
     expect(url.origin, entry.url).toBe(origin)
     expect(url.pathname.startsWith('/api'), entry.url).toBe(false)
     if (url.pathname === COMPLETE_MARKER) continue

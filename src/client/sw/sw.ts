@@ -1,6 +1,11 @@
 import { PrecacheController } from 'workbox-precaching'
 
-import { APPLY_UPDATE } from '@/pwa/protocol'
+import {
+  APPLY_UPDATE,
+  DOWNLOAD_OCR_ASSETS,
+  OCR_ASSETS_STATUS,
+  REMOVE_OCR_ASSETS,
+} from '@/pwa/protocol'
 
 import { precacheIndexFrom, type WorkerContext } from './context'
 import {
@@ -11,6 +16,12 @@ import {
 } from './install'
 import { checkManifest } from './manifest-check'
 import { acceptMessage, handleApplyUpdate, respond, type UpdateGuardDeps } from './messages'
+import {
+  downloadOcrAssets,
+  ocrAssetsStatusReply,
+  pruneOcrCache,
+  removeOcrAssets,
+} from './ocr-cache'
 import { routeFetch } from './routing'
 
 declare const self: ServiceWorkerGlobalScope & { readonly __WB_MANIFEST: unknown }
@@ -50,6 +61,8 @@ const ctx: WorkerContext = {
   reinstall: async () => {
     await install('repair')
   },
+  caches: self.caches,
+  ocrManifest: __OCR_ASSET_MANIFEST__,
 }
 
 const workerLocks =
@@ -70,7 +83,11 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    activateAndClaim({ buildId, origin, caches: self.caches }, () => self.clients.claim()),
+    activateAndClaim({ buildId, origin, caches: self.caches }, () => self.clients.claim()).then(
+      () =>
+        // Run URL-based OCR cache pruning after clients.claim() so activation never stalls (AM9).
+        pruneOcrCache(self.caches, origin, __OCR_ASSET_MANIFEST__).catch(() => null),
+    ),
   )
 })
 
@@ -88,6 +105,37 @@ self.addEventListener('message', (event) => {
       handleApplyUpdate(req, accepted.sourceId, ctx, updateGuard).then(async (verdict) => {
         accepted.port.postMessage(verdict.reply)
         if (verdict.activate) await self.skipWaiting()
+      }),
+    )
+    return
+  }
+  if (accepted.request.type === OCR_ASSETS_STATUS) {
+    const req = accepted.request
+    event.waitUntil(
+      ocrAssetsStatusReply(req.nonce, req.simd, self.caches, origin, __OCR_ASSET_MANIFEST__).then(
+        (reply) => {
+          accepted.port.postMessage(reply)
+        },
+      ),
+    )
+    return
+  }
+  if (accepted.request.type === DOWNLOAD_OCR_ASSETS) {
+    const req = accepted.request
+    event.waitUntil(
+      downloadOcrAssets(req, accepted.sourceId, ctx, updateGuard, __OCR_ASSET_MANIFEST__, (p) => {
+        accepted.port.postMessage(p)
+      }).then((reply) => {
+        accepted.port.postMessage(reply)
+      }),
+    )
+    return
+  }
+  if (accepted.request.type === REMOVE_OCR_ASSETS) {
+    const req = accepted.request
+    event.waitUntil(
+      removeOcrAssets(req, self.caches, origin, __OCR_ASSET_MANIFEST__).then((reply) => {
+        accepted.port.postMessage(reply)
       }),
     )
     return

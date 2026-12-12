@@ -1,0 +1,104 @@
+export const MAX_SCAN_FILE_BYTES = 20 * 1024 * 1024
+export const MAX_SCAN_BATCH_FILES = 15
+export const MAX_PDF_PAGES = 20
+export const MAX_OCR_IMAGE_DIM = 2_200
+export const MAX_PREVIEW_IMAGE_DIM = 1_200
+
+export interface BoundingBox {
+  readonly x0: number
+  readonly y0: number
+  readonly x1: number
+  readonly y1: number
+}
+
+export interface PositionedToken {
+  readonly text: string
+  readonly bbox: BoundingBox
+  /** 0–100 (100 for selectable PDF text; Tesseract word confidence for local OCR). */
+  readonly confidence: number
+  readonly source: 'pdf-text' | 'ocr'
+}
+
+export interface PositionedPage {
+  readonly pageNumber: number
+  readonly width: number
+  readonly height: number
+  readonly tokens: readonly PositionedToken[]
+}
+
+export type UncertaintyReason =
+  'lowConfidence' | 'slashChord' | 'accidental' | 'handwrittenMark' | 'ambiguousChord'
+
+export interface UncertainToken {
+  /** 1-based line in the generated ChordPro output. */
+  readonly line: number
+  /** 1-based page number in the temporary scan or PDF. */
+  readonly page: number
+  readonly token: string
+  readonly reason: UncertaintyReason
+  readonly confidence: number
+  /** Normalized bounding box (0..1 relative to page dimensions) for preview overlay. */
+  readonly normalizedBbox: BoundingBox
+}
+
+export interface AlignmentResult {
+  readonly source: string
+  readonly uncertainTokens: readonly UncertainToken[]
+  readonly lineCount: number
+}
+
+export type ScanInputKind = 'image' | 'pdf'
+export type ScanSourceKind = 'pdf-text' | 'ocr' | 'mixed'
+
+export type ScanErrorReason =
+  | 'type'
+  | 'tooLarge'
+  | 'tooMany'
+  | 'tooManyPages'
+  | 'unreadable'
+  | 'empty'
+  | 'cancelled'
+  | 'offline'
+  | 'auth'
+  | 'storage-full'
+  | 'performing'
+
+export interface ScanPreviewPage {
+  readonly pageNumber: number
+  readonly url: string
+  readonly width: number
+  readonly height: number
+}
+
+export type ScanQueueStatus = 'queued' | 'waiting-assets' | 'processing' | 'ready' | 'failed'
+
+export interface ScanQueueItem {
+  readonly id: string
+  readonly name: string
+  readonly kind: ScanInputKind
+  /** Temporary File reference; nulled immediately on accept, discard, cancel, or unmount. */
+  file: File | null
+  status: ScanQueueStatus
+  sourceKind: ScanSourceKind | null
+  pageCount: number
+  currentPage: number
+  source: string
+  editedSource: string | null
+  editedByUser: boolean
+  uncertainTokens: readonly UncertainToken[]
+  previewPages: ScanPreviewPage[]
+  errorReason: ScanErrorReason | null
+  errorPages: number | null
+}
+
+export class ScanExtractionError extends Error {
+  readonly reason: ScanErrorReason
+  readonly pages?: number
+
+  constructor(reason: ScanErrorReason, pages?: number) {
+    super(`Scan extraction failed: ${reason}`)
+    this.name = 'ScanExtractionError'
+    this.reason = reason
+    if (pages !== undefined) this.pages = pages
+  }
+}

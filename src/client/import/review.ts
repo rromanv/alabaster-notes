@@ -66,6 +66,8 @@ export interface Candidate {
   chartKey: string | null
   /** User-typed arrangement name; null means "derived default". */
   arrangementName: string | null
+  /** Deduplicated 1-based lines flagged during local OCR before user edits (G1 IMP-06). */
+  readonly ocrFlags?: readonly Flag[]
   choice: Choice
   target: ArrangementTarget | null
 }
@@ -75,6 +77,7 @@ export interface CandidateHints {
   readonly groupKey?: string
   readonly suggestedArrangementName?: string
   readonly songTitleHint?: string
+  readonly ocrFlags?: readonly Flag[]
 }
 
 export function candidateFrom(
@@ -95,6 +98,9 @@ export function candidateFrom(
       ? {}
       : { suggestedArrangementName: resolved.suggestedArrangementName }),
     ...(resolved.songTitleHint === undefined ? {} : { songTitleHint: resolved.songTitleHint }),
+    ...(resolved.ocrFlags === undefined || resolved.ocrFlags.length === 0
+      ? {}
+      : { ocrFlags: resolved.ocrFlags }),
     extension,
     original: text,
     detected,
@@ -286,7 +292,7 @@ export function describe(
     suggestions: candidate.edited === null ? conversion.suggestions : [],
     flags:
       candidate.edited === null
-        ? conversion.flags
+        ? [...conversion.flags, ...(candidate.ocrFlags ?? [])]
         : // Edited text is checked again for what still applies to it, with its own line numbers.
           [
             ...(final.title === null && (candidate.title ?? '').trim() === ''
