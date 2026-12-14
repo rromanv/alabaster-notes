@@ -1182,9 +1182,10 @@ describe('multi-file ZIP chart import in ImportView', () => {
     buttonNamed(t('action.reviewPaste')).click()
     await app.settle()
     expect(app.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(100)
-    expect(app.wrapper.get('[data-testid="import-rejected"]').text()).toContain(
-      t('import.pastedName'),
-    )
+    const pasteProblem = app.wrapper.get('[data-testid="paste-recovery"]').text()
+    expect(pasteProblem).toContain(t('import.pastedName'))
+    expect(pasteProblem).toContain(t('import.review.tooMany'))
+    expect(app.wrapper.findAll('[data-testid="import-rejected"] li')).toHaveLength(3)
 
     await app.wrapper.get('[data-testid="import-clear-all"]').trigger('click')
     await app.settle()
