@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ArrowDown, ArrowUp, ChevronDown, Play, Trash2 } from '@lucide/vue'
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
+import LiveRegion from '@/components/LiveRegion.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -15,6 +16,7 @@ import { registerDirtyForm } from '@/editor/unsaved'
 import { KEYS } from '@/library/key-options'
 import { cn } from '@/lib/utils'
 import { formatDuration, parseDurationSeconds, readHeader } from '@/music/light'
+import type { EntryNotes } from '@/setlists/entry-notes'
 import { missingArrangementName } from '@/setlists/use-setlists'
 
 import { LIMITS } from '../../../shared/limits'
@@ -25,6 +27,10 @@ const props = defineProps<{
   total: number
   setlistId: string
   showCapo: boolean
+  cue: EntryNotes
+  held?: boolean
+  offline?: boolean
+  resetSelects?: number
   busy?: boolean
 }>()
 
@@ -38,7 +44,6 @@ const emit = defineEmits<{
       readonly arrangementId?: string
       readonly keyOverride?: string | null
       readonly capoOverride?: number | null
-      readonly notes?: string | null
     },
   ]
   dragStart: [entryId: string]
@@ -47,12 +52,26 @@ const emit = defineEmits<{
 }>()
 
 const expanded = ref(false)
-const notesDraft = ref(props.item.entry.notes ?? '')
+const notes = computed(() => props.cue.state)
+const removeDisabled = computed(() => props.busy || notes.value.dirty)
+const status = computed(() => {
+  const state = notes.value
+  if (state.saving) return t('save.saving')
+  if (state.conflict) return t('setlist.notes.conflict')
+  if (state.failure === 'storage-full') return t('setlist.notes.full')
+  if (state.failure)
+    return t(props.cue.retryable() ? 'setlist.notes.failed' : 'setlist.notes.unavailable')
+  if (state.dirty) return t('save.unsavedShort')
+  if (state.saved) return t(props.offline ? 'save.savedOnDevice' : 'save.saved')
+  return null
+})
 
 watch(
-  () => props.item.entry.notes,
-  (next) => {
-    notesDraft.value = next ?? ''
+  () => notes.value.focusRequest,
+  async () => {
+    expanded.value = true
+    await nextTick()
+    document.getElementById(`entry-notes-${props.item.entry.id}`)?.focus()
   },
 )
 
@@ -86,8 +105,7 @@ const hasOverrides = computed(
     (props.showCapo && props.item.entry.capoOverride !== null && props.item.entry.capoOverride > 0),
 )
 
-const notesDirty = computed(() => notesDraft.value.trim() !== (props.item.entry.notes ?? '').trim())
-const unregisterDirtyNotes = registerDirtyForm(() => notesDirty.value)
+const unregisterDirtyNotes = registerDirtyForm(() => notes.value.dirty)
 onScopeDispose(unregisterDirtyNotes)
 
 const capoOptions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const
@@ -109,11 +127,6 @@ function onCapoChange(value: unknown): void {
   const parsed = value === '' ? null : Number(value)
   const next = parsed === null || parsed === 0 ? null : parsed
   if (next !== props.item.entry.capoOverride) emit('updateEntry', { capoOverride: next })
-}
-
-function saveNotes(): void {
-  const trimmed = notesDraft.value.trim()
-  emit('updateEntry', { notes: trimmed === '' ? null : trimmed })
 }
 </script>
 
@@ -179,11 +192,19 @@ function saveNotes(): void {
             </Badge>
           </div>
           <p
-            v-if="props.item.entry.notes"
-            class="text-sm text-muted-foreground whitespace-pre-wrap"
+            v-if="notes.stored.notes"
+            class="text-sm text-muted-foreground whitespace-pre-wrap wrap-anywhere"
             data-testid="entry-notes-preview"
           >
-            {{ props.item.entry.notes }}
+            {{ notes.stored.notes }}
+          </p>
+          <LiveRegion
+            :text="status"
+            class="text-sm wrap-anywhere"
+            data-testid="entry-notes-status"
+          />
+          <p v-if="notes.conflict || notes.failure" class="text-sm text-muted-foreground">
+            {{ t('setlist.notes.removeHold') }}
           </p>
         </div>
       </div>
@@ -227,13 +248,19 @@ function saveNotes(): void {
           <ArrowDown aria-hidden="true" />
         </Button>
         <Button
-          v-if="props.item.status !== 'missing'"
+          v-if="props.item.status !== 'missing' || notes.dirty"
           type="button"
           variant="ghost"
           size="icon"
           class="size-11"
           :aria-expanded="expanded ? 'true' : 'false'"
-          :aria-label="t('setlist.entry.editOverrides')"
+          :aria-label="
+            t(
+              props.item.status === 'missing'
+                ? 'setlist.entry.notes'
+                : 'setlist.entry.editOverrides',
+            )
+          "
           data-testid="entry-expand"
           @click="expanded = !expanded"
         >
@@ -247,7 +274,7 @@ function saveNotes(): void {
           variant="ghost"
           size="icon"
           class="size-11 text-destructive hover:text-destructive"
-          :disabled="props.busy"
+          :disabled="removeDisabled"
           :aria-label="t('setlist.entry.remove')"
           data-testid="entry-remove"
           @click="emit('remove')"
@@ -274,7 +301,7 @@ function saveNotes(): void {
         >
           {{ t('setlist.entry.pickAnother') }}
         </Button>
-        <Button type="button" variant="outline" :disabled="props.busy" @click="emit('remove')">
+        <Button type="button" variant="outline" :disabled="removeDisabled" @click="emit('remove')">
           {{ t('setlist.entry.remove') }}
         </Button>
       </div>
@@ -301,7 +328,7 @@ function saveNotes(): void {
         <Button type="button" variant="outline" :disabled="props.busy" @click="emit('pickAnother')">
           {{ t('setlist.entry.pickAnother') }}
         </Button>
-        <Button type="button" variant="ghost" :disabled="props.busy" @click="emit('remove')">
+        <Button type="button" variant="ghost" :disabled="removeDisabled" @click="emit('remove')">
           {{ t('setlist.entry.remove') }}
         </Button>
       </div>
@@ -309,11 +336,15 @@ function saveNotes(): void {
 
     <!-- SET-03: Independent per-entry arrangement, key, capo, and performance notes -->
     <div
-      v-if="expanded && props.item.status !== 'missing'"
+      v-if="expanded && (props.item.status !== 'missing' || notes.dirty)"
       class="flex flex-col gap-3 border-t pt-3"
       data-testid="entry-controls"
     >
-      <FieldGroup class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <FieldGroup
+        v-if="props.item.status !== 'missing'"
+        :key="props.resetSelects"
+        class="grid grid-cols-1 gap-3 sm:grid-cols-3"
+      >
         <Field v-if="props.item.siblings.length > 1">
           <FieldLabel :for="`entry-arr-${props.item.entry.id}`">
             {{ t('setlist.entry.arrangement') }}
@@ -385,25 +416,61 @@ function saveNotes(): void {
 
       <Field>
         <FieldLabel :for="`entry-notes-${props.item.entry.id}`">
-          {{ t('setlist.entry.notes') }}
+          {{ notes.conflict ? t('setlist.notes.draft') : t('setlist.entry.notes') }}
         </FieldLabel>
         <Textarea
           :id="`entry-notes-${props.item.entry.id}`"
-          v-model="notesDraft"
+          :model-value="notes.text"
+          :readonly="props.held"
           rows="2"
           :maxlength="LIMITS.entryNotes"
           :placeholder="t('setlist.entry.notesPlaceholder')"
           data-testid="entry-notes-input"
+          @update:model-value="props.cue.edit"
         />
       </Field>
-      <div v-if="notesDirty" class="flex justify-end">
+      <div
+        v-if="notes.conflict"
+        :key="notes.stored.rev"
+        class="flex flex-col gap-2"
+        data-testid="entry-notes-conflict"
+      >
+        <p class="text-sm font-medium">{{ t('setlist.notes.stored') }}</p>
+        <p class="whitespace-pre-wrap wrap-anywhere">
+          {{ notes.stored.notes || t('setlist.notes.empty') }}
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            :disabled="props.held"
+            @click="props.cue.discard()"
+          >
+            {{ t('setlist.notes.keepStored') }}
+          </Button>
+          <Button type="button" :disabled="props.held" @click="props.cue.replace(notes.stored)">
+            {{ t('setlist.notes.replace') }}
+          </Button>
+        </div>
+      </div>
+      <div v-else class="flex flex-wrap justify-end gap-2">
         <Button
+          v-if="notes.failure"
           type="button"
-          :disabled="props.busy"
-          data-testid="entry-save-notes"
-          @click="saveNotes"
+          variant="outline"
+          :disabled="props.held"
+          @click="props.cue.discard()"
         >
-          {{ t('setlist.entry.saveNotes') }}
+          {{ t('action.discard') }}
+        </Button>
+        <Button
+          v-if="!notes.failure || props.cue.retryable()"
+          type="button"
+          :disabled="props.held || notes.saving"
+          data-testid="entry-save-notes"
+          @click="props.cue.retry()"
+        >
+          {{ notes.failure ? t('action.tryAgain') : t('setlist.entry.saveNotes') }}
         </Button>
       </div>
     </div>

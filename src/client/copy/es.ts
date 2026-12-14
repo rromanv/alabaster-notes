@@ -757,6 +757,31 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Esta canción está archivada en tu biblioteca. Restáurala, elige otro arreglo o déjala así.',
   'setlist.entry.saveNotes': 'Guardar notas',
   'setlist.entry.editOverrides': 'Tono, capo y notas',
+  'setlist.notes.removeHold':
+    'No puedes quitar esta entrada ni eliminar la lista mientras estas notas estén sin guardar.',
+  'setlist.notes.conflict':
+    'Estas notas cambiaron en otro lugar, pero tu borrador sigue aquí. Compara las dos versiones antes de elegir una.',
+  'setlist.notes.draft': 'Tus notas sin guardar',
+  'setlist.notes.stored': 'Notas guardadas en este dispositivo',
+  'setlist.notes.empty': 'Sin notas',
+  'setlist.notes.keepStored': 'Conservar versión guardada',
+  'setlist.notes.replace': 'Reemplazar con mis notas',
+  'setlist.notes.failed':
+    'Tus notas siguen aquí, pero no se pudieron guardar. Intenta de nuevo o copia el texto.',
+  'setlist.notes.full':
+    'Este dispositivo tiene poco espacio disponible, así que estas notas no se guardaron. Libera espacio e intenta de nuevo, o copia el texto.',
+  'setlist.notes.unavailable':
+    'No se pudieron guardar estas notas aquí. Copia el texto antes de descartarlas o salir.',
+  'setlist.notes.removed':
+    'Esta entrada ya no está en la lista. Copia tus notas sin guardar antes de descartarlas.',
+  'setlist.notes.removedEmpty': 'Se quitó esta entrada antes de que se pudiera guardar tu cambio.',
+  'setlist.notes.review': 'Algunas notas no se han guardado. Revísalas e intenta de nuevo.',
+  'setlist.notes.retryLeave': 'Intentar guardar de nuevo',
+  'setlist.notes.leaveTitle': '¿Salir con notas sin guardar?',
+  'setlist.notes.leaveBody':
+    'Tus últimas notas no se han guardado. Quédate para revisarlas o descarta todas las notas sin guardar de esta lista y sal.',
+  'setlist.notes.stay': 'Quedarme y revisar',
+  'setlist.notes.discardLeave': 'Descartar y salir',
 
   'setlist.picker.addTitle': 'Agregar una canción a esta lista',
   'setlist.picker.replaceTitle': 'Elegir otro arreglo',

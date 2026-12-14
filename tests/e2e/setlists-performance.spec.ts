@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+import JSZip from 'jszip'
 
 import { format, t } from '../../src/client/copy/en.ts'
 
@@ -61,6 +62,190 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await session?.close()
     session = undefined
     await removeProfile(profile)
+  })
+
+  async function openOfflineSetlist(): Promise<Page> {
+    session = await launch(profile)
+    const { page, context } = session
+    await enrollAlice(page, proxy.origin)
+    await context.setOffline(true)
+    await page.goto(`${proxy.origin}/setlists/70000001-0000-4000-8000-000000000001`)
+    await expect(page.getByTestId('setlist-entry-row')).toHaveCount(2)
+    return page
+  }
+
+  async function failNextNoteWrite(page: Page): Promise<void> {
+    await page.evaluate(() => {
+      const original = Reflect.get(IDBObjectStore.prototype, 'put')
+      IDBObjectStore.prototype.put = new Proxy(original, {
+        apply(put, store: IDBObjectStore, args: Parameters<IDBObjectStore['put']>) {
+          if (store.name === 'setlistEntries') {
+            IDBObjectStore.prototype.put = put
+            throw new DOMException('No space', 'QuotaExceededError')
+          }
+          return put.apply(store, args)
+        },
+      })
+    })
+  }
+
+  test('#45 immediate Start, entry link and ordinary navigation flush offline', async () => {
+    const page = await openOfflineSetlist()
+    const rows = page.getByTestId('setlist-entry-row')
+    const first = rows.first()
+    const second = rows.last()
+    await first.getByTestId('entry-expand').click()
+    await first.getByTestId('entry-notes-input').fill('Check the table')
+    await page.getByTestId('start-performance').click()
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Check the table')
+    await page.getByTestId('perf-exit').click()
+    await second.getByTestId('entry-expand').click()
+    await second.getByTestId('entry-notes-input').fill('Open the door')
+    await second.getByTestId('entry-perform').click()
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Open the door')
+    await page.getByTestId('perf-exit').click()
+    await first.getByTestId('entry-expand').click()
+    await first.getByTestId('entry-notes-input').fill('Close the door')
+    await page.getByRole('link', { name: t('setlists.backToList') }).click()
+    await expect(page.getByTestId('setlist-count')).toBeVisible()
+    await page.goBack()
+    await expect(first.getByTestId('entry-notes-preview')).toHaveText('Close the door')
+  })
+
+  test('#45 edits made during a late save survive an immediate override and stage entry', async () => {
+    const page = await openOfflineSetlist()
+    const first = page.getByTestId('setlist-entry-row').first()
+    await first.getByTestId('entry-expand').click()
+    // Hold the real write at the account lock without changing its transaction or result.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          void navigator.locks.request(
+            'alabaster-account',
+            () =>
+              new Promise<void>((release) => {
+                window.addEventListener(
+                  'release-write',
+                  () => {
+                    release()
+                  },
+                  { once: true },
+                )
+                resolve()
+              }),
+          )
+        }),
+    )
+    const input = first.getByTestId('entry-notes-input')
+    await input.fill('Earlier')
+    await expect(first.getByTestId('entry-notes-status')).toHaveText(t('save.saving'))
+    await input.fill('Latest')
+    await first.getByTestId('entry-capo-select').selectOption('1')
+    await page.getByTestId('start-performance').click()
+    await expect(page.getByTestId('performance-view')).toHaveCount(0)
+    await page.evaluate(() => window.dispatchEvent(new Event('release-write')))
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Latest')
+    await page.getByTestId('perf-exit').click()
+    await expect(first.getByTestId('entry-capo-badge')).toBeVisible()
+    await expect(first.getByTestId('entry-notes-preview')).toHaveText('Latest')
+  })
+
+  test('#45 failed writes keep collapsed text, block snapshots, and allow stay, retry or discard', async () => {
+    const page = await openOfflineSetlist()
+    const first = page.getByTestId('setlist-entry-row').first()
+    const input = first.getByTestId('entry-notes-input')
+    const dialog = page.getByTestId('leave-notes')
+    await first.getByTestId('entry-expand').click()
+    await failNextNoteWrite(page)
+    await input.fill('Pending text')
+    await first.getByTestId('entry-expand').click()
+    await page.getByTestId('start-performance').click()
+    await expect(dialog).toBeVisible()
+    await expect(page.getByTestId('performance-view')).toHaveCount(0)
+    await dialog.getByText(t('setlist.notes.stay')).click()
+    await expect(input).toBeFocused()
+    await expect(input).toHaveValue('Pending text')
+    await page.getByTestId('setlist-more').click()
+    await page.getByRole('menuitem', { name: t('setlist.duplicate') }).click()
+    await expect(page.getByText(t('setlist.notes.review'))).toBeVisible()
+    expect((await readDatabase(page, `alabaster-library-${ALICE_LIBRARY}`))?.counts.setlists).toBe(
+      3,
+    )
+    await page.getByTestId('start-performance').click()
+    await failNextNoteWrite(page)
+    await dialog.getByText(t('setlist.notes.retryLeave')).click()
+    await expect(dialog.getByRole('alert')).toHaveText(t('setlist.notes.review'))
+    await dialog.getByText(t('setlist.notes.retryLeave')).click()
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Pending text')
+    await expect(dialog).toHaveCount(0)
+    await page.getByTestId('perf-exit').click()
+    await first.getByTestId('entry-expand').click()
+    await failNextNoteWrite(page)
+    await input.fill('Discard this')
+    await page.getByTestId('start-performance').click()
+    await dialog.getByText(t('setlist.notes.discardLeave')).click()
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Pending text')
+  })
+
+  test('#45 conflicting tab changes stay reviewable even after entry and setlist deletion', async () => {
+    const page = await openOfflineSetlist()
+    const other = await page.context().newPage()
+    await other.goto(page.url())
+    const rows = page.getByTestId('setlist-entry-row')
+    const otherRows = other.getByTestId('setlist-entry-row')
+    await rows.first().getByTestId('entry-expand').click()
+    await otherRows.first().getByTestId('entry-expand').click()
+    await failNextNoteWrite(page)
+    await rows.first().getByTestId('entry-notes-input').fill('Here')
+    await expect(rows.first().getByTestId('entry-save-notes')).toHaveText(t('action.tryAgain'))
+    await otherRows.first().getByTestId('entry-notes-input').fill('Elsewhere')
+    await expect(rows.first().getByTestId('entry-notes-conflict')).toContainText('Elsewhere')
+    await expect(rows.first().getByTestId('entry-notes-input')).toHaveValue('Here')
+    await rows.first().getByText(t('setlist.notes.replace')).click()
+    await expect(otherRows.first().getByTestId('entry-notes-preview')).toHaveText('Here')
+    await failNextNoteWrite(page)
+    await rows.first().getByTestId('entry-notes-input').fill('Copy before leaving')
+    await expect(rows.first().getByTestId('entry-save-notes')).toHaveText(t('action.tryAgain'))
+    await otherRows.first().getByTestId('entry-remove').click()
+    await expect(page.getByTestId('orphan-notes')).toContainText('Copy before leaving')
+    await other.getByTestId('setlist-more').click()
+    await other.getByRole('menuitem', { name: t('setlist.delete') }).click()
+    await other
+      .getByTestId('confirm-dialog')
+      .getByText(t('setlist.delete'), { exact: true })
+      .click()
+    await expect(rows).toHaveCount(0)
+    await expect(page.getByTestId('orphan-notes')).toContainText('Copy before leaving')
+    await page
+      .getByRole('link', { name: t('setlists.backToList') })
+      .first()
+      .click()
+    await page.getByTestId('leave-notes').getByText(t('setlist.notes.stay')).click()
+    await page
+      .getByTestId('orphan-notes')
+      .getByRole('button', { name: t('action.discard') })
+      .click()
+    await expect(page.getByTestId('orphan-notes')).toHaveCount(0)
+  })
+
+  test('#45 snapshot actions include the latest offline notes', async () => {
+    const page = await openOfflineSetlist()
+    const first = page.getByTestId('setlist-entry-row').first()
+    await first.getByTestId('entry-expand').click()
+    await first.getByTestId('entry-notes-input').fill('For the file')
+    await page.getByTestId('setlist-more').click()
+    await page.getByRole('menuitem', { name: t('setlist.exportBundle') }).click()
+    const downloading = page.waitForEvent('download')
+    await page.getByRole('button', { name: t('export.save') }).click()
+    const zip = await JSZip.loadAsync(await readFile(await (await downloading).path()))
+    const manifest = await zip.file('setlist.json')?.async('string')
+    expect(JSON.parse(manifest ?? '{}')).toMatchObject({ entries: [{ notes: 'For the file' }, {}] })
+    await first.getByTestId('entry-notes-input').fill('For the copy')
+    const original = page.url()
+    await page.getByTestId('setlist-more').click()
+    await page.getByRole('menuitem', { name: t('setlist.duplicate') }).click()
+    await expect(page).not.toHaveURL(original)
+    await expect(first.getByTestId('entry-notes-preview')).toHaveText('For the copy')
   })
 
   test('1. offline setlist CRUD, duplicate song overrides, reorder, SET-04 resolution, and SET-05 ZIP round-trip', async () => {

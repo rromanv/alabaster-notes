@@ -1,0 +1,182 @@
+import { useEventListener } from '@vueuse/core'
+import { computed, onScopeDispose, ref, shallowReactive, watch, type Ref } from 'vue'
+import {
+  onBeforeRouteLeave,
+  onBeforeRouteUpdate,
+  useRouter,
+  type RouteLocationNormalized,
+} from 'vue-router'
+
+import type { SetlistDetail } from '@/db/library/live'
+import type { WriteDeps } from '@/db/library/operations'
+import { entryNotesVersion, saveEntryNotes } from '@/db/library/setlist-operations'
+import { registerDirtyForm } from '@/editor/unsaved'
+import { useReadinessStore } from '@/stores/readiness'
+
+import { createEntryNotes, type EntryNotes } from './entry-notes'
+
+export function useEntryNotes(
+  setlistId: Ref<string>,
+  detail: Ref<SetlistDetail | null>,
+  deps: () => WriteDeps | null,
+) {
+  const router = useRouter()
+  const readiness = useReadinessStore()
+  const notes = shallowReactive(new Map<string, EntryNotes & { title: string; number: number }>())
+  const dirty = computed(() => [...notes.values()].some((cue) => cue.state.dirty))
+  const rows = computed(() =>
+    (detail.value?.entries ?? []).map((item) => {
+      const cue = notes.get(item.entry.id)
+      if (!cue) throw new Error('Missing setlist entry state')
+      return { item, cue }
+    }),
+  )
+  const orphans = computed(() => {
+    const present = new Set(rows.value.map(({ item }) => item.entry.id))
+    return [...notes].filter(([id, cue]) => !present.has(id) && cue.state.dirty)
+  })
+  const canRetry = computed(() => rows.value.some(({ cue }) => cue.retryable()))
+  const leaving = ref(false)
+  const asking = ref(false)
+  const retrying = ref(false)
+  const retryFailed = ref(false)
+  let heldFor: RouteLocationNormalized | null = null
+  let decide: ((leave: boolean) => void) | null = null
+  let disposed = false
+
+  function reset(): void {
+    for (const cue of notes.values()) cue.dispose()
+    notes.clear()
+  }
+  watch(setlistId, reset, { flush: 'sync' })
+  watch(
+    detail,
+    (next) => {
+      if (!next) return
+      const present = new Set<string>()
+      for (const [index, { entry, song }] of next.entries.entries()) {
+        const { id, setlistId: parent, libraryId } = entry
+        const title = song?.title ?? entry.songTitle ?? ''
+        present.add(id)
+        const existing = notes.get(id)
+        if (existing) {
+          existing.title = title
+          existing.number = index + 1
+          existing.observe(entryNotesVersion(entry))
+          continue
+        }
+        const cue = createEntryNotes(entryNotesVersion(entry), (base, text) => {
+          const owner = deps()
+          if (!owner || owner.session.libraryId !== libraryId || setlistId.value !== parent) {
+            return Promise.resolve({ kind: 'stale', reason: 'switched' })
+          }
+          return saveEntryNotes(owner, { setlistId: parent, entryId: id, base, text })
+        })
+        notes.set(id, { ...cue, title, number: index + 1 })
+      }
+      for (const [id, cue] of notes) {
+        if (!present.has(id) && !cue.state.dirty) {
+          cue.dispose()
+          notes.delete(id)
+        }
+      }
+    },
+    { immediate: true, flush: 'sync' },
+  )
+
+  async function flush(retry = false): Promise<boolean> {
+    const current = [...notes.values()]
+    await Promise.all(current.map((cue) => (retry ? cue.retry() : cue.flush())))
+    return !disposed && !dirty.value
+  }
+
+  function focusUnresolved(): void {
+    const row = rows.value.find(({ cue }) => cue.state.dirty)
+    if (row) {
+      row.cue.focus()
+    } else if (orphans.value[0]) {
+      document.getElementById(`orphan-${orphans.value[0][0]}`)?.focus()
+    }
+  }
+
+  function answer(leave: boolean): void {
+    if (retrying.value || !decide) return
+    asking.value = false
+    decide(leave)
+    decide = null
+  }
+
+  async function retryLeave(): Promise<void> {
+    if (!canRetry.value || retrying.value) return
+    retryFailed.value = false
+    retrying.value = true
+    const saved = await flush(true)
+    retrying.value = false
+    if (saved) answer(true)
+    else retryFailed.value = true
+  }
+
+  // Hold the outgoing editor through lazy route loading. A cancelled navigation must
+  // not clear a draft, even when the user had agreed to discard it for that route.
+  async function guard(to: RouteLocationNormalized): Promise<boolean> {
+    if (leaving.value) return false
+    heldFor = to
+    leaving.value = true
+    if (await flush()) return true
+    if (disposed) return false
+    retryFailed.value = false
+    asking.value = true
+    return new Promise((resolve) => {
+      decide = resolve
+    })
+  }
+  function release(to: RouteLocationNormalized): void {
+    if (heldFor !== to) return
+    heldFor = null
+    leaving.value = false
+  }
+  onBeforeRouteLeave(guard)
+  onBeforeRouteUpdate((to) => to.params.setlistId === setlistId.value || guard(to))
+  onScopeDispose(router.afterEach(release))
+  onScopeDispose(
+    router.onError((_error, to) => {
+      release(to)
+    }),
+  )
+  onScopeDispose(registerDirtyForm(() => dirty.value))
+  useEventListener(window, 'beforeunload', (event) => {
+    if (dirty.value) event.preventDefault()
+  })
+  useEventListener(document, 'visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && dirty.value && !leaving.value) void flush()
+  })
+  watch(
+    () => readiness.resuming || readiness.libraryStorage !== null,
+    (unavailable) => {
+      if (!unavailable && !leaving.value) {
+        for (const cue of notes.values()) cue.retryClosed()
+      }
+    },
+  )
+  onScopeDispose(() => {
+    disposed = true
+    decide?.(false)
+    reset()
+  })
+
+  return {
+    rows,
+    notes,
+    orphans,
+    dirty,
+    leaving,
+    asking,
+    retrying,
+    retryFailed,
+    canRetry,
+    flush,
+    focusUnresolved,
+    answer,
+    retryLeave,
+  }
+}

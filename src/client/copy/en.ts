@@ -744,6 +744,31 @@ export const proposed = {
     'This song is archived in your library. Restore it, pick another arrangement, or keep it as is.',
   'setlist.entry.saveNotes': 'Save Notes',
   'setlist.entry.editOverrides': 'Key, Capo & Notes',
+  'setlist.notes.removeHold':
+    'Removing this entry and deleting this setlist are unavailable while these notes are unsaved.',
+  'setlist.notes.conflict':
+    'These notes changed elsewhere, but your draft is still here. Compare both versions before choosing one.',
+  'setlist.notes.draft': 'Your unsaved notes',
+  'setlist.notes.stored': 'Notes saved on this device',
+  'setlist.notes.empty': 'No notes',
+  'setlist.notes.keepStored': 'Keep Saved Version',
+  'setlist.notes.replace': 'Replace with My Notes',
+  'setlist.notes.failed':
+    'Your notes are still here, but they couldn’t be saved. Try again or copy the text.',
+  'setlist.notes.full':
+    'This device is low on storage, so these notes weren’t saved. Free up space and try again, or copy the text.',
+  'setlist.notes.unavailable':
+    'These notes couldn’t be saved here. Copy the text before discarding or leaving.',
+  'setlist.notes.removed':
+    'This entry is no longer in the setlist. Copy your unsaved notes before discarding them.',
+  'setlist.notes.removedEmpty': 'This entry was removed before your change could be saved.',
+  'setlist.notes.review': 'Some notes haven’t been saved. Review them, then try again.',
+  'setlist.notes.retryLeave': 'Try Saving Again',
+  'setlist.notes.leaveTitle': 'Leave with unsaved notes?',
+  'setlist.notes.leaveBody':
+    'Your latest notes haven’t been saved. Stay to review them, or discard all unsaved notes in this setlist and leave.',
+  'setlist.notes.stay': 'Stay and Review',
+  'setlist.notes.discardLeave': 'Discard and Leave',
 
   'setlist.picker.addTitle': 'Add a song to this setlist',
   'setlist.picker.replaceTitle': 'Pick another arrangement',
