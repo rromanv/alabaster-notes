@@ -4,8 +4,8 @@ import { foldKey } from '@/bootstrap/project'
 import { compareStrings } from '@/copy'
 
 /**
- * Library sorting and filtering (B2 PLAN.md §6.1, LIB-04). The query lives in the URL, so Back
- * and reload keep it; anything invalid in the URL is dropped, never an error.
+ * Only structured filters and the browsing order travel in a link. Search text and the
+ * result order belong to the open Library session, never to the route.
  */
 const BROWSE_SORTS = ['title', 'recent'] as const
 export const MAX_SEARCH_LENGTH = 200
@@ -16,9 +16,7 @@ export type Sort = (typeof SORTS)[number]
 export type Status = (typeof STATUSES)[number]
 
 export interface ListQuery {
-  readonly q: string
   readonly sort: (typeof BROWSE_SORTS)[number]
-  readonly searchSort: Sort
   readonly favorites: boolean
   readonly language: string | null
   readonly tags: readonly string[]
@@ -26,9 +24,7 @@ export interface ListQuery {
 }
 
 export const DEFAULT_QUERY: ListQuery = {
-  q: '',
   sort: 'title',
-  searchSort: 'relevance',
   favorites: false,
   language: null,
   tags: [],
@@ -45,12 +41,11 @@ export function readQuery(raw: Readonly<Record<string, unknown>>): ListQuery {
     const parsed = schema.safeParse(value)
     return parsed.success ? parsed.data : fallback
   }
-  const q = pick(z.string().max(MAX_SEARCH_LENGTH), one(raw.q), '')
-  const searching = q.trim() !== ''
+  // In old search links `sort` described the results, not the underlying list.
+  const legacy = one(raw.q)
+  const searching = typeof legacy === 'string' && legacy.trim() !== ''
   return {
-    q,
     sort: pick(z.enum(BROWSE_SORTS), one(searching ? raw.browse : raw.sort), 'title'),
-    searchSort: searching ? pick(z.enum(SORTS), one(raw.sort), 'relevance') : 'relevance',
     favorites: one(raw.fav) === '1',
     language: pick(z.string().min(1).max(35).nullable(), one(raw.lang) ?? null, null),
     tags: many(raw.tag).filter((tag): tag is string => typeof tag === 'string' && tag.length > 0),
@@ -61,12 +56,7 @@ export function readQuery(raw: Readonly<Record<string, unknown>>): ListQuery {
 /** The URL query for a list query; defaults are left out. */
 export function writeQuery(query: ListQuery): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {}
-  if (query.q !== '') out.q = query.q
-  if (query.q.trim() !== '') {
-    // Title is an explicit override in search, even when it is also the browse default.
-    if (query.searchSort !== 'relevance') out.sort = query.searchSort
-    if (query.sort !== 'title') out.browse = query.sort
-  } else if (query.sort !== 'title') out.sort = query.sort
+  if (query.sort !== 'title') out.sort = query.sort
   if (query.favorites) out.fav = '1'
   if (query.language !== null) out.lang = query.language
   if (query.tags.length > 0) out.tag = [...query.tags]
@@ -103,9 +93,10 @@ export function applyQuery(
   query: ListQuery,
   tagsOf: (songId: string) => readonly string[],
   hits: readonly string[] | null,
+  searchSort: Sort = 'relevance',
 ): ListSong[] {
   const wanted = new Set(query.tags)
-  const order = hits === null ? query.sort : query.searchSort
+  const order = hits === null ? query.sort : searchSort
   const rank = hits === null ? null : new Map(hits.map((id, index) => [id, index]))
   const language = query.language === null ? null : foldKey(query.language)
   const filtered = songs.filter(

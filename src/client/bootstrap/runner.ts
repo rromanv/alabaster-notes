@@ -164,6 +164,7 @@ export interface AccountRuntimeDeps {
   readonly deleteBlockedTimeoutMs?: number
   /** Invoked when a non-superseded `refresh()` explicitly verifies ownership or absence. */
   readonly onOwnershipVerified?: () => void
+  readonly onIdentityInvalidated?: () => void
   /** Optional sync loop overrides for deterministic unit tests. */
   readonly localEditDebounceMs?: number
   readonly maxPushBatchesPerRun?: number
@@ -838,7 +839,11 @@ export class AccountRuntime {
       case 'abort-requested':
         this.#abort?.abort()
         return
+      case 'sign-out':
+        this.#deps.onIdentityInvalidated?.()
+        return
       case 'active-profile-changed':
+        this.#deps.onIdentityInvalidated?.()
         this.#stopped = false
         this.#state.mismatch = null
         this.#state.bootstrap = 'idle'
@@ -847,6 +852,8 @@ export class AccountRuntime {
         void this.refresh()
         return
       case 'library-removal-started':
+        if (message.libraryId === this.#state.profile?.libraryId)
+          this.#deps.onIdentityInvalidated?.()
         if (message.libraryId === this.#libraryId) {
           this.#closeLibrary()
         }
@@ -1007,6 +1014,7 @@ export class AccountRuntime {
   /** Online-only Cloudflare Access logout; leaves IndexedDB, profile, and outbox untouched. */
   signOut(): void {
     if (this.#disposed || !this.#deps.online()) return
+    this.#channel.post({ type: 'sign-out' })
     this.#deps.navigate(SIGN_OUT_PATH)
   }
 

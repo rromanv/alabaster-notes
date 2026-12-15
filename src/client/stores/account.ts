@@ -54,6 +54,20 @@ export interface AccountServices {
 export const useAccountStore = defineStore('account', () => {
   const profile = ref<ProfileSummary | null>(null)
   const session = ref<Session>('unknown')
+  watch(
+    [() => profile.value?.userId, () => profile.value?.libraryId],
+    (_next, [oldUser, oldLibrary]) => {
+      if (oldUser !== undefined || oldLibrary !== undefined) resetSongListOrigin()
+    },
+    { flush: 'sync' },
+  )
+  watch(
+    session,
+    (next) => {
+      if (next === 'signed-out') resetSongListOrigin()
+    },
+    { flush: 'sync' },
+  )
   const bootstrap = ref<BootstrapState>('idle')
   const progress = ref<{ readonly received: number; readonly total: number } | null>(null)
   const mismatch = ref<Mismatch | null>(null)

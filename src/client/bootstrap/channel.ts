@@ -3,6 +3,7 @@
  * carry no personal data. Tabs that miss one catch up on visibility and pageshow.
  */
 export type AccountMessage =
+  | { readonly type: 'sign-out' }
   | { readonly type: 'active-profile-changed' }
   | { readonly type: 'library-completed'; readonly libraryId: string }
   /** A tab about to switch accounts or remove local data asks running enrollment to stop. */
@@ -25,6 +26,7 @@ export function parseAccountMessage(data: unknown): AccountMessage | null {
   if (typeof data !== 'object' || data === null) return null
   const { type, libraryId } = data as { type?: unknown; libraryId?: unknown }
   if (
+    type === 'sign-out' ||
     type === 'active-profile-changed' ||
     type === 'abort-requested' ||
     type === 'performance-ended'

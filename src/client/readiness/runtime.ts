@@ -11,6 +11,7 @@ import { reloadApp } from '@/lib/reload'
 import { applyWaitingUpdate } from '@/pwa/apply-update'
 import { parseCheckPerforming, performingStatusMessage } from '@/pwa/protocol'
 import { registerServiceWorker } from '@/pwa/register'
+import { resetSongListOrigin } from '@/router'
 import type { AccountStore } from '@/stores/account'
 import type { ReadinessStore } from '@/stores/readiness'
 
@@ -208,6 +209,7 @@ export function startReadiness(
       win.location.assign(path)
     },
     initialPerformance,
+    onIdentityInvalidated: resetSongListOrigin,
     onOwnershipVerified: () => {
       if (pageHidden) return
       if (store.resuming) clearResumeGate()
@@ -366,6 +368,7 @@ export function startReadiness(
   }
   const onPageHide = (event: PageTransitionEvent): void => {
     if (!event.persisted) return
+    resetSongListOrigin()
     // Keep mounted forms, dialogs, and editors gated until `pageshow` explicitly verifies ownership.
     resumeEpoch += 1
     pageHidden = true
@@ -377,6 +380,7 @@ export function startReadiness(
   const onPageShow = (event: PageTransitionEvent): void => {
     // A restored page re-acquires open locks and resumes a run the pagehide stopped (A3 §4.5, C2 AUTH-06).
     if (!event.persisted) return
+    resetSongListOrigin()
     resumeEpoch += 1
     pageHidden = false
     store.resuming = true

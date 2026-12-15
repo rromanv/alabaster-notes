@@ -1,15 +1,21 @@
 import { nextTick } from 'vue'
 import {
   createRouter,
-  createWebHistory,
+  isNavigationFailure,
+  NavigationFailureType,
   START_LOCATION,
   type LocationQuery,
+  type LocationQueryRaw,
+  type RouteLocationRaw,
   type Router,
   type RouterHistory,
 } from 'vue-router'
 
 import { documentTitle, type CopyKey } from '@/copy'
 import { focusHeading, requestHeadingFocus } from '@/lib/route-focus'
+import { forgetSearch } from '@/library/private-search'
+
+import { cleanListTarget, createListSafeHistory } from './library-history'
 
 export interface SongListOrigin {
   readonly name: 'library' | 'catalog-audit'
@@ -18,6 +24,22 @@ export interface SongListOrigin {
 }
 
 let songListOrigin: SongListOrigin | null = null
+let result: { songId: string; position: unknown } | null = null
+const listActions = new WeakSet<object>()
+
+/** Mark only the list's own filter changes and Song Back, not ordinary Library links. */
+export function navigateList(
+  router: Router,
+  target: { query: LocationQueryRaw } | { fullPath: string },
+): void {
+  const back = 'fullPath' in target
+  const { path, hash, query } = back ? router.resolve(target.fullPath) : router.currentRoute.value
+  const to = { path, hash, query: back ? query : target.query }
+  if (!back && router.resolve(to).fullPath === router.currentRoute.value.fullPath) return
+  listActions.add(to)
+  if (back) void router.push(to)
+  else void router.replace(to)
+}
 
 export function getSongListOrigin(): SongListOrigin | null {
   return songListOrigin
@@ -25,6 +47,8 @@ export function getSongListOrigin(): SongListOrigin | null {
 
 export function resetSongListOrigin(): void {
   songListOrigin = null
+  result = null
+  forgetSearch()
 }
 
 declare module 'vue-router' {
@@ -62,7 +86,7 @@ export function isStandalonePwa(
  * via `replaceState` so reloads return to the current screen.
  */
 export function createStandaloneWebHistory(base?: string): RouterHistory {
-  const web = createWebHistory(base)
+  const web = createListSafeHistory(base)
   return {
     get base() {
       return web.base
@@ -95,7 +119,9 @@ export function createStandaloneWebHistory(base?: string): RouterHistory {
 }
 
 export function createAppRouter(
-  history: RouterHistory = isStandalonePwa() ? createStandaloneWebHistory() : createWebHistory(),
+  history: RouterHistory = isStandalonePwa()
+    ? createStandaloneWebHistory()
+    : createListSafeHistory(),
 ): Router {
   resetSongListOrigin()
   const router = createRouter({
@@ -208,8 +234,67 @@ export function createAppRouter(
     ],
   })
 
+  let intent: 'list' | 'back' | 'traverse' | 'legacy' | null = null
+  let position = history.state.position
+  // The public APIs resolve raw strings before guards run. Clean old links before that step,
+  // and distinguish a fresh Library visit from a return to the very same public URL.
+  const push = router.push.bind(router)
+  const replace = router.replace.bind(router)
+  const resolve = router.resolve.bind(router)
+  router.resolve = (to: RouteLocationRaw, current?: typeof router.currentRoute.value) =>
+    resolve(cleanListTarget(to, (current ?? router.currentRoute.value).path), current)
+  function navigate(to: RouteLocationRaw, move: Router['push']) {
+    const clean = cleanListTarget(to, router.currentRoute.value.path)
+    intent =
+      clean !== to ? 'legacy' : typeof to === 'object' && listActions.delete(to) ? 'list' : null
+    return move(clean)
+  }
+  router.push = (to) => navigate(to, push)
+  router.replace = (to) => navigate(to, replace)
+  history.listen((_to, _from, info) => {
+    intent = info.delta < 0 ? 'back' : 'traverse'
+  })
   router.afterEach((to, from, failure) => {
-    if (failure !== undefined) return
+    if (failure !== undefined) {
+      if (to.name === 'library' && isNavigationFailure(failure, NavigationFailureType.duplicated)) {
+        forgetSearch()
+      }
+      return
+    }
+    const action = intent
+    intent = null
+    if (to.name === 'library') {
+      const skip =
+        action !== 'legacy' &&
+        from.name === 'library' &&
+        to.fullPath.split('#')[0] === from.fullPath.split('#')[0] &&
+        (to.hash === '#main' ||
+          (from.hash === '#main' && (action === 'back' || action === 'traverse')))
+      const returning =
+        result !== null &&
+        (action === 'list' ||
+          (action === 'back' &&
+            result.position === history.state.position &&
+            to.fullPath === songListOrigin?.fullPath))
+      if (!skip && !returning && !(from.name === 'library' && action === 'list')) forgetSearch()
+      result = null
+    } else if (
+      from.name === 'library' &&
+      to.name === 'song' &&
+      typeof to.params.songId === 'string'
+    ) {
+      // A new owner can start searching without a route change after the old origin was reset.
+      songListOrigin = { name: 'library', fullPath: from.fullPath, query: { ...from.query } }
+      result = { songId: to.params.songId, position }
+    } else if (
+      result === null ||
+      result.songId !== to.params.songId ||
+      !['song', 'song-chart', 'song-edit', 'song-print', 'perform-song'].includes(String(to.name))
+    ) {
+      result = null
+      forgetSearch()
+    }
+    position = history.state.position
     // Track the most recent Library or Catalog Audit location before the same-path early return
     // so SongView Back restores the originating list cleanly under both tab and standalone history.
     if (to.name === 'library' || to.name === 'catalog-audit') {
@@ -219,7 +304,7 @@ export function createAppRouter(
         query: { ...to.query },
       }
     }
-    // A query change (search, filters, another arrangement) stays on the same screen: its title
+    // A query change (filters, another arrangement) stays on the same screen: its title
     // and focus stay as they are (MR F27).
     if (from !== START_LOCATION && to.path === from.path) return
     // Screens that name a song set their own title once it's read (useTitle).

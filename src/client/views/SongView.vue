@@ -64,7 +64,7 @@ import {
   buildChordDiagramSelection,
   type ChordDiagramSelection,
 } from '@/performance/chord-selection'
-import { getSongListOrigin } from '@/router'
+import { getSongListOrigin, navigateList } from '@/router'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
@@ -344,6 +344,10 @@ function onBack(): void {
       : null
   if (origin !== null && historyBack === origin.fullPath) {
     router.back()
+    return
+  }
+  if (origin?.name === 'library') {
+    navigateList(router, origin)
     return
   }
   void router.push(
