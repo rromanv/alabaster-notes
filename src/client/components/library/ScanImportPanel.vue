@@ -28,7 +28,6 @@ import { TempAssetRegistry } from '@/import/ocr/temp-registry'
 import {
   MAX_PDF_PAGES,
   MAX_SCAN_BATCH_FILES,
-  ScanExtractionError,
   type ScanErrorReason,
   type ScanQueueItem,
 } from '@/import/ocr/types'
@@ -616,13 +615,8 @@ async function classifyFiles(picked: readonly File[], signal: AbortSignal): Prom
   try {
     pipeline = await bounded(import('@/import/ocr/pipeline'), 60_000, signal)
     checkAbort(signal)
-  } catch (error) {
-    if (!signal.aborted) {
-      bannerError.value =
-        error instanceof ScanExtractionError && error.reason === 'timeout'
-          ? t('import.scan.error.timeout')
-          : t('import.scan.error.startup')
-    }
+  } catch {
+    if (!signal.aborted) bannerError.value = t('import.scan.error.startup')
     return
   }
 

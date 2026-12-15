@@ -3,7 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import ScanImportPanel from '@/components/library/ScanImportPanel.vue'
 import { t } from '@/copy/en'
+import * as guard from '@/import/ocr/guard'
 import type { classifyScanFile, runScanBatch } from '@/import/ocr/pipeline'
+import { ScanExtractionError } from '@/import/ocr/types'
 import * as assets from '@/pwa/ocr-assets'
 
 import { deferred } from '../support/idb'
@@ -94,6 +96,19 @@ it.each(['cancel', 'switch', 'pagehide', 'unmount'])(
     expect(assets.downloadOcrPacks).not.toHaveBeenCalled()
   },
 )
+
+it('reports a reader startup timeout before inspecting a file and allows a new pick', async () => {
+  wrapper = mountPanel()
+  vi.spyOn(guard, 'bounded').mockRejectedValueOnce(new ScanExtractionError('timeout'))
+  await pick()
+  expect(classify).not.toHaveBeenCalled()
+  expect(element('scan-banner-error').text()).toBe(t('import.scan.error.startup'))
+  expect(element('import-scan-files').element.matches(':disabled')).toBe(false)
+  await pick()
+  expect(classify).toHaveBeenCalledOnce()
+  expect(wrapper.find('[data-testid="scan-banner-error"]').exists()).toBe(false)
+  expect(assets.downloadOcrPacks).not.toHaveBeenCalled()
+})
 
 it('only promises selectable PDFs when a native worker is available', async () => {
   vi.mocked(assets.getOcrAssetsStatus).mockResolvedValue(assets.emptyState('unsupported'))
