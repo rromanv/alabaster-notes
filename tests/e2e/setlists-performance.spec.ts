@@ -141,13 +141,19 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
   const checkName = 'Room inspection'
   type Slot = 'timed' | 'untimed' | 'archived' | 'missing'
 
-  async function offlineChecklist(slots: Slot[]): Promise<Page> {
-    session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
+  async function offlineChecklist(
+    slots: Slot[],
+    options: { title?: string; cue?: string; touch?: boolean } = {},
+  ): Promise<Page> {
+    session = await launch(profile, {
+      viewport: { width: 390, height: 844 },
+      touch: options.touch ?? true,
+    })
     const { page, context } = session
     await enrollAlice(page, proxy.origin)
     await context.setOffline(true)
     await page.evaluate(
-      async ({ slots, libraryId, setlistId, name }) => {
+      async ({ slots, libraryId, setlistId, name, title, cue }) => {
         const db = await new Promise<IDBDatabase>((resolve, reject) => {
           const request = indexedDB.open(`alabaster-library-${libraryId}`)
           request.onsuccess = () => {
@@ -171,8 +177,8 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
             tx.objectStore('songs').add({
               ...base,
               id: songId,
-              title: slot,
-              titleSort: slot,
+              title: title ?? slot,
+              titleSort: title ?? slot,
               language: 'en',
               isArchived: slot === 'archived' ? 1 : 0,
               isDraft: 0,
@@ -201,9 +207,9 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
             position,
             setlistId,
             arrangementId,
-            notes: `Station ${position + 1}`,
+            notes: position === 0 && cue ? cue : `Station ${position + 1}`,
             arrangementName: 'Checklist',
-            songTitle: slot,
+            songTitle: title ?? slot,
             keyOverride: null,
             capoOverride: null,
           })
@@ -218,12 +224,256 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
         })
         db.close()
       },
-      { slots, libraryId: ALICE_LIBRARY, setlistId: checkId, name: checkName },
+      {
+        slots,
+        libraryId: ALICE_LIBRARY,
+        setlistId: checkId,
+        name: checkName,
+        title: options.title,
+        cue: options.cue,
+      },
     )
     await page.goto(`${proxy.origin}/setlists`)
     await expect(page.getByRole('link', { name: new RegExp(checkName) })).toBeVisible()
     return page
   }
+
+  for (const language of ['en', 'es'] as const) {
+    const copy = language === 'en' ? t : tEs
+    const translate = language === 'en' ? format : formatEs
+
+    async function openRows(page: Page) {
+      if (language === 'es') {
+        await page
+          .getByRole('link', { name: t('nav.settings') })
+          .first()
+          .click()
+        await page.getByTestId('settings-language-es').click()
+      }
+      await page.goto(`${proxy.origin}${checkUrl}`)
+      await expect(page.locator('html')).toHaveAttribute('lang', language)
+      const rows = page.getByTestId('setlist-entry-row')
+      await expect(rows).toHaveCount(2)
+      return rows
+    }
+
+    test(`#65 ${language} offline keyboard reorder and removal distinguish duplicates @webkit`, async () => {
+      const page = await offlineChecklist(['untimed', 'untimed'], { touch: false })
+      const rows = await openRows(page)
+      const first = rows.first()
+      const last = rows.last()
+      const id = await first.getAttribute('data-entry-id')
+      const control = (action: string, n: number) =>
+        translate('setlist.entry.control', { title: 'untimed', n, action })
+      await expect(first.getByTestId('entry-perform')).toHaveAccessibleName(
+        control(copy('setlist.entry.performFromHere'), 1),
+      )
+      await expect(first.getByTestId('entry-expand')).toHaveAccessibleName(
+        control(copy('setlist.entry.editOverrides'), 1),
+      )
+      await expect(last.getByTestId('entry-expand')).toHaveAccessibleName(
+        control(copy('setlist.entry.editOverrides'), 2),
+      )
+      await expect(first.getByTestId('entry-remove')).toHaveCount(0)
+      await first.getByTestId('entry-perform').focus()
+      await page.keyboard.press('Tab')
+      await expect(first.getByTestId('entry-expand')).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(first.getByTestId('entry-notes-input')).toHaveValue('Station 1')
+      await page.keyboard.press('Escape')
+      await expect(first.getByTestId('entry-controls')).toHaveCount(0)
+      await page.keyboard.press('Tab')
+      await expect(first.getByTestId('entry-actions')).toBeFocused()
+      await page.keyboard.press('Space')
+      await expect(first.getByTestId('entry-move-up')).toBeDisabled()
+      await page.keyboard.press('Tab')
+      await expect(first.getByTestId('entry-move-down')).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(last).toHaveAttribute('data-entry-id', id ?? '')
+      await expect(last).toBeFocused()
+      await expect(page.getByTestId('entry-change-status')).toHaveText(
+        translate('setlist.entry.moved', { title: 'untimed', from: 1, to: 2 }),
+      )
+      await expect(last.getByTestId('entry-move-down')).toBeDisabled()
+      const remove = last.getByTestId('entry-remove')
+      await expect(remove).toHaveAccessibleName(control(copy('setlist.entry.remove'), 2))
+      for (let step = 0; step < 5; step++) await page.keyboard.press('Tab')
+      await expect(remove).toBeFocused()
+      await page.keyboard.press('Enter')
+      const dialog = page.getByTestId('remove-entry-dialog')
+      await expect(dialog).toHaveAccessibleName(
+        translate('setlist.entry.confirmTitle', { title: 'untimed', n: 2 }),
+      )
+      await expect(dialog.getByRole('button', { name: copy('action.cancel') })).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(remove).toBeFocused()
+      await expect(last.getByTestId('entry-notes-preview')).toHaveText('Station 1')
+      await page.keyboard.press('Enter')
+      await expect(dialog.getByRole('button', { name: copy('action.cancel') })).toBeFocused()
+      await page.keyboard.press('Tab')
+      await expect(page.getByTestId('entry-confirm-remove')).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(rows).toHaveCount(1)
+      await expect(first).toBeFocused()
+      await expect(page.getByTestId('entry-change-status')).toHaveText(
+        translate('setlist.entry.removed', { title: 'untimed', n: 2 }),
+      )
+      await expect(page.getByTestId('entry-change-error')).toBeEmpty()
+      await page.reload()
+      await expect(rows).toHaveCount(1)
+      await expect(first.getByTestId('entry-notes-preview')).toHaveText('Station 2')
+    })
+
+    test(`#65 ${language} narrow offline touch handles long text, failed removal and retry @webkit`, async () => {
+      const title = 'Inspection'.repeat(30)
+      const cue = 'Location'.repeat(250)
+      const page = await offlineChecklist(['untimed', 'untimed'], { title, cue })
+      const rows = await openRows(page)
+      await page.setViewportSize({ width: 320, height: 568 })
+      await expect(rows.first().getByTestId('entry-notes-preview')).toHaveText(cue)
+      await rows.last().getByTestId('entry-actions').tap()
+      const dimensions = await rows
+        .last()
+        .locator('button')
+        .evaluateAll((buttons) =>
+          buttons.map((button) => {
+            const box = button.getBoundingClientRect()
+            return [box.width, box.height]
+          }),
+        )
+      expect(dimensions).toHaveLength(6)
+      expect(Math.min(...dimensions.flat())).toBeGreaterThanOrEqual(44)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        320,
+      )
+      await rows.last().getByTestId('entry-move-up').tap()
+      await expect(rows.first().getByTestId('entry-notes-preview')).toHaveText('Station 2')
+      const remove = rows.first().getByTestId('entry-remove')
+      await remove.tap()
+      const dialog = page.getByTestId('remove-entry-dialog')
+      await expect(dialog).toBeVisible()
+      await page.setViewportSize({ width: 568, height: 320 })
+      await expect(dialog).toBeInViewport({ ratio: 0.99 })
+      expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+        true,
+      )
+      await dialog.getByRole('button', { name: copy('action.cancel') }).tap()
+      await expect(remove).toBeFocused()
+      await remove.tap()
+      await failNextNoteWrite(page)
+      await page.getByTestId('entry-confirm-remove').tap()
+      await expect(page.getByTestId('entry-change-error')).toHaveText(copy('song.storageFull'))
+      await expect(page.getByTestId('entry-change-status')).toBeEmpty()
+      await expect(rows).toHaveCount(2)
+      await expect(remove).toBeFocused()
+      await remove.tap()
+      await page.getByTestId('entry-confirm-remove').tap()
+      await expect(rows).toHaveCount(1)
+      await expect(rows.first()).toBeFocused()
+      await expect(rows.first().getByTestId('entry-notes-preview')).toHaveText(cue)
+      await rows.first().getByTestId('entry-actions').tap()
+      await remove.tap()
+      await page.getByTestId('entry-confirm-remove').tap()
+      await expect(page.getByTestId('setlist-empty-entries')).toBeVisible()
+      await expect(page.getByTestId('add-song-to-setlist')).toBeFocused()
+    })
+  }
+
+  test('#65 a second tab reorders via grip, invalidating consent, then deletes the list @webkit', async () => {
+    const page = await offlineChecklist(['untimed', 'untimed'], { touch: false })
+    await page.goto(`${proxy.origin}${checkUrl}`)
+    const other = await page.context().newPage()
+    await other.goto(page.url())
+    const rows = page.getByTestId('setlist-entry-row')
+    const others = other.getByTestId('setlist-entry-row')
+    await rows.first().getByTestId('entry-actions').click()
+    await rows.first().getByTestId('entry-remove').click()
+    await expect(page.getByTestId('remove-entry-dialog')).toBeVisible()
+    await others.first().getByTestId('entry-actions').dragTo(others.last())
+    await expect(others.last().getByTestId('entry-notes-preview')).toHaveText('Station 1')
+    await expect(rows.last().getByTestId('entry-notes-preview')).toHaveText('Station 1')
+    await expect(page.getByTestId('remove-entry-dialog')).toHaveCount(0)
+    await expect(page.getByTestId('entry-change-error')).toHaveText(t('setlist.entry.changed'))
+    await expect(rows).toHaveCount(2)
+    await rows.last().getByTestId('entry-remove').click()
+    await other.getByTestId('setlist-more').click()
+    await other.getByRole('menuitem', { name: t('setlist.delete') }).click()
+    await other
+      .getByTestId('confirm-dialog')
+      .getByText(t('setlist.delete'), { exact: true })
+      .click()
+    await expect(page.getByTestId('remove-entry-dialog')).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: t('setlists.notFound') })).toBeFocused()
+    await expect(page.getByTestId('entry-change-error')).toHaveText(t('setlist.entry.changed'))
+  })
+
+  test('#65 a live deletion before its receipt cannot cancel our own confirmation @webkit', async () => {
+    const page = await offlineChecklist(['missing', 'untimed'])
+    await page.goto(`${proxy.origin}${checkUrl}`)
+    const rows = page.getByTestId('setlist-entry-row')
+    await rows.first().getByTestId('entry-actions').tap()
+    await rows.first().getByTestId('entry-remove').tap()
+    // Delay only delivery of the real account-lock result, after the IndexedDB commit.
+    await page.evaluate(() => {
+      const locks = navigator.locks
+      const original = locks.request.bind(locks)
+      locks.request = new Proxy(original, {
+        async apply(request, manager: LockManager, args: Parameters<LockManager['request']>) {
+          const receipt = request.apply(manager, args)
+          if (args[0] !== 'alabaster-account' || args[1].mode !== 'shared') return receipt
+          locks.request = original
+          const result = await receipt
+          await new Promise<void>((resolve) => {
+            window.addEventListener(
+              'release-receipt',
+              () => {
+                resolve()
+              },
+              { once: true },
+            )
+            document.documentElement.dataset.receipt = 'held'
+          })
+          return result
+        },
+      })
+    })
+    await page.getByTestId('entry-confirm-remove').tap()
+    await expect(page.locator('html')).toHaveAttribute('data-receipt', 'held')
+    await expect(rows).toHaveCount(1)
+    await expect(page.getByTestId('entry-confirm-remove')).toBeDisabled()
+    await expect(page.getByTestId('entry-change-error')).toBeEmpty()
+    await expect(page.getByTestId('entry-change-status')).toBeEmpty()
+    await page.evaluate(() => window.dispatchEvent(new Event('release-receipt')))
+    await expect(page.getByTestId('entry-change-status')).toHaveText(
+      format('setlist.entry.removed', { title: 'missing', n: 1 }),
+    )
+    await expect(rows.first()).toBeFocused()
+    await expect(page.getByTestId('entry-change-error')).toBeEmpty()
+  })
+
+  test('#65 Back hands removal focus to #45 draft recovery without deleting @webkit', async () => {
+    const page = await offlineChecklist(['untimed', 'untimed'])
+    await page.getByRole('link', { name: new RegExp(checkName) }).click()
+    const rows = page.getByTestId('setlist-entry-row')
+    const input = rows.first().getByTestId('entry-notes-input')
+    await rows.first().getByTestId('entry-expand').tap()
+    await failNextNoteWrite(page)
+    await input.fill('Keep inspection details')
+    await expect(rows.first().getByTestId('entry-save-notes')).toHaveText(t('action.tryAgain'))
+    await rows.first().getByTestId('entry-actions').tap()
+    await expect(rows.first().getByTestId('entry-remove')).toBeDisabled()
+    await rows.last().getByTestId('entry-actions').tap()
+    await rows.last().getByTestId('entry-remove').tap()
+    await expect(page.getByTestId('remove-entry-dialog')).toBeVisible()
+    await page.goBack()
+    await expect(page.getByTestId('leave-notes')).toBeVisible()
+    await expect(page.getByTestId('remove-entry-dialog')).toHaveCount(0)
+    await page.getByTestId('leave-notes').getByText(t('setlist.notes.stay')).tap()
+    await expect(input).toBeFocused()
+    await expect(input).toHaveValue('Keep inspection details')
+    await expect(rows).toHaveCount(2)
+    await expect(page.getByTestId('entry-change-error')).toBeEmpty()
+  })
 
   async function swipeChecklist(page: Page, full: boolean): Promise<void> {
     const row = page.getByTestId('setlist-row').filter({ hasText: checkName })
@@ -656,7 +906,9 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await failNextNoteWrite(page)
     await rows.first().getByTestId('entry-notes-input').fill('Copy before leaving')
     await expect(rows.first().getByTestId('entry-save-notes')).toHaveText(t('action.tryAgain'))
+    await otherRows.first().getByTestId('entry-actions').click()
     await otherRows.first().getByTestId('entry-remove').click()
+    await other.getByTestId('entry-confirm-remove').click()
     await expect(page.getByTestId('orphan-notes')).toContainText('Copy before leaving')
     await other.getByTestId('setlist-more').click()
     await other.getByRole('menuitem', { name: t('setlist.delete') }).click()
@@ -702,10 +954,22 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     // Enroll online, then switch completely offline
     session = await launch(profile)
     await enrollAlice(session.page, proxy.origin)
+    // The seeded entries are keyless. Use a known, keyed record for the effective-key assertion.
+    await session.context.setOffline(true)
+    const title = 'Inspection schedule'
+    await session.page.getByRole('link', { name: t('action.newSong') }).click()
+    await session.page.locator('input[name="title"]').fill(title)
+    await session.page.locator('select[name="key"]').selectOption('G')
+    await session.page.getByRole('button', { name: t('action.save') }).click()
+    await expect(session.page.getByRole('heading', { name: title })).toBeVisible()
+    const arrangementId = await session.page
+      .getByTestId('edit-chart')
+      .evaluate((link) => new URL((link as HTMLAnchorElement).href).searchParams.get('arrangement'))
+    if (!arrangementId) throw new Error('No created arrangement')
     const originalArrRecord = await readDatabase(
       session.page,
       `alabaster-library-${ALICE_LIBRARY}`,
-      { store: 'arrangements', key: ALICE_ARR_1 },
+      { store: 'arrangements', key: arrangementId },
     )
     const originalSource = (originalArrRecord?.record as { source?: string } | undefined)?.source
     expect(originalSource).toBeTruthy()
@@ -737,6 +1001,8 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
 
     // Add the SAME song twice (SET-02) with independent key/capo/notes overrides (SET-03)
     await page.getByTestId('add-song-to-setlist').click()
+    await page.getByTestId('song-picker-search').fill(title)
+    await expect(page.getByTestId('song-picker-row')).toHaveCount(1)
     await expect(page.getByTestId('song-picker-row').first()).toBeVisible()
     await page.getByTestId('song-picker-select').first().click()
     await page.getByTestId('song-picker-select').first().click()
@@ -744,14 +1010,19 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(page.getByTestId('setlist-entry-row')).toHaveCount(2)
 
     const firstRow = page.getByTestId('setlist-entry-row').nth(0)
+    await expect(firstRow.getByTestId('entry-title')).toHaveText(title)
+    await expect(firstRow.getByTestId('entry-key-badge')).toHaveText('G')
     await firstRow.getByTestId('entry-expand').click()
     await firstRow.getByTestId('entry-key-select').selectOption('A')
+    await expect(firstRow.getByTestId('entry-key-badge')).toHaveText('A')
     await firstRow.getByTestId('entry-capo-select').selectOption('2')
+    await expect(firstRow.getByTestId('entry-capo-badge')).toHaveText('Capo 2')
     await expect(firstRow.getByTestId('entry-override-note')).toHaveText(t('setlist.overrideNote'))
     await firstRow.getByTestId('entry-notes-input').fill('Acoustic opener')
     await firstRow.getByTestId('entry-save-notes').click()
 
     // Reorder entries using touch-accessible Move Down button
+    await firstRow.getByTestId('entry-actions').click()
     await firstRow.getByTestId('entry-move-down').click()
     await expect(
       page.getByTestId('setlist-entry-row').nth(1).getByTestId('entry-key-badge'),
@@ -760,7 +1031,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     // Canonical arrangement stays completely untouched
     const afterOverrideArr = await readDatabase(page, `alabaster-library-${ALICE_LIBRARY}`, {
       store: 'arrangements',
-      key: ALICE_ARR_1,
+      key: arrangementId,
     })
     expect((afterOverrideArr?.record as { source?: string } | undefined)?.source).toBe(
       originalSource,

@@ -1,7 +1,9 @@
 import { shallowReactive } from 'vue'
 
+import { localRevOf } from '@/db/library/records'
 import type { EntryNotesResult, EntryNotesVersion } from '@/db/library/setlist-operations'
 import type { StaleReason, WriteFailure, WriteResult } from '@/db/library/writes'
+import type { SetlistEntryRecord } from '@/db/records'
 
 type Save = (base: EntryNotesVersion, text: string) => Promise<WriteResult<EntryNotesResult>>
 type Failure = Exclude<WriteFailure, 'stale'> | StaleReason
@@ -212,3 +214,17 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
 }
 
 export type EntryNotes = ReturnType<typeof createEntryNotes>
+
+// A save receipt can make the cue clean before the live row reflects the committed version.
+export function canRemoveEntry(entry: SetlistEntryRecord, cue: EntryNotes): boolean {
+  const state = cue.state
+  return (
+    !state.dirty &&
+    !state.saving &&
+    !state.composing &&
+    !state.conflict &&
+    !state.failure &&
+    state.stored.rev === localRevOf(entry) &&
+    state.stored.notes === (entry.notes ?? null)
+  )
+}
