@@ -7,15 +7,28 @@ import {
 
 import { readQuery, writeQuery } from '@/library/filters'
 
-const listPath = /^\/(?:library\/?|drafts\/?)?$/i
+type ResolvePath = (pathname: string) => string
+
+function listPath(raw: string, resolvePath?: ResolvePath): string | null {
+  const [pathname = ''] = raw.split(/[?#]/, 1)
+  // Resolve only the pathname: Vue can log malformed escapes while decoding a query.
+  const resolved = pathname.startsWith('/') ? pathname : (resolvePath?.(pathname) ?? pathname)
+  // Browsers also fold encoded dot segments. Set the pathname, never a protocol-relative URL.
+  const url = new URL(window.location.origin)
+  url.pathname = resolved
+  const path = url.pathname
+  if (path === '//') return '/'
+  return /^\/(?:library\/?|drafts\/?)?$/i.test(path) ? path : null
+}
 
 /** Read old bookmarks without asking Vue Router to decode (and possibly log) malformed text. */
-function cleanPath(raw: string, current = '/'): string {
+function cleanPath(raw: string, resolvePath?: ResolvePath): string {
   const separator = raw.indexOf('?')
   if (separator < 0) return raw
-  const path = raw.slice(0, separator) || current
-  if (!listPath.test(path)) return raw
-  const hash = raw.indexOf('#', separator)
+  const hash = raw.indexOf('#')
+  if (hash >= 0 && hash < separator) return raw
+  const path = listPath(raw, resolvePath)
+  if (path === null) return raw
   const params = new URLSearchParams(raw.slice(separator + 1, hash < 0 ? undefined : hash))
   if (!params.has('q')) return raw
   const query = stringifyQuery(
@@ -34,14 +47,16 @@ function cleanPath(raw: string, current = '/'): string {
   return path + (query ? `?${query}` : '') + (hash < 0 ? '' : raw.slice(hash))
 }
 
-export function cleanListTarget(to: RouteLocationRaw, current: string): RouteLocationRaw {
-  if (typeof to === 'string') return cleanPath(to, current)
-  const path = to.path === undefined ? undefined : cleanPath(to.path, current)
-  const list =
-    'name' in to && to.name != null ? to.name === 'library' : listPath.test(path ?? current)
-  if (list && to.query && Object.hasOwn(to.query, 'q')) {
-    return { ...to, query: writeQuery(readQuery(to.query)) }
+export function cleanListTarget(to: RouteLocationRaw, resolvePath: ResolvePath): RouteLocationRaw {
+  if (typeof to === 'string') return cleanPath(to, resolvePath)
+  if (to.query && Object.hasOwn(to.query, 'q')) {
+    const query = writeQuery(readQuery(to.query))
+    if ('name' in to && to.name != null) return to.name === 'library' ? { ...to, query } : to
+    const path = listPath(to.path ?? '', resolvePath)
+    // With object targets Vue uses only the pathname from `path`, but still parses its query.
+    if (path !== null) return { ...to, path, query }
   }
+  const path = to.path === undefined ? undefined : cleanPath(to.path, resolvePath)
   return path !== undefined && path !== to.path ? { ...to, path } : to
 }
 
@@ -63,7 +78,7 @@ function scrubEntry(event?: PopStateEvent): void {
       changed = true
     }
   }
-  if (changed) history.replaceState(state, '', clean)
+  if (changed) history.replaceState(state, '', location.origin + clean)
 }
 
 export function createListSafeHistory(base?: string): RouterHistory {

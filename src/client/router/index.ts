@@ -51,6 +51,10 @@ export function resetSongListOrigin(): void {
   forgetSearch()
 }
 
+export function forgetMissingResult(songId: string): void {
+  if (result?.songId === songId) resetSongListOrigin()
+}
+
 declare module 'vue-router' {
   interface RouteMeta {
     titleKey?: CopyKey
@@ -241,10 +245,12 @@ export function createAppRouter(
   const push = router.push.bind(router)
   const replace = router.replace.bind(router)
   const resolve = router.resolve.bind(router)
+  const cleanTarget = (to: RouteLocationRaw, current?: typeof router.currentRoute.value) =>
+    cleanListTarget(to, (pathname) => resolve(pathname, current).path)
   router.resolve = (to: RouteLocationRaw, current?: typeof router.currentRoute.value) =>
-    resolve(cleanListTarget(to, (current ?? router.currentRoute.value).path), current)
+    resolve(cleanTarget(to, current), current)
   function navigate(to: RouteLocationRaw, move: Router['push']) {
-    const clean = cleanListTarget(to, router.currentRoute.value.path)
+    const clean = cleanTarget(to)
     intent =
       clean !== to ? 'legacy' : typeof to === 'object' && listActions.delete(to) ? 'list' : null
     return move(clean)
@@ -255,14 +261,20 @@ export function createAppRouter(
     intent = info.delta < 0 ? 'back' : 'traverse'
   })
   router.afterEach((to, from, failure) => {
+    // A superseding navigation owns the current intent, not the cancelled one.
+    if (isNavigationFailure(failure, NavigationFailureType.cancelled)) return
+    const action = intent
+    intent = null
     if (failure !== undefined) {
-      if (to.name === 'library' && isNavigationFailure(failure, NavigationFailureType.duplicated)) {
+      if (
+        action !== 'list' &&
+        to.name === 'library' &&
+        isNavigationFailure(failure, NavigationFailureType.duplicated)
+      ) {
         forgetSearch()
       }
       return
     }
-    const action = intent
-    intent = null
     if (to.name === 'library') {
       const skip =
         action !== 'legacy' &&
@@ -279,13 +291,17 @@ export function createAppRouter(
       if (!skip && !returning && !(from.name === 'library' && action === 'list')) forgetSearch()
       result = null
     } else if (
-      from.name === 'library' &&
+      (from.name === 'library' || from.name === 'catalog-audit') &&
       to.name === 'song' &&
       typeof to.params.songId === 'string'
     ) {
-      // A new owner can start searching without a route change after the old origin was reset.
-      songListOrigin = { name: 'library', fullPath: from.fullPath, query: { ...from.query } }
-      result = { songId: to.params.songId, position }
+      // Traversal can land on a deep link that predates the list, not a result opening.
+      if (action === 'back' || action === 'traverse') resetSongListOrigin()
+      else {
+        // The owner may have changed without a route change while either list was open.
+        songListOrigin = { name: from.name, fullPath: from.fullPath, query: { ...from.query } }
+        result = from.name === 'library' ? { songId: to.params.songId, position } : null
+      }
     } else if (
       result === null ||
       result.songId !== to.params.songId ||

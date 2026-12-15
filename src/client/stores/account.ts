@@ -61,10 +61,16 @@ export const useAccountStore = defineStore('account', () => {
     },
     { flush: 'sync' },
   )
+  // A background check can report the same expired session after every offline edit.
+  let authenticated = false
   watch(
     session,
     (next) => {
-      if (next === 'signed-out') resetSongListOrigin()
+      if (next === 'signed-in') authenticated = true
+      if (next === 'signed-out' && authenticated) {
+        authenticated = false
+        resetSongListOrigin()
+      }
     },
     { flush: 'sync' },
   )

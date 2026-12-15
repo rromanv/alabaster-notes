@@ -64,7 +64,7 @@ import {
   buildChordDiagramSelection,
   type ChordDiagramSelection,
 } from '@/performance/chord-selection'
-import { getSongListOrigin, navigateList } from '@/router'
+import { forgetMissingResult, getSongListOrigin, navigateList } from '@/router'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
@@ -163,6 +163,10 @@ async function onSongQuickKeepBoth(): Promise<void> {
 }
 
 const detail = useSongDetail(songId)
+watch(detail, (value) => {
+  // An unresolved read during reconnect is not evidence of deletion.
+  if (value?.song === null) forgetMissingResult(songId.value)
+})
 const song = computed(() => detail.value?.song ?? null)
 const arrangements = computed(() => detail.value?.arrangements ?? [])
 const selectedId = computed(() => {

@@ -1,6 +1,7 @@
 import { nextTick } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { t } from '@/copy'
 import { libraryTables } from '@/db/records'
 import { createStandaloneWebHistory, getSongListOrigin } from '@/router'
 import { createListSafeHistory } from '@/router/library-history'
@@ -9,6 +10,10 @@ import { ALICE, BOB } from '../support/fake-api'
 import { libraryApp, song, songId, type LibraryApp } from './library-harness'
 
 const boxes = [song(1, { title: 'Folder48', isFavorite: true }), song(2, { title: 'Envelope' })]
+const histories = [
+  { mode: 'browser', createHistory: createListSafeHistory },
+  { mode: 'standalone', createHistory: createStandaloneWebHistory },
+]
 let app: LibraryApp
 const input = () => app.wrapper.get<HTMLInputElement>('#library-search')
 const rows = () => app.wrapper.findAll('[data-song]').map((row) => row.attributes('data-song'))
@@ -31,6 +36,148 @@ async function search(): Promise<void> {
 }
 
 describe('private searches', () => {
+  it.each(histories)(
+    'cleans double-slash root and mixed legacy targets before diagnostics or history ($mode)',
+    async ({ createHistory }) => {
+      const old = '//?%71=private48%ZZ&fav=1'
+      window.history.replaceState(
+        { current: old, position: 3, back: old, forward: null },
+        '',
+        window.location.origin + old,
+      )
+      const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const replace = vi.spyOn(window.history, 'replaceState')
+      const push = vi.spyOn(window.history, 'pushState')
+      const history = createHistory()
+      app = await libraryApp(boxes, history.location, { history })
+      expect.soft(app.router.currentRoute.value.fullPath).toBe('/library?fav=1')
+      expect.soft(window.history.state.back).toBe('/?fav=1')
+      expect(input().element.value).toBe('')
+
+      await app.router.push('/settings')
+      const relative = './library?q=private48%ZZ&browse=recent&fav=1#main'
+      expect.soft(app.router.resolve(relative).href).toBe('/library?sort=recent&fav=1#main')
+      await app.router.push(relative)
+      expect.soft(getSongListOrigin()?.fullPath).toBe('/library?sort=recent&fav=1#main')
+      for (const path of ['/settings/../library', '/%2e/library']) {
+        const legacy = `${path}?q=private48%ZZ&fav=1`
+        expect.soft(app.router.resolve(legacy).href).toBe('/library?fav=1')
+        await app.router.push(legacy)
+        expect.soft(app.router.currentRoute.value.fullPath).toBe('/library?fav=1')
+      }
+      for (const path of ['/library#main', '/library?q=private48%ZZ', '../library?tag=a']) {
+        const target = { path, query: { q: 'private48', fav: '1' } }
+        expect.soft(app.router.resolve(target).href).toBe('/library?fav=1')
+        await app.router.replace(target)
+        expect.soft(app.router.currentRoute.value.fullPath).toBe('/library?fav=1')
+      }
+      expect(app.router.resolve('/settings?q=public').href).toBe('/settings?q=public')
+      expect.soft(JSON.stringify(warnings.mock.calls)).not.toContain('private48')
+      expect.soft(JSON.stringify([replace.mock.calls, push.mock.calls])).not.toContain('private48')
+      expect(JSON.stringify([window.history.state, getSongListOrigin()])).not.toContain('private48')
+    },
+  )
+
+  it('keeps the private search when clearing filters normalizes an equivalent URL', async () => {
+    app = await libraryApp(boxes, '/library?fav=%31')
+    await input().setValue('folder48')
+    const label = () => app.wrapper.get('[data-testid="song-sort-label"]').text()
+    await vi.waitFor(() => {
+      expect(label()).toBe(t('library.sort.relevance'))
+    })
+    await app.wrapper.get('[data-testid="filters-trigger"]').trigger('click')
+    await app.settle()
+    const control = document.querySelector<HTMLSelectElement>('#library-sort')
+    if (!control) throw new Error('Missing sort control')
+    control.value = 'title'
+    control.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    expect(label()).toBe(t('library.sort.title'))
+    document.querySelector<HTMLButtonElement>('[data-testid="clear-filters"]')?.click()
+    await app.settle()
+    expect(input().element.value).toBe('folder48')
+    expect(label()).toBe(t('library.sort.relevance'))
+    expect(app.router.currentRoute.value.query).toEqual({ fav: '1' })
+    await app.router.push('/library?fav=1')
+    expect(input().element.value).toBe('')
+  })
+
+  it('does not turn browser Back to an unrelated deep link into a result opening', async () => {
+    app = await libraryApp(boxes, `/songs/${songId(2)}`, { history: createListSafeHistory() })
+    await app.router.push('/library')
+    await app.settle()
+    await search()
+    app.router.back()
+    await app.settle()
+    expect(app.wrapper.get('#song-heading').text()).toContain('Envelope')
+    await app.wrapper.get('[data-testid="song-back"]').trigger('click')
+    await app.settle()
+    expect(input().element.value).toBe('')
+    expect(rows()).toHaveLength(2)
+  })
+
+  it('forgets a result when a live detail read confirms deletion before Back', async () => {
+    app = await libraryApp(boxes)
+    await search()
+    await app.wrapper.get('[data-song] a').trigger('click')
+    await app.settle()
+    expect(app.wrapper.get('#song-heading').text()).toContain('Folder48')
+    const db = app.library.access()?.library()?.db
+    if (!db) throw new Error('Missing library')
+    await libraryTables(db).songs.update(songId(1), { deletedAt: 9000 })
+    await vi.waitFor(() => {
+      expect(app.wrapper.get('#song-heading').text()).toBe(t('song.notFound'))
+    })
+    app.router.back()
+    await app.settle()
+    expect(input().element.value).toBe('')
+    expect(rows()).toEqual([songId(2)])
+  })
+
+  it('returns to the current audit after switching owners while it is open', async () => {
+    app = await libraryApp(boxes, '/settings/catalog-audit', {
+      shell: true,
+      history: createStandaloneWebHistory(),
+    })
+    await app.switchTo(BOB, [song(3, { title: 'Card' })])
+    expect(getSongListOrigin()).toBeNull()
+    await app.router.push(`/songs/${songId(3)}`)
+    await app.settle()
+    await app.wrapper.get('[data-testid="song-back"]').trigger('click')
+    await app.settle()
+    expect(app.router.currentRoute.value.name).toBe('catalog-audit')
+  })
+
+  it.each(histories)(
+    'keeps same-owner results across repeated signed-out checks, but not a new sign-out ($mode)',
+    async ({ createHistory }) => {
+      app = await libraryApp(boxes, '/library', { history: createHistory() })
+      app.account.session = 'signed-out'
+      await nextTick()
+      await search()
+      app.account.session = 'checking'
+      app.account.session = 'signed-out'
+      expect.soft(input().element.value).toBe('folder48')
+      await app.wrapper.get('[data-testid="filter-favorites"]').trigger('click')
+      await app.settle()
+      await app.wrapper.get('[data-song] a').trigger('click')
+      await app.settle()
+      app.account.session = 'offline'
+      app.account.session = 'checking'
+      app.account.session = 'signed-out'
+      expect.soft(getSongListOrigin()?.fullPath).toBe('/library?fav=1')
+      await app.wrapper.get('[data-testid="song-back"]').trigger('click')
+      await app.settle()
+      expect.soft(app.router.currentRoute.value.fullPath).toBe('/library?fav=1')
+      expect(input().element.value).toBe('folder48')
+      app.account.session = 'signed-in'
+      app.account.session = 'checking'
+      app.account.session = 'signed-out'
+      expect(input().element.value).toBe('')
+      expect(getSongListOrigin()).toBeNull()
+    },
+  )
+
   it('resets even on duplicate visits and stripped legacy links but preserves skip navigation', async () => {
     app = await libraryApp(boxes)
     const db = app.library.access()?.library()?.db
@@ -110,9 +257,9 @@ describe('private searches', () => {
     expect(rows()).toHaveLength(2)
   })
 
-  it.each([createListSafeHistory, createStandaloneWebHistory])(
-    'scrubs the initial URL and adjacent history before Vue can replay them (%s)',
-    async (createHistory) => {
+  it.each(histories)(
+    'scrubs the initial URL and adjacent history before Vue can replay them ($mode)',
+    async ({ createHistory }) => {
       const old = '/?%71=private48%ZZ&fav=1'
       window.history.replaceState(
         { position: 5, back: '/drafts?q=private48', current: old, forward: null, other: 7 },
