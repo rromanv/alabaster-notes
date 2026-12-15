@@ -413,6 +413,220 @@ async function openImport(page: Page): Promise<void> {
   await expect(page.getByTestId('scan-import-panel')).toBeVisible()
 }
 
+const readerPath = (path: string): boolean => /^\/ocr\/(?:core|lang)-/.test(path)
+
+test('@webkit #49 dropped inventory keeps PDFs independent and retry never grants consent', async () => {
+  session = await launch(profile)
+  const { page } = session
+  const readerRequests: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (readerPath(path)) readerRequests.push(path)
+  })
+  await enrollAlice(page, proxy.origin)
+  await page.evaluate(() => {
+    const worker = navigator.serviceWorker.controller
+    if (!worker) throw new Error('expected controlled page')
+    const post = worker.postMessage.bind(worker)
+    document.documentElement.dataset.probes = '0'
+    worker.postMessage = (
+      message: unknown,
+      options?: Transferable[] | StructuredSerializeOptions,
+    ) => {
+      if (
+        message &&
+        typeof message === 'object' &&
+        'type' in message &&
+        message.type === 'ALABASTER_OCR_ASSETS_STATUS'
+      ) {
+        const root = document.documentElement
+        root.dataset.probes = String(Number(root.dataset.probes) + 1)
+        if (!root.dataset.allowProbe) return
+      }
+      if (Array.isArray(options)) post(message, options)
+      else post(message, options)
+    }
+  })
+  const textPdf = {
+    name: 'labels.pdf',
+    mimeType: 'application/pdf',
+    buffer: buildSelectablePdf('BT /F1 18 Tf 72 690 Td (Warehouse inventory labels) Tj ET'),
+  }
+  const fixture = await renderChartFixture(page, ['Office inventory', 'Samples 12345'])
+  const photo = { name: 'sample.png', mimeType: 'image/png', buffer: fixture.png }
+  const raster = {
+    name: 'sample.pdf',
+    mimeType: 'application/pdf',
+    buffer: buildCcittScannedPdf(fixture.monoRows, fixture.width, fixture.height),
+  }
+  await openImport(page)
+  await expect(page.getByTestId('scan-pack-checking')).toBeVisible()
+  const files = page.getByTestId('import-scan-files')
+  await files.setInputFiles(textPdf)
+  await expect(page.getByTestId('scan-item-ready')).toBeVisible()
+  await expect(files).toBeEnabled()
+  await expect(page.locator('html')).toHaveAttribute('data-probes', '1')
+  await files.setInputFiles([photo, raster])
+  await expect(page.getByTestId('scan-pack-timeout')).toBeVisible()
+  await expect(page.getByTestId('scan-item-waiting-assets')).toHaveCount(2)
+  await expect(page.getByTestId('scan-retry')).toBeEnabled()
+  await expect(page.locator('html')).toHaveAttribute('data-probes', '2')
+  await expect(page.getByTestId('scan-pack-eng-ready')).toBeHidden()
+  await expect(page.getByTestId('scan-download-confirm')).toBeHidden()
+  await page.evaluate(() => {
+    document.documentElement.dataset.allowProbe = 'yes'
+  })
+  await page.getByTestId('scan-retry').click()
+  const prompt = page.getByTestId('scan-download-prompt')
+  await expect(prompt).toContainText(/English.*[1-9].*MB/)
+  await page.getByTestId('scan-lang-both').click()
+  await expect(prompt).toContainText(/English \+ Español.*MB/)
+  await session.context.setOffline(true)
+  await page.getByTestId('scan-download-confirm').click()
+  await expect(page.getByTestId('scan-banner-error')).toContainText(
+    tEn('import.scan.error.offline'),
+  )
+  await expect(page.getByTestId('scan-pack-eng-ready')).toBeHidden()
+  await expect(page.getByTestId('scan-pack-spa-ready')).toBeHidden()
+  await expect(page.getByTestId('scan-item-waiting-assets')).toHaveCount(2)
+  await session.context.setOffline(false)
+  await page.getByTestId('scan-download-cancel').click()
+  await expect(page.getByTestId('scan-item-ready')).toHaveCount(1)
+  await expect(page.getByTestId('scan-item-waiting-assets')).toHaveCount(0)
+  await expect(page.getByTestId('scan-import-panel')).toHaveAttribute('data-temp-url-count', '1')
+  expect(readerRequests).toEqual([])
+  expect(proxy.requests(readerPath)).toEqual([])
+  expect(
+    proxy.log.filter((request) => request.path.startsWith('/ocr/') && request.method !== 'GET'),
+  ).toEqual([])
+  expect(await session.violations()).toEqual([])
+})
+
+test('@webkit #49 cancelling conversion leaves the approved transfer running; cached scans wait for another window', async () => {
+  test.setTimeout(120_000)
+  session = await launch(profile)
+  const { page, context } = session
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+  const fixture = await renderChartFixture(page, ['Office inventory', 'Sample reference 12345'])
+  const photo = { name: 'office.png', mimeType: 'image/png', buffer: fixture.png }
+  const files = page.getByTestId('import-scan-files')
+  const performer = await context.newPage()
+  const perform = async () => {
+    await performer.goto(`${proxy.origin}/perform/song/50000001-0000-4000-8000-000000000001`)
+    await expect(performer.getByTestId('perf-timing-strip')).toBeVisible()
+  }
+  await perform()
+  await files.setInputFiles(photo)
+  await page.getByTestId('scan-download-confirm').click()
+  await expect(page.getByTestId('scan-retry-prompt')).toContainText(
+    tEn('import.scan.error.performing'),
+  )
+  expect(proxy.requests(readerPath)).toEqual([])
+  await performer.goto(`${proxy.origin}/`)
+  await expect(performer.getByTestId('app-shell')).toBeVisible()
+  await page.getByTestId('scan-retry').click()
+  await expect(page.getByTestId('scan-download-confirm')).toBeVisible()
+  expect(proxy.requests(readerPath)).toEqual([])
+  let held = false
+  proxy.hold((path) => {
+    if (!path.endsWith('/eng.traineddata.gz')) return false
+    held = true
+    return true
+  })
+  try {
+    await page.getByTestId('scan-download-confirm').click()
+    await expect.poll(() => held).toBe(true)
+    await expect(page.getByTestId('scan-download-progress')).toContainText(
+      tEn('import.scan.pack.continues'),
+    )
+    await page.getByTestId('scan-cancel-btn').click()
+    await expect(page.getByTestId('scan-queue')).toBeHidden()
+    await expect(page.getByTestId('scan-download-progress')).toBeVisible()
+    await expect(page.getByTestId('scan-pack-eng-ready')).toBeHidden()
+  } finally {
+    proxy.release()
+  }
+  await expect(page.getByTestId('scan-pack-eng-ready')).toBeVisible()
+  await expect(page.getByTestId('scan-queue')).toBeHidden()
+  await expect(page.getByTestId('scan-import-panel')).toHaveAttribute('data-temp-url-count', '0')
+  expect(proxy.requests((path) => path.endsWith('/eng.traineddata.gz'))).toHaveLength(1)
+  expect(proxy.requests((path) => path.endsWith('/spa.traineddata.gz'))).toHaveLength(0)
+  proxy.log.length = 0
+  await perform()
+  await files.setInputFiles(photo)
+  await expect(page.getByTestId('scan-retry-prompt')).toContainText(
+    tEn('import.scan.error.performing'),
+  )
+  await expect(page.getByTestId('scan-download-prompt')).toBeHidden()
+  await expect(page.getByTestId('scan-import-panel')).toHaveAttribute('data-temp-url-count', '0')
+  await performer.close()
+  await context.setOffline(true)
+  await page.getByTestId('scan-retry').click()
+  await expect(page.getByTestId('scan-item-ready')).toBeVisible({ timeout: 45_000 })
+  expect(proxy.requests(readerPath)).toEqual([])
+  expect(await session.violations()).toEqual([])
+})
+
+test('@webkit #49 language loss after admission needs new consent, not an automatic repair', async () => {
+  test.setTimeout(120_000)
+  session = await launch(profile)
+  const { page } = session
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+  await page.getByTestId('scan-pack-eng-download').click()
+  await expect(page.getByTestId('scan-pack-eng-ready')).toBeVisible({ timeout: 45_000 })
+  const fixture = await renderChartFixture(page, ['Reference number', 'Parcel label 45678'])
+  // Evict a file after the real SW inventory, just before the first preparation check.
+  await page.evaluate(() => {
+    const worker = navigator.serviceWorker.controller
+    if (!worker) throw new Error('expected controlled page')
+    const post = worker.postMessage.bind(worker)
+    worker.postMessage = (
+      message: unknown,
+      options?: Transferable[] | StructuredSerializeOptions,
+    ) => {
+      if (
+        message &&
+        typeof message === 'object' &&
+        'type' in message &&
+        message.type === 'ALABASTER_CHECK_PERFORMING' &&
+        Array.isArray(options)
+      ) {
+        worker.postMessage = post
+        void caches.open('alabaster-ocr-v1').then(async (cache) => {
+          for (const key of await cache.keys())
+            if (key.url.endsWith('/eng.traineddata.gz')) await cache.delete(key)
+          post(message, options)
+        })
+      } else if (Array.isArray(options)) post(message, options)
+      else post(message, options)
+    }
+  })
+  proxy.log.length = 0
+  await page.getByTestId('import-scan-files').setInputFiles([
+    { name: 'parcel.png', mimeType: 'image/png', buffer: fixture.png },
+    {
+      name: 'note.pdf',
+      mimeType: 'application/pdf',
+      buffer: buildSelectablePdf('BT /F1 18 Tf 72 690 Td (Parcel label inventory) Tj ET'),
+    },
+  ])
+  await expect(page.getByTestId('scan-retry-prompt')).toContainText(
+    tEn('import.scan.error.startup'),
+    { timeout: 20_000 },
+  )
+  await expect(page.getByTestId('scan-item-ready')).toHaveCount(1)
+  await page.getByTestId('scan-retry').click()
+  await expect(page.getByTestId('scan-download-prompt')).toContainText(/English.*MB/)
+  expect(proxy.requests(readerPath)).toEqual([])
+  await page.getByTestId('scan-download-confirm').click()
+  await expect(page.getByTestId('scan-item-ready')).toHaveCount(2, { timeout: 45_000 })
+  expect(proxy.requests(readerPath).map((request) => request.path)).toEqual([
+    expect.stringMatching(/\/eng\.traineddata\.gz$/),
+  ])
+})
+
 test('@webkit #46 keeps pending text and previews until retry, discard or confirmed leave', async () => {
   session = await launch(profile)
   const { page } = session

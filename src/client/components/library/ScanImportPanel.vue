@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { Camera, Check, Download, FileImage, FileText, Trash2, X } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 
 import LiveRegion from '@/components/LiveRegion.vue'
 import ScanReviewDialog from '@/components/library/ScanReviewDialog.vue'
@@ -30,15 +39,16 @@ import {
   type ReviewEntry,
 } from '@/import/segments'
 import {
+  checkOcrPermission,
   downloadOcrPacks,
+  emptyState,
   getOcrAssetsStatus,
   isLanguageAvailableOffline,
   isLanguageUpdateNeeded,
-  manifestPackBytes,
   missingBytesForLanguage,
   packsNeededForLanguage,
   removeOcrPacks,
-  supportsWasmSimd,
+  workerContainer,
   type OcrAssetsState,
   type OcrDownloadProgress,
   type ScanLanguageChoice,
@@ -69,26 +79,25 @@ const classifying = ref(false)
 let resumeQueued = false
 const downloading = ref(false)
 const downloadProgress = ref<OcrDownloadProgress | null>(null)
-const promptDownload = ref(false)
+const scanBlock = ref<'performing' | 'startup' | null>(null)
+const changingPacks = ref(false)
 const acceptance = ref<AbortController | null>(null)
 const accepting = computed(() => acceptance.value !== null)
 const reviewLocked = computed(() => props.disabled || accepting.value)
 const busy = computed(
-  () => reviewLocked.value || classifying.value || processing.value || downloading.value,
+  () =>
+    reviewLocked.value ||
+    classifying.value ||
+    processing.value ||
+    changingPacks.value ||
+    downloading.value,
 )
 const lastAttempt = ref<{ added: number; remaining: number } | null>(null)
 let generation = 0
 const reviewId = ref<string | null>(null)
 
-const assetsStatus = ref<OcrAssetsState>({
-  swAvailable: false,
-  pdf: false,
-  core: false,
-  eng: false,
-  spa: false,
-  cachedBytes: 0,
-  packBytes: manifestPackBytes(supportsWasmSimd()),
-})
+const assetsStatus = shallowRef<OcrAssetsState>(emptyState('checking'))
+let statusVersion = 0
 
 let nextScanId = 0
 let batchAbort: AbortController | null = null
@@ -119,15 +128,61 @@ const engNeedsUpdate = computed(() => isLanguageUpdateNeeded('eng', assetsStatus
 const spaNeedsUpdate = computed(() => isLanguageUpdateNeeded('spa', assetsStatus.value))
 const engMissingBytes = computed(() => missingBytesForLanguage('eng', assetsStatus.value))
 const spaMissingBytes = computed(() => missingBytesForLanguage('spa', assetsStatus.value))
-const selectedMissingBytes = computed(() =>
-  missingBytesForLanguage(selectedLang.value, assetsStatus.value),
-)
+const selectedMissingBytes = computed(() => {
+  const status = assetsStatus.value
+  const total = missingBytesForLanguage(selectedLang.value, status)
+  return status.kind === 'development' ? total - status.packBytes.pdf : total
+})
 
 const readyItems = computed(() => queue.filter((item) => item.status === 'ready'))
 const hasPending = computed(
   () => classifying.value || queue.some((item) => item.status !== 'failed'),
 )
 const waitingItems = computed(() => queue.filter((item) => item.status === 'waiting-assets'))
+const statusMessage = computed(() => {
+  switch (assetsStatus.value.kind) {
+    case 'checking':
+      return t('import.scan.pack.checking')
+    case 'unsupported':
+      return t('import.scan.pack.unsupported')
+    case 'detached':
+      return t('import.scan.pack.detached')
+    case 'outdated':
+      return t('import.scan.pack.outdated')
+    case 'unavailable':
+      return t('import.scan.pack.unavailable')
+    case 'timeout':
+      return t('import.scan.pack.timeout')
+    case 'development':
+      return t('import.scan.packsDevNote')
+    case 'confirmed':
+      return null
+  }
+})
+const canRetry = computed(() => {
+  const kind = assetsStatus.value.kind
+  return (
+    kind === 'timeout' ||
+    kind === 'unavailable' ||
+    (waitingItems.value.length > 0 &&
+      (scanBlock.value !== null ||
+        isLanguageAvailableOffline(selectedLang.value, assetsStatus.value)))
+  )
+})
+const promptDownload = computed(
+  () =>
+    waitingItems.value.length > 0 &&
+    !canRetry.value &&
+    (assetsStatus.value.kind === 'confirmed' || assetsStatus.value.kind === 'development') &&
+    selectedMissingBytes.value > 0,
+)
+const waitingMessage = computed(() => {
+  if (downloading.value) return t('import.scan.status.waitingAssets')
+  if (scanBlock.value === 'performing') return t('import.scan.error.performing')
+  if (scanBlock.value === 'startup') return t('import.scan.error.startup')
+  if (statusMessage.value) return statusMessage.value
+  return canRetry.value ? t('import.scan.status.retry') : t('import.scan.status.waitingAssets')
+})
 const hasUncertainReady = computed(() =>
   readyItems.value.some((item) => item.uncertainTokens.length > 0),
 )
@@ -171,12 +226,21 @@ function errorCopyForReason(reason: ScanErrorReason, pages: number | null): stri
   return t('import.scan.error.unreadable')
 }
 
-async function refreshAssetsStatus(): Promise<void> {
+async function refreshAssetsStatus(): Promise<OcrAssetsState | null> {
+  const version = ++statusVersion
+  assetsStatus.value = emptyState('checking')
   const status = await getOcrAssetsStatus()
-  if (mounted) assetsStatus.value = status
+  if (!mounted || version !== statusVersion) return null
+  assetsStatus.value = status
+  return status
 }
 
 onMounted(() => {
+  void refreshAssetsStatus()
+})
+
+useEventListener(workerContainer() ?? null, 'controllerchange', () => {
+  scanBlock.value = null
   void refreshAssetsStatus()
 })
 
@@ -196,7 +260,7 @@ function releaseItem(id: string): void {
   if (reviewId.value === id) {
     reviewId.value = readyItems.value[0]?.id ?? null
   }
-  if (waitingItems.value.length === 0) promptDownload.value = false
+  if (waitingItems.value.length === 0) scanBlock.value = null
 }
 
 function cancelAndReleaseAll(): void {
@@ -206,7 +270,8 @@ function cancelAndReleaseAll(): void {
   acceptance.value?.abort()
   acceptance.value = null
   lastAttempt.value = null
-  const hadDownload = downloadAbort !== null
+  statusVersion++
+  assetsStatus.value = emptyState('checking')
   batchAbort?.abort()
   batchAbort = null
   downloadAbort?.abort()
@@ -214,7 +279,8 @@ function cancelAndReleaseAll(): void {
   processing.value = false
   downloading.value = false
   downloadProgress.value = null
-  promptDownload.value = false
+  changingPacks.value = false
+  scanBlock.value = null
   reviewId.value = null
   for (const item of queue) {
     item.file = null
@@ -225,9 +291,6 @@ function cancelAndReleaseAll(): void {
   bannerError.value = null
   registry.revokeAll()
   syncTempCount()
-  if (hadDownload && mounted) {
-    void refreshAssetsStatus()
-  }
 }
 
 onBeforeUnmount(() => {
@@ -238,90 +301,119 @@ onBeforeUnmount(() => {
 useEventListener(window, 'pagehide', () => {
   cancelAndReleaseAll()
 })
+useEventListener(window, 'pageshow', (event) => {
+  if (event.persisted) void refreshAssetsStatus()
+})
 
 watch(
   () => props.sessionKey,
   () => {
     cancelAndReleaseAll()
+    void refreshAssetsStatus()
   },
 )
 
 function onLanguageChange(value: unknown): void {
+  if (busy.value) return
   if (value === 'eng' || value === 'spa' || value === 'eng+spa') {
     selectedLang.value = value
+    bannerError.value = null
+    scanBlock.value = null
     if (
       !processing.value &&
       !downloading.value &&
       waitingItems.value.length > 0 &&
       isLanguageAvailableOffline(value, assetsStatus.value)
     ) {
-      promptDownload.value = false
       void processPending(waitingItems.value.map((item) => item.id))
     }
   }
 }
 
-async function downloadLanguage(choice: ScanLanguageChoice): Promise<boolean> {
-  if (downloading.value || processing.value || props.disabled) return false
-  await refreshAssetsStatus()
-  if (!assetsStatus.value.swAvailable) return true
-  const packs = packsNeededForLanguage(choice, assetsStatus.value)
-  if (packs.length === 0) return true
-
+async function downloadLanguage(choice: ScanLanguageChoice, forWaiting = false): Promise<void> {
+  const offer = assetsStatus.value
+  if (busy.value || offer.kind !== 'confirmed') return
+  const approved = packsNeededForLanguage(choice, offer)
+  if (!approved.length || missingBytesForLanguage(choice, offer) <= 0) return
+  const ids = waitingItems.value.map((item) => item.id)
+  const started = generation
   bannerError.value = null
-  downloading.value = true
-  downloadProgress.value = { completed: 0, total: packs.length, bytesLoaded: 0, bytesTotal: 0 }
-  const controller = new AbortController()
-  downloadAbort = controller
+  scanBlock.value = null
+  changingPacks.value = true
   try {
-    const result = await downloadOcrPacks(packs, {
-      signal: controller.signal,
-      onProgress: (progress) => {
-        if (mounted) downloadProgress.value = progress
-      },
-    })
-    if (!mounted) return false
-    if (result.status !== null) {
+    const fresh = await refreshAssetsStatus()
+    if (
+      generation !== started ||
+      fresh?.kind !== 'confirmed' ||
+      fresh.worker !== offer.worker ||
+      reviewLocked.value
+    )
+      return
+    if (forWaiting && !waitingItems.value.some((item) => ids.includes(item.id))) return
+    const packs = packsNeededForLanguage(choice, fresh)
+    if (
+      packs.some((pack) => !approved.includes(pack)) ||
+      missingBytesForLanguage(choice, fresh) > missingBytesForLanguage(choice, offer)
+    ) {
+      bannerError.value = t('import.scan.pack.changed')
+      return
+    }
+    if (packs.length > 0) {
+      const version = statusVersion
+      const controller = new AbortController()
+      downloadAbort = controller
+      downloading.value = true
+      downloadProgress.value = { completed: 0, total: packs.length, bytesLoaded: 0, bytesTotal: 0 }
+      const result = await downloadOcrPacks(fresh.worker, packs, controller.signal, (progress) => {
+        if (version === statusVersion) downloadProgress.value = progress
+      })
+      if (version !== statusVersion || result.status === null) return
       assetsStatus.value = result.status
-    } else {
-      void refreshAssetsStatus()
+      if (result.status.kind !== 'confirmed') {
+        bannerError.value = t('import.scan.pack.uncertain')
+        return
+      }
+      if (!result.ok || !isLanguageAvailableOffline(choice, result.status)) {
+        if (result.reason === 'performing' && waitingItems.value.length)
+          scanBlock.value = 'performing'
+        bannerError.value =
+          !result.reason || result.reason === 'failed'
+            ? t('import.scan.error.failed')
+            : errorCopyForReason(result.reason, null)
+        return
+      }
     }
-    if (!result.ok) {
-      if (result.reason === 'offline') bannerError.value = t('import.scan.error.offline')
-      else if (result.reason === 'auth') bannerError.value = t('import.scan.error.auth')
-      else if (result.reason === 'storage-full')
-        bannerError.value = t('import.scan.error.storageFull')
-      else if (result.reason === 'performing') bannerError.value = t('import.scan.error.performing')
-      else if (result.reason !== 'cancelled') bannerError.value = t('import.scan.error.failed')
-      return false
-    }
-    return true
   } finally {
-    if (downloadAbort === controller) downloadAbort = null
-    if (mounted) {
+    if (generation === started) {
+      downloadAbort = null
+      changingPacks.value = false
       downloading.value = false
       downloadProgress.value = null
     }
   }
-}
-
-async function onDownloadPackRow(lang: 'eng' | 'spa'): Promise<void> {
-  const ok = await downloadLanguage(lang)
-  if (!ok || !mounted) return
   if (
-    waitingItems.value.length > 0 &&
+    generation === started &&
+    ids.length &&
     isLanguageAvailableOffline(selectedLang.value, assetsStatus.value)
   ) {
-    promptDownload.value = false
-    await processPending(waitingItems.value.map((item) => item.id))
+    await processPending(ids)
   }
 }
 
 async function removeLanguage(lang: 'eng' | 'spa'): Promise<void> {
-  if (downloading.value || processing.value || props.disabled) return
+  const status = assetsStatus.value
+  if (busy.value || status.kind !== 'confirmed') return
+  const version = ++statusVersion
+  const started = generation
   bannerError.value = null
-  const updated = await removeOcrPacks([lang])
-  if (mounted) assetsStatus.value = updated
+  changingPacks.value = true
+  assetsStatus.value = emptyState('checking')
+  try {
+    const updated = await removeOcrPacks(status.worker, [lang])
+    if (version === statusVersion) assetsStatus.value = updated
+  } finally {
+    if (generation === started) changingPacks.value = false
+  }
 }
 
 // An explicit request may finish classification or pack setup during another admission.
@@ -330,7 +422,10 @@ watch(busy, (locked) => {
   if (!locked && resumeQueued) void processPending()
 })
 
-async function processPending(ids: readonly string[] = []): Promise<void> {
+async function processPending(
+  ids: readonly string[] = [],
+  developmentOptIn = false,
+): Promise<void> {
   for (const item of queue) {
     if (item.status === 'waiting-assets' && ids.includes(item.id)) item.status = 'queued'
   }
@@ -339,6 +434,7 @@ async function processPending(ids: readonly string[] = []): Promise<void> {
   const targets = queue.filter((item) => item.file !== null && item.status === 'queued')
   if (targets.length === 0) return
 
+  const lang = selectedLang.value
   processing.value = true
   bannerError.value = null
   const controller = new AbortController()
@@ -347,19 +443,38 @@ async function processPending(ids: readonly string[] = []): Promise<void> {
   try {
     const { runScanBatch } = await import('@/import/ocr/pipeline')
     if (!mounted || controller.signal.aborted) return
-
+    let admission: OcrAssetsState | null = null
+    const current = (): boolean =>
+      batchAbort === controller && !controller.signal.aborted && selectedLang.value === lang
     await runScanBatch(
       targets.flatMap((item) =>
         item.file === null ? [] : [{ id: item.id, kind: item.kind, file: item.file }],
       ),
       {
-        lang: selectedLang.value,
+        lang,
         registry,
         signal: controller.signal,
         ensureOcrReady: async () => {
-          await refreshAssetsStatus()
-          if (!assetsStatus.value.swAvailable) return true
-          return isLanguageAvailableOffline(selectedLang.value, assetsStatus.value)
+          scanBlock.value = null
+          admission = await refreshAssetsStatus()
+          if (!current() || !admission) return false
+          if (admission.kind === 'development') {
+            if (developmentOptIn && !navigator.onLine)
+              bannerError.value = t('import.scan.pack.online')
+            return (
+              developmentOptIn && navigator.onLine && targets.every((item) => ids.includes(item.id))
+            )
+          }
+          return isLanguageAvailableOffline(lang, admission)
+        },
+        canScan: async () => {
+          if (!current() || !admission || admission !== assetsStatus.value) return false
+          const permission = await checkOcrPermission(admission, controller.signal)
+          if (!current() || admission !== assetsStatus.value) return false
+          if (permission === 'allowed') return true
+          if (permission === 'performing') scanBlock.value = 'performing'
+          else assetsStatus.value = emptyState(permission)
+          return false
         },
         onItemStart: (id) => {
           const item = queue.find((entry) => entry.id === id)
@@ -376,11 +491,14 @@ async function processPending(ids: readonly string[] = []): Promise<void> {
             item.pageCount = total
           }
         },
-        onItemWaitingAssets: (id) => {
+        onItemWaitingAssets: (id, startupFailed) => {
           const item = queue.find((entry) => entry.id === id)
           if (item === undefined) return
           item.status = 'waiting-assets'
-          promptDownload.value = true
+          if (startupFailed && current()) {
+            assetsStatus.value = emptyState('unavailable')
+            scanBlock.value = 'startup'
+          }
         },
         onItemDone: (id, outcome) => {
           const item = queue.find((entry) => entry.id === id)
@@ -412,7 +530,6 @@ async function processPending(ids: readonly string[] = []): Promise<void> {
         },
       },
     )
-    await refreshAssetsStatus()
   } finally {
     if (batchAbort === controller) {
       batchAbort = null
@@ -498,22 +615,44 @@ async function classifyFiles(picked: File[], started: number): Promise<void> {
   intakeErrors.value = errors
 }
 
-async function onConfirmDownloadAndConvert(): Promise<void> {
-  if (processing.value || downloading.value || props.disabled) return
-  const ok = await downloadLanguage(selectedLang.value)
-  if (!ok || !mounted) return
-  promptDownload.value = false
-  const waitingIds = waitingItems.value.map((item) => item.id)
-  if (waitingIds.length > 0) {
-    await processPending(waitingIds)
+function retryScan(): void {
+  if (busy.value) return
+  bannerError.value = null
+  if (waitingItems.value.length) void processPending(waitingItems.value.map((item) => item.id))
+  else void refreshAssetsStatus()
+}
+
+function onConfirmDownloadAndConvert(): void {
+  if (busy.value || !promptDownload.value) return
+  if (assetsStatus.value.kind === 'development') {
+    void processPending(
+      waitingItems.value.map((item) => item.id),
+      true,
+    )
+  } else {
+    void downloadLanguage(selectedLang.value, true)
   }
 }
 
-function onCancelPrompt(): void {
-  promptDownload.value = false
-  for (const item of [...waitingItems.value]) {
-    releaseItem(item.id)
+function cancelConversion(): void {
+  batchAbort?.abort()
+  batchAbort = null
+  processing.value = false
+  resumeQueued = false
+  for (const item of [...queue]) {
+    if (item.status !== 'ready' && item.status !== 'failed') releaseItem(item.id)
   }
+  // Cancel preflight, but keep observing an already authorized transfer.
+  if (changingPacks.value && !downloading.value) {
+    generation++
+    changingPacks.value = false
+  }
+}
+
+function clearQueue(): void {
+  for (const item of [...queue]) releaseItem(item.id)
+  intakeErrors.value = []
+  bannerError.value = null
 }
 
 function onUpdateReviewText(id: string, text: string): void {
@@ -572,7 +711,7 @@ async function acceptReady(id?: string): Promise<void> {
 
 function itemStatusLine(item: ScanQueueItem): string {
   if (item.status === 'queued') return t('import.scan.status.queued')
-  if (item.status === 'waiting-assets') return t('import.scan.status.waitingAssets')
+  if (item.status === 'waiting-assets') return waitingMessage.value
   if (item.status === 'processing') {
     if (item.pageCount > 1 && item.currentPage > 0) {
       return format('import.scan.status.reading', {
@@ -708,8 +847,13 @@ defineExpose({
         <span class="text-xs font-medium text-muted-foreground">
           {{ t('import.scan.packsHeading') }}
         </span>
-        <p v-if="!assetsStatus.swAvailable" class="text-xs text-muted-foreground">
-          {{ t('import.scan.packsDevNote') }}
+        <p
+          v-if="statusMessage"
+          role="status"
+          class="text-sm text-muted-foreground"
+          :data-testid="`scan-pack-${assetsStatus.kind}`"
+        >
+          {{ statusMessage }}
         </p>
         <div v-else class="divide-y divide-border rounded-lg border border-border bg-background">
           <!-- English pack row -->
@@ -742,7 +886,7 @@ defineExpose({
                 class="min-h-11"
                 :disabled="busy"
                 data-testid="scan-pack-eng-download"
-                @click="onDownloadPackRow('eng')"
+                @click="downloadLanguage('eng')"
               >
                 <Download class="size-4" aria-hidden="true" />
                 <span>{{
@@ -793,7 +937,7 @@ defineExpose({
                 class="min-h-11"
                 :disabled="busy"
                 data-testid="scan-pack-spa-download"
-                @click="onDownloadPackRow('spa')"
+                @click="downloadLanguage('spa')"
               >
                 <Download class="size-4" aria-hidden="true" />
                 <span>{{
@@ -814,8 +958,36 @@ defineExpose({
             </div>
           </div>
         </div>
+        <p
+          v-if="
+            assetsStatus.kind === 'confirmed' && (!engAvailable || !spaAvailable) && !downloading
+          "
+          class="text-xs text-muted-foreground"
+        >
+          {{ t('import.scan.pack.continues') }}
+        </p>
       </div>
     </div>
+
+    <Alert v-if="canRetry && !busy" data-testid="scan-retry-prompt">
+      <div class="col-start-2 flex flex-wrap items-center gap-2">
+        <p v-if="waitingItems.length && (scanBlock || !statusMessage)" class="w-full text-sm">
+          {{ waitingMessage }}
+        </p>
+        <Button type="button" class="min-h-11" data-testid="scan-retry" @click="retryScan">{{
+          t('action.tryAgain')
+        }}</Button>
+        <Button
+          v-if="waitingItems.length"
+          type="button"
+          class="min-h-11"
+          variant="outline"
+          data-testid="scan-retry-cancel"
+          @click="cancelConversion"
+          >{{ t('import.scan.prompt.cancel') }}</Button
+        >
+      </div>
+    </Alert>
 
     <!-- Explicit opt-in confirmation banner before first image/scanned-PDF download (IMP-08) -->
     <Alert
@@ -838,7 +1010,13 @@ defineExpose({
               })
             }}
           </p>
-          <p class="text-sm text-muted-foreground">{{ t('import.scan.prompt.body') }}</p>
+          <p class="text-sm text-muted-foreground">
+            {{
+              assetsStatus.kind === 'development'
+                ? t('import.scan.pack.online')
+                : t('import.scan.prompt.body')
+            }}
+          </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <Button
@@ -855,9 +1033,9 @@ defineExpose({
             type="button"
             variant="outline"
             class="min-h-11"
-            :disabled="processing || downloading"
+            :disabled="busy"
             data-testid="scan-download-cancel"
-            @click="onCancelPrompt"
+            @click="cancelConversion"
           >
             {{ t('import.scan.prompt.cancel') }}
           </Button>
@@ -868,7 +1046,7 @@ defineExpose({
     <!-- Download progress indicator (announced via LiveRegion below) -->
     <div
       v-if="downloading && downloadProgress !== null"
-      class="flex items-center gap-2 text-sm text-muted-foreground"
+      class="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
       data-testid="scan-download-progress"
     >
       <Spinner class="size-4 shrink-0" aria-hidden="true" />
@@ -878,6 +1056,7 @@ defineExpose({
           total: Math.max(1, downloadProgress.total),
         })
       }}</span>
+      <span class="w-full">{{ t('import.scan.pack.continues') }}</span>
     </div>
 
     <LiveRegion role="status" :text="liveAnnouncement" />
@@ -966,7 +1145,11 @@ defineExpose({
               variant="ghost"
               size="icon"
               class="min-h-11 text-muted-foreground hover:text-destructive"
-              :disabled="disabled || accepting"
+              :disabled="
+                disabled ||
+                accepting ||
+                (processing && item.status !== 'ready' && item.status !== 'failed')
+              "
               :aria-label="t('import.scan.action.discard')"
               data-testid="scan-item-discard-btn"
               @click="releaseItem(item.id)"
@@ -989,12 +1172,12 @@ defineExpose({
           {{ t('import.scan.action.acceptAll') }}
         </Button>
         <Button
-          v-if="processing || downloading"
+          v-if="processing || ((changingPacks || downloading) && waitingItems.length)"
           type="button"
           variant="outline"
           class="min-h-11"
           data-testid="scan-cancel-btn"
-          @click="cancelAndReleaseAll"
+          @click="cancelConversion"
         >
           <X class="size-4" aria-hidden="true" />
           <span>{{ t('import.scan.action.cancel') }}</span>
@@ -1004,9 +1187,9 @@ defineExpose({
           type="button"
           variant="outline"
           class="min-h-11"
-          :disabled="disabled || accepting"
+          :disabled="busy"
           data-testid="scan-clear-all-btn"
-          @click="cancelAndReleaseAll"
+          @click="clearQueue"
         >
           {{ t('import.scan.action.clearAll') }}
         </Button>

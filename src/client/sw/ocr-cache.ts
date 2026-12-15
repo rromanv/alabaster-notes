@@ -57,12 +57,19 @@ export function packBytesOf(simd: boolean, manifest: OcrAssetManifestGlobal): Oc
   }
 }
 
-async function matchOcrCache(caches: CacheStorage, fullUrl: string): Promise<Response | undefined> {
-  try {
-    return await caches.match(fullUrl, { cacheName: OCR_CACHE_NAME, ignoreVary: true })
-  } catch {
-    return undefined
-  }
+// Serialize short cache changes and inventories, not PDF fetches or performance probes.
+let cacheIdle = Promise.resolve()
+function withCache<T>(operation: () => Promise<T>): Promise<T> {
+  const result = cacheIdle.then(operation)
+  cacheIdle = result.then(
+    () => undefined,
+    () => undefined,
+  )
+  return result
+}
+
+function matchOcrCache(caches: CacheStorage, fullUrl: string): Promise<Response | undefined> {
+  return caches.match(fullUrl, { cacheName: OCR_CACHE_NAME, ignoreVary: true })
 }
 
 async function hasCached(caches: CacheStorage, fullUrl: string): Promise<boolean> {
@@ -71,9 +78,8 @@ async function hasCached(caches: CacheStorage, fullUrl: string): Promise<boolean
 }
 
 /**
- * Serves opt-in `/ocr/**` assets from `alabaster-ocr-v1` offline, or verifies them from network.
- * Only the `pdf` pack may cache on first verified use; `core`, `eng`, and `spa` are strictly
- * read-from-cache-or-verified-passthrough here (`DOWNLOAD_OCR_ASSETS` is their sole writer).
+ * Only PDF extraction may fetch on first use. Eviction after admission is not consent
+ * to repair the engine or language data over the network.
  */
 export async function handleOcrFetch(
   url: string,
@@ -81,9 +87,10 @@ export async function handleOcrFetch(
   ctx: WorkerContext,
 ): Promise<Response> {
   if (ctx.caches !== undefined) {
-    const hit = await matchOcrCache(ctx.caches, url)
+    const hit = await matchOcrCache(ctx.caches, url).catch(() => undefined)
     if (hit?.status === 200) return hit
   }
+  if (asset.pack !== 'pdf') return Response.error()
   let response: Response
   try {
     response = await ctx.fetch(
@@ -99,10 +106,13 @@ export async function handleOcrFetch(
   if (!checkPrecacheResponse(url, response, ctx.origin).ok) {
     return Response.error()
   }
-  if (asset.pack === 'pdf' && ctx.caches !== undefined) {
+  const caches = ctx.caches
+  if (caches !== undefined) {
     try {
-      const cache = await ctx.caches.open(OCR_CACHE_NAME)
-      await cache.put(url, response.clone())
+      await withCache(async () => {
+        const cache = await caches.open(OCR_CACHE_NAME)
+        await cache.put(url, response.clone())
+      })
     } catch {
       // Storage full: still serve the verified PDF worker/decoder bytes.
     }
@@ -118,10 +128,7 @@ export async function ocrAssetsSnapshot(
   manifest: OcrAssetManifestGlobal,
 ): Promise<OcrAssetsSnapshot> {
   const packBytes = packBytesOf(simd, manifest)
-  const exists = await caches
-    .keys()
-    .then((keys) => keys.includes(OCR_CACHE_NAME))
-    .catch(() => false)
+  const exists = (await caches.keys()).includes(OCR_CACHE_NAME)
   if (!exists) {
     return { pdf: false, core: false, eng: false, spa: false, cachedBytes: 0, packBytes }
   }
@@ -158,7 +165,7 @@ export async function ocrAssetsStatusReply(
   origin: string,
   manifest: OcrAssetManifestGlobal,
 ): Promise<OcrAssetsStatusReply> {
-  const snapshot = await ocrAssetsSnapshot(simd, caches, origin, manifest)
+  const snapshot = await withCache(() => ocrAssetsSnapshot(simd, caches, origin, manifest))
   return { type: OCR_ASSETS_STATUS_REPLY, nonce, ...snapshot }
 }
 
@@ -196,12 +203,11 @@ async function sha384Integrity(bytes: ArrayBuffer): Promise<string> {
 
 /**
  * Explicit opt-in pack download: verifies every asset by SHA-384 and `checkPrecacheResponse`,
- * streams progress updates, refuses downloads while performing (PERF-08), and rolls back newly
- * written entries atomically on any failure so partial packs never appear cached.
+ * Stage verified responses outside the cache. Readers keep using completed packs
+ * while a transfer is in flight, even after the initiating page leaves.
  */
 export async function downloadOcrAssets(
   request: DownloadOcrAssetsRequest,
-  sourceId: string | null,
   ctx: WorkerContext,
   updateGuard: UpdateGuardDeps,
   manifest: OcrAssetManifestGlobal,
@@ -225,16 +231,19 @@ export async function downloadOcrAssets(
     }
   }
 
-  if (await anyWindowPerforming(ctx.origin, sourceId, updateGuard)) {
-    const status = await ocrAssetsSnapshot(request.simd, caches, ctx.origin, manifest)
+  const finish = async (reason?: OcrDownloadErrorReason): Promise<OcrDownloadDoneMessage> => {
+    const status = await withCache(() =>
+      ocrAssetsSnapshot(request.simd, caches, ctx.origin, manifest),
+    )
     return {
       type: OCR_DOWNLOAD_DONE,
       nonce: request.nonce,
-      ok: false,
-      reason: 'performing',
+      ok: !reason,
       status,
+      ...(reason ? { reason } : {}),
     }
   }
+  if (await anyWindowPerforming(ctx.origin, null, updateGuard)) return finish('performing')
 
   const uniqueEntries = new Map<string, OcrAssetManifestEntry>()
   for (const pack of request.packs) {
@@ -242,19 +251,18 @@ export async function downloadOcrAssets(
       uniqueEntries.set(entry.url, entry)
     }
   }
-  const entries = [...uniqueEntries.values()]
-  const missing: OcrAssetManifestEntry[] = []
-  for (const entry of entries) {
-    const fullUrl = new URL(entry.url, ctx.origin).href
-    if (!(await hasCached(caches, fullUrl))) missing.push(entry)
-  }
+  const missing = await withCache(async () => {
+    const entries: OcrAssetManifestEntry[] = []
+    for (const entry of uniqueEntries.values()) {
+      if (!(await hasCached(caches, new URL(entry.url, ctx.origin).href))) entries.push(entry)
+    }
+    return entries
+  })
 
   const bytesTotal = sumBytes(missing)
   const total = missing.length
-  if (total === 0) {
-    const status = await ocrAssetsSnapshot(request.simd, caches, ctx.origin, manifest)
-    return { type: OCR_DOWNLOAD_DONE, nonce: request.nonce, ok: true, status }
-  }
+  if (total === 0) return finish()
+  if (isNavigatorOffline()) return finish('offline')
 
   onProgress({
     type: OCR_DOWNLOAD_PROGRESS,
@@ -265,16 +273,15 @@ export async function downloadOcrAssets(
     bytesTotal,
   })
 
-  const writtenUrls: string[] = []
-  let cache: Cache | null = null
-  let failReason: OcrDownloadErrorReason | null = null
+  const staged = new Map<string, Response>()
   let completed = 0
   let bytesLoaded = 0
 
   try {
-    cache = await caches.open(OCR_CACHE_NAME)
     for (const entry of missing) {
       const fullUrl = new URL(entry.url, ctx.origin).href
+      if (await anyWindowPerforming(ctx.origin, null, updateGuard))
+        return await finish('performing')
       let response: Response
       try {
         // Fetch without Request.integrity so checkPrecacheResponse classifies Access redirects and
@@ -286,32 +293,15 @@ export async function downloadOcrAssets(
           }),
         )
       } catch {
-        failReason = isNavigatorOffline() ? 'offline' : 'failed'
-        break
+        return await finish(isNavigatorOffline() ? 'offline' : 'failed')
       }
       const verdict = checkPrecacheResponse(fullUrl, response, ctx.origin)
       if (!verdict.ok) {
-        failReason = classifyRejectedResponse(response)
-        break
+        return await finish(classifyRejectedResponse(response))
       }
-      try {
-        const bytes = await response.clone().arrayBuffer()
-        const actualIntegrity = await sha384Integrity(bytes)
-        if (actualIntegrity !== entry.integrity) {
-          failReason = 'failed'
-          break
-        }
-      } catch {
-        failReason = 'failed'
-        break
-      }
-      try {
-        await cache.put(fullUrl, response)
-      } catch (error: unknown) {
-        failReason = isQuotaError(error) ? 'storage-full' : 'failed'
-        break
-      }
-      writtenUrls.push(fullUrl)
+      const bytes = await response.clone().arrayBuffer()
+      if ((await sha384Integrity(bytes)) !== entry.integrity) return await finish('failed')
+      staged.set(fullUrl, response)
       completed += 1
       bytesLoaded += entry.bytes
       onProgress({
@@ -323,30 +313,26 @@ export async function downloadOcrAssets(
         bytesTotal,
       })
     }
-  } catch (error: unknown) {
-    failReason = isQuotaError(error) ? 'storage-full' : 'failed'
-  }
-
-  if (failReason !== null) {
-    if (cache !== null) {
-      for (const writtenUrl of writtenUrls) {
-        await cache.delete(writtenUrl).catch(() => false)
+    await withCache(async () => {
+      const cache = await caches.open(OCR_CACHE_NAME)
+      const inserted: string[] = []
+      try {
+        for (const [url, response] of staged) {
+          // A PDF first-use or another completed transfer may now own this entry.
+          if (await hasCached(caches, url)) continue
+          await cache.put(url, response)
+          inserted.push(url)
+        }
+      } catch (error) {
+        for (const url of inserted) await cache.delete(url).catch(() => false)
+        if ((await cache.keys()).length === 0) await caches.delete(OCR_CACHE_NAME)
+        throw error
       }
-      const remaining = await cache.keys().catch(() => [])
-      if (remaining.length === 0) await caches.delete(OCR_CACHE_NAME).catch(() => false)
-    }
-    const status = await ocrAssetsSnapshot(request.simd, caches, ctx.origin, manifest)
-    return {
-      type: OCR_DOWNLOAD_DONE,
-      nonce: request.nonce,
-      ok: false,
-      reason: failReason,
-      status,
-    }
+    })
+  } catch (error: unknown) {
+    return finish(isQuotaError(error) ? 'storage-full' : 'failed')
   }
-
-  const status = await ocrAssetsSnapshot(request.simd, caches, ctx.origin, manifest)
-  return { type: OCR_DOWNLOAD_DONE, nonce: request.nonce, ok: true, status }
+  return finish()
 }
 
 /** Removes requested opt-in packs; drops `core` automatically once no language pack remains. */
@@ -356,38 +342,31 @@ export async function removeOcrAssets(
   origin: string,
   manifest: OcrAssetManifestGlobal,
 ): Promise<OcrAssetsStatusReply> {
-  const exists = await caches
-    .keys()
-    .then((keys) => keys.includes(OCR_CACHE_NAME))
-    .catch(() => false)
-  if (!exists) {
-    return ocrAssetsStatusReply(request.nonce, request.simd, caches, origin, manifest)
-  }
-
-  const cache = await caches.open(OCR_CACHE_NAME)
-  const packs = new Set<OcrPackId>(request.packs)
-  for (const entry of manifest.assets) {
-    if (!packs.has(entry.pack)) continue
-    await cache.delete(new URL(entry.url, origin).href).catch(() => false)
-  }
-
-  const anyLangLeft = await Promise.all(
-    manifest.assets
-      .filter((entry) => entry.pack === 'eng' || entry.pack === 'spa')
-      .map((entry) => hasCached(caches, new URL(entry.url, origin).href)),
-  ).then((flags) => flags.some(Boolean))
-
-  if (!anyLangLeft) {
+  await withCache(async () => {
+    if (!(await caches.keys()).includes(OCR_CACHE_NAME)) return
+    const cache = await caches.open(OCR_CACHE_NAME)
+    const packs = new Set<OcrPackId>(request.packs)
     for (const entry of manifest.assets) {
-      if (entry.pack === 'core') {
-        await cache.delete(new URL(entry.url, origin).href).catch(() => false)
+      if (!packs.has(entry.pack)) continue
+      await cache.delete(new URL(entry.url, origin).href)
+    }
+
+    const anyLangLeft = await Promise.all(
+      manifest.assets
+        .filter((entry) => entry.pack === 'eng' || entry.pack === 'spa')
+        .map((entry) => hasCached(caches, new URL(entry.url, origin).href)),
+    ).then((flags) => flags.some(Boolean))
+
+    if (!anyLangLeft) {
+      for (const entry of manifest.assets) {
+        if (entry.pack === 'core') {
+          await cache.delete(new URL(entry.url, origin).href).catch(() => false)
+        }
       }
     }
-  }
 
-  const remaining = await cache.keys().catch(() => [])
-  if (remaining.length === 0) await caches.delete(OCR_CACHE_NAME).catch(() => false)
-
+    if ((await cache.keys()).length === 0) await caches.delete(OCR_CACHE_NAME)
+  })
   return ocrAssetsStatusReply(request.nonce, request.simd, caches, origin, manifest)
 }
 
@@ -400,16 +379,14 @@ export async function pruneOcrCache(
   origin: string,
   manifest: OcrAssetManifestGlobal,
 ): Promise<void> {
-  const exists = await caches
-    .keys()
-    .then((keys) => keys.includes(OCR_CACHE_NAME))
-    .catch(() => false)
-  if (!exists) return
-  const validUrls = new Set(manifest.assets.map((entry) => new URL(entry.url, origin).href))
-  const cache = await caches.open(OCR_CACHE_NAME)
-  const requests = await cache.keys()
-  for (const request of requests) {
-    if (!validUrls.has(request.url)) await cache.delete(request)
-  }
-  if ((await cache.keys()).length === 0) await caches.delete(OCR_CACHE_NAME)
+  await withCache(async () => {
+    if (!(await caches.keys()).includes(OCR_CACHE_NAME)) return
+    const validUrls = new Set(manifest.assets.map((entry) => new URL(entry.url, origin).href))
+    const cache = await caches.open(OCR_CACHE_NAME)
+    const requests = await cache.keys()
+    for (const request of requests) {
+      if (!validUrls.has(request.url)) await cache.delete(request)
+    }
+    if ((await cache.keys()).length === 0) await caches.delete(OCR_CACHE_NAME)
+  })
 }

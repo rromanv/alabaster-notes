@@ -8,7 +8,7 @@ import {
   type WorkerHarness,
 } from './harness'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   CHECK_PRECACHE,
@@ -17,6 +17,7 @@ import {
   PRECACHE_STATUS,
   REMOVE_OCR_ASSETS,
   REPAIR_PRECACHE,
+  performingStatusMessage,
   type OcrDownloadProgressMessage,
 } from '@/pwa/protocol'
 import { OCR_CACHE_NAME } from '@/sw/cache-names'
@@ -25,6 +26,7 @@ import { acceptMessage, precacheStatus, respond } from '@/sw/messages'
 import {
   downloadOcrAssets,
   ocrAssetsSnapshot,
+  ocrAssetsStatusReply,
   pruneOcrCache,
   removeOcrAssets,
 } from '@/sw/ocr-cache'
@@ -612,10 +614,16 @@ describe('opt-in OCR/PDF asset cache (G1 IMP-08, AM1, AM9)', () => {
     const caches = a.storage.asCacheStorage()
     expect(await caches.keys()).not.toContain(OCR_CACHE_NAME)
 
-    // routeFetch serves verified core/lang bytes without mutating alabaster-ocr-v1.
-    expect(
-      await body(routeFetch(subresource('/ocr/lang-33333333/eng.traineddata.gz'), a.ctx)),
-    ).toBe(ENG_BODY)
+    // Eviction or a stale URL must not silently trigger a network repair.
+    for (const path of [
+      '/ocr/lang-33333333/eng.traineddata.gz',
+      '/ocr/core-22222222/worker.min.js',
+      '/ocr/lang-aaaaaaaa/eng.traineddata.gz',
+      '/ocr/core-stale/worker.min.js',
+    ]) {
+      expect((await routeFetch(subresource(path), a.ctx))?.type).toBe('error')
+    }
+    expect(a.server.requests).toEqual([])
     expect(await caches.keys()).not.toContain(OCR_CACHE_NAME)
 
     // routeFetch caches pdf pack assets on first verified use.
@@ -631,8 +639,13 @@ describe('opt-in OCR/PDF asset cache (G1 IMP-08, AM1, AM9)', () => {
     const progress: OcrDownloadProgressMessage[] = []
 
     const done = await downloadOcrAssets(
-      { type: DOWNLOAD_OCR_ASSETS, nonce: 'dl-1', packs: ['pdf', 'core', 'eng'], simd: true },
-      'win-1',
+      {
+        type: DOWNLOAD_OCR_ASSETS,
+        buildId: BUILD_A,
+        nonce: 'dl-1',
+        packs: ['pdf', 'core', 'eng'],
+        simd: true,
+      },
       a.ctx,
       idleGuard,
       ocrManifest,
@@ -656,7 +669,7 @@ describe('opt-in OCR/PDF asset cache (G1 IMP-08, AM1, AM9)', () => {
 
     // Removing the last language pack also drops core automatically.
     const afterRemove = await removeOcrAssets(
-      { type: REMOVE_OCR_ASSETS, nonce: 'rm-1', packs: ['eng'], simd: true },
+      { type: REMOVE_OCR_ASSETS, buildId: BUILD_A, nonce: 'rm-1', packs: ['eng'], simd: true },
       caches,
       a.ctx.origin,
       ocrManifest,
@@ -670,8 +683,13 @@ describe('opt-in OCR/PDF asset cache (G1 IMP-08, AM1, AM9)', () => {
 
     // Performing lock blocks download cleanly.
     const blocked = await downloadOcrAssets(
-      { type: DOWNLOAD_OCR_ASSETS, nonce: 'dl-perf', packs: ['pdf', 'core', 'eng'], simd: true },
-      'win-1',
+      {
+        type: DOWNLOAD_OCR_ASSETS,
+        buildId: BUILD_A,
+        nonce: 'dl-perf',
+        packs: ['pdf', 'core', 'eng'],
+        simd: true,
+      },
       a.ctx,
       {
         queryLocks: () =>
@@ -689,8 +707,13 @@ describe('opt-in OCR/PDF asset cache (G1 IMP-08, AM1, AM9)', () => {
       contentType: 'text/html',
     })
     const authFail = await downloadOcrAssets(
-      { type: DOWNLOAD_OCR_ASSETS, nonce: 'dl-auth', packs: ['pdf', 'core', 'eng'], simd: true },
-      'win-1',
+      {
+        type: DOWNLOAD_OCR_ASSETS,
+        buildId: BUILD_A,
+        nonce: 'dl-auth',
+        packs: ['pdf', 'core', 'eng'],
+        simd: true,
+      },
       a.ctx,
       idleGuard,
       ocrManifest,
@@ -701,12 +724,149 @@ describe('opt-in OCR/PDF asset cache (G1 IMP-08, AM1, AM9)', () => {
     expect(await caches.keys()).not.toContain(OCR_CACHE_NAME)
   })
 
+  it('keeps a failed transfer private and preserves a concurrent PDF first use', async () => {
+    const a = await ocrHarness()
+    const caches = a.storage.asCacheStorage()
+    const cache = await caches.open(OCR_CACHE_NAME)
+    const put = cache.put.bind(cache)
+    vi.spyOn(cache, 'put').mockImplementation((request, response) => {
+      if (typeof request === 'string' && request.endsWith('eng.traineddata.gz'))
+        return Promise.reject(new DOMException('quota', 'QuotaExceededError'))
+      return put(request, response)
+    })
+    const original = a.ctx.fetch
+    const ctx = {
+      ...a.ctx,
+      fetch: async (request: Request) => {
+        if (request.url.endsWith('eng.traineddata.gz')) {
+          expect(
+            await ocrAssetsStatusReply('during', true, caches, a.ctx.origin, ocrManifest),
+          ).toMatchObject({ pdf: false, core: false, eng: false, cachedBytes: 0 })
+          expect(
+            await body(routeFetch(subresource('/ocr/pdf-11111111/pdf.worker.min.mjs'), a.ctx)),
+          ).toBe(PDF_WORKER_BODY)
+        }
+        return original(request)
+      },
+    }
+    const done = await downloadOcrAssets(
+      {
+        type: DOWNLOAD_OCR_ASSETS,
+        buildId: BUILD_A,
+        nonce: 'staged',
+        packs: ['pdf', 'core', 'eng'],
+        simd: true,
+      },
+      ctx,
+      idleGuard,
+      ocrManifest,
+      () => {},
+    )
+    expect(done).toMatchObject({
+      ok: false,
+      reason: 'storage-full',
+      status: { core: false, eng: false },
+    })
+    expect((await cache.keys()).map((entry) => entry.url)).toEqual([
+      url('/ocr/pdf-11111111/pdf.worker.min.mjs'),
+    ])
+  })
+
+  it('does not treat failed inventory reads as missing or delete a shared core', async () => {
+    const a = await ocrHarness()
+    const caches = a.storage.asCacheStorage()
+    const request = {
+      type: DOWNLOAD_OCR_ASSETS,
+      buildId: BUILD_A,
+      nonce: 'both',
+      packs: ['core', 'eng', 'spa'],
+      simd: true,
+    } as const
+    expect((await downloadOcrAssets(request, a.ctx, idleGuard, ocrManifest, () => {})).ok).toBe(
+      true,
+    )
+    vi.spyOn(caches, 'keys').mockRejectedValueOnce(new Error('blocked'))
+    await expect(
+      ocrAssetsStatusReply('probe', true, caches, a.ctx.origin, ocrManifest),
+    ).rejects.toThrow('blocked')
+    vi.spyOn(caches, 'match').mockRejectedValueOnce(new Error('unavailable'))
+    await expect(
+      removeOcrAssets(
+        { type: REMOVE_OCR_ASSETS, buildId: BUILD_A, nonce: 'remove', packs: ['spa'], simd: true },
+        caches,
+        a.ctx.origin,
+        ocrManifest,
+      ),
+    ).rejects.toThrow('unavailable')
+    expect(await ocrAssetsSnapshot(true, caches, a.ctx.origin, ocrManifest)).toMatchObject({
+      core: true,
+      eng: true,
+      spa: false,
+    })
+  })
+
+  it('probes the initiating window between assets when Web Locks fail', async () => {
+    const a = await ocrHarness()
+    const request = {
+      type: DOWNLOAD_OCR_ASSETS,
+      buildId: BUILD_A,
+      nonce: 'stage',
+      packs: ['core', 'eng'],
+      simd: true,
+    } as const
+    await downloadOcrAssets(request, a.ctx, idleGuard, ocrManifest, () => {})
+    a.server.requests.length = 0
+    let performing = false
+    const result = await downloadOcrAssets(
+      { ...request, packs: ['pdf', 'spa'] },
+      a.ctx,
+      {
+        ...idleGuard,
+        queryLocks: () => Promise.reject(new Error('disabled')),
+        matchWindows: () =>
+          Promise.resolve([
+            {
+              id: 'initiator',
+              url: a.ctx.origin,
+              postMessage(message: unknown, transfer?: Transferable[]) {
+                const port = transfer?.[0]
+                if (
+                  port instanceof MessagePort &&
+                  typeof message === 'object' &&
+                  message &&
+                  'nonce' in message
+                ) {
+                  port.postMessage(performingStatusMessage(String(message.nonce), performing))
+                  port.close()
+                }
+              },
+            },
+          ]),
+      },
+      ocrManifest,
+      ({ completed }) => {
+        performing = completed > 0
+      },
+    )
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'performing',
+      status: { core: true, eng: true, spa: false, pdf: false },
+    })
+    expect(a.server.requests).toHaveLength(1)
+  })
+
   it('prunes stale hashed /ocr/** URLs on upgrade while preserving unchanged traineddata', async () => {
     const a = await ocrHarness()
     const caches = a.storage.asCacheStorage()
     await downloadOcrAssets(
-      { type: DOWNLOAD_OCR_ASSETS, nonce: 'dl-up', packs: ['pdf', 'core', 'eng'], simd: true },
-      'win-1',
+      {
+        type: DOWNLOAD_OCR_ASSETS,
+        buildId: BUILD_A,
+        nonce: 'dl-up',
+        packs: ['pdf', 'core', 'eng'],
+        simd: true,
+      },
       a.ctx,
       idleGuard,
       ocrManifest,

@@ -1575,8 +1575,27 @@ export const proposed = {
   'import.scan.lang.spa': 'Español',
   'import.scan.lang.both': 'English + Español',
   'import.scan.packsHeading': 'Offline scan languages',
+  'import.scan.pack.checking': 'Checking scan languages on this device…',
+  'import.scan.pack.timeout': 'Couldn’t confirm scan languages in time. Try again.',
+  'import.scan.pack.unavailable': 'Couldn’t confirm scan languages on this device. Try again.',
+  'import.scan.pack.unsupported':
+    'This browser can’t read images or scanned PDFs. You can still import PDFs with selectable text.',
+  'import.scan.pack.detached':
+    'This window isn’t connected to offline scan support yet. Finish any review first, then reload — reloading clears temporary scans.',
+  'import.scan.pack.outdated':
+    'This window is running a different version of Alabaster Notes. Finish any review first, then reload — reloading clears temporary scans.',
+  'import.scan.pack.online':
+    'This needs an internet connection and downloads the scan reader for these files only. It won’t be saved for offline use.',
+  'import.scan.pack.changed':
+    'The scan files to download changed. Check the updated size before downloading.',
+  'import.scan.pack.continues':
+    'Cancelling conversion clears pending scans, but a started download may continue even if you leave.',
+  'import.scan.pack.uncertain':
+    'The download may still be running. Check status before downloading again.',
+  'import.scan.status.retry': 'Ready to try converting again.',
+  'import.scan.error.startup': 'Couldn’t start the scan reader. Try again.',
   'import.scan.packsDevNote':
-    'Offline language packs aren’t stored in this mode, but you can still convert files while online.',
+    'Offline scan languages aren’t saved in this mode, but you can still download the scan reader online for each batch.',
   'import.scan.pack.available': 'Available offline',
   'import.scan.pack.updateNeeded': 'Update needed ({size})',
   'import.scan.pack.notDownloaded': 'Not downloaded ({size})',
@@ -1622,7 +1641,7 @@ export const proposed = {
     'Your local songbook stays safe. Sign in again or refresh the app to download scan files.',
   'import.scan.error.storageFull':
     'This device is running low on storage. Free some space or export a backup before downloading scan languages.',
-  'import.scan.error.performing': 'Finish Performance Mode before downloading scan files.',
+  'import.scan.error.performing': 'Finish Performance Mode in all windows, then try again.',
   'import.scan.error.failed':
     'Couldn’t download the scan files right now. Check your connection and try again.',
   'import.scan.review.description':

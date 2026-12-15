@@ -1,10 +1,15 @@
 import {
+  checkPerformingMessage,
   downloadOcrAssetsMessage,
   ocrAssetsStatusMessage,
+  parsePerformingStatus,
   parseOcrAssetsStatusReply,
   parseOcrDownloadMessage,
   removeOcrAssetsMessage,
   OCR_DOWNLOAD_PROGRESS,
+  OCR_UNAVAILABLE,
+  PERFORMING_LOCK,
+  type WorkerRequest,
   type OcrAssetsSnapshot,
   type OcrDownloadErrorReason,
   type OcrPackBytes,
@@ -13,10 +18,15 @@ import {
 
 export type ScanLanguageChoice = 'eng' | 'spa' | 'eng+spa'
 
-export interface OcrAssetsState extends OcrAssetsSnapshot {
-  /** False when no Service Worker controls the page (for example, `vite dev` or unsupported browser). */
-  readonly swAvailable: boolean
-}
+type ProbeFailure = 'timeout' | 'unavailable' | 'outdated'
+export type OcrAssetsState = OcrAssetsSnapshot &
+  (
+    | { readonly kind: 'confirmed'; readonly worker: ServiceWorker }
+    | {
+        readonly kind: 'checking' | 'unsupported' | 'detached' | 'development' | ProbeFailure
+        readonly worker: null
+      }
+  )
 
 export interface OcrDownloadProgress {
   readonly completed: number
@@ -25,12 +35,13 @@ export interface OcrDownloadProgress {
   readonly bytesTotal: number
 }
 
-export interface OcrDownloadResult {
-  readonly ok: boolean
-  /** Populated from an authoritative SW reply; `null` on client-side abort/timeout/post failure. */
-  readonly status: OcrAssetsState | null
-  readonly reason?: OcrDownloadErrorReason | 'cancelled' | 'no-sw'
-}
+export type OcrDownloadResult =
+  | { readonly ok: false; readonly status: null; readonly reason: 'cancelled' }
+  | {
+      readonly ok: boolean
+      readonly status: OcrAssetsState
+      readonly reason?: OcrDownloadErrorReason
+    }
 
 const CONTROLLER_WAIT_MS = 1_500
 const STATUS_TIMEOUT_MS = 5_000
@@ -76,196 +87,215 @@ export function manifestPackBytes(
   return { pdf, core, eng, spa }
 }
 
-function emptyState(simd: boolean, swAvailable: boolean): OcrAssetsState {
+export function emptyState(kind: Exclude<OcrAssetsState['kind'], 'confirmed'>): OcrAssetsState {
   return {
-    swAvailable,
+    kind,
+    worker: null,
     pdf: false,
     core: false,
     eng: false,
     spa: false,
     cachedBytes: 0,
-    packBytes: manifestPackBytes(simd),
+    packBytes: manifestPackBytes(supportsWasmSimd()),
   }
 }
 
-/** Resolves the controlling Service Worker, waiting briefly on first load without hanging in dev. */
-async function resolveController(): Promise<ServiceWorker | null> {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null
-  const container = navigator.serviceWorker
-  if (container.controller !== null) return container.controller
+export function workerContainer(): ServiceWorkerContainer | undefined {
+  try {
+    return navigator.serviceWorker
+  } catch {
+    return undefined
+  }
+}
 
-  // Avoid hanging when no service worker is registered (such as `vite dev`).
-  const registrations = await container.getRegistrations().catch(() => [])
-  if (registrations.length === 0) return null
-
-  return new Promise<ServiceWorker | null>((resolve) => {
-    const finish = (worker: ServiceWorker | null): void => {
+async function waitForControl(
+  container: ServiceWorkerContainer,
+): Promise<'detached' | 'unavailable'> {
+  // The registration is diagnostic only. An active worker cannot intercept this
+  // page's fetches until it actually controls it.
+  let registration: ServiceWorkerRegistration | undefined
+  void container
+    .getRegistration()
+    .then((value) => {
+      registration = value
+    })
+    .catch(() => undefined)
+  return new Promise((resolve) => {
+    const finish = (): void => {
       clearTimeout(timer)
-      container.removeEventListener('controllerchange', onChange)
-      resolve(worker)
+      container.removeEventListener('controllerchange', finish)
+      resolve(registration?.active?.state === 'activated' ? 'detached' : 'unavailable')
     }
-    const onChange = (): void => {
-      if (container.controller !== null) finish(container.controller)
-    }
-    const timer = setTimeout(() => {
-      finish(container.controller ?? registrations[0]?.active ?? null)
-    }, CONTROLLER_WAIT_MS)
-    container.addEventListener('controllerchange', onChange)
-    void container.ready
-      .then((reg) => {
-        const active = container.controller ?? reg.active
-        if (active !== null) finish(active)
-      })
-      .catch(() => {
-        finish(null)
-      })
+    const timer = setTimeout(finish, CONTROLLER_WAIT_MS)
+    container.addEventListener('controllerchange', finish)
+    if (container.controller) finish()
   })
+}
+
+// A closed port stops observation only. An accepted transfer belongs to the service worker.
+async function exchange<T>(
+  worker: ServiceWorker,
+  request: (nonce: string) => WorkerRequest,
+  parse: (data: unknown, nonce: string, progress: () => void) => T | null,
+  signal?: AbortSignal,
+  timeout = STATUS_TIMEOUT_MS,
+): Promise<T | ProbeFailure> {
+  try {
+    const container = workerContainer()
+    if (signal?.aborted || container?.controller !== worker) return 'unavailable'
+    const nonce = crypto.randomUUID()
+    const channel = new MessageChannel()
+    return await new Promise<T | ProbeFailure>((resolve) => {
+      let timer: ReturnType<typeof setTimeout>
+      const done = (result: T | ProbeFailure): void => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', lost)
+        container.removeEventListener('controllerchange', lost)
+        channel.port1.onmessage = null
+        channel.port1.close()
+        resolve(result)
+      }
+      const lost = (): void => {
+        done('unavailable')
+      }
+      const reset = (): void => {
+        clearTimeout(timer)
+        timer = setTimeout(() => {
+          done('timeout')
+        }, timeout)
+      }
+      reset()
+      signal?.addEventListener('abort', lost, { once: true })
+      container.addEventListener('controllerchange', lost)
+      channel.port1.onmessage = (event: MessageEvent<unknown>) => {
+        if (container.controller !== worker) {
+          lost()
+          return
+        }
+        const data = event.data
+        if (!data || typeof data !== 'object' || !('nonce' in data) || data.nonce !== nonce) return
+        if (!('buildId' in data) || data.buildId !== __BUILD_ID__) {
+          done('outdated')
+          return
+        }
+        if ('type' in data && data.type === OCR_UNAVAILABLE) {
+          lost()
+          return
+        }
+        const parsed = parse(data, nonce, reset)
+        if (parsed !== null) done(parsed)
+      }
+      try {
+        worker.postMessage(request(nonce), [channel.port2])
+      } catch {
+        lost()
+      }
+    })
+  } catch {
+    return 'unavailable'
+  }
+}
+
+function confirmed(worker: ServiceWorker, snapshot: OcrAssetsSnapshot): OcrAssetsState {
+  const expected = manifestPackBytes(supportsWasmSimd())
+  for (const pack of ['pdf', 'core', 'eng', 'spa'] as const) {
+    if (expected[pack] <= 0 || snapshot.packBytes[pack] !== expected[pack])
+      return emptyState('unavailable')
+  }
+  return { ...snapshot, worker, kind: 'confirmed' }
 }
 
 export async function getOcrAssetsStatus(): Promise<OcrAssetsState> {
-  const simd = supportsWasmSimd()
-  const worker = await resolveController()
-  if (worker === null) return emptyState(simd, false)
+  if (typeof WebAssembly !== 'object' || typeof Worker !== 'function')
+    return emptyState('unsupported')
+  const container = workerContainer()
+  if (import.meta.env.DEV && import.meta.env.MODE === 'development' && !container?.controller)
+    return emptyState('development')
+  if (!container || typeof MessageChannel !== 'function') return emptyState('unsupported')
+  const reason = container.controller
+    ? 'unavailable'
+    : await waitForControl(container).catch(() => 'unavailable' as const)
+  const worker = container.controller
+  if (!worker) return emptyState(reason)
+  const reply = await exchange(
+    worker,
+    (nonce) => ocrAssetsStatusMessage(nonce, supportsWasmSimd()),
+    parseOcrAssetsStatusReply,
+  )
+  return typeof reply === 'string' ? emptyState(reply) : confirmed(worker, reply)
+}
 
-  const nonce = crypto.randomUUID()
-  const channel = new MessageChannel()
-  return new Promise<OcrAssetsState>((resolve) => {
-    const done = (state: OcrAssetsState): void => {
-      clearTimeout(timer)
-      channel.port1.onmessage = null
-      channel.port1.close()
-      resolve(state)
-    }
-    const timer = setTimeout(() => {
-      done(emptyState(simd, false))
-    }, STATUS_TIMEOUT_MS)
-    channel.port1.onmessage = (event: MessageEvent<unknown>) => {
-      const reply = parseOcrAssetsStatusReply(event.data, nonce)
-      if (reply === null) return
-      done({
-        swAvailable: true,
-        pdf: reply.pdf,
-        core: reply.core,
-        eng: reply.eng,
-        spa: reply.spa,
-        cachedBytes: reply.cachedBytes,
-        packBytes: reply.packBytes,
-      })
-    }
+export async function checkOcrPermission(
+  state: OcrAssetsState,
+  signal: AbortSignal,
+): Promise<'allowed' | 'performing' | ProbeFailure> {
+  if (
+    state.kind === 'development' &&
+    import.meta.env.DEV &&
+    import.meta.env.MODE === 'development'
+  ) {
+    if (workerContainer()?.controller || !navigator.onLine || signal.aborted) return 'unavailable'
+    if (!('locks' in navigator) || typeof navigator.locks.query !== 'function') return 'allowed'
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      worker.postMessage(ocrAssetsStatusMessage(nonce, simd), [channel.port2])
+      const locks = await Promise.race([
+        navigator.locks.query(),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(resolve, STATUS_TIMEOUT_MS, null)
+        }),
+      ])
+      if (!locks) return 'timeout'
+      const { held = [], pending = [] } = locks
+      return [...held, ...pending].some(
+        (lock) => lock.name === PERFORMING_LOCK && lock.mode === 'shared',
+      )
+        ? 'performing'
+        : 'allowed'
     } catch {
-      done(emptyState(simd, false))
+      return 'unavailable'
+    } finally {
+      clearTimeout(timer)
     }
-  })
+  }
+  if (state.kind !== 'confirmed') return 'unavailable'
+  const reply = await exchange(state.worker, checkPerformingMessage, parsePerformingStatus, signal)
+  return typeof reply === 'string' ? reply : reply.performing ? 'performing' : 'allowed'
 }
 
 export async function downloadOcrPacks(
+  worker: ServiceWorker,
   packs: readonly OcrPackId[],
-  options?: {
-    readonly signal?: AbortSignal
-    readonly onProgress?: (progress: OcrDownloadProgress) => void
-  },
+  signal: AbortSignal,
+  onProgress: (progress: OcrDownloadProgress) => void,
 ): Promise<OcrDownloadResult> {
-  const simd = supportsWasmSimd()
-  if (options?.signal?.aborted) {
-    return { ok: false, reason: 'cancelled', status: null }
-  }
-  const worker = await resolveController()
-  if (worker === null) {
-    return { ok: false, reason: 'no-sw', status: emptyState(simd, false) }
-  }
-
-  const nonce = crypto.randomUUID()
-  const channel = new MessageChannel()
-  return new Promise<OcrDownloadResult>((resolve) => {
-    let settled = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const finish = (result: OcrDownloadResult): void => {
-      if (settled) return
-      settled = true
-      if (timer !== undefined) clearTimeout(timer)
-      options?.signal?.removeEventListener('abort', onAbort)
-      channel.port1.onmessage = null
-      channel.port1.close()
-      resolve(result)
-    }
-    const resetTimer = (): void => {
-      if (timer !== undefined) clearTimeout(timer)
-      timer = setTimeout(() => {
-        finish({ ok: false, reason: 'failed', status: null })
-      }, OCR_DOWNLOAD_TIMEOUT_MS)
-    }
-    const onAbort = (): void => {
-      finish({ ok: false, reason: 'cancelled', status: null })
-    }
-    resetTimer()
-
-    options?.signal?.addEventListener('abort', onAbort, { once: true })
-    channel.port1.onmessage = (event: MessageEvent<unknown>) => {
-      const parsed = parseOcrDownloadMessage(event.data, nonce)
-      if (parsed === null) return
-      if (parsed.type === OCR_DOWNLOAD_PROGRESS) {
-        resetTimer()
-        options?.onProgress?.({
-          completed: parsed.completed,
-          total: parsed.total,
-          bytesLoaded: parsed.bytesLoaded,
-          bytesTotal: parsed.bytesTotal,
-        })
-        return
-      }
-      const nextStatus: OcrAssetsState = { swAvailable: true, ...parsed.status }
-      finish(
-        parsed.reason === undefined
-          ? { ok: parsed.ok, status: nextStatus }
-          : { ok: parsed.ok, status: nextStatus, reason: parsed.reason },
-      )
-    }
-    try {
-      worker.postMessage(downloadOcrAssetsMessage(nonce, packs, simd), [channel.port2])
-    } catch {
-      finish({ ok: false, reason: 'failed', status: null })
-    }
-  })
+  const reply = await exchange(
+    worker,
+    (nonce) => downloadOcrAssetsMessage(nonce, packs, supportsWasmSimd()),
+    (data, nonce, reset) => {
+      const message = parseOcrDownloadMessage(data, nonce)
+      if (message?.type !== OCR_DOWNLOAD_PROGRESS) return message
+      reset()
+      onProgress(message)
+      return null
+    },
+    signal,
+    OCR_DOWNLOAD_TIMEOUT_MS,
+  )
+  if (signal.aborted) return { ok: false, reason: 'cancelled', status: null }
+  if (typeof reply === 'string') return { ok: false, status: emptyState(reply) }
+  return { ...reply, status: confirmed(worker, reply.status) }
 }
 
-export async function removeOcrPacks(packs: readonly OcrPackId[]): Promise<OcrAssetsState> {
-  const simd = supportsWasmSimd()
-  const worker = await resolveController()
-  if (worker === null) return emptyState(simd, false)
-
-  const nonce = crypto.randomUUID()
-  const channel = new MessageChannel()
-  return new Promise<OcrAssetsState>((resolve) => {
-    const done = (state: OcrAssetsState): void => {
-      clearTimeout(timer)
-      channel.port1.onmessage = null
-      channel.port1.close()
-      resolve(state)
-    }
-    const timer = setTimeout(() => {
-      done(emptyState(simd, false))
-    }, STATUS_TIMEOUT_MS)
-    channel.port1.onmessage = (event: MessageEvent<unknown>) => {
-      const reply = parseOcrAssetsStatusReply(event.data, nonce)
-      if (reply === null) return
-      done({
-        swAvailable: true,
-        pdf: reply.pdf,
-        core: reply.core,
-        eng: reply.eng,
-        spa: reply.spa,
-        cachedBytes: reply.cachedBytes,
-        packBytes: reply.packBytes,
-      })
-    }
-    try {
-      worker.postMessage(removeOcrAssetsMessage(nonce, packs, simd), [channel.port2])
-    } catch {
-      done(emptyState(simd, false))
-    }
-  })
+export async function removeOcrPacks(
+  worker: ServiceWorker,
+  packs: readonly OcrPackId[],
+): Promise<OcrAssetsState> {
+  const reply = await exchange(
+    worker,
+    (nonce) => removeOcrAssetsMessage(nonce, packs, supportsWasmSimd()),
+    parseOcrAssetsStatusReply,
+  )
+  return typeof reply === 'string' ? emptyState(reply) : confirmed(worker, reply)
 }
 
 /**
@@ -301,7 +331,7 @@ export function isLanguageAvailableOffline(
   choice: ScanLanguageChoice,
   status: OcrAssetsState,
 ): boolean {
-  if (!status.swAvailable || !status.pdf || !status.core) return false
+  if (status.kind !== 'confirmed' || !status.pdf || !status.core) return false
   if (choice === 'eng') return status.eng
   if (choice === 'spa') return status.spa
   return status.eng && status.spa
@@ -309,7 +339,7 @@ export function isLanguageAvailableOffline(
 
 /** True when language data survived an app upgrade but `pdf` or `core` was pruned and needs refresh. */
 export function isLanguageUpdateNeeded(lang: 'eng' | 'spa', status: OcrAssetsState): boolean {
-  if (!status.swAvailable) return false
+  if (status.kind !== 'confirmed') return false
   const hasLang = lang === 'eng' ? status.eng : status.spa
   return hasLang && (!status.pdf || !status.core)
 }
