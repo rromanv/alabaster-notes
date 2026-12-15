@@ -370,6 +370,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       await expect(page.getByTestId('entry-change-status')).toBeEmpty()
       await expect(rows).toHaveCount(2)
       await expect(remove).toBeFocused()
+      await expect(rows.first().getByText(copy('song.storageFull'))).toBeInViewport({ ratio: 0.99 })
       await remove.tap()
       await page.getByTestId('entry-confirm-remove').tap()
       await expect(rows).toHaveCount(1)
@@ -380,6 +381,45 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       await page.getByTestId('entry-confirm-remove').tap()
       await expect(page.getByTestId('setlist-empty-entries')).toBeVisible()
       await expect(page.getByTestId('add-song-to-setlist')).toBeFocused()
+    })
+
+    test(`#65 ${language} zoomed removal keeps the warning and both choices reachable @webkit`, async () => {
+      const title = 'Inspection'.repeat(30)
+      const page = await offlineChecklist(['untimed', 'untimed'], { title, touch: false })
+      const rows = await openRows(page)
+      // 1280 x 720 at 400% zoom.
+      await page.setViewportSize({ width: 320, height: 180 })
+      await rows.last().getByTestId('entry-actions').click()
+      const remove = rows.last().getByTestId('entry-remove')
+      await remove.click()
+      const dialog = page.getByTestId('remove-entry-dialog')
+      const cancel = dialog.getByRole('button', { name: copy('action.cancel') })
+      const header = dialog.locator('[data-slot="alert-dialog-header"]')
+      const heading = dialog.getByRole('heading')
+      const warning = dialog.locator('[data-slot="alert-dialog-description"]')
+      await expect(cancel).toBeFocused()
+      await expect(cancel).toBeInViewport({ ratio: 0.99 })
+      await expect(page.getByTestId('entry-confirm-remove')).toBeInViewport({ ratio: 0.99 })
+      await expect(heading).toHaveText(translate('setlist.entry.confirmTitle', { title, n: 2 }))
+      await expect(warning).toHaveText(copy('setlist.entry.confirmBody'))
+      await expect(heading).toBeInViewport()
+      expect(await header.evaluate((element) => element.clientHeight)).toBeGreaterThanOrEqual(56)
+      expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+        true,
+      )
+      await page.keyboard.press('Shift+Tab')
+      await expect(header).toBeFocused()
+      await page.keyboard.press('End')
+      await expect(warning).toBeInViewport()
+      await expect
+        .poll(() =>
+          header.evaluate(
+            (element) => element.scrollHeight - element.scrollTop - element.clientHeight,
+          ),
+        )
+        .toBeLessThanOrEqual(1)
+      await page.keyboard.press('Escape')
+      await expect(remove).toBeFocused()
     })
   }
 
@@ -430,6 +470,74 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(page.getByRole('heading', { name: t('setlists.notFound') })).toBeFocused()
     await expect(page.getByTestId('entry-change-error')).toHaveText(t('setlist.entry.changed'))
   })
+
+  for (const scenario of ['neighbor', 'empty', 'parent', 'new focus'] as const) {
+    test(`#65 rejected removal before the winning tab's update: ${scenario} @webkit`, async () => {
+      const page = await offlineChecklist(
+        scenario === 'empty' ? ['untimed'] : ['untimed', 'untimed'],
+        { touch: false },
+      )
+      await page.goto(`${proxy.origin}${checkUrl}`)
+      const other = await page.context().newPage()
+      await other.goto(page.url())
+      const rows = page.getByTestId('setlist-entry-row')
+      await rows.first().getByTestId('entry-actions').click()
+      const remove = rows.first().getByTestId('entry-remove')
+      await remove.click()
+      // Delay only Dexie's cross-tab invalidation, not the winning write or the stale transaction.
+      await other.evaluate(() => {
+        const send = Reflect.get(BroadcastChannel.prototype, 'postMessage')
+        const delayed: (() => void)[] = []
+        BroadcastChannel.prototype.postMessage = function (message: unknown) {
+          const deliver = () => {
+            send.call(this, message)
+          }
+          if (this.name === 'x-storagemutated-1') delayed.push(deliver)
+          else deliver()
+        }
+        window.addEventListener(
+          'release-change',
+          () => {
+            BroadcastChannel.prototype.postMessage = send
+            for (const deliver of delayed) deliver()
+          },
+          { once: true },
+        )
+      })
+      if (scenario === 'parent') {
+        await other.getByTestId('setlist-more').click()
+        await other.getByRole('menuitem', { name: t('setlist.delete') }).click()
+        await other
+          .getByTestId('confirm-dialog')
+          .getByText(t('setlist.delete'), { exact: true })
+          .click()
+        await expect(other).toHaveURL(`${proxy.origin}/setlists`)
+      } else {
+        const target = other.getByTestId('setlist-entry-row').first()
+        await target.getByTestId('entry-actions').click()
+        await target.getByTestId('entry-remove').click()
+        await other.getByTestId('entry-confirm-remove').click()
+        await expect(other.getByTestId('entry-change-status')).not.toBeEmpty()
+      }
+      await page.getByTestId('entry-confirm-remove').click()
+      await expect(page.getByTestId('entry-change-error')).toHaveText(t('setlist.entry.changed'))
+      await expect(remove).toBeFocused()
+      await expect(rows.first().getByTestId('entry-notes-preview')).toHaveText('Station 1')
+      const add = page.getByTestId('add-song-to-setlist')
+      if (scenario === 'new focus') await add.focus()
+      await other.evaluate(() => window.dispatchEvent(new Event('release-change')))
+      await expect(rows).toHaveCount(scenario === 'parent' || scenario === 'empty' ? 0 : 1)
+      await expect(page.getByTestId('entry-change-status')).toBeEmpty()
+      if (scenario === 'parent') {
+        await expect(page.getByRole('heading', { name: t('setlists.notFound') })).toBeFocused()
+      } else if (scenario === 'neighbor') {
+        await expect(rows.first().getByTestId('entry-notes-preview')).toHaveText('Station 2')
+        await expect(rows.first()).toBeFocused()
+      } else {
+        await expect(add).toBeFocused()
+      }
+    })
+  }
 
   test('#65 a live deletion before its receipt cannot cancel our own confirmation @webkit', async () => {
     const page = await offlineChecklist(['missing', 'untimed'])

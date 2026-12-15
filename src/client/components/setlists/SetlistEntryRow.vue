@@ -34,6 +34,7 @@ const props = defineProps<{
   showCapo: boolean
   notation?: NotationSystem
   cue: EntryNotes
+  removalError?: string | null
   held?: boolean
   offline?: boolean
   resetSelects?: number
@@ -341,6 +342,7 @@ function onCapoChange(value: unknown): void {
         type="button"
         variant="ghost"
         class="ms-auto max-w-full whitespace-normal text-destructive hover:text-destructive"
+        :class="{ 'scroll-mb-20': props.removalError }"
         :disabled="removeDisabled"
         :aria-label="label('setlist.entry.remove')"
         data-testid="entry-remove"
@@ -349,6 +351,11 @@ function onCapoChange(value: unknown): void {
         <Trash2 aria-hidden="true" /> {{ t('setlist.entry.remove') }}
       </Button>
     </div>
+
+    <!-- The persistent alert in the detail view announces this even if the row disappears. -->
+    <p v-if="props.removalError" aria-hidden="true" class="text-sm text-destructive">
+      {{ props.removalError }}
+    </p>
 
     <!-- SET-04: Explicit missing arrangement resolution -->
     <Alert

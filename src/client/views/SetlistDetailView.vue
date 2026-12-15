@@ -415,6 +415,7 @@ async function onUpdateEntry(
 
 const rowStatus = ref<string | null>(null)
 const rowError = ref<string | null>(null)
+const failedRemovalId = ref<string | null>(null)
 const order = computed(() => entries.value.map(({ entry }) => entry.id))
 const removal = shallowRef<{
   reviewed: ReturnType<typeof reviewRemoval>
@@ -429,8 +430,12 @@ const dragState = shallowRef<{ entryId: string; order: readonly string[]; token:
 const dragType = 'application/x-alabaster-setlist-entry'
 let interaction = 0
 
+function rowElement(id: string): HTMLElement | null {
+  return document.getElementById(`setlist-${setlistId.value}-${id}`)
+}
+
 function focusRow(id?: string): void {
-  const row = id && document.getElementById(`setlist-${setlistId.value}-${id}`)
+  const row = id && rowElement(id)
   focusCheck(row || missingHeading.value || addSong.value?.$el || headingEl.value)
 }
 
@@ -439,6 +444,7 @@ function beginAction(): number {
   pendingStart.value = null
   rowStatus.value = null
   rowError.value = null
+  failedRemovalId.value = null
   message.value = null
   return ++interaction
 }
@@ -451,6 +457,7 @@ watch(
     removal.value = null
     dragState.value = null
     rowError.value = null
+    failedRemovalId.value = null
     rowStatus.value = null
   },
   { flush: 'sync' },
@@ -504,10 +511,34 @@ const removalCurrent = computed(() => {
   )
 })
 
+// A rejected write can return focus before the other tab's deletion renders. Check ownership
+// of focus before Vue detaches that row, then recover only if the browser lost focus.
+watch(order, (ids, previous) => {
+  const id = failedRemovalId.value
+  if (!id || ids.includes(id)) return
+  failedRemovalId.value = null
+  if (!rowElement(id)?.contains(document.activeElement)) return
+  const token = interaction
+  const index = previous.indexOf(id)
+  void nextTick(() => {
+    if (
+      disposed ||
+      interaction !== token ||
+      readiness.resuming ||
+      document.activeElement !== document.body
+    )
+      return
+    focusRow(order.value[Math.min(index, order.value.length - 1)])
+  })
+})
+
 function finishRemoval(removed: boolean): void {
   const pending = removal.value
   if (!pending) return
   const token = interaction
+  if (rowError.value && order.value.includes(pending.reviewed.entry.id)) {
+    failedRemovalId.value = pending.reviewed.entry.id
+  }
   removal.value = null
   void nextTick(() => {
     if (disposed || interaction !== token || readiness.resuming) return
@@ -849,7 +880,7 @@ function onExportDismiss(): void {
       <LiveRegion class="sr-only" :text="rowStatus" data-testid="entry-change-status" />
       <LiveRegion
         role="alert"
-        class="text-destructive"
+        :class="failedRemovalId ? 'sr-only' : 'text-destructive'"
         :text="rowError"
         data-testid="entry-change-error"
       />
@@ -1155,6 +1186,7 @@ function onExportDismiss(): void {
             :key="item.entry.id"
             :item="item"
             :cue="cue"
+            :removal-error="failedRemovalId === item.entry.id ? rowError : null"
             :offline="!readiness.online"
             :reset-selects="resetSelects"
             :held="held || removing"
@@ -1209,21 +1241,21 @@ function onExportDismiss(): void {
       <AlertDialog v-if="removal" :open="true" @update:open="closeRemoval">
         <AlertDialogContent
           data-testid="remove-entry-dialog"
-          class="flex max-h-[90dvh] flex-col overflow-y-auto wrap-anywhere"
+          class="flex max-h-[90dvh] flex-col overflow-y-auto wrap-anywhere [@media(max-height:260px)]:gap-2 [@media(max-height:260px)]:p-2"
           @close-auto-focus.prevent
         >
-          <AlertDialogHeader class="min-h-0 overflow-y-auto" tabindex="0">
+          <AlertDialogHeader class="min-h-14 overflow-y-auto" tabindex="0">
             <AlertDialogTitle>{{
               format('setlist.entry.confirmTitle', { n: removal.number, title: removal.title })
             }}</AlertDialogTitle>
             <AlertDialogDescription>{{ t('setlist.entry.confirmBody') }}</AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter class="shrink-0 flex-wrap">
+          <AlertDialogFooter class="shrink-0 flex-wrap [@media(max-height:260px)]:flex-row">
             <AlertDialogCancel :disabled="removing">{{ t('action.cancel') }}</AlertDialogCancel>
             <Button
               type="button"
               variant="destructive"
-              class="whitespace-normal"
+              class="whitespace-normal [@media(max-height:260px)]:flex-1"
               :disabled="
                 removing || busy || held || asking || readiness.resuming || !removalCurrent
               "
