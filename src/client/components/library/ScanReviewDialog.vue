@@ -214,6 +214,9 @@ function rectH(token: UncertainToken): number {
         </div>
         <DialogDescription class="text-sm text-muted-foreground">
           {{ t('import.scan.review.description') }}
+          <span v-if="item?.kind === 'pdf'" class="mt-1 block">{{
+            t('import.scan.pdfWarning')
+          }}</span>
         </DialogDescription>
       </DialogHeader>
 

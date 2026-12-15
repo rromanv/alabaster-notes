@@ -8,8 +8,13 @@ import * as assets from '@/pwa/ocr-assets'
 
 // Exercise the panel's real lazy admission callbacks, without decoding images in jsdom.
 const admitted = vi.fn<(id: string, lang: string, signal?: AbortSignal) => Promise<void>>()
+const classify = vi.hoisted(() =>
+  vi.fn<
+    () => Promise<{ ok: true; kind: 'image' } | { ok: false; reason: 'dimensions' | 'header' }>
+  >(),
+)
 vi.mock('@/import/ocr/pipeline', () => ({
-  classifyScanFile: () => Promise.resolve({ ok: true, kind: 'image' }),
+  classifyScanFile: classify,
   runScanBatch: async (...[items, options]: Parameters<typeof runScanBatch>) => {
     const allowed = (await options.ensureOcrReady()) && (await options.canScan())
     for (const { id } of items) {
@@ -45,15 +50,45 @@ async function pick() {
 }
 
 beforeEach(() => {
+  classify.mockReset().mockResolvedValue({ ok: true, kind: 'image' })
   admitted.mockReset().mockResolvedValue(undefined)
   vi.spyOn(assets, 'getOcrAssetsStatus').mockResolvedValue(missing)
   vi.spyOn(assets, 'downloadOcrPacks')
 })
 afterEach(() => {
+  vi.useRealTimers()
   wrapper.unmount()
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
 })
+
+it.each(['dimensions', 'header'] as const)(
+  'announces repeated %s rejections without crossing session changes',
+  async (reason) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    classify.mockResolvedValue({ ok: false, reason })
+    wrapper = mountPanel()
+    const live = element('scan-failure-status')
+    const message = t(
+      reason === 'dimensions' ? 'import.scan.error.dimensions' : 'import.scan.error.header',
+    )
+    expect(live.attributes('role')).toBe('status')
+    expect(live.classes()).toContain('sr-only')
+    for (let index = 0; index < 2; index++) {
+      await pick()
+      expect(element('scan-intake-errors').text()).toContain(message)
+      expect(live.text()).toBe('')
+      await vi.advanceTimersByTimeAsync(125)
+      expect(live.text()).toContain(message)
+    }
+    await pick()
+    await wrapper.setProps({ sessionKey: 'new' })
+    await vi.advanceTimersByTimeAsync(150)
+    expect(live.text()).toBe('')
+    expect(wrapper.text()).not.toContain('labels.png')
+    expect(admitted).not.toHaveBeenCalled()
+  },
+)
 
 it('only permits explicit development use for the waiting files and selected language', async () => {
   vi.stubEnv('MODE', 'development')

@@ -8,7 +8,7 @@ import {
 } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 
-import { chunkMapPath, type ChunkMap } from './chunk-map.ts'
+import { BUILD_MAPS, chunkMapPath, type ChunkMap } from './chunk-map.ts'
 import { resolveOcrBundle } from './ocr-assets.ts'
 import {
   ALLOWED_LICENSES,
@@ -333,7 +333,7 @@ export function readBuild(outDir: string, root = ROOT): BuildFacts {
   const cssModules = new Set<string>()
   const cssFiles = new Set<string>()
   const stylesheets = new Set<string>()
-  for (const label of ['main', 'sw'] as const) {
+  for (const label of BUILD_MAPS) {
     const path = chunkMapPath(root, outDir, label)
     if (!existsSync(path)) throw new Error(`Missing ${path}: run the build first.`)
     const map = JSON.parse(readFileSync(path, 'utf8')) as Partial<ChunkMap>

@@ -1654,6 +1654,25 @@ export const proposed = {
     'Scanning can misread chords or words. Review each chart before saving.',
   'import.scan.error.type': '{name}: choose a PNG, JPEG, WebP, BMP, GIF, or PDF file.',
   'import.scan.error.tooLarge': '{name}: this file is larger than 20 MB.',
+  'import.scan.error.named': '{name}: {reason}',
+  'import.scan.error.dimensions':
+    'This image exceeds 8192 pixels on one side or 36 MP in total. Choose a smaller photo or screenshot.',
+  'import.scan.error.header':
+    'Couldn’t verify this file as a still image. Choose a still PNG or JPEG instead.',
+  'import.scan.error.previewFull':
+    'There isn’t room for this preview. Your other scans and edits are intact. Accept or discard earlier scans, or split a large PDF, then choose the file again.',
+  'import.scan.error.pdfLoad':
+    'The PDF reader couldn’t load or stopped. Check your connection and choose the file again.',
+  'import.scan.error.pdfSupport':
+    'The PDF reader can’t be used here. Import images or plain text instead.',
+  'import.scan.error.pdfDimensions':
+    'An image in this PDF is over 36 MP. Reduce its resolution and choose the PDF again.',
+  'import.scan.error.pdfEmpty':
+    'No readable text was found. Large images may have been skipped. Try a lower-resolution PDF or import the pages as images.',
+  'import.scan.error.timeout':
+    'This file took too long to read. Choose it again or try a smaller copy.',
+  'import.scan.pdfWarning':
+    'Large images may be missing from the preview and text. Check the original PDF before saving.',
   'import.scan.error.tooMany': 'Only {max} images or PDFs can be queued at once.',
   'import.scan.error.tooManyPages':
     'This PDF has {pages} pages. Split it into files of {max} pages or fewer.',

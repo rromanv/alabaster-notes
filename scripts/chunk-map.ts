@@ -58,11 +58,14 @@ export function recordWatchedFiles(config: ResolvedConfig, record: (file: string
   }
 }
 
-export function chunkMapPath(root: string, outDir: string, label: 'main' | 'sw'): string {
+export const BUILD_MAPS = ['main', 'sw', 'pixels'] as const
+type BuildMap = (typeof BUILD_MAPS)[number]
+
+export function chunkMapPath(root: string, outDir: string, label: BuildMap): string {
   return join(root, 'build', 'chunks', `${basename(outDir)}-${label}.json`)
 }
 
-export function chunkMap(root: string, outDir: string, label: 'main' | 'sw'): Plugin {
+export function chunkMap(root: string, outDir: string, label: BuildMap): Plugin {
   const watched = new Set<string>()
   return {
     name: `alabaster:chunk-map-${label}`,

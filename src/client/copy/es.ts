@@ -1683,6 +1683,25 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Al escanear pueden leerse mal algunos acordes o palabras. Revisa cada cifrado antes de guardarlo.',
   'import.scan.error.type': '{name}: elige un archivo PNG, JPEG, WebP, BMP, GIF o PDF.',
   'import.scan.error.tooLarge': '{name}: este archivo supera los 20 MB.',
+  'import.scan.error.named': '{name}: {reason}',
+  'import.scan.error.dimensions':
+    'Esta imagen supera los 8192 píxeles en un lado o los 36 MP en total. Elige una foto más pequeña o una captura de pantalla.',
+  'import.scan.error.header':
+    'No se pudo verificar este archivo como imagen fija. Elige una imagen fija en PNG o JPEG.',
+  'import.scan.error.previewFull':
+    'No hay espacio para esta vista previa. Tus otros escaneos y cambios siguen intactos. Acepta o descarta escaneos anteriores, o divide un PDF grande, y vuelve a elegir el archivo.',
+  'import.scan.error.pdfLoad':
+    'El lector de PDF no se pudo cargar o se detuvo. Revisa tu conexión y vuelve a elegir el archivo.',
+  'import.scan.error.pdfSupport':
+    'No se puede usar el lector de PDF aquí. Importa imágenes o texto sin formato.',
+  'import.scan.error.pdfDimensions':
+    'Una imagen de este PDF supera los 36 MP. Reduce su resolución y vuelve a elegir el PDF.',
+  'import.scan.error.pdfEmpty':
+    'No se encontró texto legible. Puede que se hayan omitido imágenes grandes. Prueba con un PDF de menor resolución o importa las páginas como imágenes.',
+  'import.scan.error.timeout':
+    'Este archivo tardó demasiado en leerse. Vuelve a elegirlo o prueba con una copia más pequeña.',
+  'import.scan.pdfWarning':
+    'Pueden faltar imágenes grandes en la vista previa y en el texto. Revisa el PDF original antes de guardar.',
   'import.scan.error.tooMany': 'Solo se pueden poner en espera {max} imágenes o PDF a la vez.',
   'import.scan.error.tooManyPages':
     'Este PDF tiene {pages} páginas. Divídelo en archivos de {max} páginas o menos.',

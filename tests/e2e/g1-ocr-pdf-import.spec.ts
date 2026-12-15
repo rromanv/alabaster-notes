@@ -73,6 +73,10 @@ function buildSelectablePdf(contentStream: string): Buffer {
     `5 0 obj\n<< /Length ${streamBytes.byteLength} >>\nstream\n${contentStream}\nendstream\nendobj\n`,
   ]
 
+  return pdfObjects(objects)
+}
+
+function pdfObjects(objects: string[]): Buffer {
   let pdf = '%PDF-1.4\n'
   const offsets: number[] = [0]
   for (const obj of objects) {
@@ -414,6 +418,300 @@ async function openImport(page: Page): Promise<void> {
 }
 
 const readerPath = (path: string): boolean => /^\/ocr\/(?:core|lang)-/.test(path)
+
+function officePdf(): Buffer {
+  const content =
+    'q /State gs 0.3 g 20 20 90 20 re f Q BT /F1 13 Tf 10 120 Td (Office inventory 42) Tj ET'
+  const sheet =
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 160] /Resources << /Font << /F1 5 0 R >> /ExtGState << /State << /TR 6 0 R >> >> /XObject << /Stamp 8 0 R >> >> /Contents 7 0 R >>'
+  const stream = content + ' q 8 0 0 8 5 5 cm /Stamp Do Q'
+  return pdfObjects(
+    [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
+      sheet,
+      sheet,
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      '<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>',
+      `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+      '<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 9 0 R /Length 1 >>\nstream\nX\nendstream',
+      '<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 4 >>\nstream\nZZZZ\nendstream',
+    ].map((object, index) => `${index + 1} 0 obj\n${object}\nendobj\n`),
+  )
+}
+
+test('@webkit #50 releases only the failed PDF resources on crash, cancel and retry', async () => {
+  session = await launch(profile)
+  const { page } = session
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+  const picker = page.getByTestId('import-scan-files')
+  const sample = { name: 'inventory.pdf', mimeType: 'application/pdf', buffer: officePdf() }
+  const panel = page.getByTestId('scan-import-panel')
+  const baseline = await page.evaluate(() => {
+    const root = document.documentElement.dataset
+    const face = new FontFace('unrelated', 'local(Arial)')
+    document.fonts.add(face)
+    const filter = document.createElementNS('http://www.w3.org/2000/svg', 'filter')
+    document.body.append(filter)
+    const measure = () => [
+      document.fonts.size,
+      document.querySelectorAll('filter').length,
+      Number(document.fonts.has(face) && filter.isConnected),
+    ]
+    const base = measure()
+    window.Worker = class extends Worker {
+      override postMessage(packet: unknown, options?: StructuredSerializeOptions | Transferable[]) {
+        if (
+          typeof packet === 'object' &&
+          packet !== null &&
+          'action' in packet &&
+          packet.action === 'GetTextContent' &&
+          root.fault
+        ) {
+          this.pages++
+          if (this.pages === 2) {
+            root.rendered = JSON.stringify(measure())
+            // WebKit suppresses all error dispatches after native termination.
+            if (root.fault === 'crash') this.dispatchEvent(new Event('error'))
+            super.terminate()
+            return
+          }
+        }
+        super.postMessage(packet, Array.isArray(options) ? { transfer: options } : options)
+      }
+      pages = 0
+      override terminate() {
+        super.terminate()
+        root.cleaned = String(Number(root.cleaned ?? 0) + 1)
+      }
+    }
+    window.addEventListener('measure-pdf', () => {
+      root.counts = JSON.stringify(measure())
+    })
+    return base
+  })
+  const resources = () =>
+    page.evaluate(() => {
+      window.dispatchEvent(new Event('measure-pdf'))
+      return document.documentElement.dataset.counts
+    })
+  for (const mode of ['crash', 'cancel', 'crash']) {
+    await page.evaluate((value) => {
+      document.documentElement.dataset.fault = value
+      delete document.documentElement.dataset.rendered
+    }, mode)
+    await picker.setInputFiles(sample)
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.rendered))
+      .toBe(JSON.stringify([(baseline[0] ?? 0) + 1, (baseline[1] ?? 0) + 1, 1]))
+    if (mode === 'cancel') await page.getByTestId('scan-cancel-btn').click()
+    else {
+      await expect(page.getByTestId('scan-item-failed')).toContainText(
+        tEn('import.scan.error.pdfLoad'),
+      )
+      await page.getByTestId('scan-item-discard-btn').click()
+    }
+    await expect.poll(resources).toBe(JSON.stringify(baseline))
+    await expect(panel).toHaveAttribute('data-temp-url-count', '0')
+  }
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.fault
+  })
+  await picker.setInputFiles([
+    sample,
+    {
+      ...sample,
+      name: 'recoverable.pdf',
+      buffer: buildSelectablePdf(
+        'BT /F1 14 Tf 72 720 Td (Office inventory labels) Tj ET /Missing Do',
+      ),
+    },
+  ])
+  await expect(page.getByTestId('scan-item-ready')).toHaveCount(2)
+  expect(await resources()).toBe(JSON.stringify(baseline))
+  await expect(panel).toHaveAttribute('data-temp-url-count', '3')
+  await expect(page.locator('html')).toHaveAttribute('data-cleaned', '5')
+  await page.getByTestId('scan-clear-all-btn').click()
+  await expect(panel).toHaveAttribute('data-temp-url-count', '0')
+  expect(proxy.requests(readerPath)).toHaveLength(0)
+})
+
+test('@webkit #50 rejects unsafe dimensions, repeats feedback and preserves review at the limit', async () => {
+  session = await launch(profile)
+  const { page } = session
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+  const picker = page.getByTestId('import-scan-files')
+  const panel = page.getByTestId('scan-import-panel')
+  const rejected = {
+    name: 'large.jpg',
+    mimeType: 'image/jpeg',
+    buffer: Buffer.from([255, 216, 255, 192, 0, 11, 8, 0x20, 1, 0, 1, 1, 1, 17, 0]),
+  }
+  for (const attempt of [1, 2]) {
+    await picker.setInputFiles(rejected)
+    await expect(page.getByTestId('scan-failure-status'), `attempt ${attempt}`).toContainText(
+      tEn('import.scan.error.dimensions'),
+    )
+    await expect(page.getByTestId('scan-queue')).toHaveCount(0)
+  }
+  const sample = {
+    name: 'labels.pdf',
+    mimeType: 'application/pdf',
+    buffer: buildSelectablePdf(
+      'BT /F1 8 Tf 72 720 Td (Office labels 42) Tj 0 -20 Td /F1 6 Tf (Receipt 068) Tj ET',
+    ),
+  }
+  await picker.setInputFiles(sample)
+  await page.getByTestId('scan-item-review-btn').click()
+  const editor = page.getByTestId('scan-review-textarea')
+  const preview = page.getByTestId('scan-review-image')
+  const original = await preview.getAttribute('src')
+  if (!original) throw new Error('Missing preview')
+  await expect
+    .poll(() => preview.evaluate((img: HTMLImageElement) => img.naturalHeight))
+    .toBeGreaterThanOrEqual(700)
+  const ink = await preview.evaluate((img: HTMLImageElement) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 541
+    canvas.height = 700
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('No context')
+    ctx.drawImage(img, 0, 0, 541, 700)
+    return [52, 70].map(
+      (top) =>
+        ctx
+          .getImageData(60, top, 110, 15)
+          .data.filter((value, index) => index % 4 === 0 && value < 160).length,
+    )
+  })
+  for (const pixels of ink) expect(pixels).toBeGreaterThan(20)
+  await editor.fill('Office order 123')
+  await page.keyboard.press('Escape')
+  // A second pick cannot displace a correction or convert the original again.
+  await picker.setInputFiles(rejected)
+  await expect(page.getByTestId('scan-intake-errors')).toContainText(
+    tEn('import.scan.error.dimensions'),
+  )
+  await page.getByTestId('scan-item-review-btn').click()
+  await expect(editor).toHaveValue('Office order 123')
+  await expect(preview).toHaveAttribute('src', original)
+  await page.getByTestId('scan-review-discard').click()
+  await expect(panel).toHaveAttribute('data-temp-url-count', '0')
+  expect(proxy.requests(readerPath)).toHaveLength(0)
+})
+
+test('@webkit #50 aborts a delayed PNG read, rejects failed sends and retries with the pixel fallback', async () => {
+  test.setTimeout(120_000)
+  session = await launch(profile)
+  const { page } = session
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.name))
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+  await page.getByTestId('scan-pack-eng-download').click()
+  await expect(page.getByTestId('scan-pack-eng-ready')).toBeVisible({ timeout: 60_000 })
+  const bytes = await page.evaluate(async () => {
+    const paper = document.createElement('canvas')
+    paper.width = 900
+    paper.height = 400
+    const context = paper.getContext('2d')
+    if (!context) throw new Error('Missing context')
+    context.fillStyle = '#fff'
+    context.fillRect(0, 0, 900, 400)
+    context.font = 'bold 44px sans-serif'
+    context.fillStyle = '#000'
+    context.fillText('Office inventory', 50, 120)
+    context.fillText('Shipping labels', 50, 190)
+    const png = await new Promise<Blob>((resolve, reject) => {
+      paper.toBlob((blob) => {
+        if (blob) resolve(blob)
+        else reject(new Error('Missing photo'))
+      })
+    })
+    const root = document.documentElement.dataset
+    window.FileReader = class extends FileReader {
+      override readAsArrayBuffer(blob: Blob) {
+        if (root.stage === 'delay' && blob.type === 'image/png') {
+          root.read = 'pending'
+          window.addEventListener(
+            'finish-read',
+            () => {
+              this.addEventListener('loadend', () => {
+                root.read = 'done'
+              })
+              super.readAsArrayBuffer(blob)
+            },
+            { once: true },
+          )
+        } else super.readAsArrayBuffer(blob)
+      }
+    }
+    window.addEventListener('unhandledrejection', () => {
+      root.unhandled = 'yes'
+    })
+    window.Worker = class extends Worker {
+      readonly engine: boolean
+      constructor(url: string | URL, options?: WorkerOptions) {
+        const pixels = String(url).includes('pixel-worker-')
+        if (pixels && root.stage === 'fallback') throw new Error('Simulated pixel worker failure')
+        super(url, options)
+        this.engine = String(url).endsWith('/worker.min.js')
+        if (pixels)
+          this.addEventListener('message', () => {
+            root.normalized = 'yes'
+          })
+      }
+      override postMessage(job: unknown, options?: StructuredSerializeOptions | Transferable[]) {
+        if (this.engine && typeof job === 'object' && job !== null && 'action' in job) {
+          if (job.action === 'recognize') root.sent = String(Number(root.sent ?? 0) + 1)
+          if (job.action === root.stage) throw new Error('Simulated worker send failure')
+        }
+        super.postMessage(job, Array.isArray(options) ? { transfer: options } : options)
+      }
+      override terminate() {
+        if (this.engine) root.closed = String(Number(root.closed ?? 0) + 1)
+        super.terminate()
+      }
+    }
+    return [...new Uint8Array(await png.arrayBuffer())]
+  })
+  const root = page.locator('html')
+  const sample = { name: 'boxes.png', mimeType: 'image/png', buffer: Buffer.from(bytes) }
+  const stage = async (value: string) =>
+    page.evaluate((step) => {
+      document.documentElement.dataset.stage = step
+    }, value)
+  const picker = page.getByTestId('import-scan-files')
+  await stage('load')
+  await picker.setInputFiles(sample)
+  await expect(page.getByTestId('scan-item-waiting-assets')).toBeVisible()
+  await expect(root).toHaveAttribute('data-closed', '1')
+  await stage('delay')
+  await page.getByTestId('scan-retry').click()
+  await expect(root).toHaveAttribute('data-read', 'pending', { timeout: 30000 })
+  await expect(root).toHaveAttribute('data-normalized', 'yes')
+  await page.getByTestId('scan-cancel-btn').click()
+  await expect(root).toHaveAttribute('data-closed', '2')
+  await page.evaluate(() => window.dispatchEvent(new Event('finish-read')))
+  await expect(root).toHaveAttribute('data-read', 'done')
+  await expect(root).not.toHaveAttribute('data-sent', /.+/)
+  await stage('recognize')
+  await picker.setInputFiles(sample)
+  await expect(page.getByTestId('scan-item-failed')).toBeVisible()
+  await expect(root).toHaveAttribute('data-closed', '3')
+  await page.getByTestId('scan-item-discard-btn').click()
+  await stage('fallback')
+  await picker.setInputFiles(sample)
+  await expect(page.getByTestId('scan-item-ready')).toBeVisible({ timeout: 30000 })
+  await expect(root).toHaveAttribute('data-closed', '4')
+  await expect(root).toHaveAttribute('data-sent', '2')
+  await expect(root).not.toHaveAttribute('data-unhandled', 'yes')
+  expect(errors).toEqual([])
+  await page.getByTestId('scan-clear-all-btn').click()
+  await expect(page.getByTestId('scan-import-panel')).toHaveAttribute('data-temp-url-count', '0')
+})
 
 test('@webkit #49 dropped inventory keeps PDFs independent and retry never grants consent', async () => {
   session = await launch(profile)
