@@ -1,5 +1,6 @@
 import type { Table } from 'dexie'
 
+import { checkRestoreTags } from '@/backup/archived-conflicts'
 import type { BackupRestoreCommitPlan, PlannedDelete, PlannedEntityRevCheck } from '@/backup/plan'
 import { utf8Bytes } from '@/bootstrap/snapshot'
 
@@ -8,6 +9,7 @@ import type { Mutation } from '../../../shared/mutations'
 import { libraryTables, type OutboxEntry, type SongRecord } from '../records'
 
 import { ACCOUNT_LOCK } from './access'
+import { readConflictChecks } from './live'
 import type { WriteDeps } from './operations'
 import { BACKUP_PREFERENCE_KEYS, PREFERENCE_SCHEMAS } from './preferences'
 import { bodyOf, localRevOf, recordOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
@@ -120,6 +122,18 @@ export async function restoreBackup(
 
         // 2. Verify bidirectional preconditions before writing any row (AM4, AM15, AM16).
         const pre = plan.preconditions
+        if (
+          pre.requireEmpty &&
+          [songsAll, arrsAll, setlistsAll, entriesAll, tagsAll, songTagsAll].some(
+            (rows) => rows.length > 0,
+          )
+        ) {
+          throw new RestoreChanged('target no longer empty')
+        }
+        const checks = await readConflictChecks(db, pre.conflictTargets, pre.hasOrdinaryTags)
+        if (JSON.stringify(checks) !== JSON.stringify(pre.conflictChecks)) {
+          throw new RestoreChanged('conflict history or reserved tags changed')
+        }
         verifyLiveRevs(songsById, pre.liveSongs)
         verifyLiveRevs(arrsById, pre.liveArrangements)
         verifyLiveRevs(setlistsById, pre.liveSetlists)
@@ -143,6 +157,10 @@ export async function restoreBackup(
 
         if (!sameIdSet(liveTags, pre.fullLiveIds.tags)) {
           throw new RestoreChanged('live tags changed')
+        }
+        const { blockedLabels } = checkRestoreTags(checks, tagsById, plan.tags, plan.deletes.tags)
+        if (blockedLabels.size > 0) {
+          throw new RestoreInvalid('reserved tag label')
         }
         if (pre.fullLiveIds.songs !== null && !sameIdSet(liveSongs, pre.fullLiveIds.songs)) {
           throw new RestoreChanged('live songs changed')

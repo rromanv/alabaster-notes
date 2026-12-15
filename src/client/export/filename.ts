@@ -24,7 +24,8 @@ export function sanitizeFilename(base: string, fallback: string): string {
   // `CON`, and `CON.live` too: Windows reserves the part before the first dot (AM15).
   const stem = name.split('.')[0] ?? name
   if (RESERVED.test(stem)) name = `${stem}_${name.slice(stem.length)}`
-  return name
+  // Repair only the derived path, before deduplication. Manifest metadata stays verbatim.
+  return name.replace(/\p{Cs}/gu, '\uFFFD')
 }
 
 /** The base name for an arrangement: its song title, plus its name when the song has several. */

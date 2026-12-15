@@ -1,4 +1,4 @@
-import { titleKey } from '@/bootstrap/project'
+import { foldKey, titleKey } from '@/bootstrap/project'
 import type { ArrangementRecord, SongRecord, SongTagRecord, TagRecord } from '@/db/records'
 import { readHeader } from '@/music/light'
 
@@ -33,10 +33,19 @@ export interface TagSpellingVariant {
 
 export interface TagSpellingGroup {
   readonly key: string
+  readonly duplicate: boolean
   readonly suggested: string
   readonly totalSongs: number
   readonly tagIds: readonly string[]
   readonly variants: readonly TagSpellingVariant[]
+}
+
+export interface DuplicateTagLinks {
+  readonly songId: string
+  readonly title: string
+  readonly tagId: string
+  readonly label: string
+  readonly links: readonly Pick<SongTagRecord, 'id' | 'localRev'>[]
 }
 
 export interface AuditSongRef {
@@ -48,6 +57,7 @@ export interface AuditSongRef {
 export interface CatalogAuditReport {
   readonly artistGroups: readonly ArtistSpellingGroup[]
   readonly tagGroups: readonly TagSpellingGroup[]
+  readonly duplicateTagLinks: readonly DuplicateTagLinks[]
   readonly missingKey: readonly AuditSongRef[]
   readonly missingArtist: readonly AuditSongRef[]
 }
@@ -184,33 +194,42 @@ export function auditCatalog(snapshot: CatalogAuditSnapshot): CatalogAuditReport
   })
 
   const liveTags = snapshot.tags.filter((tag) => tag.deletedAt === null)
-  const songIdsByTag = new Map<string, Set<string>>()
+  const linksByTag = new Map<string, Map<string, SongTagRecord[]>>()
   for (const link of snapshot.songTags) {
     if (link.deletedAt !== null || !liveSongById.has(link.songId)) continue
-    let set = songIdsByTag.get(link.tagId)
-    if (set === undefined) {
-      set = new Set<string>()
-      songIdsByTag.set(link.tagId, set)
+    let songs = linksByTag.get(link.tagId)
+    if (!songs) {
+      songs = new Map()
+      linksByTag.set(link.tagId, songs)
     }
-    set.add(link.songId)
+    const links = songs.get(link.songId)
+    if (links) links.push(link)
+    else songs.set(link.songId, [link])
   }
 
-  const tagBuckets = new Map<string, TagRecord[]>()
+  // A punctuation-insensitive suggestion (C, C++) must not expand a backup collision (C, c).
+  const folded = new Map<string, TagRecord[]>()
+  const duplicateTagLinks: DuplicateTagLinks[] = []
   for (const tag of liveTags) {
-    const key = spellingAuditKey(tag.label)
-    const list = tagBuckets.get(key)
-    if (list === undefined) tagBuckets.set(key, [tag])
+    for (const [songId, links] of linksByTag.get(tag.id) ?? []) {
+      const song = liveSongById.get(songId)
+      if (links.length < 2 || !song) continue
+      duplicateTagLinks.push({ songId, title: song.title, tagId: tag.id, label: tag.label, links })
+    }
+    const key = foldKey(tag.label)
+    const list = folded.get(key)
+    if (list === undefined) folded.set(key, [tag])
     else list.push(tag)
   }
 
   const tagGroups: TagSpellingGroup[] = []
-  for (const [key, tags] of tagBuckets) {
-    if (tags.length < 2) continue
+  function addTagGroup(key: string, tags: TagRecord[], duplicate: boolean): void {
+    if (tags.length < 2) return
     const groupSongs = new Set<string>()
     const variants: TagSpellingVariant[] = tags.map((tag) => {
-      const songs = songIdsByTag.get(tag.id)
+      const songs = linksByTag.get(tag.id)
       if (songs !== undefined) {
-        for (const id of songs) groupSongs.add(id)
+        for (const id of songs.keys()) groupSongs.add(id)
       }
       return {
         tagId: tag.id,
@@ -228,7 +247,8 @@ export function auditCatalog(snapshot: CatalogAuditSnapshot): CatalogAuditReport
     })
 
     tagGroups.push({
-      key,
+      key: `${duplicate ? 'duplicate' : 'spelling'}:${key}`,
+      duplicate,
       suggested: pickSuggestedSpelling(
         variants.map((variant) => ({ label: variant.label, count: variant.songCount })),
       ),
@@ -238,7 +258,21 @@ export function auditCatalog(snapshot: CatalogAuditSnapshot): CatalogAuditReport
     })
   }
 
+  const suggestions = new Map<string, TagRecord[]>()
+  for (const [key, tags] of folded) {
+    const single = tags[0]
+    if (tags.length > 1) addTagGroup(key, tags, true)
+    else if (single) {
+      const spelling = spellingAuditKey(single.label)
+      const group = suggestions.get(spelling)
+      if (group) group.push(single)
+      else suggestions.set(spelling, [single])
+    }
+  }
+  for (const [key, tags] of suggestions) addTagGroup(key, tags, false)
+
   tagGroups.sort((a, b) => {
+    if (a.duplicate !== b.duplicate) return a.duplicate ? -1 : 1
     if (a.totalSongs !== b.totalSongs) return b.totalSongs - a.totalSongs
     return a.suggested.localeCompare(b.suggested, 'en')
   })
@@ -246,5 +280,5 @@ export function auditCatalog(snapshot: CatalogAuditSnapshot): CatalogAuditReport
   missingKey.sort((a, b) => a.title.localeCompare(b.title, 'en'))
   missingArtist.sort((a, b) => a.title.localeCompare(b.title, 'en'))
 
-  return { artistGroups, tagGroups, missingKey, missingArtist }
+  return { artistGroups, tagGroups, duplicateTagLinks, missingKey, missingArtist }
 }

@@ -1,7 +1,9 @@
 import { liveQuery, type Collection, type Dexie } from 'dexie'
 
+import type { BackupManifest } from '@/backup/schema'
 import { readBootstrapRecord, type BootstrapRecord } from '../library-status'
 import type { ManagedDatabase } from '../open'
+import { libraryDbName } from '../names'
 import {
   libraryTables,
   type ArrangementRecord,
@@ -386,7 +388,7 @@ export async function readOutboxToken(db: Dexie): Promise<OutboxToken> {
   return { count: rows.length, token }
 }
 
-export interface BackupRestoreSnapshot {
+interface BackupRows {
   readonly songs: ReadonlyMap<string, SongRecord>
   readonly arrangements: ReadonlyMap<string, ArrangementRecord>
   readonly setlists: ReadonlyMap<string, SetlistRecord>
@@ -396,12 +398,66 @@ export interface BackupRestoreSnapshot {
   readonly preferences: readonly PreferenceRecord[]
 }
 
-export interface FullBackupSnapshot extends BackupRestoreSnapshot {
+export interface FullBackupSnapshot extends BackupRows {
   readonly openConflicts: readonly ConflictRecord[]
 }
 
-/** Reads all 6 entity tables (including tombstones) + preferences in one consistent read-only tx. */
-export async function readBackupRestoreSnapshot(db: Dexie): Promise<BackupRestoreSnapshot> {
+export type ConflictTarget = Pick<ConflictRecord, 'id' | 'entityType' | 'entityId'>
+export interface ConflictCheck extends ConflictTarget {
+  readonly status: ConflictRecord['status']
+  readonly remoteDeleted: boolean
+  readonly remoteLabel: string | null
+}
+
+export interface BackupRestoreSnapshot extends BackupRows {
+  readonly conflictChecks: readonly ConflictCheck[]
+}
+
+/** Keep only the state that can affect this preview, never the history of chart bodies. */
+export async function readConflictChecks(
+  db: Dexie,
+  targets: readonly ConflictTarget[],
+  hasOrdinaryTags: boolean,
+): Promise<ConflictCheck[]> {
+  if (!hasOrdinaryTags && targets.length === 0) return []
+  const table = libraryTables(db).conflicts
+  const entities = new Set(targets.map((item) => `${item.entityType}:${item.entityId}`))
+  const hasTags = hasOrdinaryTags || targets.some((item) => item.entityType === 'tag')
+  const [matching, open] = await Promise.all([
+    table.bulkGet(targets.map((item) => item.id)),
+    table.where('status').equals('open').toArray(),
+  ])
+  const checks = new Map<string, ConflictCheck>()
+  for (const row of [...matching, ...open]) {
+    if (!row || libraryDbName(row.libraryId) !== db.name) continue
+    const { id, entityType, entityId, status, remote } = row
+    const tag = hasTags && entityType === 'tag' && status === 'open'
+    if (!tag && !entities.has(`${entityType}:${entityId}`)) continue
+    const remoteLabel =
+      tag &&
+      typeof remote === 'object' &&
+      remote !== null &&
+      'label' in remote &&
+      typeof remote.label === 'string'
+        ? remote.label
+        : null
+    checks.set(id, {
+      id,
+      entityType,
+      entityId,
+      status,
+      remoteDeleted: row.remoteDeleted === true,
+      remoteLabel,
+    })
+  }
+  return [...checks.values()].sort((left, right) => left.id.localeCompare(right.id))
+}
+
+/** Read the complete restore preview (including tombstones) in one transaction. */
+export async function readBackupRestoreSnapshot(
+  db: Dexie,
+  manifest: Pick<BackupManifest, 'openConflicts' | 'tags'>,
+): Promise<BackupRestoreSnapshot> {
   const tables = libraryTables(db)
   return db.transaction(
     'r',
@@ -413,19 +469,30 @@ export async function readBackupRestoreSnapshot(db: Dexie): Promise<BackupRestor
       tables.tags,
       tables.songTags,
       tables.preferences,
+      tables.conflicts,
     ],
     async () => {
-      const [songs, arrangements, setlists, setlistEntries, tags, songTags, preferences] =
-        await Promise.all([
-          tables.songs.toArray(),
-          tables.arrangements.toArray(),
-          tables.setlists.toArray(),
-          tables.setlistEntries.toArray(),
-          tables.tags.toArray(),
-          tables.songTags.toArray(),
-          tables.preferences.toArray(),
-        ])
+      const [
+        songs,
+        arrangements,
+        setlists,
+        setlistEntries,
+        tags,
+        songTags,
+        preferences,
+        conflictChecks,
+      ] = await Promise.all([
+        tables.songs.toArray(),
+        tables.arrangements.toArray(),
+        tables.setlists.toArray(),
+        tables.setlistEntries.toArray(),
+        tables.tags.toArray(),
+        tables.songTags.toArray(),
+        tables.preferences.toArray(),
+        readConflictChecks(db, manifest.openConflicts, manifest.tags.length > 0),
+      ])
       return {
+        conflictChecks,
         songs: new Map(songs.map((row) => [row.id, row])),
         arrangements: new Map(arrangements.map((row) => [row.id, row])),
         setlists: new Map(setlists.map((row) => [row.id, row])),

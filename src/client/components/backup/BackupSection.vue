@@ -2,6 +2,7 @@
 import { HardDriveDownload } from '@lucide/vue'
 import { computed, ref, useTemplateRef } from 'vue'
 
+import { backupErrorCopy } from '@/backup/errors'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import { Button } from '@/components/ui/button'
@@ -59,18 +60,6 @@ async function prepareFullBackup(): Promise<PreparedFile | null> {
     draftSuffix: t('backup.draftSuffix'),
   })
   return result.file
-}
-
-function backupErrorCopy(error: unknown): string {
-  if (
-    error !== null &&
-    typeof error === 'object' &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'draftTooLarge'
-  ) {
-    return t('backup.error.draftTooLarge')
-  }
-  return t('backup.creationFailed')
 }
 
 async function onBackupHanded(): Promise<void> {

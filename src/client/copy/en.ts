@@ -758,6 +758,8 @@ export const proposed = {
   'setlist.exportNoteWithMissing.other':
     'Exports this setlist as a portable bundle, not a full library backup. {count} missing entries have no chart file included.',
   'setlist.exportTooLarge': 'This setlist is too large to export as one bundle.',
+  'setlist.exportInvalidText':
+    'Export stopped because a chart in this setlist contains invalid or unreadable text. No bundle was exported. Correct the chart and export again.',
   'setlist.copySuffix': '(copy)',
   'setlist.importedSuffix': '(imported)',
   'setlist.archivedBadge': 'Archived',
@@ -957,6 +959,46 @@ export const proposed = {
   'backup.restoreAction': 'Restore From Backup…',
   'backup.copySuffix': '(from backup)',
   'backup.draftSuffix': '(backup draft)',
+  'backup.archived.heading': 'Sync conflicts in this backup',
+  'backup.archived.guidance':
+    'Recovered song and setlist copies include details only, without arrangements or entries. Arrangements save in new drafts, and tags save on their own. Recovered items save as new changes and can sync.',
+  'backup.archived.include.one': 'Also recover 1 conflict version',
+  'backup.archived.include.other': 'Also recover {count} conflict versions',
+  'backup.archived.none': 'No additional versions to recover',
+  'backup.archived.local': 'Exporting device',
+  'backup.archived.remote': 'Other device at export',
+  'backup.archived.previous': 'Previous',
+  'backup.archived.next': 'Next',
+  'backup.archived.different': 'Different',
+  'backup.archived.missing': 'Missing',
+  'backup.archived.createdAt': 'Recorded',
+  'backup.archived.savedArrangementName': 'Saved arrangement name',
+  'backup.archived.savedSongTitle': 'Saved song title',
+  'backup.archived.recoveredSuffix': '(recovered)',
+  'backup.archived.open': 'Unresolved on this device',
+  'backup.archived.resolved': 'Resolved on this device',
+  'backup.archived.noChanges': 'No changes',
+  'backup.archived.exportError':
+    'A sync conflict can’t be saved safely in a backup. Resolve your sync conflicts first, then try exporting again.',
+  'backup.archived.textError':
+    'A chart or draft contains invalid text that can’t be saved in a backup. Review and correct the text, then try again.',
+  'backup.archived.included': 'In library or restore',
+  'backup.archived.ordinaryCopy': 'Copied by ordinary restore',
+  'backup.archived.keptExisting': 'Existing version kept',
+  'backup.archived.skippedDeleted': 'Skipped — kept deleted',
+  'backup.archived.deleted': 'Deleted — nothing to recover',
+  'backup.archived.relationship': 'Links follow ordinary restore only',
+  'backup.archived.reserved': 'An unresolved sync conflict may use this tag; stays in the backup',
+  'backup.archived.spelling':
+    'An equivalent tag is in your library or this restore selection; this spelling stays in the backup',
+  'backup.archived.skipped': 'Not selected',
+  'backup.archived.duplicate': 'Same as another selected version',
+  'backup.archived.copy': 'New standalone copy',
+  'backup.archived.draft': 'Arrangement in a new draft',
+  'backup.error.duplicateTagLinks':
+    'Full backup export stopped because the same tag is linked to a song more than once, which can happen after syncing. No backup was exported. Open Settings → Review catalog → Duplicate tag links, review each affected pair, choose Keep one link, then try exporting again.',
+  'backup.error.duplicateTags':
+    'Full backup export stopped because your songbook has duplicate tag names, which can happen after syncing. No backup was exported. Open Settings → Review catalog → Tag spellings, review the groups marked “Duplicate — blocks full backup” first, then choose Unify only on those groups and try again.',
   'backup.error.draftTooLarge':
     'One unsaved draft is too large for a full backup. Save or trim it first, or export a copy of that chart.',
   'backup.restore.title': 'Restore From Backup',
@@ -995,6 +1037,8 @@ export const proposed = {
     'Songs: +{songsAdded} / ~{songsUpdated} / -{songsRemoved} · Arrangements: +{arrAdded} / ~{arrUpdated} / -{arrRemoved} · Setlists: +{setlistsAdded} / ~{setlistsUpdated} / -{setlistsRemoved} · Setlist entries: +{entriesAdded} / ~{entriesUpdated} / -{entriesRemoved} · Tags: +{tagsAdded} / ~{tagsUpdated} / -{tagsRemoved} · Tag links: +{linksAdded} / -{linksRemoved}',
   'backup.restore.confirm': 'Restore Backup',
   'backup.restore.confirmReplace': 'Replace Songbook',
+  'backup.restore.tagConflict':
+    'With an unresolved tag conflict on this device, restoring this selection could cause duplicate tag names (including if you later choose Save as New Copy). This entire restore selection is blocked. Resolve any tag conflicts first, then review the restore again.',
   'backup.restore.stalePreview':
     'Your songbook changed while this preview was open. Review the updated summary and confirm again.',
   'backup.restore.error.setlistBundle':
@@ -1526,6 +1570,13 @@ export const proposed = {
   'audit.artistsHeading': 'Artist spellings',
   'audit.artistsEmpty': 'All artist spellings are consistent.',
   'audit.tagsHeading': 'Tag spellings',
+  'audit.duplicateTags': 'Duplicate — blocks full backup',
+  'audit.duplicateTagLinks': 'Duplicate tag links',
+  'audit.tagLinkHelp':
+    'Cleaning up each pair keeps the tag on the song once and removes only the extra links. Changes save on this device and sync when you’re online.',
+  'audit.keepOneLink': 'Keep one link',
+  'audit.tagLinkFixed': 'Kept one link for this song and tag.',
+  'audit.tagNameTaken': '“{name}” already belongs to another tag. Choose a different spelling.',
   'audit.tagsEmpty': 'All tag spellings are consistent.',
   'audit.missingKeyHeading': 'Songs missing a key',
   'audit.missingArtistHeading': 'Songs missing an artist',

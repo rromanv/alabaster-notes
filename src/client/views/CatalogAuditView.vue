@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ArrowLeft, CheckCircle2, ChevronRight, Sparkles, Tag, UserRound } from '@lucide/vue'
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
+import { foldKey } from '@/bootstrap/project'
 import LibraryGate from '@/components/LibraryGate.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
 import { Alert } from '@/components/ui/alert'
@@ -12,13 +13,14 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { format, formatPlural, t } from '@/copy'
 import { observe, readCatalogAuditSnapshot, type Observer } from '@/db/library/live'
-import { unifyArtistSpelling, unifyTagSpelling } from '@/db/library/operations'
+import { keepOneTagLink, unifyArtistSpelling, unifyTagSpelling } from '@/db/library/operations'
 import {
   auditCatalog,
   MAX_ARTIST_LENGTH,
   type ArtistSpellingGroup,
   type CatalogAuditReport,
   type CatalogAuditSnapshot,
+  type DuplicateTagLinks,
   type TagSpellingGroup,
 } from '@/library/catalog-audit'
 import { failureKey } from '@/library/messages'
@@ -38,6 +40,7 @@ const loading = ref(true)
 const readError = ref(false)
 const busyKey = ref<string | null>(null)
 const statusText = ref('')
+const statusMessage = useTemplateRef<HTMLElement>('statusMessage')
 const errorText = ref<string | null>(null)
 
 const artistDrafts = ref<Record<string, string>>({})
@@ -117,6 +120,7 @@ const allClear = computed(
     report.value !== null &&
     report.value.artistGroups.length === 0 &&
     report.value.tagGroups.length === 0 &&
+    report.value.duplicateTagLinks.length === 0 &&
     report.value.missingKey.length === 0 &&
     report.value.missingArtist.length === 0,
 )
@@ -131,6 +135,28 @@ function setArtistTarget(key: string, value: string): void {
 
 function tagTargetFor(group: TagSpellingGroup): string {
   return tagDrafts.value[group.key] ?? group.suggested
+}
+
+function tagNameToKeep(group: TagSpellingGroup): string {
+  const raw = tagTargetFor(group)
+  return group.variants.some((variant) => variant.label === raw) ? raw : raw.trim()
+}
+
+const tagNames = computed(
+  () => new Map(snapshot.value?.tags.map((tag) => [foldKey(tag.label), tag.label])),
+)
+
+function outsideTag(group: TagSpellingGroup): string | undefined {
+  if (!group.duplicate) return undefined
+  const target = tagNameToKeep(group)
+  if (target === '') return undefined
+  const key = foldKey(target)
+  return key === foldKey(group.suggested) ? undefined : tagNames.value.get(key)
+}
+
+function tagNameError(group: TagSpellingGroup): string | null {
+  const name = outsideTag(group)
+  return name === undefined ? null : format('audit.tagNameTaken', { name })
 }
 
 function setTagTarget(key: string, value: string): void {
@@ -213,9 +239,47 @@ async function onUnifyArtist(group: ArtistSpellingGroup): Promise<void> {
   }
 }
 
-async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
+async function onKeepOneLink(pair: DuplicateTagLinks, event: Event): Promise<void> {
   if (busyKey.value !== null || readiness.resuming) return
-  const target = tagTargetFor(group).trim()
+  const deps = owner.deps()
+  if (deps === null) {
+    errorText.value = t(failureKey('stale'))
+    return
+  }
+  const button = event.currentTarget
+  busyKey.value = `link:${pair.songId}:${pair.tagId}`
+  errorText.value = null
+  statusText.value = ''
+  try {
+    const result = await keepOneTagLink(deps, pair)
+    if (owner.deps() === null) return
+    if (result.kind !== 'ok') {
+      if (result.kind === 'changed') {
+        errorText.value = t('sync.conflict.changedRetry')
+        await refreshNow(deps.session.libraryId)
+      } else {
+        errorText.value = t(failureKey(result.kind))
+      }
+      return
+    }
+    const hadFocus = document.activeElement === button
+    statusText.value = t('audit.tagLinkFixed')
+    await refreshNow(deps.session.libraryId)
+    await nextTick()
+    if (
+      hadFocus &&
+      (document.activeElement === button || document.activeElement === document.body)
+    ) {
+      statusMessage.value?.focus()
+    }
+  } finally {
+    busyKey.value = null
+  }
+}
+
+async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
+  if (busyKey.value !== null || readiness.resuming || outsideTag(group) !== undefined) return
+  const target = tagNameToKeep(group)
   if (target === '' || target.length > LIMITS.tag) {
     errorText.value = t('audit.invalidTag')
     return
@@ -227,8 +291,14 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
   }
   busyKey.value = `tag:${group.key}`
   errorText.value = null
+  statusText.value = ''
   try {
-    const result = await unifyTagSpelling(deps, group.tagIds, target)
+    const result = await unifyTagSpelling(deps, group, target)
+    if (result.kind === 'changed') {
+      errorText.value = t('sync.conflict.changedRetry')
+      await refreshNow(deps.session.libraryId)
+      return
+    }
     if (result.kind !== 'ok') {
       errorText.value = t(failureKey(result.kind))
       return
@@ -280,6 +350,8 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
       <LiveRegion :text="statusText" class="sr-only" />
       <p
         v-if="statusText !== ''"
+        ref="statusMessage"
+        tabindex="-1"
         class="rounded-xl border bg-card px-4 py-3 text-sm text-card-foreground"
         data-testid="audit-status"
       >
@@ -316,6 +388,49 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
       </div>
 
       <template v-else-if="report !== null">
+        <section
+          v-if="report.duplicateTagLinks.length > 0"
+          aria-labelledby="audit-links-heading"
+          class="flex flex-col gap-2"
+          data-testid="audit-tag-links"
+        >
+          <h2 id="audit-links-heading" class="flex items-center gap-2 text-sm font-semibold">
+            <Tag class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span>{{ t('audit.duplicateTagLinks') }}</span>
+            <Badge variant="secondary" class="tabular-nums">{{
+              report.duplicateTagLinks.length
+            }}</Badge>
+          </h2>
+          <p class="text-sm text-muted-foreground">{{ t('audit.tagLinkHelp') }}</p>
+          <ul class="divide-y divide-border rounded-xl border bg-card">
+            <li
+              v-for="(pair, index) in report.duplicateTagLinks"
+              :key="`${pair.songId}:${pair.tagId}`"
+              class="flex flex-wrap items-center justify-between gap-3 p-4"
+            >
+              <div :id="`audit-link-${index}`" class="min-w-0 text-sm wrap-anywhere">
+                <p>
+                  {{ t('sync.field.song') }}: <bdi>{{ pair.title }}</bdi>
+                </p>
+                <p>
+                  {{ t('sync.field.tag') }}: <bdi class="whitespace-pre-wrap">{{ pair.label }}</bdi>
+                </p>
+              </div>
+              <Button
+                type="button"
+                class="max-w-full whitespace-normal"
+                :aria-describedby="`audit-link-${index}`"
+                :aria-disabled="busyKey !== null || readiness.resuming"
+                :aria-busy="busyKey === `link:${pair.songId}:${pair.tagId}`"
+                data-testid="audit-keep-one-link"
+                @click="onKeepOneLink(pair, $event)"
+              >
+                {{ t('audit.keepOneLink') }}
+              </Button>
+            </li>
+          </ul>
+        </section>
+
         <section
           aria-labelledby="audit-artists-heading"
           class="flex flex-col gap-2"
@@ -412,11 +527,14 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
           </p>
           <ul v-else class="divide-y divide-border rounded-xl border bg-card">
             <li
-              v-for="group in report.tagGroups"
+              v-for="(group, index) in report.tagGroups"
               :key="group.key"
               class="flex flex-col gap-3 p-4"
               data-testid="audit-tag-group"
             >
+              <Badge v-if="group.duplicate" variant="secondary" data-testid="audit-duplicate-tags">
+                {{ t('audit.duplicateTags') }}
+              </Badge>
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="min-w-0 text-sm font-medium wrap-anywhere">{{ group.suggested }}</span>
                 <span class="text-xs text-muted-foreground tabular-nums">
@@ -437,7 +555,7 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
                   :disabled="busyKey !== null"
                   @click="setTagTarget(group.key, variant.label)"
                 >
-                  <span>{{ variant.label }}</span>
+                  <span class="whitespace-pre-wrap">{{ variant.label }}</span>
                   <span class="text-xs opacity-80 tabular-nums">{{ variant.songCount }}</span>
                 </Button>
               </div>
@@ -448,6 +566,8 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
                   </span>
                   <Input
                     :model-value="tagTargetFor(group)"
+                    :aria-invalid="outsideTag(group) !== undefined"
+                    :aria-describedby="`audit-tag-error-${index}`"
                     :disabled="busyKey !== null"
                     :maxlength="LIMITS.tag"
                     class="min-h-11"
@@ -458,11 +578,21 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
                 <Button
                   type="submit"
                   class="min-h-11 shrink-0"
-                  :disabled="busyKey !== null || tagTargetFor(group).trim() === ''"
+                  :disabled="
+                    busyKey !== null ||
+                    tagNameToKeep(group) === '' ||
+                    outsideTag(group) !== undefined
+                  "
                   data-testid="audit-tag-unify"
                 >
                   {{ busyKey === `tag:${group.key}` ? t('audit.unifying') : t('audit.unify') }}
                 </Button>
+                <LiveRegion
+                  :id="`audit-tag-error-${index}`"
+                  role="alert"
+                  :text="tagNameError(group)"
+                  class="w-full text-sm wrap-anywhere text-destructive"
+                />
               </form>
             </li>
           </ul>

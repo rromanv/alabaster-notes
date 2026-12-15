@@ -156,6 +156,11 @@ export function t(key: CopyKey): string {
   return CATALOGS[currentLocale.value][key]
 }
 
+/** Recognize generated labels saved before an interface language change. */
+export function translationsOf(key: CopyKey): readonly string[] {
+  return APP_LOCALES.map((locale) => CATALOGS[locale][key])
+}
+
 export function placeholders(key: CopyKey): string[] {
   return extractPlaceholders(CATALOGS[currentLocale.value][key])
 }

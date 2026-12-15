@@ -632,6 +632,12 @@ async function prepareExport(): Promise<PreparedFile | null> {
   }
 }
 
+function exportErrorCopy(error: unknown): string {
+  return error instanceof SetlistBundleError && error.code === 'invalidText'
+    ? t('setlist.exportInvalidText')
+    : t('export.failed')
+}
+
 function startExport(): void {
   exportPanel.value?.start(prepareExport)
 }
@@ -938,6 +944,7 @@ function onExportDismiss(): void {
           :owner-key="exportOwner"
           :label="t('setlist.exportBundle')"
           :prepare="prepareExport"
+          :error-copy="exportErrorCopy"
           :note="exportNote"
           triggered
           @dismiss="onExportDismiss"

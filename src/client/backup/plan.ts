@@ -1,5 +1,6 @@
 import { foldKey } from '@/bootstrap/project'
-import type { BackupRestoreSnapshot } from '@/db/library/live'
+import { utf8Bytes } from '@/bootstrap/snapshot'
+import type { BackupRestoreSnapshot, ConflictCheck, ConflictTarget } from '@/db/library/live'
 import type { BackupPreferences } from '@/db/library/preferences'
 import { localRevOf } from '@/db/library/records'
 import type {
@@ -11,7 +12,9 @@ import type {
   TagRecord,
 } from '@/db/records'
 
+import { MAX_BODY_BYTES } from '../../shared/entities'
 import { fitUtf16, LIMITS } from '../../shared/limits'
+import { planArchivedConflicts, type ArchivedPair } from './archived-conflicts'
 
 import {
   fitArrangementNameForBody,
@@ -30,6 +33,8 @@ export interface BackupRestoreOptions {
   readonly conflictStrategy: BackupConflictStrategy
   readonly restorePreferences: boolean
   readonly includeUnresolvedEdits: boolean
+  readonly includeArchivedConflicts?: boolean
+  readonly recoveredSuffix?: string
   readonly copySuffix: string
   readonly draftSuffix: string
 }
@@ -40,6 +45,10 @@ export interface ConflictPreviewItem {
 }
 
 export interface BackupRestorePreview {
+  readonly archived: readonly ArchivedPair[]
+  readonly blockedByTagConflict: boolean
+  readonly recoverableArchivedCount: number
+  readonly includeArchivedConflicts: boolean
   readonly exportedAt: string
   readonly backupCounts: {
     readonly songs: number
@@ -216,6 +225,10 @@ export interface BackupRestoreCommitPlan {
   readonly preferences: BackupPreferences | null
   /** Bidirectional stale-preview preconditions checked before ANY write runs (AM4, AM15, AM16). */
   readonly preconditions: {
+    readonly requireEmpty: boolean
+    readonly hasOrdinaryTags: boolean
+    readonly conflictTargets: readonly ConflictTarget[]
+    readonly conflictChecks: readonly ConflictCheck[]
     readonly liveSongs: readonly PlannedEntityRevCheck[]
     readonly liveArrangements: readonly PlannedEntityRevCheck[]
     readonly liveSetlists: readonly PlannedEntityRevCheck[]
@@ -244,7 +257,7 @@ export interface BackupRestoreCommitPlan {
     readonly songTagPairsBySong: readonly PlannedSongTagPairsCheck[]
     readonly linkedTargets: readonly PlannedLinkTargetCheck[]
     readonly missingTargets: readonly PlannedMissingTargetCheck[]
-    /** Full live ID sets checked in Replace mode (and live tags always checked in Merge mode). */
+    /** Replace and archived recovery depend on full membership; tags are always checked. */
     readonly fullLiveIds: {
       readonly songs: readonly string[] | null
       readonly arrangements: readonly string[] | null
@@ -258,6 +271,21 @@ export interface BackupRestoreCommitPlan {
 }
 
 // Equality & body-budget helpers ---------------------------------------------------------------
+
+function copyTitle(song: BackupSong, suffix: string): string {
+  const title = fitUtf16(`${song.title} ${suffix}`, LIMITS.title)
+  const body = {
+    title,
+    language: song.language,
+    isFavorite: song.isFavorite,
+    isDraft: song.isDraft,
+    isArchived: song.isArchived,
+    alternateTitle: song.alternateTitle ?? undefined,
+    notes: song.notes ?? undefined,
+    sourceReference: song.sourceReference ?? undefined,
+  }
+  return utf8Bytes(JSON.stringify(body)) <= MAX_BODY_BYTES ? title : song.title
+}
 
 function songMatches(local: SongRecord, backup: BackupSong): boolean {
   return (
@@ -597,7 +625,7 @@ export function buildBackupRestorePlan(
             kind: 'create',
             id: copyId,
             expectedLocalRev: null,
-            title: fitUtf16(`${bSong.title} ${options.copySuffix}`, LIMITS.title),
+            title: copyTitle(bSong, options.copySuffix),
             alternateTitle: bSong.alternateTitle,
             language: bSong.language,
             notes: bSong.notes,
@@ -1197,7 +1225,9 @@ export function buildBackupRestorePlan(
     }
   }
 
+  const setlistIdMap = new Map<string, string>()
   for (const bSl of manifest.setlists) {
+    setlistIdMap.set(bSl.id, bSl.id)
     const orderedBackup = [...(backupEntriesBySetlist.get(bSl.id) ?? [])].sort(byEntryOrder)
     const existingAll = local.setlists.get(bSl.id)
     const existingLive = liveSetlists.get(bSl.id)
@@ -1223,6 +1253,7 @@ export function buildBackupRestorePlan(
       } else if (existingAll !== undefined) {
         tombSetlists.add(bSl.id)
         const id = allocId(usedSetlistIds)
+        setlistIdMap.set(bSl.id, id)
         survivingSetlistIds.add(id)
         setlistsOut.push({
           kind: 'create',
@@ -1286,6 +1317,7 @@ export function buildBackupRestorePlan(
           survivingSetlistIds.add(existingLive.id)
           for (const e of existingLocalEntries) survivingEntryIds.add(e.id)
           const copyId = allocId(usedSetlistIds)
+          setlistIdMap.set(bSl.id, copyId)
           survivingSetlistIds.add(copyId)
           setlistsOut.push({
             kind: 'create',
@@ -1320,6 +1352,7 @@ export function buildBackupRestorePlan(
     } else if (existingAll !== undefined) {
       tombSetlists.add(bSl.id)
       const id = allocId(usedSetlistIds)
+      setlistIdMap.set(bSl.id, id)
       survivingSetlistIds.add(id)
       setlistsOut.push({
         kind: 'create',
@@ -1394,8 +1427,75 @@ export function buildBackupRestorePlan(
     }
   }
 
+  const conflictTargets = manifest.openConflicts.map(({ id, entityType, entityId }) => ({
+    id,
+    entityType,
+    entityId,
+  }))
+  const fresh =
+    localEmpty &&
+    local.conflictChecks.length === 0 &&
+    [
+      local.songs,
+      local.arrangements,
+      local.setlists,
+      local.setlistEntries,
+      local.tags,
+      local.songTags,
+    ].every((rows) => rows.size === 0)
+  const includeArchivedConflicts = options.includeArchivedConflicts ?? fresh
+  const archived = planArchivedConflicts(parsed, local, {
+    songs: songsOut,
+    arrangements: arrsOut,
+    setlists: setlistsOut,
+    tags: tagsOut,
+    entries: entriesOut,
+    deletedEntries: delEntries,
+    deletedTags: delTags,
+    songTags: songTagsOut,
+    deletedSongTags: delSongTags,
+    songIdMap,
+    arrIdMap,
+    setlistIdMap,
+    mode,
+    include: includeArchivedConflicts,
+    suffix: options.recoveredSuffix ?? options.draftSuffix,
+    newId,
+  })
+  const recovering = includeArchivedConflicts && archived.recoverableArchivedCount > 0
+  const pinMembership =
+    mode === 'replace' || (includeArchivedConflicts && conflictTargets.length > 0)
+  if (conflictTargets.length > 0) {
+    const checks = {
+      song: [local.songs, absentSongs, tombSongs],
+      arrangement: [local.arrangements, absentArrs, tombArrs],
+      setlist: [local.setlists, absentSetlists, tombSetlists],
+      setlistEntry: [local.setlistEntries, absentEntries, tombEntries],
+      tag: [local.tags, absentTags, tombTags],
+      songTag: [local.songTags, absentSongTags, tombSongTags],
+    } as const
+    function pin(type: keyof typeof checks, id: string): void {
+      const [rows, absent, tombstones] = checks[type]
+      const row = rows.get(id)
+      if (!row) absent.add(id)
+      else if (row.deletedAt !== null) tombstones.add(id)
+    }
+    for (const conflict of manifest.openConflicts) {
+      pin(conflict.entityType, conflict.entityId)
+      if (conflict.entityType === 'arrangement') {
+        pin('song', conflict.local.songId)
+        pin('song', conflict.remote.songId)
+      }
+    }
+    for (const item of songsOut) if (item.kind === 'create') absentSongs.add(item.id)
+    for (const item of arrsOut) if (item.kind === 'create') absentArrs.add(item.id)
+    for (const item of setlistsOut) if (item.kind === 'create') absentSetlists.add(item.id)
+    for (const item of tagsOut) if (item.kind === 'create') absentTags.add(item.id)
+  }
   const prefCount = Object.keys(preferences).length
   const preview: BackupRestorePreview = {
+    ...archived,
+    includeArchivedConflicts,
     exportedAt: manifest.exportedAt,
     backupCounts: {
       songs: manifest.songs.length,
@@ -1460,6 +1560,10 @@ export function buildBackupRestorePlan(
     },
     preferences: options.restorePreferences && prefCount > 0 ? preferences : null,
     preconditions: {
+      requireEmpty: recovering && fresh,
+      hasOrdinaryTags: manifest.tags.length > 0,
+      conflictTargets,
+      conflictChecks: local.conflictChecks,
       liveSongs: revList(liveSongs),
       liveArrangements: revList(liveArrs),
       liveSetlists: revList(liveSetlists),
@@ -1487,12 +1591,12 @@ export function buildBackupRestorePlan(
       linkedTargets: [...linkedTargets.values()],
       missingTargets: [...missingTargets.values()],
       fullLiveIds: {
-        songs: mode === 'replace' ? [...liveSongs.keys()] : null,
-        arrangements: mode === 'replace' ? [...liveArrs.keys()] : null,
-        setlists: mode === 'replace' ? [...liveSetlists.keys()] : null,
-        setlistEntries: mode === 'replace' ? [...liveEntries.keys()] : null,
+        songs: pinMembership ? [...liveSongs.keys()] : null,
+        arrangements: pinMembership ? [...liveArrs.keys()] : null,
+        setlists: pinMembership ? [...liveSetlists.keys()] : null,
+        setlistEntries: pinMembership ? [...liveEntries.keys()] : null,
         tags: [...liveTags.keys()],
-        songTags: mode === 'replace' ? [...liveSongTags.keys()] : null,
+        songTags: pinMembership ? [...liveSongTags.keys()] : null,
       },
     },
     preview,

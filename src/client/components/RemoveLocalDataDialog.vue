@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 
+import { backupErrorCopy as exportErrorCopy } from '@/backup/errors'
 import type { RemoveLocalOutcome } from '@/bootstrap/runner'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
@@ -219,7 +220,7 @@ function backupErrorCopy(error: unknown): string {
     draftTooLargeHit.value = true
     return t('backup.error.draftTooLarge')
   }
-  return t('backup.creationFailed')
+  return exportErrorCopy(error)
 }
 
 async function onBackupHanded(): Promise<void> {
