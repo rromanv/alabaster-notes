@@ -12,7 +12,7 @@ import {
   readPendingLibraryDeletions,
   readProfile,
 } from '@/db/profiles'
-import { deviceTables } from '@/db/records'
+import { deviceTables, libraryTables } from '@/db/records'
 import { keep, resetUnsaved } from '@/editor/unsaved'
 import { PERFORMING_LOCK } from '@/pwa/protocol'
 
@@ -151,6 +151,146 @@ async function openTab(
 }
 
 describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
+  it('renews removal consent on indirect isolation drift without changing the physical queue', async () => {
+    const env = await enrolledLibrary()
+    const tab = await openTab(env.idb, fakeApi())
+    try {
+      const db = must(tab.runtime.library?.db)
+      const { arrangements, outbox, meta } = libraryTables(db)
+      const arrangementId = crypto.randomUUID()
+      await arrangements.add({
+        id: arrangementId,
+        libraryId: ALICE.library,
+        songId: crypto.randomUUID(),
+        name: 'Reference',
+        source: '',
+        revision: 1,
+        updatedAt: 1,
+        deletedAt: null,
+      })
+      await outbox.add({
+        ...env.session,
+        entityType: 'setlistEntry',
+        entityId: crypto.randomUUID(),
+        opId: crypto.randomUUID(),
+        baseRevision: null,
+        mutation: {
+          op: 'put',
+          body: {
+            setlistId: crypto.randomUUID(),
+            arrangementId,
+            position: 0,
+            keyOverride: null,
+            capoOverride: null,
+          },
+        },
+        status: 'pending',
+        attempts: 0,
+        createdAt: 1,
+      })
+      const rows = await outbox.toArray()
+      const original = must(await tab.runtime.readCurrentOutboxToken())
+      await arrangements.update(arrangementId, { libraryId: BOB.library })
+      expect(
+        await tab.runtime.removeLocalData(ALICE.id, ALICE.library, original.token, original.count),
+      ).toBe('ask-again')
+      expect(await databaseNames(env.idb.raw)).toContain(libraryDbName(ALICE.library))
+      expect((await readActiveProfile(must(tab.registry.db)))?.userId).toBe(ALICE.id)
+      expect(await outbox.toArray()).toEqual(rows)
+      const isolated = must(await tab.runtime.readCurrentOutboxToken())
+      expect(isolated.count).toBe(1)
+      expect(isolated.token).not.toBe(original.token)
+      expect(isolated.token).toMatch(/^[a-f0-9]{64}$/)
+      await meta.delete('bootstrap')
+      await meta.put({ key: 'sync', libraryId: BOB.library, value: {} })
+      expect(await tab.runtime.readCurrentOutboxToken()).toEqual(isolated)
+      await arrangements.update(arrangementId, { libraryId: ALICE.library })
+      expect(await tab.runtime.readCurrentOutboxToken()).toEqual(original)
+      expect(await outbox.toArray()).toEqual(rows)
+    } finally {
+      tab.close()
+      env.close()
+    }
+  })
+
+  it.each(['registry', 'library'])(
+    'attributes a failed removal preflight only to the %s that rejected',
+    async (source) => {
+      const env = await enrolledLibrary()
+      const tab = await openTab(env.idb, fakeApi())
+      try {
+        const library = must(tab.runtime.library)
+        const registryDb = must(tab.registry.db)
+        const db = must(library.db)
+        const error = new DOMException('read failed', 'UnknownError')
+        const fault =
+          source === 'registry'
+            ? vi.spyOn(deviceTables(registryDb).profiles, 'get').mockRejectedValueOnce(error)
+            : vi.spyOn(libraryTables(db).outbox, 'orderBy').mockImplementationOnce(() => {
+                throw error
+              })
+        expect(await tab.runtime.readCurrentOutboxToken()).toBeNull()
+        expect(fault).toHaveBeenCalledTimes(1)
+        fault.mockRestore()
+        expect(library.state).toBe(source === 'registry' ? 'open' : 'unavailable')
+        expect(tab.registry.state).toBe(source === 'registry' ? 'unavailable' : 'open')
+        if (source === 'registry') expect(library.db).toBe(db)
+        else expect(tab.registry.db).toBe(registryDb)
+        await tab.registry.open()
+        await tab.runtime.retryLibrary()
+        expect(await tab.runtime.readCurrentOutboxToken()).toEqual({ count: 0, token: '' })
+      } finally {
+        tab.close()
+        env.close()
+      }
+    },
+  )
+
+  it('keeps removal consent sensitive to all stored work without exposing another owner', async () => {
+    resetUnsaved()
+    const env = await enrolledLibrary()
+    const tab = await openTab(env.idb, fakeApi())
+    try {
+      const tables = libraryTables(must(tab.runtime.library?.db))
+      await tables.meta.put({ key: 'sync', libraryId: BOB.library, value: { lastSyncedAt: 1 } })
+      const isolatedId = crypto.randomUUID()
+      const seq = await tables.outbox.add({
+        opId: isolatedId,
+        userId: BOB.id,
+        libraryId: ALICE.library,
+        entityType: 'tag',
+        entityId: crypto.randomUUID(),
+        baseRevision: null,
+        mutation: { op: 'delete' },
+        status: 'pending',
+        attempts: 0,
+        createdAt: 3,
+      })
+      await tab.runtime.refresh()
+      expect(tab.state.library).toBe('complete')
+      expect(tab.state.outbox).toBe(0)
+      const before = must(await tab.runtime.readCurrentOutboxToken())
+      expect(before.count).toBe(1)
+      expect(before.token).toMatch(/^[0-9a-f]{64}$/)
+      expect(before.token).not.toContain(isolatedId)
+      expect(before.token).not.toContain(BOB.id)
+      await tables.outbox.update(seq, { opId: crypto.randomUUID() })
+      expect(
+        await tab.runtime.removeLocalData(ALICE.id, ALICE.library, before.token, before.count),
+      ).toBe('ask-again')
+      expect(tab.state.outbox).toBe(0)
+      const after = must(await tab.runtime.readCurrentOutboxToken())
+      expect(after.token).not.toBe(before.token)
+      expect(
+        await tab.runtime.removeLocalData(ALICE.id, ALICE.library, after.token, after.count),
+      ).toBe('removed')
+      expect(await databaseNames(env.idb.raw)).not.toContain(libraryDbName(ALICE.library))
+    } finally {
+      tab.close()
+      env.close()
+    }
+  })
+
   it('Sign Out navigates to /cdn-cgi/access/logout online, is no-op offline, and leaves IndexedDB untouched', async () => {
     resetUnsaved()
     const env = await enrolledLibrary()

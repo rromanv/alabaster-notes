@@ -69,6 +69,8 @@ export const useAccountStore = defineStore('account', () => {
   // Incremental sync & conflict recovery signals (C3 PLAN.md §3.3, AM15b).
   const syncPhase = ref<SyncPhase>('idle')
   const syncError = ref<SyncErrorReason>(null)
+  const isolatedWork = ref(false)
+  const ownershipStopped = ref(false)
   const syncRetryAfterAt = ref<number | null>(null)
   const retryCoolingDown = ref(false)
   const lastSyncedAt = ref<number | null>(null)
@@ -235,6 +237,8 @@ export const useAccountStore = defineStore('account', () => {
     removeDialogOpen,
     syncPhase,
     syncError,
+    isolatedWork,
+    ownershipStopped,
     syncRetryAfterAt,
     retryCoolingDown,
     lastSyncedAt,

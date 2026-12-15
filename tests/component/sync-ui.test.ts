@@ -4,15 +4,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 
 import NoticeContent from '@/components/NoticeContent.vue'
+import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import ConflictReviewDialog from '@/components/sync/ConflictReviewDialog.vue'
 import SyncSection from '@/components/sync/SyncSection.vue'
 import { format, t } from '@/copy/en'
-import type { ConflictRecord, OutboxEntry, SongRecord } from '@/db/records'
+import { readFullBackupSnapshot, readSyncSummary } from '@/db/library/live'
+import { updateSetlist } from '@/db/library/setlist-operations'
+import { resolveConflict } from '@/db/library/sync-operations'
+import { libraryTables, type ConflictRecord, type OutboxEntry, type SongRecord } from '@/db/records'
 import AppShell from '@/layouts/AppShell.vue'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 
+import { enrolledLibrary } from '../support/library-session'
 import { mountWithApp } from './mount'
 
 const ALICE = {
@@ -114,6 +119,7 @@ function seedStores(
     ]),
   )
   library.syncSummary = {
+    ownershipBlocked: false,
     pendingCount: options.pendingCount ?? 0,
     failedCount: options.failedEntries?.length ?? 0,
     failedEntries: options.failedEntries ?? [],
@@ -141,6 +147,362 @@ afterEach(() => {
 })
 
 describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & AppShell', () => {
+  it('compares the edit made during isolation and refuses a subsequent unseen revision', async () => {
+    const env = await enrolledLibrary()
+    try {
+      const { handle, access } = await env.connection()
+      const db = handle.db
+      if (db === null) throw new Error('Expected open fixture')
+      const { setlists, conflicts, outbox } = libraryTables(db)
+      const id = crypto.randomUUID()
+      const local = { name: 'List', notes: 'First version' }
+      const remote = { name: 'List', notes: 'Server version' }
+      const conflict = makeConflict({ entityId: id, entityType: 'setlist', local, remote })
+      await setlists.add({
+        ...local,
+        id,
+        libraryId: env.session.libraryId,
+        revision: 1,
+        localRev: 1,
+        updatedAt: 1,
+        deletedAt: null,
+      })
+      await conflicts.add(conflict)
+      const seq = await outbox.add({
+        ...env.session,
+        userId: crypto.randomUUID(),
+        entityType: 'setlist',
+        entityId: id,
+        opId: crypto.randomUUID(),
+        baseRevision: 1,
+        mutation: { op: 'put', body: local },
+        status: 'failed',
+        lastErrorCode: 'CONFLICT',
+        attempts: 1,
+        createdAt: 1,
+      })
+      const head = await outbox.get(seq)
+      const deps = { access, session: env.session, now: () => 2000 }
+      expect(
+        (await updateSetlist(deps, { setlistId: id, rev: 1, patch: { notes: 'Second version' } }))
+          .kind,
+      ).toBe('ok')
+      expect((await readSyncSummary(db, env.session)).openConflicts).toEqual([])
+      expect(await conflicts.get(conflict.id)).toEqual(conflict)
+      expect(await outbox.get(seq)).toEqual(head)
+      expect(await outbox.count()).toBe(2)
+      await outbox.update(seq, { userId: env.session.userId })
+      const { pinia, library } = seedStores({ online: false })
+      vi.spyOn(library, 'writeDeps').mockReturnValue(deps)
+      const summary = await readSyncSummary(db, env.session)
+      library.syncSummary = summary
+      const wrapper = mount(ConflictReviewDialog, {
+        props: { open: true },
+        attachTo: document.body,
+        global: { plugins: [pinia] },
+      })
+      try {
+        await flushPromises()
+        const localSide = () =>
+          document.querySelector('[data-testid="conflict-side-local"]')?.textContent
+        const chooseRemote = () => {
+          const button = document.querySelector<HTMLButtonElement>(
+            '[data-testid="conflict-keep-remote"]',
+          )
+          if (!button) throw new Error('Missing resolution action')
+          button.click()
+        }
+        expect(localSide()).toContain('Second version')
+        expect(localSide()).not.toContain('First version')
+        expect(summary.openConflicts[0]).toMatchObject({
+          localDeleted: false,
+          localUpdatedAt: 2000,
+        })
+        expect(summary.openConflictSnapshots.get(conflict.id)?.localRev).toBe(2)
+        expect(await conflicts.get(conflict.id)).toEqual(conflict)
+        expect(
+          (await updateSetlist(deps, { setlistId: id, rev: 2, patch: { notes: 'Third version' } }))
+            .kind,
+        ).toBe('ok')
+        const waiting = await outbox.toArray()
+        library.syncSummary = await readSyncSummary(db, env.session)
+        await nextTick()
+        chooseRemote()
+        await vi.waitFor(() => {
+          expect(document.body.textContent).toContain(t('sync.conflict.changedRetry'))
+        })
+        expect(localSide()).toContain('Third version')
+        expect(await outbox.toArray()).toEqual(waiting)
+        expect((await setlists.get(id))?.notes).toBe('Third version')
+        chooseRemote()
+        await vi.waitFor(async () => {
+          expect((await conflicts.get(conflict.id))?.status).toBe('resolved')
+        })
+        expect((await setlists.get(id))?.notes).toBe(remote.notes)
+        expect(await outbox.count()).toBe(0)
+      } finally {
+        wrapper.unmount()
+      }
+    } finally {
+      env.close()
+    }
+  })
+
+  it('keeps an unverifiable outgoing count unknown across retries and offers Switch only after recovery', async () => {
+    const { pinia, account, readiness } = seedStores()
+    account.mismatch = { userId: crypto.randomUUID(), email: 'other@example.test' }
+    account.isolatedWork = true
+    account.outbox = 0
+    readiness.library = 'incomplete'
+    const retry = vi.spyOn(readiness, 'retryStorage').mockResolvedValue(undefined)
+    const switching = vi.spyOn(account, 'switchAccount')
+    const wrapper = mount(SwitchAccountDialog, {
+      props: { open: true },
+      attachTo: document.body,
+      global: { plugins: [pinia] },
+    })
+    await flushPromises()
+    const buttons = () => [
+      ...document.querySelectorAll<HTMLButtonElement>('[data-testid="switch-dialog"] button'),
+    ]
+    const checkUnknown = () => {
+      expect(document.body.textContent).toContain(
+        format('account.switch.unsyncedUnknown', { owner: ALICE.email }),
+      )
+      expect(document.body.textContent).not.toContain(
+        format('account.switch.bodyIncomplete', { owner: ALICE.email }),
+      )
+      expect(document.querySelector('[data-testid="switch-confirm"]')).toBeNull()
+    }
+    checkUnknown()
+    const again = buttons().find((button) => button.textContent.trim() === t('action.tryAgain'))
+    if (!again) throw new Error('Missing count retry')
+    again.focus()
+    again.click()
+    await flushPromises()
+    checkUnknown()
+    expect(document.activeElement).toBe(again)
+    retry.mockImplementationOnce(() => {
+      readiness.library = 'complete'
+      account.outbox = 1
+      return Promise.resolve()
+    })
+    again.click()
+    await flushPromises()
+    expect(retry).toHaveBeenCalledTimes(2)
+    expect(switching).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain(
+      format('account.switch.unsynced', { owner: ALICE.email }),
+    )
+    expect(document.activeElement?.textContent.trim()).toBe(t('account.switch.confirm'))
+    wrapper.unmount()
+  })
+
+  it('renders only attributable conflicts and keeps isolated versions on the device', async () => {
+    const env = await enrolledLibrary()
+    try {
+      const { handle, access } = await env.connection()
+      const db = handle.db
+      if (db === null) throw new Error('Expected open fixture')
+      const tables = libraryTables(db)
+      const isolated = makeConflict({
+        libraryId: env.session.libraryId,
+        entityType: 'tag',
+        entityId: crypto.randomUUID(),
+        local: { label: 'Private marker' },
+        remote: { label: 'Hidden remote' },
+      })
+      const active = {
+        ...isolated,
+        id: crypto.randomUUID(),
+        entityId: crypto.randomUUID(),
+        local: { label: 'Active label', extra: 42 },
+        remote: { label: 'Active alternative' },
+      }
+      const hidden = [
+        { local: { label: 'Hidden local', userId: crypto.randomUUID() } },
+        { remote: { label: 'Hidden remote', libraryId: crypto.randomUUID() } },
+        { local: { label: 'Hidden envelope', revision: 3 } },
+      ].map((side) => ({
+        ...isolated,
+        id: crypto.randomUUID(),
+        entityId: crypto.randomUUID(),
+        ...side,
+      }))
+      await tables.conflicts.bulkAdd([isolated, ...hidden, active])
+      await tables.outbox.add({
+        libraryId: env.session.libraryId,
+        userId: crypto.randomUUID(),
+        opId: crypto.randomUUID(),
+        entityType: 'tag',
+        entityId: isolated.entityId,
+        baseRevision: 1,
+        mutation: { op: 'put', body: isolated.local },
+        status: 'failed',
+        lastErrorCode: 'CONFLICT',
+        attempts: 1,
+        createdAt: 5,
+      })
+      const summary = await readSyncSummary(db, env.session)
+      expect(summary.ownershipBlocked).toBe(true)
+      expect(summary.openConflicts).toEqual([active])
+      expect([...summary.openConflictSnapshots.keys()]).toEqual([active.id])
+      expect(JSON.stringify(summary)).not.toContain('Private marker')
+      expect((await readFullBackupSnapshot(access, env.session)).openConflicts).toEqual([active])
+      for (const conflict of hidden) {
+        expect(
+          await resolveConflict(
+            { access, session: env.session },
+            {
+              conflictId: conflict.id,
+              choice: 'use-server',
+              expectedLocalRev: null,
+              expectedLocalDeleted: true,
+              expectedRemoteRevision: 2,
+            },
+          ),
+        ).toEqual({ kind: 'failed' })
+        expect(await tables.conflicts.get(conflict.id)).toEqual(conflict)
+      }
+      const { pinia, library, account } = seedStores()
+      library.syncSummary = summary
+      account.isolatedWork = true
+      account.conflictCount = summary.openConflicts.length
+      const wrapper = mount(ConflictReviewDialog, {
+        props: { open: true },
+        attachTo: document.body,
+        global: { plugins: [pinia] },
+      })
+      await flushPromises()
+      expect(document.body.textContent).toContain('Active label')
+      expect(document.body.textContent).not.toContain('Private marker')
+      expect(document.body.textContent).not.toContain('Hidden remote')
+      expect(document.body.textContent).not.toContain('Hidden local')
+      expect(document.body.textContent).not.toContain('Hidden envelope')
+      await tables.outbox.add({
+        ...env.session,
+        userId: crypto.randomUUID(),
+        opId: crypto.randomUUID(),
+        entityType: 'tag',
+        entityId: active.entityId,
+        mutation: { op: 'delete' },
+        baseRevision: 1,
+        status: 'pending',
+        attempts: 0,
+        createdAt: 6,
+      })
+      library.syncSummary = await readSyncSummary(db, env.session)
+      await nextTick()
+      expect(document.body.textContent).not.toContain('Active label')
+      expect(document.body.textContent).not.toContain(t('sync.conflict.empty'))
+      expect(document.body.textContent).toContain(t('sync.error.server'))
+      expect(await tables.conflicts.get(active.id)).toEqual(active)
+      wrapper.unmount()
+      expect(await tables.conflicts.get(isolated.id)).toEqual(isolated)
+    } finally {
+      env.close()
+    }
+  })
+
+  it.each(['retry', 'discard', 'confirm owned discard', 'cancel'])(
+    'handles %s only for confirmed, still-owned rejected work',
+    async (action) => {
+      const env = await enrolledLibrary()
+      try {
+        const { handle, access } = await env.connection()
+        if (handle.db === null) throw new Error('Expected open fixture')
+        const { outbox } = libraryTables(handle.db)
+        const failed: OutboxEntry = {
+          ...env.session,
+          entityId: crypto.randomUUID(),
+          entityType: 'tag',
+          opId: crypto.randomUUID(),
+          baseRevision: 1,
+          mutation: { op: 'put', body: { label: 'Active' } },
+          status: 'failed',
+          attempts: 1,
+          createdAt: 1,
+          lastErrorCode: 'VALIDATION_FAILED',
+        }
+        const seq = await outbox.add(failed)
+        const { pinia, library, account } = seedStores({ failedEntries: [failed] })
+        library.session = env.session
+        vi.spyOn(library, 'writeDeps').mockReturnValue({ access, session: env.session })
+        const sync = vi.spyOn(account, 'syncNow')
+        const wrapper = mount(SyncSection, {
+          attachTo: document.body,
+          global: { plugins: [pinia], stubs: { RouterLink: true } },
+        })
+        if (action !== 'retry') {
+          await wrapper.get('[data-testid="sync-rejected-discard"]').trigger('click')
+          await flushPromises()
+        }
+        const refused = action === 'retry' || action === 'discard'
+        const userId = refused ? crypto.randomUUID() : env.session.userId
+        if (refused) await outbox.update(seq, { userId })
+        if (action === 'retry')
+          await wrapper.get('[data-testid="sync-rejected-retry"]').trigger('click')
+        else {
+          const button = [
+            ...document.querySelectorAll<HTMLButtonElement>(
+              '[data-testid="confirm-dialog"] button',
+            ),
+          ].find(
+            (element) =>
+              element.textContent.trim() ===
+              t(action === 'cancel' ? 'action.cancel' : 'action.discardAndReload'),
+          )
+          if (!button) throw new Error('Missing discard confirmation')
+          button.click()
+          await flushPromises()
+        }
+        if (action === 'confirm owned discard') {
+          await vi.waitFor(() => {
+            expect(sync).toHaveBeenCalledTimes(1)
+          })
+          expect(await outbox.get(seq)).toBeUndefined()
+        } else {
+          if (refused)
+            await vi.waitFor(() => {
+              expect(wrapper.get('[data-testid="sync-announcement"]').text()).toBe(
+                t('sync.rejected.actionFailed'),
+              )
+            })
+          expect(sync).not.toHaveBeenCalled()
+          expect(await outbox.get(seq)).toEqual({ ...failed, seq, userId })
+        }
+        wrapper.unmount()
+      } finally {
+        env.close()
+      }
+    },
+  )
+
+  it('keeps an ownership stop visible after performance without disabling manual recovery', async () => {
+    const { pinia, account, readiness } = seedStores()
+    account.lastSyncedAt = 100
+    account.isolatedWork = true
+    const wrapper = mount(SyncSection, {
+      global: { plugins: [pinia], stubs: { RouterLink: true } },
+    })
+    const status = () => wrapper.get('[data-testid="sync-section"]').attributes('data-sync-status')
+    expect(status()).toBe('error')
+    expect(wrapper.text()).not.toContain(t('sync.upToDate'))
+    readiness.performanceActive = true
+    await nextTick()
+    expect(status()).toBe('paused')
+    account.isolatedWork = false
+    account.ownershipStopped = true
+    readiness.performanceActive = false
+    await nextTick()
+    expect(status()).toBe('error')
+    expect(wrapper.get('[data-testid="sync-now-button"]').attributes('disabled')).toBeUndefined()
+    account.ownershipStopped = false
+    await nextTick()
+    expect(status()).toBe('up-to-date')
+    wrapper.unmount()
+  })
+
   it('SyncSection renders OFF-05 states, honors AM15b retryCoolingDown timer, AM15c libraryStorage disable, and ConfirmDialog for Discard', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(100_000)
@@ -330,6 +692,7 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
     library.session = { userId: ALICE.userId, libraryId: ALICE.libraryId }
     library.lists = { songs: [makeSong()], tags: [], songTags: [] }
     library.syncSummary = {
+      ownershipBlocked: false,
       pendingCount: 0,
       failedCount: 0,
       failedEntries: [],

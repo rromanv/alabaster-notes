@@ -7,9 +7,10 @@ import type { Mutation } from '../../../shared/mutations'
 import { isQuotaError } from '../bootstrap-commit'
 import { libraryDbName } from '../names'
 import { readActiveProfile } from '../profiles'
-import { libraryTables, type OutboxEntry, type SongRecord } from '../records'
+import { libraryTables, type SongRecord } from '../records'
 
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
+import { entityKey, ownsRecord, readEditableWork } from './ownership'
 import { bodyOf, localRevOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
 
 /**
@@ -74,7 +75,7 @@ interface Queued {
 export interface WriteContext {
   readonly now: number
   readonly libraryId: string
-  /** The current record, tombstones included, or undefined. */
+  /** Raw lookup for existence checks (including tombstones). Check ownership before using data. */
   get<T extends EntityType>(type: T, id: string): Promise<RecordOfType[T] | undefined>
   /** Live records of a type matching an indexed field. */
   liveBy<T extends EntityType>(type: T, index: string, value: unknown): Promise<RecordOfType[T][]>
@@ -94,8 +95,46 @@ export interface WriteContext {
 
 export type Operation<T> = (context: WriteContext) => Promise<T>
 
-function keyOf(type: EntityType, id: string): string {
-  return `${type}:${id}`
+/** Ordinary edits and restores must preserve the same isolated rows and conflict versions. */
+export async function writeQueuedEdit(
+  tables: ReturnType<typeof libraryTables>,
+  session: LibrarySession,
+  editable: Awaited<ReturnType<typeof readEditableWork>>,
+  type: EntityType,
+  record: RecordOfType[EntityType],
+  kind: 'put' | 'delete',
+  now: number,
+  newId: () => string,
+): Promise<void> {
+  const key = entityKey(type, record.id)
+  const body = bodyOf(type, record as never)
+  const mutation: Mutation = kind === 'delete' ? { op: 'delete' } : { op: 'put', body }
+  const seq = editable.pending.get(key)
+  if (seq !== undefined) {
+    await tables.outbox.update(seq, { opId: newId(), mutation })
+  } else {
+    await tables.outbox.add({
+      opId: newId(),
+      userId: session.userId,
+      libraryId: session.libraryId,
+      entityType: type,
+      entityId: record.id,
+      baseRevision: record.revision,
+      mutation,
+      status: 'pending',
+      attempts: 0,
+      createdAt: now,
+    })
+  }
+  const conflict = editable.open.get(key)
+  if (conflict !== undefined) {
+    await tables.conflicts.put({
+      ...conflict,
+      local: body,
+      localDeleted: kind === 'delete',
+      localUpdatedAt: now,
+    })
+  }
 }
 
 /**
@@ -150,9 +189,9 @@ export async function runWrite<T>(
         const table = <K extends EntityType>(type: K): Table<RecordOfType[K], string> =>
           db.table(TABLE_OF[type])
         const pending = <K extends EntityType>(type: K, id: string): RecordOfType[K] | undefined =>
-          queue.get(keyOf(type, id))?.record as RecordOfType[K] | undefined
+          queue.get(entityKey(type, id))?.record as RecordOfType[K] | undefined
         const enqueue = (type: EntityType, record: RecordOfType[EntityType], kind: Kind): void => {
-          const key = keyOf(type, record.id)
+          const key = entityKey(type, record.id)
           const existing = queue.get(key)
           // A put or delete wins over a touch; a touch on a queued song just marks it touched.
           const nextKind = kind === 'touch' && existing !== undefined ? existing.kind : kind
@@ -178,20 +217,20 @@ export async function runWrite<T>(
               .toArray()
             return rows
               .map((row) => pending(type, row.id) ?? row)
-              .filter((row) => row.deletedAt === null && row.libraryId === session.libraryId)
+              .filter((row) => row.deletedAt === null && ownsRecord(row, session.libraryId))
           },
           async liveAll(type) {
             inside()
             const rows = await table(type).toArray()
             return rows
               .map((row) => pending(type, row.id) ?? row)
-              .filter((row) => row.deletedAt === null && row.libraryId === session.libraryId)
+              .filter((row) => row.deletedAt === null && ownsRecord(row, session.libraryId))
           },
           async live(type, id) {
             inside()
             const record = await context.get(type, id)
-            if (record?.deletedAt !== null || record.libraryId !== session.libraryId) {
-              throw new Changed(`${type} ${id}`)
+            if (record?.deletedAt !== null || !ownsRecord(record, session.libraryId)) {
+              throw new Changed('record unavailable')
             }
             return record
           },
@@ -217,6 +256,10 @@ export async function runWrite<T>(
         }
         value = await operation(context)
         inside()
+        const targets = [...queue.values()]
+          .filter((entry) => entry.kind !== 'touch')
+          .map((entry): [EntityType, string] => [entry.type, entry.record.id])
+        const editable = await readEditableWork(transaction, session, targets)
         for (const entry of queue.values()) await flush(entry)
 
         async function flush(entry: Queued): Promise<void> {
@@ -227,7 +270,7 @@ export async function runWrite<T>(
             ...(kind === 'touch' ? {} : { updatedAt: now }),
             ...(kind === 'delete' ? { deletedAt: now } : {}),
           } as RecordOfType[EntityType]
-          if (record.libraryId !== session.libraryId) throw new Invalid('library mismatch')
+          if (!ownsRecord(record, session.libraryId)) throw new Invalid('library mismatch')
           if (type === 'song' && entry.touched) {
             const song = record as SongRecord
             record = { ...song, touchRev: touchRevOf(song) + 1, touchedAt: now }
@@ -241,56 +284,11 @@ export async function runWrite<T>(
           }
           await table(type).put(record)
           if (kind === 'touch') return
-          const body = bodyOf(type, record as never)
-          const mutation: Mutation = kind === 'delete' ? { op: 'delete' } : { op: 'put', body }
-          await writeOutbox(tables.outbox, type, record, mutation)
-          const openConflict = await tables.conflicts
-            .where('[entityType+entityId]')
-            .equals([type, record.id])
-            .filter((entry) => entry.status === 'open')
-            .first()
-          if (openConflict !== undefined) {
-            await tables.conflicts.put({
-              ...openConflict,
-              local: body,
-              localDeleted: kind === 'delete',
-              localUpdatedAt: now,
-            })
-          }
+          await writeQueuedEdit(tables, session, editable, type, record, kind, now, newId)
         }
       },
     )
     return { kind: 'ok', value: value as T }
-  }
-
-  async function writeOutbox(
-    outbox: Table<OutboxEntry, number>,
-    type: EntityType,
-    record: RecordOfType[EntityType],
-    mutation: Mutation,
-  ): Promise<void> {
-    const waiting = await outbox
-      .where('[entityType+entityId]')
-      .equals([type, record.id])
-      .filter((entry) => entry.status === 'pending' && entry.attempts === 0)
-      .first()
-    // Coalesce (src/shared/mutations.ts): one unsent entry per entity, first base revision kept.
-    if (waiting?.seq !== undefined) {
-      await outbox.update(waiting.seq, { opId: newId(), mutation })
-      return
-    }
-    await outbox.add({
-      opId: newId(),
-      userId: session.userId,
-      libraryId: session.libraryId,
-      entityType: type,
-      entityId: record.id,
-      baseRevision: record.revision,
-      mutation,
-      status: 'pending',
-      attempts: 0,
-      createdAt: now,
-    })
   }
 
   try {

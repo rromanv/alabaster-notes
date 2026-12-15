@@ -42,6 +42,7 @@ export interface SyncStatusInput {
   readonly bootstrap: BootstrapState
   readonly mismatch: Mismatch | null
   readonly syncPhase: SyncPhase
+  readonly ownershipBlocked?: boolean
   readonly syncError: SyncErrorReason
   readonly retryCoolingDown?: boolean
   readonly pendingCount: number
@@ -100,6 +101,8 @@ export function deriveSyncStatus(input: SyncStatusInput): SyncStatusView {
   ) {
     return { ...base, kind: 'paused' }
   }
+  if (input.ownershipBlocked === true)
+    return { ...base, kind: 'error', errorReason: 'server-error' }
   if (input.syncPhase === 'error' || input.failedCount > 0) {
     return {
       ...base,

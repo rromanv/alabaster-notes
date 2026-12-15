@@ -34,6 +34,8 @@ import {
   readFullBackupSnapshot,
   type BackupRestoreSnapshot,
 } from '@/db/library/live'
+import { ACCOUNT_LOCK } from '@/db/library/access'
+import { checkIdentity } from '@/db/library/writes'
 import { writePreference } from '@/db/library/preferences'
 import { snapshotUnresolvedDrafts } from '@/editor/unsaved'
 import type { PreparedFile } from '@/export/download'
@@ -148,6 +150,8 @@ function reset(): void {
   showAllConflicts.value = false
 }
 
+watch(ownerKey, reset)
+
 let releaseSyncPause: (() => void) | null = null
 watch(
   open,
@@ -204,12 +208,24 @@ function backupErrorCopy(error: unknown): string {
 
 async function readLocalSnapshot(gen: number): Promise<boolean> {
   const originOwner = ownerKey.value
-  const db = library.access()?.library()?.db ?? null
-  if (db === null || originOwner === null) {
+  const deps = owner.deps()
+  previewOwnerKey = null
+  snapshot.value = null
+  if (deps === null || originOwner === null) {
     errorText.value = t('backup.restoreRejected')
     return false
   }
-  const snap = await readBackupRestoreSnapshot(db)
+  const { access, session } = deps
+  const read = async () => {
+    const db = await checkIdentity(access, session)
+    const result = await readBackupRestoreSnapshot(db, session)
+    if (access.library()?.db !== db) throw new Error('Restore storage changed')
+    return result
+  }
+  const snap =
+    access.locks === undefined
+      ? await read()
+      : await access.locks.request(ACCOUNT_LOCK, { mode: 'shared' }, read)
   if (gen !== readGeneration || ownerKey.value !== originOwner) return false
   snapshot.value = snap
   previewOwnerKey = originOwner

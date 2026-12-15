@@ -47,7 +47,6 @@ import {
   type UpdateSetlistEntryInput,
 } from '@/db/library/setlist-operations'
 import { checkIdentity, type WriteResult } from '@/db/library/writes'
-import { libraryTables } from '@/db/records'
 import type { PreparedFile } from '@/export/download'
 import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
@@ -481,12 +480,7 @@ async function prepareExport(): Promise<PreparedFile | null> {
   try {
     if (!(await prepareSnapshot())) return null
     const db = await checkIdentity(deps.access, deps.session)
-    const tables = libraryTables(db)
-    const fresh = await db.transaction(
-      'r',
-      [tables.setlists, tables.setlistEntries, tables.arrangements, tables.songs],
-      () => readSetlistDetail(original)(db),
-    )
+    const fresh = await readSetlistDetail(original, deps.session)(db)
     if (disposed || original !== setlistId.value || !owner.deps() || !fresh.setlist) {
       exportPanel.value?.reset()
       return null

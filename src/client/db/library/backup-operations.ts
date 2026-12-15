@@ -1,17 +1,15 @@
-import type { Table } from 'dexie'
-
 import type { BackupRestoreCommitPlan, PlannedDelete, PlannedEntityRevCheck } from '@/backup/plan'
 import { utf8Bytes } from '@/bootstrap/snapshot'
 
 import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityType } from '../../../shared/entities'
-import type { Mutation } from '../../../shared/mutations'
-import { libraryTables, type OutboxEntry, type SongRecord } from '../records'
+import { libraryTables, type SongRecord } from '../records'
 
 import { ACCOUNT_LOCK } from './access'
 import type { WriteDeps } from './operations'
+import { ownsRecord, readEditableWork, requireEnrollment } from './ownership'
 import { BACKUP_PREFERENCE_KEYS, PREFERENCE_SCHEMAS } from './preferences'
 import { bodyOf, localRevOf, recordOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
-import { checkIdentity, failureOf, type WriteResult } from './writes'
+import { checkIdentity, failureOf, writeQueuedEdit, type WriteResult } from './writes'
 
 class RestoreChanged extends Error {
   override readonly name = 'Changed'
@@ -31,13 +29,23 @@ function sameIdSet(
 }
 
 function verifyLiveRevs<
-  T extends { readonly id: string; readonly deletedAt: number | null; readonly localRev?: number },
->(actualById: ReadonlyMap<string, T>, checks: readonly PlannedEntityRevCheck[]): void {
+  T extends {
+    readonly libraryId: string
+    readonly deletedAt: number | null
+    readonly localRev?: number
+  },
+>(
+  actualById: ReadonlyMap<string, T>,
+  checks: readonly PlannedEntityRevCheck[],
+  libraryId: string,
+): void {
   for (const check of checks) {
     const row = actualById.get(check.id)
     if (row === undefined || row.deletedAt !== null || localRevOf(row) !== check.localRev) {
       throw new RestoreChanged('live rev mismatch')
     }
+    // Check the original row before recordOf can replace its envelope with the active one.
+    if (!ownsRecord(row, libraryId)) throw new Error('Restore ownership unavailable')
   }
 }
 
@@ -79,8 +87,9 @@ export async function restoreBackup(
 
     await db.transaction(
       'rw',
-      [...entityTables, tables.outbox, tables.preferences, tables.conflicts],
-      async () => {
+      [...entityTables, tables.outbox, tables.preferences, tables.conflicts, tables.meta],
+      async (transaction) => {
+        await requireEnrollment(db, deps.session)
         // 1. Read current state of all 6 entity tables inside the transaction.
         const [songsAll, arrsAll, setlistsAll, entriesAll, tagsAll, songTagsAll] =
           await Promise.all([
@@ -120,12 +129,13 @@ export async function restoreBackup(
 
         // 2. Verify bidirectional preconditions before writing any row (AM4, AM15, AM16).
         const pre = plan.preconditions
-        verifyLiveRevs(songsById, pre.liveSongs)
-        verifyLiveRevs(arrsById, pre.liveArrangements)
-        verifyLiveRevs(setlistsById, pre.liveSetlists)
-        verifyLiveRevs(entriesById, pre.liveSetlistEntries)
-        verifyLiveRevs(tagsById, pre.liveTags)
-        verifyLiveRevs(songTagsById, pre.liveSongTags)
+        const { libraryId } = deps.session
+        verifyLiveRevs(songsById, pre.liveSongs, libraryId)
+        verifyLiveRevs(arrsById, pre.liveArrangements, libraryId)
+        verifyLiveRevs(setlistsById, pre.liveSetlists, libraryId)
+        verifyLiveRevs(entriesById, pre.liveSetlistEntries, libraryId)
+        verifyLiveRevs(tagsById, pre.liveTags, libraryId)
+        verifyLiveRevs(songTagsById, pre.liveSongTags, libraryId)
 
         verifyAbsent(songsById, pre.expectedAbsent.songs)
         verifyAbsent(arrsById, pre.expectedAbsent.arrangements)
@@ -243,34 +253,7 @@ export async function restoreBackup(
         }
 
         // 3. Shared writer matching `writes.ts` validation, lineage, and outbox coalescing.
-        async function writeOutbox(
-          outbox: Table<OutboxEntry, number>,
-          type: EntityType,
-          record: RecordOfType[EntityType],
-          mutation: Mutation,
-        ): Promise<void> {
-          const waiting = await outbox
-            .where('[entityType+entityId]')
-            .equals([type, record.id])
-            .filter((entry) => entry.status === 'pending' && entry.attempts === 0)
-            .first()
-          if (waiting?.seq !== undefined) {
-            await outbox.update(waiting.seq, { opId: newId(), mutation })
-            return
-          }
-          await outbox.add({
-            opId: newId(),
-            userId: deps.session.userId,
-            libraryId: deps.session.libraryId,
-            entityType: type,
-            entityId: record.id,
-            baseRevision: record.revision,
-            mutation,
-            status: 'pending',
-            attempts: 0,
-            createdAt: now,
-          })
-        }
+        const editable = await readEditableWork(transaction, deps.session)
 
         async function commitEntity<T extends EntityType>(
           type: T,
@@ -285,7 +268,7 @@ export async function restoreBackup(
             ...(kind === 'touch' ? {} : { updatedAt: stamp }),
             ...(kind === 'delete' ? { deletedAt: now } : {}),
           } as RecordOfType[T]
-          if (record.libraryId !== deps.session.libraryId) {
+          if (!ownsRecord(record, libraryId)) {
             throw new RestoreInvalid('library mismatch')
           }
           if (type === 'song') {
@@ -306,22 +289,7 @@ export async function restoreBackup(
           }
           await db.table(TABLE_OF[type]).put(record)
           if (kind === 'touch') return
-          const body = bodyOf(type, record as never)
-          const mutation: Mutation = kind === 'delete' ? { op: 'delete' } : { op: 'put', body }
-          await writeOutbox(tables.outbox, type, record, mutation)
-          const openConflict = await tables.conflicts
-            .where('[entityType+entityId]')
-            .equals([type, record.id])
-            .filter((entry) => entry.status === 'open')
-            .first()
-          if (openConflict !== undefined) {
-            await tables.conflicts.put({
-              ...openConflict,
-              local: body,
-              localDeleted: kind === 'delete',
-              localUpdatedAt: now,
-            })
-          }
+          await writeQueuedEdit(tables, deps.session, editable, type, record, kind, now, newId)
         }
 
         async function applyDeletes<T extends EntityType>(

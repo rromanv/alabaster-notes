@@ -381,8 +381,10 @@ function bind(): void {
         isOpen: storesOpen,
         reread: async (arrangementId) => {
           const db = handle()?.db ?? null
-          const record = db === null ? null : await readArrangement(db, arrangementId)
-          return record === null ? null : { localRev: localRevOf(record), source: record.source }
+          const record = db === null ? null : await readArrangement(db, arrangementId, session)
+          return record?.songId !== id
+            ? null
+            : { localRev: localRevOf(record), source: record.source }
         },
         onOpen: (listener) => {
           const notify = (): void => {
@@ -457,9 +459,12 @@ function bind(): void {
       if (saved.kind !== 'arrangement') return true
       const db = handle()?.db ?? null
       if (db === null) return false
-      const [song, record] = await Promise.all([readSong(db, id), readArrangement(db, saved.id)])
+      const [song, record] = await Promise.all([
+        readSong(db, id, session),
+        readArrangement(db, saved.id, session),
+      ])
       // A clean chart replaced elsewhere just takes the newer one; only a deletion puts it at risk.
-      if (song !== null && record !== null) return true
+      if (song !== null && record?.songId === id) return true
       // What the live view will say once it hears, said now so the warning can name it.
       if (binding.value === bound && conflict.value === null) {
         conflict.value = song === null ? 'songDeleted' : 'arrangementDeleted'

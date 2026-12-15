@@ -15,6 +15,7 @@ import {
   type SyncSummary,
 } from '@/db/library/live'
 import type { WriteDeps } from '@/db/library/operations'
+import { ownsRecord } from '@/db/library/ownership'
 import { isValidLibraryId, libraryDbName } from '@/db/names'
 import type { ManagedDatabase } from '@/db/open'
 import { touchedAtOf, touchRevOf } from '@/db/library/records'
@@ -114,10 +115,11 @@ export const useLibraryStore = defineStore('library', () => {
       ),
       observe(
         () => current.library(),
-        (db) => readSyncSummary(db, next.libraryId),
+        (db) => readSyncSummary(db, next),
         (summary) => {
           if (mine !== generation) return
           syncSummary.value = summary
+          account.isolatedWork = summary.ownershipBlocked
           const totalOutbox =
             summary.pendingCount + summary.failedCount + summary.openConflicts.length
           account.outbox = totalOutbox
@@ -125,7 +127,12 @@ export const useLibraryStore = defineStore('library', () => {
           account.failedCount = summary.failedCount
           account.conflictCount = summary.openConflicts.length
           account.lastSyncedAt = summary.syncMeta.lastSyncedAt
-          account.syncRetryAfterAt = summary.syncMeta.nextRetryAt
+          // A quota failure may leave the current session's retry floor only in memory.
+          const floor = account.syncRetryAfterAt
+          account.syncRetryAfterAt =
+            floor !== null && floor > Date.now()
+              ? Math.max(floor, summary.syncMeta.nextRetryAt ?? 0)
+              : summary.syncMeta.nextRetryAt
           account.pullIncomplete = summary.syncMeta.pullIncomplete
           account.resyncRequired = summary.syncMeta.resyncRequired
           if (seenInitialSyncSummary && summary.pendingCount > prevPendingCount) {
@@ -235,6 +242,7 @@ export const useLibraryStore = defineStore('library', () => {
     try {
       await forEachArrangementPage(read.db, PAGE, async (page) => {
         for (const arrangement of page) {
+          if (!ownsRecord(arrangement, read.libraryId)) continue
           const list = bySong.get(arrangement.songId) ?? []
           list.push(arrangement)
           bySong.set(arrangement.songId, list)
@@ -310,6 +318,7 @@ export const useLibraryStore = defineStore('library', () => {
       arrangements = await readArrangements(
         read.db,
         songs.map((song) => song.id),
+        read.libraryId,
       )
     } catch {
       reportReadFailure(read, mine)
@@ -374,7 +383,7 @@ export const useLibraryStore = defineStore('library', () => {
     const mine = generation
     let arrangements: ArrangementRecord[]
     try {
-      arrangements = await readArrangements(read.db, songIds)
+      arrangements = await readArrangements(read.db, songIds, read.libraryId)
     } catch {
       reportReadFailure(read, mine)
       throw new LibraryReadError('A songbook read failed.')

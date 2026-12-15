@@ -244,7 +244,7 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
     if (created.kind !== 'ok') return
     const setlistId = created.value
 
-    const list = await readSetlists(db)
+    const list = await readSetlists(db, deps.session)
     expect(list.some((item) => item.setlist.id === setlistId)).toBe(true)
 
     const record = must(await libraryTables(db).setlists.get(setlistId))
@@ -294,7 +294,7 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
     const dup = await duplicateSetlist(deps, setlistId, 'Sunday Evening (copy)')
     expect(dup.kind).toBe('ok')
     if (dup.kind !== 'ok') return
-    const dupDetail = await readSetlistDetail(dup.value)(db)
+    const dupDetail = await readSetlistDetail(dup.value, deps.session)(db)
     expect(dupDetail.setlist?.isArchived).toBe(false)
     expect(dupDetail.entries).toHaveLength(1)
     expect(dupDetail.entries[0]?.entry.keyOverride).toBe('A')
@@ -396,25 +396,25 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
       orderedIds: [e2.value, e1.value],
     })
     expect(okReorder.kind).toBe('ok')
-    const reordered = await readSetlistDetail(setlistId)(db)
+    const reordered = await readSetlistDetail(setlistId, deps.session)(db)
     expect(reordered.entries.map((item) => item.entry.id)).toEqual([e2.value, e1.value])
 
     // Archiving song marks entries archived without removing them (SET-04)
     await setFlag(deps, songId, 'isArchived', true)
-    const archivedDetail = await readSetlistDetail(setlistId)(db)
+    const archivedDetail = await readSetlistDetail(setlistId, deps.session)(db)
     expect(archivedDetail.entries).toHaveLength(2)
     expect(archivedDetail.entries[0]?.status).toBe('archived')
 
     // Deleting song marks entries missing while keeping entry & name precedence (SET-04)
     await deleteSong(deps, songId)
-    const missingDetail = await readSetlistDetail(setlistId)(db)
+    const missingDetail = await readSetlistDetail(setlistId, deps.session)(db)
     expect(missingDetail.entries).toHaveLength(2)
     expect(missingDetail.entries[0]?.status).toBe('missing')
     expect(missingArrangementName(must(missingDetail.entries[0]), 'Fallback')).toBe('Original')
 
     // Remove one entry and confirm positions normalize
     await removeSetlistEntry(deps, setlistId, e2.value)
-    const afterRemove = await readSetlistDetail(setlistId)(db)
+    const afterRemove = await readSetlistDetail(setlistId, deps.session)(db)
     expect(afterRemove.entries).toHaveLength(1)
     expect(afterRemove.entries[0]?.entry.position).toBe(0)
   })
@@ -466,7 +466,7 @@ describe('SET-05 portable setlist bundle export/import & hardened ZIP security',
       notes: 'Reprise',
     })
 
-    const detail = await readSetlistDetail(sl.value)(sourceCtx.db)
+    const detail = await readSetlistDetail(sl.value, sourceCtx.deps.session)(sourceCtx.db)
     const exported = await exportSetlistBundle(detail, 'Untitled')
     expect(exported.songCount).toBe(1)
     expect(exported.arrangementCount).toBe(1)
@@ -488,7 +488,10 @@ describe('SET-05 portable setlist bundle export/import & hardened ZIP security',
     expect(commit1.kind).toBe('ok')
     if (commit1.kind !== 'ok') return
     expect(commit1.value).toBe(sl.value)
-    const importedDetail = await readSetlistDetail(commit1.value)(freshCtx.db)
+    const importedDetail = await readSetlistDetail(
+      commit1.value,
+      freshCtx.deps.session,
+    )(freshCtx.db)
     expect(importedDetail.entries).toHaveLength(2)
     expect(importedDetail.entries[0]?.entry.keyOverride).toBe('E')
     expect(importedDetail.entries[0]?.entry.capoOverride).toBe(2)
@@ -649,7 +652,7 @@ describe('SET-05 portable setlist bundle export/import & hardened ZIP security',
     // Delete arrangement (song has 1 arrangement -> deleteSong) so entry is missing at export
     await deleteSong(deps, songRes.value)
 
-    const detail = await readSetlistDetail(sl.value)(db)
+    const detail = await readSetlistDetail(sl.value, deps.session)(db)
     const exported = await exportSetlistBundle(detail, 'Untitled')
     expect(exported.missingCount).toBe(1)
     const parsed = await parseSetlistBundleBytes(

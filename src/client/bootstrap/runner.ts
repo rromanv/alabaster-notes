@@ -1,4 +1,5 @@
 import type { MeResponse } from '../../shared/api/me'
+import type { PushResponse } from '../../shared/api/sync'
 import {
   getMe,
   getSnapshotPage,
@@ -14,17 +15,21 @@ import { commitBootstrap, isQuotaError } from '@/db/bootstrap-commit'
 import { deleteLibraryDatabase } from '@/db/delete-library'
 import type { IndexedDbDeps } from '@/db/factory'
 import { openExistingLibrary } from '@/db/library-schema'
-import { ACCOUNT_LOCK } from '@/db/library/access'
+import { ACCOUNT_LOCK, type LibrarySession } from '@/db/library/access'
+import { ownsDatabase, sameOwner } from '@/db/library/ownership'
 import { readOutboxToken, readSyncSummary, type OutboxToken } from '@/db/library/live'
 import {
   applyPullPage,
   applyPushReceipts,
+  checkPushReplay,
   claimPushBatch,
-  hasUnsettledAttemptedOutbox,
+  readPullBarrier,
   readSyncMeta,
   reconcileFullSnapshot,
   releasePushBatch,
   writeSyncMeta,
+  type ClaimedPushOperation,
+  type SyncMeta,
 } from '@/db/library/sync-operations'
 import { LibraryOpenLock, type WebLockManager } from '@/db/library/open-lock'
 import { readLibraryCounts, readOutboxCount, type LibraryCounts } from '@/db/library-counts'
@@ -91,6 +96,13 @@ export interface ProfileSummary {
   readonly libraryId: string
 }
 
+interface SyncOwner extends LibrarySession {
+  readonly deviceId: string
+  readonly registry: NonNullable<ManagedDatabase['db']>
+  readonly library: ManagedDatabase
+  readonly db: NonNullable<ManagedDatabase['db']>
+}
+
 /** The account signals the UI reads (a Pinia store in the app, a plain object in tests). */
 export interface AccountState {
   profile: ProfileSummary | null
@@ -108,6 +120,8 @@ export interface AccountState {
   /** Incremental sync signals (C3 PLAN.md §3.3, OFF-05). */
   syncPhase?: SyncPhase
   syncError?: SyncErrorReason
+  isolatedWork?: boolean
+  ownershipStopped?: boolean
   syncRetryAfterAt?: number | null
   lastSyncedAt?: number | null
   pendingCount?: number
@@ -206,11 +220,6 @@ function isAborted(signal: AbortSignal): boolean {
   return signal.aborted
 }
 
-/** Reads live `ManagedDatabase.state` without TypeScript falsely narrowing across `await` boundaries. */
-function isLibraryOpen(lib: ManagedDatabase | null): boolean {
-  return lib?.state === 'open'
-}
-
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms)
@@ -255,18 +264,6 @@ const RESUME_PRIORITY: Readonly<Partial<Record<Trigger, number>>> = {
   'sync-continuation': 1,
 }
 
-const SESSION_TRIGGERS: ReadonlySet<Trigger> = new Set([
-  'launch',
-  'online',
-  'visible',
-  'pageshow',
-  'try-again',
-  'storage-retry',
-  'switch',
-  'sync-now',
-  'retry-timer',
-])
-
 /** What the person saw when they confirmed a switch, rechecked before it happens. */
 interface Shown {
   readonly library: string | null
@@ -309,6 +306,8 @@ export class AccountRuntime {
   #autoSyncPauses = 0
   #editDebounceTimer: ReturnType<typeof setTimeout> | null = null
   #retryTimer: ReturnType<typeof setTimeout> | null = null
+  // A server retry floor still applies if the library write is interrupted or out of space.
+  #retryFloor: number | null = null
   #disposed = false
 
   constructor(deps: AccountRuntimeDeps) {
@@ -526,6 +525,25 @@ export class AccountRuntime {
     this.#resume = this.#higherPriority(this.#resume, trigger)
   }
 
+  #resetSyncState(): void {
+    this.#clearEditDebounce()
+    this.#clearRetryTimer()
+    this.#retryFloor = null
+    this.#stopped = false
+    this.#state.syncPhase = 'idle'
+    this.#state.syncError = null
+    this.#state.isolatedWork = false
+    this.#state.ownershipStopped = false
+    this.#state.syncRetryAfterAt = null
+    this.#state.lastSyncedAt = null
+    this.#state.pendingCount = 0
+    this.#state.failedCount = 0
+    this.#state.conflictCount = 0
+    this.#state.pullIncomplete = false
+    this.#state.resyncRequired = false
+    this.#state.outbox = 0
+  }
+
   /**
    * Lock-free re-read of active profile, removal pause/pending flags, and active library.
    * Never acquires `LOCK_NAME` or `ACCOUNT_LOCK` (safe to call from inside locked operations).
@@ -600,24 +618,16 @@ export class AccountRuntime {
       this.#state.progress = null
       this.#stopped = false
     }
-    if ((this.#state.profile?.libraryId ?? null) !== (profile?.libraryId ?? null)) {
+    const ownerChanged =
+      previous !== (profile?.userId ?? null) ||
+      (this.#state.profile?.libraryId ?? null) !== (profile?.libraryId ?? null)
+    if (ownerChanged) {
       // A new account's songbook is unknown until it opens: the previous one's "complete",
       // counts and outbox must never show beside the new email (PR #5 round 3).
-      this.#clearEditDebounce()
-      this.#clearRetryTimer()
+      this.#resetSyncState()
       this.#state.library = 'unknown'
       this.#state.libraryStorage = null
       this.#state.counts = null
-      this.#state.outbox = 0
-      this.#state.syncPhase = 'idle'
-      this.#state.syncError = null
-      this.#state.syncRetryAfterAt = null
-      this.#state.lastSyncedAt = null
-      this.#state.pendingCount = 0
-      this.#state.failedCount = 0
-      this.#state.conflictCount = 0
-      this.#state.pullIncomplete = false
-      this.#state.resyncRequired = false
     }
     this.#state.profile =
       profile === null
@@ -650,7 +660,7 @@ export class AccountRuntime {
       this.#state.library = 'unknown'
       return false
     }
-    if (this.#libraryId !== profile.libraryId || this.#library === null) {
+    if (ownerChanged || this.#libraryId !== profile.libraryId || this.#library === null) {
       this.#closeLibrary(false)
       const library = this.#openLibrary(profile.libraryId)
       this.#library = library
@@ -788,6 +798,8 @@ export class AccountRuntime {
         this.#state.libraryStorage = null
         this.#state.library = 'incomplete'
         this.#state.counts = null
+        this.#state.outbox = 0
+        this.#state.isolatedWork = false
         return
       case 'open':
         break
@@ -796,31 +808,46 @@ export class AccountRuntime {
     const db = library?.db ?? null
     if (library === null || db === null) return
     try {
-      const record = await readBootstrapRecord(db, profile)
+      const record = ownsDatabase(db, profile) ? await readBootstrapRecord(db, profile) : null
       const counts = record === null ? null : await readLibraryCounts(db)
-      const summary = record === null ? null : await readSyncSummary(db, profile.libraryId)
+      const summary = record === null ? null : await readSyncSummary(db, profile)
       const outbox =
         summary === null
-          ? await readOutboxCount(db)
+          ? await readOutboxCount(db, profile)
           : summary.pendingCount + summary.failedCount + summary.openConflicts.length
-      if (generation !== this.#generation) return
+      if (
+        generation !== this.#generation ||
+        library.db !== db ||
+        !sameOwner(this.#state.profile, profile)
+      )
+        return
       this.#state.libraryStorage = null
       this.#state.counts = counts
-      this.#state.outbox = outbox
+      this.#state.outbox = outbox ?? 0
+      this.#state.isolatedWork = summary?.ownershipBlocked ?? (outbox === null || outbox > 0)
       if (summary !== null) {
         this.#state.pendingCount = summary.pendingCount
         this.#state.failedCount = summary.failedCount
         this.#state.conflictCount = summary.openConflicts.length
         this.#state.lastSyncedAt = summary.syncMeta.lastSyncedAt
-        this.#state.syncRetryAfterAt = summary.syncMeta.nextRetryAt
+        this.#state.syncRetryAfterAt = this.#retryDeadline(summary.syncMeta.nextRetryAt)
         this.#state.pullIncomplete = summary.syncMeta.pullIncomplete
         this.#state.resyncRequired = summary.syncMeta.resyncRequired
+      } else {
+        this.#state.pendingCount = 0
+        this.#state.failedCount = 0
+        this.#state.conflictCount = 0
+        this.#state.lastSyncedAt = null
+        this.#state.syncRetryAfterAt = null
+        this.#state.pullIncomplete = false
+        this.#state.resyncRequired = false
       }
       this.#state.library = record === null ? 'incomplete' : 'complete'
     } catch {
       // A read that fails while open is a storage error with Try Again, never "not downloaded" —
       // ignore rejections caused by pagehide suspending/closing the database handle.
-      if (generation === this.#generation && isLibraryOpen(library)) library.markUnavailable()
+      if (generation === this.#generation && this.#library === library && library.db === db)
+        library.markUnavailable()
     }
   }
 
@@ -880,17 +907,19 @@ export class AccountRuntime {
 
   async #refreshSyncStateFromDb(): Promise<void> {
     const db = this.#library?.db ?? null
-    const libraryId = this.#libraryId
-    if (db === null || libraryId === null || this.#disposed) return
+    const owner = this.#state.profile
+    if (db === null || owner === null || this.#disposed) return
     try {
-      const summary = await readSyncSummary(db, libraryId)
-      if (this.#libraryId !== libraryId || this.#isDisposed()) return
+      const summary = await readSyncSummary(db, owner)
+      if (this.#library?.db !== db || !sameOwner(this.#state.profile, owner) || this.#isDisposed())
+        return
+      this.#state.isolatedWork = summary.ownershipBlocked
       this.#state.pendingCount = summary.pendingCount
       this.#state.failedCount = summary.failedCount
       this.#state.conflictCount = summary.openConflicts.length
       this.#state.outbox = summary.pendingCount + summary.failedCount + summary.openConflicts.length
       this.#state.lastSyncedAt = summary.syncMeta.lastSyncedAt
-      this.#state.syncRetryAfterAt = summary.syncMeta.nextRetryAt
+      this.#state.syncRetryAfterAt = this.#retryDeadline(summary.syncMeta.nextRetryAt)
       this.#state.pullIncomplete = summary.syncMeta.pullIncomplete
       this.#state.resyncRequired = summary.syncMeta.resyncRequired
     } catch {
@@ -1060,10 +1089,10 @@ export class AccountRuntime {
         if (this.#state.bootstrap === 'downloading' || this.#state.bootstrap === 'retry-wait') {
           this.#state.bootstrap = 'idle'
         }
-        if (this.#state.syncPhase === 'syncing') {
-          this.#state.syncPhase = this.#performanceActive ? 'paused' : 'idle'
-        }
         this.#state.progress = null
+      }
+      if (this.#state.syncPhase === 'syncing') {
+        this.#state.syncPhase = this.#performanceActive ? 'paused' : 'idle'
       }
     }
   }
@@ -1081,14 +1110,71 @@ export class AccountRuntime {
     return res.kind === 'busy' ? 'busy' : 'ok'
   }
 
-  /**
-   * Wraps every sync Dexie commit in an exclusive `ifAvailable` `PERFORMING_LOCK` AND shared
-   * `ACCOUNT_LOCK`, rechecking abort, disposal, performance state, and active library ownership
-   * inside the lock before writing (Sol #5, AM11, PERF-08).
-   */
+  #currentOwner(owner: SyncOwner): boolean {
+    return (
+      !this.#disposed &&
+      this.#deps.registry.db === owner.registry &&
+      this.#library === owner.library &&
+      owner.library.state === 'open' &&
+      owner.library.db === owner.db &&
+      this.#libraryId === owner.libraryId &&
+      sameOwner(this.#state.profile, owner) &&
+      ownsDatabase(owner.db, owner)
+    )
+  }
+
+  #stopOwnership(owner: LibrarySession | SyncOwner): void {
+    if (
+      this.#disposed ||
+      this.#abort?.signal.aborted === true ||
+      !sameOwner(this.#state.profile, owner)
+    )
+      return
+    if ('db' in owner && !this.#currentOwner(owner)) return
+    this.#stopped = true
+    this.#clearRetryTimer()
+    this.#state.ownershipStopped = true
+    this.#state.syncPhase = 'error'
+    this.#state.syncError = 'server-error'
+  }
+
+  #staleClaim(signal: AbortSignal, owner: SyncOwner): void {
+    if (isAborted(signal) || !this.#currentOwner(owner)) return
+    this.#state.syncPhase = 'error'
+    this.#state.syncError = 'server-error'
+  }
+
+  async #activeOwner(owner: SyncOwner): Promise<boolean> {
+    if (!this.#currentOwner(owner)) return false
+    let active: Profile | null
+    try {
+      active = await readActiveProfile(owner.registry)
+    } catch (error) {
+      if (this.#currentOwner(owner)) this.#onRegistryFailure(error)
+      return false
+    }
+    return (
+      this.#currentOwner(owner) && sameOwner(active, owner) && active?.deviceId === owner.deviceId
+    )
+  }
+
+  /** The registry check must finish before entering a transaction in the library database. */
+  async #underAccount<T>(owner: SyncOwner, work: () => Promise<T>): Promise<T | null> {
+    const check = async () => {
+      if (!(await this.#activeOwner(owner))) {
+        this.#stopOwnership(owner)
+        return null
+      }
+      return work()
+    }
+    const locks = this.#deps.openLocks
+    return locks === undefined ? check() : locks.request(ACCOUNT_LOCK, { mode: 'shared' }, check)
+  }
+
+  /** Hold the performance and account locks only through commit and synchronous dispatch. */
   async #commitUnderPerformingGate<T>(
     signal: AbortSignal,
-    expectedLibraryId: string,
+    owner: SyncOwner,
     work: () => Promise<T>,
   ): Promise<
     | { readonly kind: 'ok'; readonly value: T }
@@ -1097,39 +1183,15 @@ export class AccountRuntime {
   > {
     if (this.#performanceActive) return { kind: 'busy' }
     if (isAborted(signal) || this.#isDisposed()) return { kind: 'aborted' }
-    const runChecked = async (): Promise<
-      | { readonly kind: 'ok'; readonly value: T }
-      | { readonly kind: 'busy' }
-      | { readonly kind: 'aborted' }
-    > => {
-      if (this.#performanceActive) return { kind: 'busy' }
-      if (
-        isAborted(signal) ||
-        this.#isDisposed() ||
-        this.#libraryId !== expectedLibraryId ||
-        this.#state.profile?.libraryId !== expectedLibraryId
-      ) {
-        return { kind: 'aborted' }
-      }
-      const openLocks = this.#deps.openLocks
-      if (openLocks === undefined) return { kind: 'ok', value: await work() }
-      return openLocks.request(ACCOUNT_LOCK, { mode: 'shared' }, async () => {
+    const res = await this.#openLock.tryAcquireExclusiveNamed(PERFORMING_LOCK, () =>
+      this.#underAccount(owner, async () => {
         if (this.#performanceActive) return { kind: 'busy' as const }
-        if (
-          isAborted(signal) ||
-          this.#isDisposed() ||
-          this.#libraryId !== expectedLibraryId ||
-          this.#state.profile?.libraryId !== expectedLibraryId
-        ) {
-          return { kind: 'aborted' as const }
-        }
+        if (isAborted(signal) || !this.#currentOwner(owner)) return { kind: 'aborted' as const }
         return { kind: 'ok' as const, value: await work() }
-      })
-    }
-    if (!this.#openLock.hasWebLocks()) return runChecked()
-    const res = await this.#openLock.tryAcquireExclusiveNamed(PERFORMING_LOCK, runChecked)
+      }),
+    )
     if (res.kind === 'busy') return { kind: 'busy' }
-    if (res.kind === 'unavailable') return runChecked()
+    if (res.kind === 'unavailable' || res.value === null) return { kind: 'aborted' }
     return res.value
   }
 
@@ -1153,7 +1215,7 @@ export class AccountRuntime {
     request: () => Promise<ApiOutcome<T>>,
     options?: {
       readonly probePerforming?: boolean
-      readonly onRetryAfter?: (retryAfterMs: number) => Promise<void>
+      readonly onRetryAfter?: (retryAfterMs: number) => Promise<boolean>
     },
   ): Promise<
     | ApiOutcome<T>
@@ -1173,7 +1235,7 @@ export class AccountRuntime {
       // Sol #6: Persist server `Retry-After` floor IMMEDIATELY on arrival before sleeping so a
       // mid-sleep Performance Mode / BFCache abort can never lose the cooldown!
       if (outcome.retryAfterMs !== null && options?.onRetryAfter !== undefined) {
-        await options.onRetryAfter(outcome.retryAfterMs)
+        if (!(await options.onRetryAfter(outcome.retryAfterMs))) return { kind: 'aborted' }
       }
       const delay = retryDelay(attempt, outcome.retryAfterMs, this.#random)
       if (delay === null) return { kind: 'exhausted', retryAfterMs: outcome.retryAfterMs }
@@ -1182,56 +1244,92 @@ export class AccountRuntime {
     }
   }
 
-  async #persistRetryFloor(
-    db: NonNullable<ManagedDatabase['db']>,
-    libraryId: string,
-    retryAfterMs: number,
-  ): Promise<void> {
-    const now = this.#now()
-    const nextRetryAt = now + Math.max(retryAfterMs, 1_000)
-    await writeSyncMeta(db, libraryId, {
-      lastAttemptAt: now,
-      nextRetryAt,
-    }).catch(() => undefined)
-    this.#state.syncRetryAfterAt = nextRetryAt
-    this.#armRetryTimer(nextRetryAt)
+  #retryDeadline(persisted: number | null): number | null {
+    if (this.#retryFloor === null || this.#retryFloor <= this.#now()) return persisted
+    return Math.max(persisted ?? 0, this.#retryFloor)
   }
 
+  // A late rejection belongs to the exact connection that started the work, even on a reopen.
+  #syncStorageFailure(signal: AbortSignal, owner: SyncOwner, error: unknown): void {
+    if (isAborted(signal) || !this.#currentOwner(owner)) return
+    if (isQuotaError(error)) {
+      this.#state.syncPhase = 'error'
+      this.#state.syncError = 'storage-full'
+    } else {
+      owner.library.markUnavailable()
+    }
+  }
+
+  /** Called inside the account gate. An ownership refusal is not a storage failure. */
+  async #saveSyncMeta(
+    signal: AbortSignal,
+    owner: SyncOwner,
+    patch: Partial<SyncMeta>,
+  ): Promise<boolean> {
+    if (isAborted(signal) || !this.#currentOwner(owner)) return false
+    try {
+      const updated = await writeSyncMeta(owner.db, owner, patch)
+      if (isAborted(signal) || !this.#currentOwner(owner)) return false
+      if (updated !== null) return true
+      this.#stopOwnership(owner)
+    } catch (error) {
+      this.#syncStorageFailure(signal, owner, error)
+    }
+    return false
+  }
+
+  /** Persist Retry-After immediately; only an exhausted retry increments consecutive failures. */
   async #recordSyncCooldown(
-    db: NonNullable<ManagedDatabase['db']>,
-    libraryId: string,
+    signal: AbortSignal,
+    owner: SyncOwner,
     retryAfterMs: number | null,
-    consecutiveFailures: number,
-  ): Promise<void> {
+    consecutiveFailures?: number,
+  ): Promise<boolean> {
+    if (isAborted(signal) || !this.#currentOwner(owner)) return false
     const now = this.#now()
     const computed = Math.min(
       MAX_RETRY_COOLDOWN_MS,
-      BASE_RETRY_COOLDOWN_MS * 2 ** Math.min(consecutiveFailures, 6),
+      BASE_RETRY_COOLDOWN_MS * 2 ** Math.min(consecutiveFailures ?? 0, 6),
     )
     const cooldownMs = retryAfterMs !== null ? Math.max(retryAfterMs, 1_000) : computed
     const nextRetryAt = now + cooldownMs
-    await writeSyncMeta(db, libraryId, {
-      lastAttemptAt: now,
-      consecutiveFailures: consecutiveFailures + 1,
-      nextRetryAt,
-    }).catch(() => undefined)
+    this.#retryFloor = nextRetryAt
+    const updated = await this.#underAccount(owner, () =>
+      this.#saveSyncMeta(signal, owner, {
+        lastAttemptAt: now,
+        ...(consecutiveFailures === undefined
+          ? {}
+          : { consecutiveFailures: consecutiveFailures + 1 }),
+        nextRetryAt,
+      }),
+    )
+    if (!this.#currentOwner(owner) || isAborted(signal)) return false
     this.#state.syncRetryAfterAt = nextRetryAt
-    this.#state.syncPhase = 'paused'
-    this.#state.syncError = null
+    // Refusing a write must not waive the server deadline or schedule another automatic attempt.
+    if (this.#stopped) return false
     this.#armRetryTimer(nextRetryAt)
+    if (updated !== true) return false
+    this.#retryFloor = null
+    if (consecutiveFailures !== undefined) {
+      this.#state.syncPhase = 'paused'
+      this.#state.syncError = null
+    }
+    return true
   }
 
   async #reconcileSnapshotInCycle(
-    db: NonNullable<ManagedDatabase['db']>,
-    libraryId: string,
+    owner: SyncOwner,
     signal: AbortSignal,
     trigger: Trigger,
     consecutiveFailures: number,
   ): Promise<'ok' | 'continue' | 'paused' | 'stopped'> {
+    const { db, libraryId } = owner
     try {
-      if (await hasUnsettledAttemptedOutbox(db)) return 'stopped'
-    } catch {
-      if (!isAborted(signal) && isLibraryOpen(this.#library)) this.#library?.markUnavailable()
+      const barrier = await readPullBarrier(db, owner)
+      if (barrier === 'blocked-owner') this.#stopOwnership(owner)
+      if (barrier !== null) return 'stopped'
+    } catch (error) {
+      this.#syncStorageFailure(signal, owner, error)
       return 'stopped'
     }
     const pauseState = { paused: false, seq: this.#perfEndSeq }
@@ -1244,7 +1342,7 @@ export class AccountRuntime {
           pauseState.paused = true
           return false
         }
-        return !isAborted(signal)
+        return !isAborted(signal) && this.#currentOwner(owner)
       },
       getPage: (next) =>
         this.#withRetry(
@@ -1257,7 +1355,7 @@ export class AccountRuntime {
             ),
           {
             probePerforming: true,
-            onRetryAfter: (ms) => this.#persistRetryFloor(db, libraryId, ms),
+            onRetryAfter: (ms) => this.#recordSyncCooldown(signal, owner, ms),
           },
         ).then((res) => {
           if (res.kind === 'paused-performing') {
@@ -1268,23 +1366,35 @@ export class AccountRuntime {
           if (res.kind === 'exhausted') {
             return { kind: 'retry' as const, retryAfterMs: res.retryAfterMs }
           }
+          if (res.kind === 'ok' && res.data.libraryId !== libraryId) {
+            return { kind: 'no-library' as const }
+          }
           return res
         }),
     })
+    if (isAborted(signal) || !this.#currentOwner(owner)) return 'stopped'
     if (pauseState.paused) {
       this.#pauseForPerforming(trigger, pauseState.seq)
       return 'paused'
     }
-    if (isAborted(signal)) return 'stopped'
     if (download.kind !== 'complete') {
+      if (download.kind === 'invalid' && download.ownershipBlocked) {
+        this.#stopOwnership(owner)
+        return 'stopped'
+      }
       if (download.kind === 'stopped') {
+        if (download.failure.kind === 'aborted') return 'stopped'
         if (download.failure.kind === 'retry') {
           await this.#recordSyncCooldown(
-            db,
-            libraryId,
+            signal,
+            owner,
             download.failure.retryAfterMs,
             consecutiveFailures,
           )
+          return 'stopped'
+        }
+        if (download.failure.kind === 'no-library') {
+          this.#stopOwnership(owner)
           return 'stopped'
         }
         this.#applyFailure(download.failure, false)
@@ -1302,7 +1412,7 @@ export class AccountRuntime {
               : null
         return 'stopped'
       }
-      await this.#recordSyncCooldown(db, libraryId, null, consecutiveFailures)
+      await this.#recordSyncCooldown(signal, owner, null, consecutiveFailures)
       return 'stopped'
     }
     const snapshotItems = download.items.map((item) => ({
@@ -1314,32 +1424,20 @@ export class AccountRuntime {
     }))
     const seqBefore = this.#perfEndSeq
     try {
-      const committed = await this.#commitUnderPerformingGate(signal, libraryId, () =>
-        reconcileFullSnapshot(
-          db,
-          libraryId,
-          snapshotItems,
-          download.cursor,
-          this.#now(),
-          this.#newId,
-        ),
+      const committed = await this.#commitUnderPerformingGate(signal, owner, () =>
+        reconcileFullSnapshot(db, owner, snapshotItems, download.cursor, this.#now(), this.#newId),
       )
       if (committed.kind === 'busy') {
         this.#pauseForPerforming(trigger, seqBefore)
         return 'paused'
       }
       if (committed.kind === 'aborted') return 'stopped'
-      if (committed.value.kind === 'blocked-unsettled') return 'stopped'
+      if (committed.value.kind === 'blocked-owner') this.#stopOwnership(owner)
+      if (committed.value.kind !== 'ok') return 'stopped'
       // Sol R2 #3: If a post-discard edit was rebased and unblocked, schedule an immediate push continuation!
       return committed.value.rebasedCount > 0 ? 'continue' : 'ok'
-    } catch (error: unknown) {
-      if (isAborted(signal) || !isLibraryOpen(this.#library)) return 'stopped'
-      if (isQuotaError(error)) {
-        this.#state.syncPhase = 'error'
-        this.#state.syncError = 'storage-full'
-        return 'stopped'
-      }
-      this.#library?.markUnavailable()
+    } catch (error) {
+      this.#syncStorageFailure(signal, owner, error)
       return 'stopped'
     }
   }
@@ -1356,30 +1454,62 @@ export class AccountRuntime {
     const profileSummary = this.#state.profile
     if (library === null || db === null || registry === null || profileSummary === null) return
 
-    const libraryId = profileSummary.libraryId
-    let syncMeta
-    try {
-      syncMeta = await readSyncMeta(db)
-    } catch {
-      if (!isAborted(signal) && isLibraryOpen(library)) library.markUnavailable()
+    const profile = await readActiveProfile(registry)
+    if (
+      isAborted(signal) ||
+      this.#deps.registry.db !== registry ||
+      this.#library !== library ||
+      library.db !== db
+    )
+      return
+    if (profile === null || !sameOwner(profile, profileSummary)) {
+      this.#stopOwnership(profileSummary)
       return
     }
-    if (isAborted(signal) || !isLibraryOpen(library)) return
+    const owner: SyncOwner = {
+      userId: profile.userId,
+      libraryId: profile.libraryId,
+      deviceId: profile.deviceId,
+      db,
+      library,
+      registry,
+    }
+    const { libraryId } = owner
+    if (!ownsDatabase(db, owner) || this.#libraryId !== libraryId) {
+      this.#stopOwnership(profileSummary)
+      return
+    }
+    if (!this.#currentOwner(owner)) return
+    let syncMeta
+    try {
+      syncMeta = await readSyncMeta(db, owner)
+      if (syncMeta === null) {
+        this.#stopOwnership(owner)
+        return
+      }
+    } catch (error) {
+      this.#syncStorageFailure(signal, owner, error)
+      return
+    }
+    if (isAborted(signal) || !this.#currentOwner(owner)) return
     this.#state.lastSyncedAt = syncMeta.lastSyncedAt
-    this.#state.syncRetryAfterAt = syncMeta.nextRetryAt
+    const nextRetryAt = this.#retryDeadline(syncMeta.nextRetryAt)
+    this.#state.syncRetryAfterAt = nextRetryAt
     this.#state.pullIncomplete = syncMeta.pullIncomplete
     this.#state.resyncRequired = syncMeta.resyncRequired
 
     // Step 2 (AM14, Neon #1, Sol #6): Respect persisted `nextRetryAt` cooldown BEFORE `#sessionCheck`.
-    if (syncMeta.nextRetryAt !== null && this.#now() < syncMeta.nextRetryAt) {
-      this.#state.syncPhase = 'paused'
-      this.#state.syncError = null
-      this.#armRetryTimer(syncMeta.nextRetryAt)
+    if (nextRetryAt !== null && this.#now() < nextRetryAt) {
+      if (this.#state.syncError !== 'storage-full') {
+        this.#state.syncPhase = 'paused'
+        this.#state.syncError = null
+      }
+      if (this.#state.ownershipStopped) this.#stopped = true
+      else this.#armRetryTimer(nextRetryAt)
       return
     }
-    if (syncMeta.nextRetryAt !== null) {
-      this.#state.syncRetryAfterAt = null
-    }
+    this.#retryFloor = null
+    this.#state.syncRetryAfterAt = null
 
     // Step 3 (AM11, AM14): Probe PERFORMING_LOCK BEFORE `#sessionCheck`.
     {
@@ -1390,39 +1520,10 @@ export class AccountRuntime {
       }
     }
 
-    const onRetryAfter = (ms: number): Promise<void> => this.#persistRetryFloor(db, libraryId, ms)
-
-    // Step 4: Session & ownership check (`GET /api/me`) on session triggers or when not signed-in (Opus NB #6).
-    const needsSessionCheck =
-      SESSION_TRIGGERS.has(trigger) ||
-      this.#state.session !== 'signed-in' ||
-      this.#state.mismatch !== null
-    if (needsSessionCheck) {
-      const meCheck = await this.#sessionCheck(signal, {
-        probePerforming: true,
-        onRetryAfter: this.#openLock.hasWebLocks() ? onRetryAfter : undefined,
-      })
-      if (isAborted(signal) || this.#storageError()) return
-      if (meCheck.kind === 'paused-performing') {
-        this.#pauseForPerforming(trigger, meCheck.seqBefore)
-        return
-      }
-      if (meCheck.kind === 'exhausted') {
-        if (this.#openLock.hasWebLocks() || meCheck.retryAfterMs !== null) {
-          await this.#recordSyncCooldown(
-            db,
-            libraryId,
-            meCheck.retryAfterMs,
-            syncMeta.consecutiveFailures,
-          )
-        }
-        return
-      }
-      if (this.#state.session !== 'signed-in' || this.#state.mismatch !== null) {
-        this.#state.syncPhase = 'idle'
-        return
-      }
-    }
+    const onRetryAfter = (ms: number) => this.#recordSyncCooldown(signal, owner, ms)
+    const failures = syncMeta.consecutiveFailures
+    const confirmOwner = () => this.#sessionCheck(signal, owner, trigger, failures)
+    if (!(await confirmOwner())) return
 
     // Step 5 (AM11): Fail closed if Web Locks are unavailable — ZERO push/pull calls without locks.
     if (!this.#openLock.hasWebLocks()) {
@@ -1431,40 +1532,52 @@ export class AccountRuntime {
       return
     }
 
-    const profile = await readProfile(registry, profileSummary.userId)
-    if (profile === null || profile.libraryId !== libraryId) return
     if (profile.deviceRegisteredAt === null) {
       const reg = await this.#withRetry(
         signal,
-        () =>
-          registerDevice(
+        async () => {
+          if (!(await this.#activeOwner(owner)) || isAborted(signal)) {
+            if (!isAborted(signal)) this.#stopOwnership(owner)
+            return { kind: 'aborted' as const }
+          }
+          return registerDevice(
             this.#deps.http,
             { libraryId, deviceId: profile.deviceId, label: this.#deps.label },
             signal,
-          ),
+          )
+        },
         { probePerforming: true, onRetryAfter },
       )
-      if (isAborted(signal)) return
+      if (isAborted(signal) || !this.#currentOwner(owner)) return
       if (reg.kind === 'paused-performing') {
         this.#pauseForPerforming(trigger, reg.seqBefore)
         return
       }
       if (reg.kind === 'exhausted') {
-        await this.#recordSyncCooldown(
-          db,
-          libraryId,
-          reg.retryAfterMs,
-          syncMeta.consecutiveFailures,
-        )
+        await this.#recordSyncCooldown(signal, owner, reg.retryAfterMs, failures)
         return
       }
       if (reg.kind !== 'ok') {
+        if (reg.kind === 'aborted') return
+        if (reg.kind === 'no-library') {
+          this.#stopOwnership(owner)
+          return
+        }
         this.#applyFailure(reg, false)
         this.#state.syncPhase = reg.kind === 'server-error' ? 'error' : 'idle'
         this.#state.syncError = reg.kind === 'server-error' ? 'server-error' : null
         return
       }
-      await markDeviceRegistered(registry, profile.userId, reg.data.device.registeredAt)
+      if (reg.data.device.id !== owner.deviceId) {
+        this.#stopOwnership(owner)
+        return
+      }
+      if (
+        (await this.#underAccount(owner, () =>
+          markDeviceRegistered(registry, profile.userId, reg.data.device.registeredAt),
+        )) === null
+      )
+        return
     }
 
     // Step 6: Bounded push phase.
@@ -1482,72 +1595,103 @@ export class AccountRuntime {
         hitBudgetCap = true
         break
       }
-      const seqBeforeClaim = this.#perfEndSeq
-      let claimedRes
-      try {
-        claimedRes = await this.#commitUnderPerformingGate(signal, libraryId, () =>
-          claimPushBatch(db, this.#now()),
+      const claimed: ClaimedPushOperation[] = []
+      const release = (mode: 'failed' | 'retryable' = 'retryable') =>
+        this.#underAccount(owner, () => releasePushBatch(db, owner, claimed, mode)).catch(
+          () => undefined,
         )
-      } catch (error: unknown) {
-        if (isAborted(signal) || !isLibraryOpen(library)) return
-        if (isQuotaError(error)) {
-          this.#state.syncPhase = 'error'
-          this.#state.syncError = 'storage-full'
-          return
-        }
-        library.markUnavailable()
+      let checked = batchIdx === 0 && profile.deviceRegisteredAt !== null
+      let pushOutcome
+      try {
+        pushOutcome = await this.#withRetry<PushResponse | null>(
+          signal,
+          async () => {
+            // Identity failures are not push rejections. A retry must recheck the online
+            // session as well as the durable batch after the backoff window.
+            if (!checked && !(await confirmOwner())) return { kind: 'aborted' }
+            checked = false
+            const seqBefore = this.#perfEndSeq
+            const dispatch = await this.#commitUnderPerformingGate(signal, owner, async () => {
+              const firstAttempt = claimed.length === 0
+              if (firstAttempt) {
+                claimed.push(...(await claimPushBatch(db, owner, this.#now())))
+                if (claimed.length === 0) return { kind: 'empty' as const }
+              } else {
+                const replay = await checkPushReplay(db, owner, claimed)
+                if (replay !== 'ok') {
+                  if (replay === 'blocked-owner') this.#stopOwnership(owner)
+                  else this.#staleClaim(signal, owner)
+                  return null
+                }
+              }
+              const offline = !this.#deps.online() || this.#state.session === 'offline'
+              if (
+                isAborted(signal) ||
+                this.#performanceActive ||
+                !this.#currentOwner(owner) ||
+                offline ||
+                this.#state.session !== 'signed-in' ||
+                this.#state.mismatch !== null
+              ) {
+                if (firstAttempt && (await this.#activeOwner(owner)))
+                  await releasePushBatch(db, owner, claimed, 'unsent')
+                if (isAborted(signal) || this.#performanceActive || !this.#currentOwner(owner))
+                  return null
+                if (offline) {
+                  this.#state.session = 'offline'
+                  this.#state.syncPhase = 'idle'
+                  this.#state.syncError = null
+                } else if (this.#state.mismatch === null) this.#stopOwnership(owner)
+                return null
+              }
+              // Wrap rather than await: the locks protect dispatch, not the HTTP round trip.
+              return {
+                kind: 'sent' as const,
+                response: pushSyncBatch(
+                  this.#deps.http,
+                  {
+                    libraryId,
+                    deviceId: owner.deviceId,
+                    operations: claimed.map((claim) => claim.operation),
+                  },
+                  signal,
+                ),
+              }
+            })
+            if (dispatch.kind === 'busy') this.#pauseForPerforming(trigger, seqBefore)
+            if (dispatch.kind !== 'ok' || dispatch.value === null) return { kind: 'aborted' }
+            if (dispatch.value.kind === 'empty') return { kind: 'ok', data: null }
+            return dispatch.value.response
+          },
+          { probePerforming: true, onRetryAfter },
+        )
+      } catch (error) {
+        this.#syncStorageFailure(signal, owner, error)
         return
       }
-      if (claimedRes.kind === 'busy') {
-        this.#pauseForPerforming(trigger, seqBeforeClaim)
-        return
-      }
-      if (claimedRes.kind === 'aborted') return
-      const claimed = claimedRes.value
-      if (claimed.length === 0) break
-
-      const claimedSeqs = claimed.map((c) => c.seq)
-      const pushOutcome = await this.#withRetry(
-        signal,
-        () =>
-          pushSyncBatch(
-            this.#deps.http,
-            {
-              libraryId,
-              deviceId: profile.deviceId,
-              operations: claimed.map((c) => c.operation),
-            },
-            signal,
-          ),
-        { probePerforming: true, onRetryAfter },
-      )
+      if (!this.#currentOwner(owner)) return
 
       if (pushOutcome.kind !== 'ok') {
+        if (claimed.length > 0)
+          await release(pushOutcome.kind === 'validation' ? 'failed' : 'retryable')
+        if (isAborted(signal) || pushOutcome.kind === 'aborted' || !this.#currentOwner(owner))
+          return
+        if (pushOutcome.kind === 'no-library') {
+          this.#stopOwnership(owner)
+          return
+        }
         if (pushOutcome.kind === 'paused-performing') {
-          await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
           this.#pauseForPerforming(trigger, pushOutcome.seqBefore)
           return
         }
         if (pushOutcome.kind === 'validation') {
-          // Sol #7 (AM5): Persist terminal 400/422 validation failures as `'failed'` so they never auto-resend!
-          await releasePushBatch(db, claimedSeqs, 'failed', 'VALIDATION_FAILED').catch(
-            () => undefined,
-          )
           await this.#refreshSyncStateFromDb()
           this.#state.syncPhase = 'error'
           this.#state.syncError = 'validation'
           return
         }
-        // Unknown server outcome (AM8): release to pending while keeping attempts >= 1!
-        await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
-        if (isAborted(signal)) return
         if (pushOutcome.kind === 'exhausted') {
-          await this.#recordSyncCooldown(
-            db,
-            libraryId,
-            pushOutcome.retryAfterMs,
-            syncMeta.consecutiveFailures,
-          )
+          await this.#recordSyncCooldown(signal, owner, pushOutcome.retryAfterMs, failures)
           return
         }
         this.#applyFailure(pushOutcome, false)
@@ -1560,56 +1704,50 @@ export class AccountRuntime {
         return
       }
 
+      const response = pushOutcome.data
+      if (response === null) break
+      if (response.libraryId !== libraryId) {
+        await release()
+        this.#stopOwnership(owner)
+        return
+      }
       const seqBeforeReceipt = this.#perfEndSeq
       let receiptCommit
       try {
-        receiptCommit = await this.#commitUnderPerformingGate(signal, libraryId, () =>
-          applyPushReceipts(
-            db,
-            libraryId,
-            pushOutcome.data.receipts,
-            this.#now(),
-            this.#newId,
-            claimed,
-          ),
+        receiptCommit = await this.#commitUnderPerformingGate(signal, owner, () =>
+          applyPushReceipts(db, owner, response.receipts, this.#now(), claimed, this.#newId),
         )
-      } catch (error: unknown) {
-        await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
-        if (isAborted(signal) || !isLibraryOpen(library)) return
-        if (isQuotaError(error)) {
-          this.#state.syncPhase = 'error'
-          this.#state.syncError = 'storage-full'
-          return
-        }
-        library.markUnavailable()
+      } catch (error) {
+        await release()
+        this.#syncStorageFailure(signal, owner, error)
         return
       }
       if (receiptCommit.kind === 'busy') {
         // Safe: server idempotency replays `already-applied` once performance ends.
-        await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
+        await release()
         this.#pauseForPerforming(trigger, seqBeforeReceipt)
         return
       }
       if (receiptCommit.kind === 'aborted') {
-        await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
+        await release()
         return
       }
       if (receiptCommit.value.invalidBatch) {
-        await releasePushBatch(db, claimedSeqs, 'retryable').catch(() => undefined)
-        this.#state.syncPhase = 'error'
-        this.#state.syncError = 'server-error'
+        await release()
+        if (receiptCommit.value.staleClaim) this.#staleClaim(signal, owner)
+        else this.#stopOwnership(owner)
         return
       }
-      if (batchIdx + 1 === maxPushBatches) {
-        const remaining = await readSyncSummary(db, libraryId).catch(() => null)
-        if (remaining !== null && remaining.pendingCount > 0) {
-          hitBudgetCap = true
-        }
-      }
+      if (!receiptCommit.value.hasPending) break
+      if (batchIdx + 1 === maxPushBatches) hitBudgetCap = true
     }
 
     if (hitBudgetCap) {
       await this.#refreshSyncStateFromDb()
+      if (this.#state.isolatedWork) {
+        this.#stopOwnership(owner)
+        return
+      }
       this.#state.syncPhase = 'idle'
       this.#recordResume('sync-continuation')
       return
@@ -1617,22 +1755,30 @@ export class AccountRuntime {
 
     // Step 7 (AM8): Unknown-outcome pull barrier — never pull/reconcile while any non-failed row has attempts >= 1.
     try {
-      if (await hasUnsettledAttemptedOutbox(db)) {
+      const barrier = await readPullBarrier(db, owner)
+      if (barrier !== null) {
         await this.#refreshSyncStateFromDb()
+        if (barrier === 'blocked-owner') {
+          this.#stopOwnership(owner)
+          return
+        }
         this.#state.syncPhase = 'idle'
         return
       }
       // Step 8: Bounded incremental pull or full-snapshot reconcile.
-      syncMeta = await readSyncMeta(db)
-    } catch {
-      if (!isAborted(signal) && isLibraryOpen(library)) library.markUnavailable()
+      syncMeta = await readSyncMeta(db, owner)
+      if (syncMeta === null) {
+        this.#stopOwnership(owner)
+        return
+      }
+    } catch (error) {
+      this.#syncStorageFailure(signal, owner, error)
       return
     }
-    if (isAborted(signal) || !isLibraryOpen(library)) return
+    if (isAborted(signal) || !this.#currentOwner(owner)) return
     if (syncMeta.cursor === null || syncMeta.resyncRequired || syncMeta.discardedKeys.length > 0) {
       const res = await this.#reconcileSnapshotInCycle(
-        db,
-        libraryId,
+        owner,
         signal,
         trigger,
         syncMeta.consecutiveFailures,
@@ -1658,25 +1804,31 @@ export class AccountRuntime {
           () => getSyncChanges(this.#deps.http, { libraryId, cursor }, signal),
           { probePerforming: true, onRetryAfter },
         )
-        if (isAborted(signal)) return
+        if (isAborted(signal) || !this.#currentOwner(owner)) return
         if (pullOutcome.kind === 'paused-performing') {
           this.#pauseForPerforming(trigger, pullOutcome.seqBefore)
           return
         }
         if (pullOutcome.kind === 'exhausted') {
           await this.#recordSyncCooldown(
-            db,
-            libraryId,
+            signal,
+            owner,
             pullOutcome.retryAfterMs,
             syncMeta.consecutiveFailures,
           )
           return
         }
+        if (pullOutcome.kind === 'aborted') return
         if (pullOutcome.kind === 'cursor-expired') {
-          await writeSyncMeta(db, libraryId, { resyncRequired: true }).catch(() => undefined)
+          if (
+            (await this.#underAccount(owner, () =>
+              this.#saveSyncMeta(signal, owner, { resyncRequired: true }),
+            )) !== true
+          ) {
+            return
+          }
           const res = await this.#reconcileSnapshotInCycle(
-            db,
-            libraryId,
+            owner,
             signal,
             trigger,
             syncMeta.consecutiveFailures,
@@ -1689,6 +1841,10 @@ export class AccountRuntime {
           break
         }
         if (pullOutcome.kind !== 'ok') {
+          if (pullOutcome.kind === 'no-library') {
+            this.#stopOwnership(owner)
+            return
+          }
           this.#applyFailure(pullOutcome, false)
           const isErr =
             pullOutcome.kind === 'server-error' ||
@@ -1707,17 +1863,11 @@ export class AccountRuntime {
         const seqBeforeApply = this.#perfEndSeq
         let applyRes
         try {
-          applyRes = await this.#commitUnderPerformingGate(signal, libraryId, () =>
-            applyPullPage(db, libraryId, pullOutcome.data, this.#now(), this.#newId),
+          applyRes = await this.#commitUnderPerformingGate(signal, owner, () =>
+            applyPullPage(db, owner, pullOutcome.data, this.#now(), this.#newId),
           )
-        } catch (error: unknown) {
-          if (isAborted(signal) || !isLibraryOpen(library)) return
-          if (isQuotaError(error)) {
-            this.#state.syncPhase = 'error'
-            this.#state.syncError = 'storage-full'
-            return
-          }
-          library.markUnavailable()
+        } catch (error) {
+          this.#syncStorageFailure(signal, owner, error)
           return
         }
         if (applyRes.kind === 'busy') {
@@ -1725,6 +1875,10 @@ export class AccountRuntime {
           return
         }
         if (applyRes.kind === 'aborted') return
+        if (applyRes.value.kind === 'blocked-owner') {
+          this.#stopOwnership(owner)
+          return
+        }
         if (applyRes.value.kind === 'blocked-unsettled') {
           await this.#refreshSyncStateFromDb()
           this.#state.syncPhase = 'idle'
@@ -1748,8 +1902,8 @@ export class AccountRuntime {
     // Step 9: Mark synced cleanly under PERFORMING_LOCK and notify sibling tabs.
     const finishedAt = this.#now()
     const seqBeforeFinish = this.#perfEndSeq
-    const metaCommit = await this.#commitUnderPerformingGate(signal, libraryId, () =>
-      writeSyncMeta(db, libraryId, {
+    const metaCommit = await this.#commitUnderPerformingGate(signal, owner, () =>
+      this.#saveSyncMeta(signal, owner, {
         lastSyncedAt: finishedAt,
         lastAttemptAt: finishedAt,
         consecutiveFailures: 0,
@@ -1760,9 +1914,15 @@ export class AccountRuntime {
       this.#pauseForPerforming(trigger, seqBeforeFinish)
       return
     }
-    if (metaCommit.kind === 'aborted') return
+    if (metaCommit.kind === 'aborted' || !metaCommit.value) return
     this.#clearRetryTimer()
     await this.#refreshSyncStateFromDb()
+    if (isAborted(signal) || !this.#currentOwner(owner)) return
+    if (this.#state.isolatedWork) {
+      this.#stopOwnership(owner)
+      return
+    }
+    this.#state.ownershipStopped = false
     this.#state.lastSyncedAt = finishedAt
     this.#state.syncRetryAfterAt = null
     this.#state.syncPhase = (this.#state.failedCount ?? 0) > 0 ? 'error' : 'idle'
@@ -1790,7 +1950,7 @@ export class AccountRuntime {
     signal: AbortSignal,
     options?: {
       readonly probePerforming?: boolean
-      readonly onRetryAfter?: (retryAfterMs: number) => Promise<void>
+      readonly onRetryAfter?: (retryAfterMs: number) => Promise<boolean>
     },
   ): Promise<
     | ApiOutcome<MeResponse>
@@ -1802,25 +1962,40 @@ export class AccountRuntime {
 
   async #sessionCheck(
     signal: AbortSignal,
-    options?: {
-      readonly probePerforming?: boolean
-      readonly onRetryAfter?: (retryAfterMs: number) => Promise<void>
-    },
-  ): Promise<
-    | { readonly kind: 'done' }
-    | { readonly kind: 'exhausted'; readonly retryAfterMs: number | null }
-    | { readonly kind: 'paused-performing'; readonly seqBefore: number }
-  > {
+    owner: SyncOwner,
+    trigger: Trigger,
+    failures: number,
+  ): Promise<boolean> {
+    if (isAborted(signal) || !this.#currentOwner(owner)) return false
     this.#state.session = 'checking'
-    const outcome = await this.#meWithRetry(signal, options)
-    if (outcome.kind === 'paused-performing') return outcome
+    const outcome = await this.#meWithRetry(signal, {
+      probePerforming: true,
+      onRetryAfter: this.#openLock.hasWebLocks()
+        ? (ms) => this.#recordSyncCooldown(signal, owner, ms)
+        : undefined,
+    })
+    if (isAborted(signal) || !this.#currentOwner(owner) || this.#storageError()) return false
+    if (outcome.kind === 'paused-performing') {
+      this.#pauseForPerforming(trigger, outcome.seqBefore)
+      return false
+    }
     if (outcome.kind === 'exhausted') {
       this.#state.session = 'unreachable'
-      return outcome
+      if (this.#openLock.hasWebLocks() || outcome.retryAfterMs !== null) {
+        await this.#recordSyncCooldown(signal, owner, outcome.retryAfterMs, failures)
+      }
+      return false
     }
     if (outcome.kind !== 'ok') {
-      this.#applyFailure(outcome, false)
-      return { kind: 'done' }
+      if (outcome.kind === 'no-library') this.#stopOwnership(owner)
+      else if (outcome.kind !== 'aborted') {
+        this.#applyFailure(outcome, false)
+        this.#state.syncPhase = 'idle'
+        this.#state.syncError = null
+      } else {
+        this.#state.session = this.#stopped ? 'unknown' : 'unreachable'
+      }
+      return false
     }
     this.#state.session = 'signed-in'
     this.#state.mismatch = this.#mismatchWith(outcome.data)
@@ -1833,7 +2008,16 @@ export class AccountRuntime {
     ) {
       this.#state.bootstrap = 'idle'
     }
-    return { kind: 'done' }
+    if (this.#state.mismatch !== null) {
+      this.#clearRetryTimer()
+      this.#state.syncPhase = 'idle'
+      return false
+    }
+    if (!outcome.data.libraries.some((item) => item.id === owner.libraryId)) {
+      this.#stopOwnership(owner)
+      return false
+    }
+    return true
   }
 
   #mismatchWith(me: MeResponse): Mismatch | null {
@@ -2197,7 +2381,10 @@ export class AccountRuntime {
     const db = library.db
     if (view.kind !== 'open' || db === null) return null
     try {
-      return await readOutboxCount(db)
+      const owner = this.#state.profile
+      if (owner === null) return null
+      const count = await readOutboxCount(db, owner)
+      return this.#library?.db === db && sameOwner(this.#state.profile, owner) ? count : null
     } catch {
       if (this.#library === library && library.state === 'open' && library.db === db) {
         library.markUnavailable()
@@ -2269,12 +2456,26 @@ export class AccountRuntime {
     if (view.kind === 'absent') return { count: 0, token: '' }
     const db = library.db
     if (view.kind !== 'open' || db === null) return null
+    const owner = this.#state.profile
+    const registry = this.#deps.registry.db
+    if (owner === null || registry === null) return null
+    const current = () =>
+      !this.#disposed &&
+      this.#library === library &&
+      library.db === db &&
+      this.#deps.registry.db === registry &&
+      sameOwner(this.#state.profile, owner)
     try {
-      return await readOutboxToken(db)
+      if (!sameOwner(await readActiveProfile(registry), owner) || !current()) return null
+    } catch (error) {
+      if (current()) this.#onRegistryFailure(error)
+      return null
+    }
+    try {
+      const token = await readOutboxToken(db, owner)
+      return current() ? token : null
     } catch {
-      if (this.#library === library && library.state === 'open' && library.db === db) {
-        library.markUnavailable()
-      }
+      if (current()) library.markUnavailable()
       return null
     }
   }
@@ -2377,7 +2578,6 @@ export class AccountRuntime {
                   const outbox = await this.#outgoingOutboxToken()
                   if (outbox === null) return 'unreadable'
                   if (outbox.token !== shownOutboxToken || outbox.count !== shownOutboxCount) {
-                    this.#state.outbox = outbox.count
                     return 'ask-again'
                   }
                   if (!(await stillAsShown().catch(() => false))) return 'ask-again'
@@ -2389,12 +2589,11 @@ export class AccountRuntime {
                   this.#generation++
                   this.#closeLibrary()
                   forgetOwner({ userId: shownFrom, libraryId: shownLibrary })
-                  this.#stopped = false
+                  this.#resetSyncState()
                   this.#state.profile = null
                   this.#state.library = 'absent'
                   this.#state.libraryStorage = null
                   this.#state.counts = null
-                  this.#state.outbox = 0
                   this.#state.mismatch = null
                   this.#state.bootstrap = 'idle'
                   this.#state.progress = null

@@ -19,7 +19,7 @@ export function useSongDetail(songId: Ref<string>): Ref<SongDetail | undefined> 
     if (access === null || library.session === null) return
     observer = observe(
       () => access.library(),
-      readSongDetail(songId.value),
+      readSongDetail(songId.value, library.session),
       (value) => {
         detail.value = value
       },

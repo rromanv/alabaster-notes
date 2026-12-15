@@ -2,14 +2,18 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { exportFullBackup } from '@/backup/archive'
 import { BackupError } from '@/backup/schema'
 import AccountSection from '@/components/AccountSection.vue'
+import BackupRestoreDialog from '@/components/backup/BackupRestoreDialog.vue'
 import BackupSection from '@/components/backup/BackupSection.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import RemoveLocalDataDialog from '@/components/RemoveLocalDataDialog.vue'
 import SetlistFormDialog from '@/components/setlists/SetlistFormDialog.vue'
 import SignOutDialog from '@/components/SignOutDialog.vue'
 import { t } from '@/copy/en'
+import { readFullBackupSnapshot } from '@/db/library/live'
+import { libraryTables } from '@/db/records'
 import { registerEditor, resetUnsaved, type OpenEditor } from '@/editor/unsaved'
 import AppShell from '@/layouts/AppShell.vue'
 import { useAccountStore } from '@/stores/account'
@@ -17,6 +21,7 @@ import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 import SettingsView from '@/views/SettingsView.vue'
 
+import { enrolledLibrary } from '../support/library-session'
 import { mountWithApp } from './mount'
 
 const ALICE = {
@@ -32,6 +37,110 @@ afterEach(() => {
 })
 
 describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
+  it.each(['library', 'user', 'enrollment'])(
+    'rejects a mismatched %s before exposing restore preview labels',
+    async (source) => {
+      const env = await enrolledLibrary()
+      try {
+        const { access, handle } = await env.connection()
+        const db = handle.db
+        if (!db) throw new Error('Missing database')
+        const { setlists, meta, outbox } = libraryTables(db)
+        const list = {
+          id: crypto.randomUUID(),
+          name: 'Saved list',
+          libraryId: env.session.libraryId,
+          updatedAt: 2,
+          revision: 1,
+          deletedAt: null,
+        }
+        await setlists.add(list)
+        const { file } = await exportFullBackup(await readFullBackupSnapshot(access, env.session), {
+          fallbackName: 'List',
+          appVersion: '1.0.0',
+        })
+        const upload = {
+          name: file.name,
+          size: file.blob.size,
+          arrayBuffer: () => file.blob.arrayBuffer(),
+        }
+        const foreign = {
+          ...list,
+          name: 'Private label',
+          ...(source === 'library'
+            ? { libraryId: crypto.randomUUID() }
+            : source === 'user'
+              ? { userId: crypto.randomUUID() }
+              : {}),
+        }
+        await setlists.put(foreign)
+        const bootstrap = await meta.get('bootstrap')
+        if (!bootstrap) throw new Error('Expected enrollment')
+        if (source === 'enrollment') await meta.delete('bootstrap')
+        setActivePinia(createPinia())
+        const library = useLibraryStore()
+        useAccountStore().profile = ALICE
+        useReadinessStore().library = 'complete'
+        library.session = env.session
+        library.connect(access)
+        const dialog = mount(BackupRestoreDialog, {
+          props: { open: true },
+          attachTo: document.body,
+        })
+        try {
+          await flushPromises()
+          const input = document.querySelector<HTMLInputElement>(
+            '[data-testid="backup-file-input"]',
+          )
+          if (!input) throw new Error('Missing file input')
+          Object.defineProperty(input, 'files', { value: [upload], configurable: true })
+          const choose = async () => {
+            input.dispatchEvent(new Event('change', { bubbles: true }))
+            await flushPromises()
+            await vi.waitFor(() => {
+              expect(input.disabled).toBe(false)
+            })
+          }
+          await choose()
+          expect(document.body.textContent).not.toContain(foreign.name)
+          expect(document.body.textContent).toContain(t('backup.restoreRejected'))
+          expect(document.querySelector('[data-testid="backup-preview-summary"]')).toBeNull()
+          expect(await setlists.get(list.id)).toEqual(foreign)
+          expect(await outbox.count()).toBe(0)
+          await meta.put(bootstrap)
+          await setlists.put({ ...list, name: 'Verified label' })
+          await choose()
+          await vi.waitFor(() => {
+            expect(
+              document.querySelector('[data-testid="backup-conflict-list"]')?.textContent,
+            ).toContain('Verified label')
+          })
+        } finally {
+          dialog.unmount()
+        }
+      } finally {
+        env.close()
+      }
+    },
+  )
+
+  it('offers backup and confirmation for isolated work even with no active edits counted', async () => {
+    setActivePinia(createPinia())
+    const account = useAccountStore()
+    account.profile = ALICE
+    account.isolatedWork = true
+    account.outbox = 0
+    useLibraryStore().session = { userId: ALICE.userId, libraryId: ALICE.libraryId }
+    useReadinessStore().library = 'complete'
+    vi.spyOn(account, 'readOutboxToken').mockResolvedValue({ count: 1, token: 'opaque' })
+    const dialog = mount(RemoveLocalDataDialog, { props: { open: true }, attachTo: document.body })
+    await flushPromises()
+    expect(document.body.textContent).toContain(t('account.remove.unsyncedHeadline'))
+    expect(document.body.textContent).toContain(t('action.exportBackupFirst'))
+    expect(document.body.querySelector('[data-testid="remove-local-confirm"]')).not.toBeNull()
+    dialog.unmount()
+  })
+
   it('ExportPanel resets when ownerKey changes, fires handed only on Save/Share, and displays custom errorCopy', async () => {
     const handed = vi.fn()
     const failed = vi.fn()

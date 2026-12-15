@@ -257,7 +257,9 @@ function closeDialog(): void {
         class="py-4 text-sm text-muted-foreground"
         data-testid="conflict-empty"
       >
-        {{ t('sync.conflict.empty') }}
+        {{
+          library.syncSummary?.ownershipBlocked ? t('sync.error.server') : t('sync.conflict.empty')
+        }}
       </div>
 
       <div v-else class="flex flex-col gap-4">

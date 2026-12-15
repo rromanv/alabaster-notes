@@ -109,6 +109,7 @@ const syncStatus = computed(() =>
     bootstrap: account.bootstrap,
     mismatch: account.mismatch,
     syncPhase: account.syncPhase,
+    ownershipBlocked: account.isolatedWork || account.ownershipStopped,
     syncError: account.syncError,
     retryCoolingDown: account.retryCoolingDown,
     pendingCount: account.pendingCount,

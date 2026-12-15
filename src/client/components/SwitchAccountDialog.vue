@@ -17,6 +17,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { format, t } from '@/copy'
 import { readOutboxCount } from '@/db/library/live'
+import { sameOwner } from '@/db/library/ownership'
 import {
   beginConfirmedSwitch,
   confirmedSwitchRunning,
@@ -60,6 +61,7 @@ const shown = ref<Shown>({ target: null, from: null, library: null, outbox: 0 })
 /** The runner's count is current only once it has read the songbook or found it absent. */
 function countIsCurrent(): boolean {
   if (account.profile === null) return true
+  if (readiness.library === 'incomplete' && account.isolatedWork) return false
   return readiness.libraryStorage === null && readiness.library !== 'unknown'
 }
 function capture(readable = countIsCurrent(), count: number = account.outbox): void {
@@ -87,8 +89,15 @@ async function prepare(): Promise<void> {
     const db = library.access()?.library()?.db ?? null
     if (db !== null && countIsCurrent()) {
       // A count that can't be read again is unknown, never the one from before the save.
-      const count = await readOutboxCount(db).catch(() => null)
-      capture(count !== null, count ?? 0)
+      const owner = account.profile
+      const count = owner === null ? null : await readOutboxCount(db, owner).catch(() => null)
+      capture(
+        count !== null &&
+          owner !== null &&
+          sameOwner(account.profile, owner) &&
+          library.access()?.library()?.db === db,
+        count ?? 0,
+      )
     } else {
       capture()
     }
@@ -132,17 +141,34 @@ onScopeDispose(() => {
 const owner = computed(() => account.profile?.email ?? '')
 const current = computed(() => shown.value.target?.email ?? '')
 const complete = computed(() => readiness.library === 'complete')
+const exportOwner = computed(() => {
+  const session = library.session
+  if (
+    session === null ||
+    !sameOwner(account.profile, session) ||
+    session.userId !== shown.value.from ||
+    session.libraryId !== shown.value.library
+  )
+    return null
+  return `${session.userId}:${session.libraryId}`
+})
 
 /** Every song's charts as ChordPro files (B2 PLAN.md §4.1): not a full backup, and it says so. */
 async function exportSongs() {
+  const origin = exportOwner.value
+  if (origin === null) return null
   const songs = library.listSongs.map((song) => ({ id: song.id, title: song.title }))
   const [{ batchFiles, batchZipFiles }, { zipFile, batchName }] = await Promise.all([
     import('@/export/batch'),
     import('@/export/download'),
   ])
+  if (origin !== exportOwner.value) return null
   const arrangements = await library.arrangementsOf(songs.map((song) => song.id))
+  if (origin !== exportOwner.value) return null
   const batch = await batchFiles(songs, arrangements, 'chordpro', t('name.untitled'))
-  return batch.files.length === 0 ? null : zipFile(batchName(new Date()), batchZipFiles(batch))
+  return batch.files.length === 0 || origin !== exportOwner.value
+    ? null
+    : zipFile(batchName(new Date()), batchZipFiles(batch))
 }
 
 async function confirm(): Promise<void> {
@@ -250,7 +276,8 @@ async function tryAgain(): Promise<void> {
         </AlertDialogDescription>
       </AlertDialogHeader>
       <ExportPanel
-        v-if="shown.outbox !== null && shown.outbox > 0 && library.session !== null"
+        v-if="shown.outbox !== null && shown.outbox > 0 && exportOwner !== null"
+        :owner-key="exportOwner"
         :label="t('export.songsFirst')"
         :prepare="exportSongs"
         :note="t('export.notBackup')"

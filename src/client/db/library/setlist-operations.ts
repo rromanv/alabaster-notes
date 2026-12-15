@@ -7,6 +7,7 @@ import type { ArrangementRecord, SetlistEntryRecord, SetlistRecord, SongRecord }
 
 import { byCreation, byEntryOrder } from './live'
 import type { WriteDeps } from './operations'
+import { ownsRecord } from './ownership'
 import { bodyOf, localRevOf, recordOf } from './records'
 import { runWrite, type WriteContext, type WriteResult } from './writes'
 
@@ -324,11 +325,7 @@ export function addSongsToSetlist(
       if (song === undefined) {
         const fetched = await context.get('song', item.songId)
         song =
-          fetched !== undefined &&
-          fetched.deletedAt === null &&
-          fetched.libraryId === context.libraryId
-            ? fetched
-            : null
+          fetched?.deletedAt === null && ownsRecord(fetched, context.libraryId) ? fetched : null
         songCache.set(item.songId, song)
       }
       if (song === null) {
@@ -339,9 +336,8 @@ export function addSongsToSetlist(
       if (item.arrangementId !== undefined) {
         const arr = await context.get('arrangement', item.arrangementId)
         if (
-          arr === undefined ||
-          arr.deletedAt !== null ||
-          arr.libraryId !== context.libraryId ||
+          arr?.deletedAt !== null ||
+          !ownsRecord(arr, context.libraryId) ||
           arr.songId !== song.id
         ) {
           skippedCount += 1

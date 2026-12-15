@@ -326,7 +326,7 @@ describe('catalog-audit & atomic unifier (E7)', () => {
     )
 
     // Verify claimPushBatch never sends loser tag deletes before their songTag deletes settle.
-    const batch = await claimPushBatch(db, 99_999)
+    const batch = await claimPushBatch(db, deps.session, 99_999)
     const deletedLoserTags = batch.filter(
       (op) => op.operation.entityType === 'tag' && op.operation.mutation.op === 'delete',
     )
@@ -345,7 +345,7 @@ describe('catalog-audit & atomic unifier (E7)', () => {
 
     const pulled = await applyPullPage(
       fresh.db,
-      fresh.library.session.libraryId,
+      fresh.library.session,
       {
         libraryId: fresh.library.session.libraryId,
         cursor: '10',

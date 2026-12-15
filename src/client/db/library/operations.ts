@@ -9,6 +9,7 @@ import { LIMITS } from '../../../shared/limits'
 import type { ArrangementRecord, SongRecord, TagRecord } from '../records'
 
 import type { LibraryAccess, LibrarySession } from './access'
+import { ownsRecord } from './ownership'
 import { bodyOf, localRevOf, recordOf } from './records'
 import { runWrite, type WriteContext, type WriteResult } from './writes'
 
@@ -359,7 +360,7 @@ export function deleteSongs(
 
     for (const songId of unique) {
       const song = await context.get('song', songId)
-      if (song === undefined || song.deletedAt !== null || song.libraryId !== context.libraryId) {
+      if (song?.deletedAt !== null || !ownsRecord(song, context.libraryId)) {
         skippedCount += 1
         continue
       }
@@ -401,7 +402,7 @@ export function setSongsFlag(
 
     for (const songId of unique) {
       const song = await context.get('song', songId)
-      if (song === undefined || song.deletedAt !== null || song.libraryId !== context.libraryId) {
+      if (song?.deletedAt !== null || !ownsRecord(song, context.libraryId)) {
         skippedCount += 1
         continue
       }
@@ -444,7 +445,7 @@ export function addTagToSongs(
 
     for (const songId of unique) {
       const song = await context.get('song', songId)
-      if (song === undefined || song.deletedAt !== null || song.libraryId !== context.libraryId) {
+      if (song?.deletedAt !== null || !ownsRecord(song, context.libraryId)) {
         missingCount += 1
         continue
       }
@@ -946,7 +947,7 @@ export function unifyTagSpelling(
     const mergeMap = new Map<string, TagRecord>()
     for (const id of new Set(tagIds)) {
       const tag = await context.get('tag', id)
-      if (tag !== undefined && tag.deletedAt === null && tag.libraryId === context.libraryId) {
+      if (tag?.deletedAt === null && ownsRecord(tag, context.libraryId)) {
         mergeMap.set(tag.id, tag)
       }
     }

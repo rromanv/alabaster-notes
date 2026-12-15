@@ -123,6 +123,18 @@ function accountState(readiness: ReadinessStore, account: AccountStore): Account
     set syncError(value) {
       account.syncError = value
     },
+    get isolatedWork() {
+      return account.isolatedWork
+    },
+    set isolatedWork(value) {
+      account.isolatedWork = value
+    },
+    get ownershipStopped() {
+      return account.ownershipStopped
+    },
+    set ownershipStopped(value) {
+      account.ownershipStopped = value
+    },
     get syncRetryAfterAt() {
       return account.syncRetryAfterAt
     },

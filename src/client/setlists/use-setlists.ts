@@ -22,13 +22,14 @@ export function useSetlists(): Ref<readonly SetlistListItem[] | null> {
     observer?.stop()
     observer = null
     const access = library.access()
-    if (access === null || library.session === null) {
+    const owner = library.session
+    if (access === null || owner === null) {
       items.value = null
       return
     }
     observer = observe(
       () => access.library(),
-      readSetlists,
+      (db) => readSetlists(db, owner),
       (next) => {
         items.value = next
       },
@@ -60,7 +61,7 @@ export function useSetlistDetail(setlistId: Ref<string>): Ref<SetlistDetail | nu
     }
     observer = observe(
       () => access.library(),
-      readSetlistDetail(id),
+      readSetlistDetail(id, library.session),
       (next) => {
         detail.value = next
       },

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RefreshCw } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import LiveRegion from '@/components/LiveRegion.vue'
@@ -8,6 +8,7 @@ import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { format, t } from '@/copy'
+import { sameOwner } from '@/db/library/ownership'
 import { discardFailedOutbox, retryFailedOutbox } from '@/db/library/sync-operations'
 import type { OutboxEntry } from '@/db/records'
 import { cn } from '@/lib/utils'
@@ -57,6 +58,7 @@ const status = computed(() =>
     bootstrap: account.bootstrap,
     mismatch: account.mismatch,
     syncPhase: account.syncPhase,
+    ownershipBlocked: account.isolatedWork || account.ownershipStopped,
     syncError: account.syncError,
     retryCoolingDown: account.retryCoolingDown,
     pendingCount: account.pendingCount,
@@ -159,12 +161,16 @@ const discardConfirmLabel = computed(() =>
     : t('action.discardAndReload'),
 )
 
-const discardOpen = computed({
-  get: () => pendingDiscard.value !== null,
-  set: (value: boolean) => {
-    if (!value) pendingDiscard.value = null
-  },
+const discardOpen = ref(false)
+// The dialog closes before emitting confirm in the same click. Clear cancelled selections after it.
+watch(discardOpen, (open) => {
+  if (!open) pendingDiscard.value = null
 })
+
+function askDiscard(entry: OutboxEntry): void {
+  pendingDiscard.value = entry
+  discardOpen.value = true
+}
 
 function onSyncNow(): void {
   if (syncNowDisabled.value) return
@@ -183,15 +189,20 @@ function jumpToBackup(): void {
   heading.focus()
 }
 
-async function onRetryFailed(entry: OutboxEntry): Promise<void> {
+async function recoverFailed(entry: OutboxEntry, action: 'retry' | 'discard'): Promise<void> {
   if (storageBlocked.value || workingOpId.value !== null) return
   const deps = library.writeDeps()
-  if (deps === null) return
+  if (deps === null || !sameOwner(deps.session, entry)) {
+    actionAnnouncement.value = t('sync.rejected.actionFailed')
+    return
+  }
   workingOpId.value = entry.opId
   actionAnnouncement.value = null
   try {
-    const res = await retryFailedOutbox(deps, [entry.opId])
-    if (res.kind === 'ok') {
+    const update = action === 'retry' ? retryFailedOutbox : discardFailedOutbox
+    const res = await update(deps, [entry.opId])
+    if (!sameOwner(library.session, entry)) return
+    if (res.kind === 'ok' && res.value > 0) {
       if (readiness.online) void account.syncNow()
     } else {
       actionAnnouncement.value =
@@ -205,22 +216,7 @@ async function onRetryFailed(entry: OutboxEntry): Promise<void> {
 async function confirmDiscard(): Promise<void> {
   const entry = pendingDiscard.value
   pendingDiscard.value = null
-  if (entry === null || storageBlocked.value) return
-  const deps = library.writeDeps()
-  if (deps === null) return
-  workingOpId.value = entry.opId
-  actionAnnouncement.value = null
-  try {
-    const res = await discardFailedOutbox(deps, [entry.opId])
-    if (res.kind === 'ok') {
-      if (readiness.online) void account.syncNow()
-    } else {
-      actionAnnouncement.value =
-        res.kind === 'storage-full' ? t('storage.full') : t('sync.rejected.actionFailed')
-    }
-  } finally {
-    workingOpId.value = null
-  }
+  if (entry !== null) await recoverFailed(entry, 'discard')
 }
 </script>
 
@@ -361,7 +357,7 @@ async function confirmDiscard(): Promise<void> {
                 class="min-h-11"
                 :disabled="storageBlocked || workingOpId !== null"
                 data-testid="sync-rejected-retry"
-                @click="onRetryFailed(item.entry)"
+                @click="recoverFailed(item.entry, 'retry')"
               >
                 {{ t('action.tryAgain') }}
               </Button>
@@ -370,7 +366,7 @@ async function confirmDiscard(): Promise<void> {
                 class="min-h-11"
                 :disabled="storageBlocked || workingOpId !== null"
                 data-testid="sync-rejected-discard"
-                @click="pendingDiscard = item.entry"
+                @click="askDiscard(item.entry)"
               >
                 {{
                   item.entry.baseRevision === null

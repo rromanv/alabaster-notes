@@ -1,6 +1,7 @@
 import { liveQuery, type Collection, type Dexie } from 'dexie'
 
 import type { ManagedDatabase } from '../open'
+import { readBootstrapRecord } from '../library-status'
 import {
   libraryTables,
   type ArrangementRecord,
@@ -13,9 +14,23 @@ import {
   type SongTagRecord,
   type TagRecord,
 } from '../records'
-import { EntityTypeSchema } from '../../../shared/entities'
-import { localRevOf, TABLE_OF } from './records'
-import { computeDependentFingerprintInTx, readSyncMeta, type SyncMeta } from './sync-operations'
+import { EntityTypeSchema, RESERVED_BODY_KEYS } from '../../../shared/entities'
+import { bodyOf, localRevOf, TABLE_OF, type RecordOfType } from './records'
+import {
+  computeDependentFingerprintInTx,
+  DEFAULT_SYNC_META,
+  readSyncMetaInTx,
+  type SyncMeta,
+} from './sync-operations'
+import {
+  entityKey,
+  ownershipTables,
+  ownsDatabase,
+  ownsEntry,
+  ownsRecord,
+  readIsolatedKeys,
+  requireEnrollment,
+} from './ownership'
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
 import { checkIdentity } from './writes'
 
@@ -49,7 +64,8 @@ export function observe<T>(
     detachQuery()
     const db = current?.db ?? null
     if (stopped || current?.state !== 'open' || db === null) return
-    subscription = liveQuery(() => query(db)).subscribe({
+    // Keep Dexie's async observation scope alive across dependent reads in the transaction.
+    subscription = liveQuery(async () => query(db)).subscribe({
       next: onValue,
       error: (error: unknown) => {
         // A read that fails while open is a storage error with Try Again (A3 §15 C5).
@@ -92,7 +108,7 @@ export interface LibraryLists {
 /** Live songs only, without reading tags or tag links (e.g. for Import's duplicate index). */
 export async function readLiveSongs(db: Dexie, libraryId: string): Promise<SongRecord[]> {
   const songs = await libraryTables(db).songs.toArray()
-  return songs.filter((song) => song.deletedAt === null && song.libraryId === libraryId)
+  return songs.filter((song) => song.deletedAt === null && ownsRecord(song, libraryId))
 }
 
 /** Live songs, tags and tag links: small tables, read whole (5,000 songs is about 1–2 MB). */
@@ -105,8 +121,8 @@ export async function readLists(db: Dexie, libraryId: string): Promise<LibraryLi
   ])
   return {
     songs,
-    tags: tags.filter((tag) => tag.deletedAt === null && tag.libraryId === libraryId),
-    songTags: songTags.filter((link) => link.deletedAt === null && link.libraryId === libraryId),
+    tags: tags.filter((tag) => tag.deletedAt === null && ownsRecord(tag, libraryId)),
+    songTags: songTags.filter((link) => link.deletedAt === null && ownsRecord(link, libraryId)),
   }
 }
 
@@ -124,54 +140,64 @@ export function byCreation(a: ArrangementRecord, b: ArrangementRecord): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
-export function readSongDetail(songId: string): (db: Dexie) => Promise<SongDetail> {
+export function readSongDetail(
+  songId: string,
+  owner: LibrarySession,
+): (db: Dexie) => Promise<SongDetail> {
   return async (db) => {
     const tables = libraryTables(db)
-    const song = (await tables.songs.get(songId)) ?? null
-    if (song === null || song.deletedAt !== null) return { song: null, arrangements: [], tags: [] }
+    const song = await readSong(db, songId, owner)
+    if (song === null) return { song: null, arrangements: [], tags: [] }
     const [arrangements, links] = await Promise.all([
-      tables.arrangements.where('songId').equals(songId).toArray(),
+      readArrangements(db, [songId], owner.libraryId),
       tables.songTags.where('songId').equals(songId).toArray(),
     ])
-    const tagIds = links.filter((link) => link.deletedAt === null).map((link) => link.tagId)
+    const tagIds = links
+      .filter((link) => link.deletedAt === null && ownsRecord(link, owner.libraryId))
+      .map((link) => link.tagId)
     const tags = (await tables.tags.bulkGet(tagIds)).filter(
-      (tag): tag is TagRecord => tag !== undefined && tag.deletedAt === null,
+      (tag): tag is TagRecord => tag?.deletedAt === null && ownsRecord(tag, owner.libraryId),
     )
-    return {
-      song,
-      arrangements: arrangements.filter((entry) => entry.deletedAt === null).sort(byCreation),
-      tags,
-    }
+    return { song, arrangements, tags }
   }
 }
 
 /** One live song as stored now, or `null` when it's gone. */
-export async function readSong(db: Dexie, id: string): Promise<SongRecord | null> {
+export async function readSong(
+  db: Dexie,
+  id: string,
+  owner: LibrarySession,
+): Promise<SongRecord | null> {
+  if (!ownsDatabase(db, owner)) return null
   const record = await libraryTables(db).songs.get(id)
-  return record === undefined || record.deletedAt !== null ? null : record
+  return record?.deletedAt === null && ownsRecord(record, owner.libraryId) ? record : null
 }
 
 /** One live arrangement as stored now, or `null` when it's gone. */
-export async function readArrangement(db: Dexie, id: string): Promise<ArrangementRecord | null> {
+export async function readArrangement(
+  db: Dexie,
+  id: string,
+  owner: LibrarySession,
+): Promise<ArrangementRecord | null> {
+  if (!ownsDatabase(db, owner)) return null
   const record = await libraryTables(db).arrangements.get(id)
-  return record === undefined || record.deletedAt !== null ? null : record
+  return record?.deletedAt === null && ownsRecord(record, owner.libraryId) ? record : null
 }
 
-export async function readOutboxCount(db: Dexie): Promise<number> {
-  return libraryTables(db).outbox.count()
-}
+export { readOutboxCount } from '../library-counts'
 
 /** Live arrangements of the given songs, for the search index (one read, not live). */
 export async function readArrangements(
   db: Dexie,
   songIds: readonly string[],
+  libraryId: string,
 ): Promise<ArrangementRecord[]> {
-  if (songIds.length === 0) return []
+  if (songIds.length === 0 || !ownsDatabase(db, { libraryId })) return []
   const rows = await libraryTables(db)
     .arrangements.where('songId')
     .anyOf([...songIds])
     .toArray()
-  return rows.filter((row) => row.deletedAt === null).sort(byCreation)
+  return rows.filter((row) => row.deletedAt === null && ownsRecord(row, libraryId)).sort(byCreation)
 }
 
 /** Every live arrangement, read in pages so building the index never holds one huge array. */
@@ -205,7 +231,8 @@ export interface SetlistListItem {
   readonly entryCount: number
 }
 
-export async function readSetlists(db: Dexie): Promise<SetlistListItem[]> {
+export async function readSetlists(db: Dexie, owner: LibrarySession): Promise<SetlistListItem[]> {
+  if (!ownsDatabase(db, owner)) return []
   const tables = libraryTables(db)
   const [setlists, entries] = await Promise.all([
     tables.setlists.toArray(),
@@ -213,11 +240,11 @@ export async function readSetlists(db: Dexie): Promise<SetlistListItem[]> {
   ])
   const counts = new Map<string, number>()
   for (const entry of entries) {
-    if (entry.deletedAt !== null) continue
+    if (entry.deletedAt !== null || !ownsRecord(entry, owner.libraryId)) continue
     counts.set(entry.setlistId, (counts.get(entry.setlistId) ?? 0) + 1)
   }
   return setlists
-    .filter((setlist) => setlist.deletedAt === null)
+    .filter((setlist) => setlist.deletedAt === null && ownsRecord(setlist, owner.libraryId))
     .map((setlist) => ({ setlist, entryCount: counts.get(setlist.id) ?? 0 }))
 }
 
@@ -239,61 +266,103 @@ export interface SetlistDetail {
   readonly entries: readonly ResolvedSetlistEntry[]
 }
 
-export function readSetlistDetail(setlistId: string): (db: Dexie) => Promise<SetlistDetail> {
+export function readSetlistDetail(
+  setlistId: string,
+  owner: LibrarySession,
+): (db: Dexie) => Promise<SetlistDetail> {
   return async (db) => {
+    if (!ownsDatabase(db, owner)) return { setlist: null, entries: [] }
     const tables = libraryTables(db)
-    const setlist = (await tables.setlists.get(setlistId)) ?? null
-    if (setlist === null || setlist.deletedAt !== null) return { setlist: null, entries: [] }
-    const rawEntries = (await tables.setlistEntries.where('setlistId').equals(setlistId).toArray())
-      .filter((entry) => entry.deletedAt === null)
-      .sort(byEntryOrder)
-    if (rawEntries.length === 0) return { setlist, entries: [] }
+    return db.transaction('r', ownershipTables(db), async (transaction) => {
+      if ((await readBootstrapRecord(db, owner)) === null) return { setlist: null, entries: [] }
+      const setlist = await tables.setlists.get(setlistId)
+      if (setlist?.deletedAt !== null || !ownsRecord(setlist, owner.libraryId))
+        return { setlist: null, entries: [] }
+      const isolated = await readIsolatedKeys(transaction, owner)
+      if (isolated.has(entityKey('setlist', setlistId))) return { setlist: null, entries: [] }
+      const rawEntries = (
+        await tables.setlistEntries.where('setlistId').equals(setlistId).toArray()
+      )
+        .filter(
+          (entry) =>
+            entry.deletedAt === null &&
+            ownsRecord(entry, owner.libraryId) &&
+            exportableEntry(entry, isolated),
+        )
+        .sort(byEntryOrder)
+      if (rawEntries.length === 0) return { setlist, entries: [] }
 
-    const arrIds = [...new Set(rawEntries.map((entry) => entry.arrangementId))]
-    const arrList = await tables.arrangements.bulkGet(arrIds)
-    const arrById = new Map<string, ArrangementRecord>()
-    for (const arr of arrList) {
-      if (arr !== undefined) arrById.set(arr.id, arr)
-    }
+      const arrIds = [...new Set(rawEntries.map((entry) => entry.arrangementId))]
+      const arrList = await tables.arrangements.bulkGet(arrIds)
+      const arrById = new Map<string, ArrangementRecord>()
+      const foreign = new Set<string>()
+      for (const arr of arrList) {
+        if (arr === undefined) continue
+        if (ownsRecord(arr, owner.libraryId) && !isolated.has(entityKey('song', arr.songId)))
+          arrById.set(arr.id, arr)
+        else foreign.add(arr.id)
+      }
 
-    const songIds = [...new Set([...arrById.values()].map((arr) => arr.songId))]
-    const [songList, siblingList] = await Promise.all([
-      tables.songs.bulkGet(songIds),
-      songIds.length === 0
-        ? Promise.resolve([] as ArrangementRecord[])
-        : tables.arrangements.where('songId').anyOf(songIds).toArray(),
-    ])
-    const songById = new Map<string, SongRecord>()
-    for (const song of songList) {
-      if (song !== undefined) songById.set(song.id, song)
-    }
-    const siblingsBySong = new Map<string, ArrangementRecord[]>()
-    for (const arr of siblingList) {
-      if (arr.deletedAt !== null) continue
-      const list = siblingsBySong.get(arr.songId) ?? []
-      list.push(arr)
-      siblingsBySong.set(arr.songId, list)
-    }
-    for (const list of siblingsBySong.values()) list.sort(byCreation)
+      const songIds = [...new Set([...arrById.values()].map((arr) => arr.songId))]
+      const [songList, siblingList] = await Promise.all([
+        tables.songs.bulkGet(songIds),
+        songIds.length === 0
+          ? Promise.resolve([] as ArrangementRecord[])
+          : tables.arrangements.where('songId').anyOf(songIds).toArray(),
+      ])
+      const songById = new Map<string, SongRecord>()
+      const foreignSongs = new Set<string>()
+      for (const song of songList) {
+        if (song === undefined) continue
+        if (ownsRecord(song, owner.libraryId)) songById.set(song.id, song)
+        else foreignSongs.add(song.id)
+      }
+      for (const arr of arrById.values()) if (foreignSongs.has(arr.songId)) foreign.add(arr.id)
+      const siblingsBySong = new Map<string, ArrangementRecord[]>()
+      for (const arr of siblingList) {
+        if (
+          arr.deletedAt !== null ||
+          !ownsRecord(arr, owner.libraryId) ||
+          isolated.has(entityKey('arrangement', arr.id))
+        )
+          continue
+        const list = siblingsBySong.get(arr.songId) ?? []
+        list.push(arr)
+        siblingsBySong.set(arr.songId, list)
+      }
+      for (const list of siblingsBySong.values()) list.sort(byCreation)
 
-    const resolved: ResolvedSetlistEntry[] = rawEntries.map((entry) => {
-      const arrangement = arrById.get(entry.arrangementId) ?? null
-      const song = arrangement === null ? null : (songById.get(arrangement.songId) ?? null)
-      const isLive =
-        arrangement !== null &&
-        arrangement.deletedAt === null &&
-        song !== null &&
-        song.deletedAt === null
-      const status: SetlistEntryStatus = !isLive
-        ? 'missing'
-        : song.isArchived === 1
-          ? 'archived'
-          : 'ok'
-      const siblings = isLive ? (siblingsBySong.get(song.id) ?? []) : []
-      return { entry, status, arrangement, song, siblings }
+      // A genuinely missing link retains its cached label. A contradictory link must not export it.
+      const resolved: ResolvedSetlistEntry[] = rawEntries
+        .filter((entry) => !foreign.has(entry.arrangementId))
+        .map((entry) => {
+          const arrangement = arrById.get(entry.arrangementId) ?? null
+          const song = arrangement === null ? null : (songById.get(arrangement.songId) ?? null)
+          const isLive =
+            arrangement !== null &&
+            arrangement.deletedAt === null &&
+            song !== null &&
+            song.deletedAt === null
+          const status: SetlistEntryStatus = !isLive
+            ? 'missing'
+            : song.isArchived === 1
+              ? 'archived'
+              : 'ok'
+          const siblings = isLive ? (siblingsBySong.get(song.id) ?? []) : []
+          return { entry, status, arrangement, song, siblings }
+        })
+      return { setlist, entries: resolved }
     })
-    return { setlist, entries: resolved }
   }
+}
+
+// A missing arrangement is portable unless the queue or an open conflict contradicts it.
+function exportableEntry(entry: SetlistEntryRecord, isolated: ReadonlySet<string>): boolean {
+  return (
+    !isolated.has(entityKey('setlistEntry', entry.id)) &&
+    !isolated.has(entityKey('setlist', entry.setlistId)) &&
+    !isolated.has(entityKey('arrangement', entry.arrangementId))
+  )
 }
 
 export interface LocalImportSnapshot {
@@ -320,16 +389,14 @@ export async function readCatalogAuditSnapshot(
     async () => {
       const [songs, arrangements, tags, songTags] = await Promise.all([
         tables.songs
-          .filter((row) => row.libraryId === libraryId && row.deletedAt === null)
+          .filter((row) => ownsRecord(row, libraryId) && row.deletedAt === null)
           .toArray(),
         tables.arrangements
-          .filter((row) => row.libraryId === libraryId && row.deletedAt === null)
+          .filter((row) => ownsRecord(row, libraryId) && row.deletedAt === null)
           .toArray(),
-        tables.tags
-          .filter((row) => row.libraryId === libraryId && row.deletedAt === null)
-          .toArray(),
+        tables.tags.filter((row) => ownsRecord(row, libraryId) && row.deletedAt === null).toArray(),
         tables.songTags
-          .filter((row) => row.libraryId === libraryId && row.deletedAt === null)
+          .filter((row) => ownsRecord(row, libraryId) && row.deletedAt === null)
           .toArray(),
       ])
       return { songs, arrangements, tags, songTags }
@@ -356,15 +423,40 @@ export async function readLocalImportSnapshot(db: Dexie): Promise<LocalImportSna
 
 export interface OutboxToken {
   readonly count: number
-  /** Canonical digest of `(seq, opId)` pairs so coalesced edits to the same row change the token. */
+  /** Opaque confirmation token for the complete database, not an active sync count. */
   readonly token: string
 }
 
-export async function readOutboxToken(db: Dexie): Promise<OutboxToken> {
-  const rows = await libraryTables(db).outbox.toArray()
-  rows.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
-  const token = rows.map((row) => `${row.seq ?? 0}:${row.opId}`).join('|')
-  return { count: rows.length, token }
+export async function readOutboxToken(
+  db: Dexie,
+  owner: LibrarySession,
+): Promise<OutboxToken | null> {
+  if (!ownsDatabase(db, owner)) return null
+  // Consent covers every physical row, even without valid bootstrap or sync metadata.
+  const stamps = await db.transaction('r', ownershipTables(db), async (transaction) => {
+    const rows = await libraryTables(db).outbox.orderBy('seq').toArray()
+    if (rows.length === 0) return []
+    const isolated = await readIsolatedKeys(transaction, owner, rows)
+    return rows.map((row) => [
+      row.seq,
+      row.opId,
+      row.userId,
+      row.libraryId,
+      ownsEntry(row, owner),
+      isolated.has(entityKey(row.entityType, row.entityId)),
+    ])
+  })
+  if (stamps.length === 0) return { count: 0, token: '' }
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(JSON.stringify(stamps)),
+  )
+  return {
+    count: stamps.length,
+    token: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(
+      '',
+    ),
+  }
 }
 
 export interface BackupRestoreSnapshot {
@@ -381,8 +473,11 @@ export interface FullBackupSnapshot extends BackupRestoreSnapshot {
   readonly openConflicts: readonly ConflictRecord[]
 }
 
-/** Reads all 6 entity tables (including tombstones) + preferences in one consistent read-only tx. */
-export async function readBackupRestoreSnapshot(db: Dexie): Promise<BackupRestoreSnapshot> {
+/** Preview must not treat an occupied ID as absent or disclose an unverified local label. */
+export async function readBackupRestoreSnapshot(
+  db: Dexie,
+  owner: LibrarySession,
+): Promise<BackupRestoreSnapshot> {
   const tables = libraryTables(db)
   return db.transaction(
     'r',
@@ -394,8 +489,10 @@ export async function readBackupRestoreSnapshot(db: Dexie): Promise<BackupRestor
       tables.tags,
       tables.songTags,
       tables.preferences,
+      tables.meta,
     ],
     async () => {
+      await requireEnrollment(db, owner)
       const [songs, arrangements, setlists, setlistEntries, tags, songTags, preferences] =
         await Promise.all([
           tables.songs.toArray(),
@@ -406,6 +503,19 @@ export async function readBackupRestoreSnapshot(db: Dexie): Promise<BackupRestor
           tables.songTags.toArray(),
           tables.preferences.toArray(),
         ])
+      for (const records of [
+        songs,
+        arrangements,
+        setlists,
+        setlistEntries,
+        tags,
+        songTags,
+        preferences,
+      ]) {
+        if (records.some((record) => !ownsRecord(record, owner.libraryId))) {
+          throw new Error('Restore ownership unavailable')
+        }
+      }
       return {
         songs: new Map(songs.map((row) => [row.id, row])),
         arrangements: new Map(arrangements.map((row) => [row.id, row])),
@@ -441,8 +551,11 @@ export async function readFullBackupSnapshot(
         tables.songTags,
         tables.preferences,
         tables.conflicts,
+        tables.meta,
+        tables.outbox,
       ],
-      async () => {
+      async (transaction) => {
+        await requireEnrollment(db, session)
         const [
           songs,
           arrangements,
@@ -452,6 +565,7 @@ export async function readFullBackupSnapshot(
           songTags,
           preferences,
           conflicts,
+          outbox,
         ] = await Promise.all([
           tables.songs.toArray(),
           tables.arrangements.toArray(),
@@ -461,17 +575,81 @@ export async function readFullBackupSnapshot(
           tables.songTags.toArray(),
           tables.preferences.toArray(),
           tables.conflicts.toArray(),
+          tables.outbox.toArray(),
         ])
+        const local = (row: { libraryId: string }) => ownsRecord(row, session.libraryId)
+        const foreignSongs = new Set(songs.filter((row) => !local(row)).map((row) => row.id))
+        const foreignArrangements = new Set(
+          arrangements
+            .filter((row) => !local(row) || foreignSongs.has(row.songId))
+            .map((row) => row.id),
+        )
+        const entities = {
+          songs: new Map(songs.filter(local).map((row) => [row.id, row])),
+          arrangements: new Map(
+            arrangements
+              .filter((row) => !foreignArrangements.has(row.id))
+              .map((row) => [row.id, row]),
+          ),
+          setlists: new Map(setlists.filter(local).map((row) => [row.id, row])),
+          setlistEntries: new Map(
+            setlistEntries
+              .filter((row) => local(row) && !foreignArrangements.has(row.arrangementId))
+              .map((row) => [row.id, row]),
+          ),
+          tags: new Map(tags.filter(local).map((row) => [row.id, row])),
+          songTags: new Map(songTags.filter(local).map((row) => [row.id, row])),
+        }
+        // Archive export uses the current record for the local side. Never export a stamped
+        // body; only substitute an independent local record if both stamps match enrollment.
+        const projected = conflicts.map((conflict) => {
+          const side = conflict.local
+          if (
+            conflict.status !== 'open' ||
+            conflict.libraryId !== session.libraryId ||
+            typeof side !== 'object' ||
+            side === null ||
+            !('userId' in side) ||
+            !('libraryId' in side) ||
+            side.userId !== session.userId ||
+            side.libraryId !== session.libraryId ||
+            RESERVED_BODY_KEYS.some((key) => key !== 'libraryId' && Object.hasOwn(side, key))
+          )
+            return conflict
+          const parsed = EntityTypeSchema.safeParse(conflict.entityType)
+          if (!parsed.success) return conflict
+          const record = entities[TABLE_OF[parsed.data]].get(conflict.entityId)
+          if (record === undefined) return conflict
+          return { ...conflict, local: bodyOf(parsed.data, record) }
+        })
+        const isolated = await readIsolatedKeys(transaction, session, outbox, projected)
+        // Include records which have no operation of their own but depend on a barred key.
+        for (const [id, arr] of entities.arrangements) {
+          if (isolated.has(entityKey('song', arr.songId)))
+            isolated.add(entityKey('arrangement', id))
+        }
+        for (const [id, entry] of entities.setlistEntries) {
+          if (!exportableEntry(entry, isolated)) isolated.add(entityKey('setlistEntry', id))
+        }
+        for (const [id, link] of entities.songTags) {
+          if (
+            isolated.has(entityKey('song', link.songId)) ||
+            isolated.has(entityKey('tag', link.tagId))
+          )
+            isolated.add(entityKey('songTag', id))
+        }
+        for (const type of Object.keys(TABLE_OF) as (keyof RecordOfType)[]) {
+          const records = entities[TABLE_OF[type]]
+          for (const id of records.keys()) if (isolated.has(entityKey(type, id))) records.delete(id)
+        }
         return {
-          songs: new Map(songs.map((row) => [row.id, row])),
-          arrangements: new Map(arrangements.map((row) => [row.id, row])),
-          setlists: new Map(setlists.map((row) => [row.id, row])),
-          setlistEntries: new Map(setlistEntries.map((row) => [row.id, row])),
-          tags: new Map(tags.map((row) => [row.id, row])),
-          songTags: new Map(songTags.map((row) => [row.id, row])),
-          preferences: preferences.filter((pref) => pref.libraryId === session.libraryId),
-          openConflicts: conflicts.filter(
-            (conflict) => conflict.libraryId === session.libraryId && conflict.status === 'open',
+          ...entities,
+          preferences: preferences.filter(local),
+          openConflicts: projected.filter(
+            (conflict) =>
+              local(conflict) &&
+              conflict.status === 'open' &&
+              !isolated.has(entityKey(conflict.entityType, conflict.entityId)),
           ),
         }
       },
@@ -489,6 +667,7 @@ export interface ConflictLocalSnapshot {
 }
 
 export interface SyncSummary {
+  readonly ownershipBlocked: boolean
   readonly pendingCount: number
   readonly failedCount: number
   readonly failedEntries: readonly OutboxEntry[]
@@ -500,7 +679,8 @@ export interface SyncSummary {
 }
 
 /** Reactive read of outbox counts, open conflicts (with live preconditions), and sync metadata. */
-export async function readSyncSummary(db: Dexie, libraryId: string): Promise<SyncSummary> {
+export async function readSyncSummary(db: Dexie, owner: LibrarySession): Promise<SyncSummary> {
+  const { libraryId } = owner
   const tables = libraryTables(db)
   return db.transaction(
     'r',
@@ -515,39 +695,67 @@ export async function readSyncSummary(db: Dexie, libraryId: string): Promise<Syn
       tables.tags,
       tables.songTags,
     ],
-    async () => {
+    async (transaction) => {
       const [outbox, conflicts, syncMeta, setlists] = await Promise.all([
         tables.outbox.orderBy('seq').toArray(),
         tables.conflicts.toArray(),
-        readSyncMeta(db),
+        readSyncMetaInTx(db, owner),
         tables.setlists.toArray(),
       ])
       let pendingCount = 0
+      // A foreign sync cursor blocks syncing, not access to this owner's enrolled library.
+      const validDb =
+        syncMeta !== null ||
+        (ownsDatabase(db, owner) && (await readBootstrapRecord(db, owner)) !== null)
+      const isolated = validDb
+        ? await readIsolatedKeys(transaction, owner, outbox, conflicts)
+        : new Set<string>()
+      const ownershipBlocked = syncMeta === null || isolated.size > 0
       const failedEntries: OutboxEntry[] = []
       for (const row of outbox) {
-        if (row.libraryId !== libraryId) continue
+        if (!validDb || isolated.has(entityKey(row.entityType, row.entityId))) continue
         if (row.status === 'failed') {
           if (row.lastErrorCode !== 'CONFLICT') failedEntries.push(row)
         } else {
           pendingCount += 1
         }
       }
-      const openConflicts = conflicts
-        .filter((c) => c.libraryId === libraryId && c.status === 'open')
+      const visible = conflicts
+        .filter(
+          (c) =>
+            validDb &&
+            c.libraryId === libraryId &&
+            c.status === 'open' &&
+            !isolated.has(entityKey(c.entityType, c.entityId)),
+        )
         .sort((a, b) => a.createdAt - b.createdAt)
       const openConflictSnapshots = new Map<string, ConflictLocalSnapshot>()
-      for (const conflict of openConflicts) {
+      const openConflicts: ConflictRecord[] = []
+      for (const conflict of visible) {
         const parsed = EntityTypeSchema.safeParse(conflict.entityType)
         if (!parsed.success) continue
-        const rec = await db
-          .table<{ readonly deletedAt: number | null; readonly localRev?: number }, string>(
-            TABLE_OF[parsed.data],
-          )
+        const rec = await transaction
+          .table<RecordOfType[typeof parsed.data], string>(TABLE_OF[parsed.data])
           .get(conflict.entityId)
+        if (rec !== undefined && !ownsRecord(rec, libraryId)) continue
+        // Pair what the dialog displays with the exact revision it can resolve. Keep the
+        // preserved alternative when there is no record; never rewrite the stored conflict here.
+        openConflicts.push(
+          rec === undefined
+            ? conflict
+            : {
+                ...conflict,
+                local: bodyOf(parsed.data, rec),
+                localDeleted: rec.deletedAt !== null,
+                localUpdatedAt: rec.updatedAt,
+              },
+        )
         const dependentToken = await computeDependentFingerprintInTx(
-          db,
+          transaction,
+          owner,
           parsed.data,
           conflict.entityId,
+          isolated,
         )
         openConflictSnapshots.set(conflict.id, {
           localRev: rec === undefined ? null : localRevOf(rec),
@@ -556,16 +764,21 @@ export async function readSyncSummary(db: Dexie, libraryId: string): Promise<Syn
         })
       }
       const setlistsById = new Map(
-        setlists.filter((s) => s.libraryId === libraryId).map((s) => [s.id, s]),
+        setlists
+          .filter(
+            (s) => validDb && ownsRecord(s, libraryId) && !isolated.has(entityKey('setlist', s.id)),
+          )
+          .map((s) => [s.id, s]),
       )
       return {
+        ownershipBlocked,
         pendingCount,
         failedCount: failedEntries.length,
         failedEntries,
         openConflicts,
         openConflictSnapshots,
         setlistsById,
-        syncMeta,
+        syncMeta: syncMeta ?? DEFAULT_SYNC_META,
       }
     },
   )
