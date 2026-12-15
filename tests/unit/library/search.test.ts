@@ -111,6 +111,33 @@ describe('SongIndex', () => {
     expect(titleMatches(songs, 'corazon ab')).toEqual(['a'])
     expect(titleMatches(songs, 'sta')).toEqual(['b'])
   })
+
+  it.each(['a', 'b'])('keeps tied hits stable after replacing %s', (replaced) => {
+    const local = new SongIndex()
+    const record = { title: 'Box box box', alternateTitle: null, language: null }
+    for (const id of ['a', 'b', replaced]) local.upsert({ ...record, id }, 1, [], [])
+    expect(local.search('box')).toEqual(['a', 'b'])
+    expect(local.search('box')).toEqual(['a', 'b'])
+    local.upsert({ ...record, id: 'c' }, 1, [], [])
+    local.remove('b')
+    expect(local.search('bo')).toEqual(['a', 'c'])
+    expect(local.search('bo')).toEqual(['a', 'c'])
+  })
+
+  it('resolves score ties by ID even after reinsertion, and ranks title-only hits', () => {
+    const local = new SongIndex()
+    const record = { title: 'Box', alternateTitle: null, language: null }
+    for (const id of ['b', 'a', 'a']) local.upsert({ ...record, id }, 1, [], [])
+    expect(local.search('box')).toEqual(['a', 'b'])
+    const rows = [
+      { ...record, id: 'a', title: 'Paper', alternateTitle: 'Box' },
+      { ...record, id: 'c', title: 'Boxes' },
+      { ...record, id: 'b', title: 'Box 2' },
+      { ...record, id: 'd' },
+    ]
+    expect(titleMatches(rows, 'box')).toEqual(['d', 'b', 'c', 'a'])
+    expect(titleMatches(rows, 'paper bo')).toEqual(['a'])
+  })
 })
 
 describe('filters', () => {
@@ -144,6 +171,42 @@ describe('filters', () => {
       '1',
       '2',
     ])
+  })
+
+  it('orders only matching and filtered rows, breaking manual ties by title then ID', () => {
+    const rows = [
+      song('c', 'Árbol', { touchedAt: 2 }),
+      song('a', 'árbol', { touchedAt: 2 }),
+      song('b', 'Box', { touchedAt: 4 }),
+      song('d', 'Desk', { isArchived: true }),
+      song('e', 'Envelope'),
+    ]
+    const ids = (sort: string) =>
+      applyQuery(rows, readQuery({ q: 'test', sort }), tagsOf, ['c', 'd', 'b', 'a']).map(
+        (row) => row.id,
+      )
+    expect(ids('relevance')).toEqual(['c', 'b', 'a'])
+    expect(ids('title')).toEqual(['a', 'c', 'b'])
+    expect(ids('recent')).toEqual(['b', 'a', 'c'])
+  })
+
+  it('round-trips explicit overrides separately from browse order only for active searches', () => {
+    for (const sort of ['title', 'recent'] as const) {
+      const raw = { q: 'box ', sort, browse: 'recent', tag: ['one', 'two'] }
+      const query = readQuery(raw)
+      expect(query.searchSort).toBe(sort)
+      expect(writeQuery(query)).toEqual(raw)
+      expect(writeQuery({ ...query, q: '' })).toEqual({ sort: 'recent', tag: raw.tag })
+    }
+    expect(readQuery({ sort: 'recent', q: '  ', browse: 'invalid' })).toEqual({
+      ...DEFAULT_QUERY,
+      sort: 'recent',
+      q: '  ',
+    })
+    expect(writeQuery(readQuery({ sort: 'relevance', browse: 'recent' }))).toEqual({})
+    expect(writeQuery(readQuery({ q: 'box', sort: 'unknown', browse: 'bad' }))).toEqual({
+      q: 'box',
+    })
   })
 
   it('reads a URL query, dropping what is invalid, and writes only what differs', () => {

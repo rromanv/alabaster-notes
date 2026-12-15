@@ -7,7 +7,9 @@ import { compareStrings } from '@/copy'
  * Library sorting and filtering (B2 PLAN.md §6.1, LIB-04). The query lives in the URL, so Back
  * and reload keep it; anything invalid in the URL is dropped, never an error.
  */
-export const SORTS = ['title', 'recent'] as const
+const BROWSE_SORTS = ['title', 'recent'] as const
+export const MAX_SEARCH_LENGTH = 200
+export const SORTS = ['relevance', ...BROWSE_SORTS] as const
 export const STATUSES = ['active', 'drafts', 'archived'] as const
 
 export type Sort = (typeof SORTS)[number]
@@ -15,7 +17,8 @@ export type Status = (typeof STATUSES)[number]
 
 export interface ListQuery {
   readonly q: string
-  readonly sort: Sort
+  readonly sort: (typeof BROWSE_SORTS)[number]
+  readonly searchSort: Sort
   readonly favorites: boolean
   readonly language: string | null
   readonly tags: readonly string[]
@@ -25,6 +28,7 @@ export interface ListQuery {
 export const DEFAULT_QUERY: ListQuery = {
   q: '',
   sort: 'title',
+  searchSort: 'relevance',
   favorites: false,
   language: null,
   tags: [],
@@ -41,9 +45,12 @@ export function readQuery(raw: Readonly<Record<string, unknown>>): ListQuery {
     const parsed = schema.safeParse(value)
     return parsed.success ? parsed.data : fallback
   }
+  const q = pick(z.string().max(MAX_SEARCH_LENGTH), one(raw.q), '')
+  const searching = q.trim() !== ''
   return {
-    q: pick(z.string().max(200), one(raw.q), ''),
-    sort: pick(z.enum(SORTS), one(raw.sort), 'title'),
+    q,
+    sort: pick(z.enum(BROWSE_SORTS), one(searching ? raw.browse : raw.sort), 'title'),
+    searchSort: searching ? pick(z.enum(SORTS), one(raw.sort), 'relevance') : 'relevance',
     favorites: one(raw.fav) === '1',
     language: pick(z.string().min(1).max(35).nullable(), one(raw.lang) ?? null, null),
     tags: many(raw.tag).filter((tag): tag is string => typeof tag === 'string' && tag.length > 0),
@@ -55,7 +62,11 @@ export function readQuery(raw: Readonly<Record<string, unknown>>): ListQuery {
 export function writeQuery(query: ListQuery): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {}
   if (query.q !== '') out.q = query.q
-  if (query.sort !== 'title') out.sort = query.sort
+  if (query.q.trim() !== '') {
+    // Title is an explicit override in search, even when it is also the browse default.
+    if (query.searchSort !== 'relevance') out.sort = query.searchSort
+    if (query.sort !== 'title') out.browse = query.sort
+  } else if (query.sort !== 'title') out.sort = query.sort
   if (query.favorites) out.fav = '1'
   if (query.language !== null) out.lang = query.language
   if (query.tags.length > 0) out.tag = [...query.tags]
@@ -85,8 +96,7 @@ export function matchesStatus(song: ListSong, status: Status): boolean {
 }
 
 /**
- * Filters and orders songs. `hits` is the search result in score order (null without a query):
- * with a query, results keep score order; ties never reorder silently.
+ * Hits determine membership for every search order; only relevance uses their rank.
  */
 export function applyQuery(
   songs: readonly ListSong[],
@@ -95,23 +105,24 @@ export function applyQuery(
   hits: readonly string[] | null,
 ): ListSong[] {
   const wanted = new Set(query.tags)
+  const order = hits === null ? query.sort : query.searchSort
+  const rank = hits === null ? null : new Map(hits.map((id, index) => [id, index]))
   const language = query.language === null ? null : foldKey(query.language)
   const filtered = songs.filter(
     (song) =>
+      (rank === null || rank.has(song.id)) &&
       matchesStatus(song, query.status) &&
       (!query.favorites || song.isFavorite) &&
       (language === null || (song.language !== null && foldKey(song.language) === language)) &&
       [...wanted].every((tag) => tagsOf(song.id).includes(tag)),
   )
-  if (hits !== null) {
-    const rank = new Map(hits.map((id, index) => [id, index]))
-    return filtered
-      .filter((song) => rank.has(song.id))
-      .sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0))
+  if (order === 'relevance' && rank !== null) {
+    return filtered.sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0))
   }
-  return filtered.sort((a, b) =>
-    query.sort === 'recent'
-      ? b.touchedAt - a.touchedAt || compareStrings(a.title, b.title)
-      : compareStrings(a.title, b.title) || a.id.localeCompare(b.id),
+  return filtered.sort(
+    (a, b) =>
+      (order === 'recent' ? b.touchedAt - a.touchedAt : 0) ||
+      compareStrings(a.title, b.title) ||
+      a.id.localeCompare(b.id),
   )
 }

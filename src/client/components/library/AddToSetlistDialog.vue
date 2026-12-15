@@ -31,6 +31,7 @@ import { LIMITS } from '../../../shared/limits'
 const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{
   items: readonly AddSongsToSetlistItem[]
+  targetsHidden?: boolean
   returnFocus?: () => HTMLElement | null
 }>()
 
@@ -122,7 +123,7 @@ async function focusField(id: string): Promise<void> {
 }
 
 async function onSubmit(): Promise<void> {
-  if (readiness.resuming || saving.value) return
+  if (!open.value || readiness.resuming || saving.value || props.targetsHidden) return
   fieldError.value = null
   dateError.value = null
   formError.value = null
@@ -284,12 +285,12 @@ async function onSubmit(): Promise<void> {
         </template>
 
         <p
-          v-if="formError"
+          v-if="formError || targetsHidden"
           role="alert"
           class="text-sm text-destructive"
           data-testid="bulk-setlist-error"
         >
-          {{ formError }}
+          {{ targetsHidden ? t('library.search.changed') : formError }}
         </p>
 
         <DialogFooter>
@@ -298,7 +299,7 @@ async function onSubmit(): Promise<void> {
           </Button>
           <Button
             type="submit"
-            :disabled="readiness.resuming || saving"
+            :disabled="!open || readiness.resuming || saving || targetsHidden"
             data-testid="bulk-setlist-submit"
           >
             {{ t('action.addToSetlist') }}

@@ -54,7 +54,7 @@ function onConfirm(): void {
       <AlertDialogFooter>
         <AlertDialogCancel>{{ cancel ?? t('action.cancel') }}</AlertDialogCancel>
         <AlertDialogAction
-          :disabled="readiness.resuming"
+          :disabled="!open || readiness.resuming"
           :class="destructive ? buttonVariants({ variant: 'destructive' }) : undefined"
           @click="onConfirm"
         >
