@@ -171,10 +171,12 @@ export function flatFieldNormalizeCanvas(
  */
 export async function normalizeImageForOcr(
   file: Blob,
+  beforeScan: () => Promise<void>,
   maxDim = MAX_OCR_IMAGE_DIM,
 ): Promise<{ readonly bytes: Uint8Array; readonly width: number; readonly height: number }> {
   const decoded = await decodeImageSizeAndBitmap(file)
   try {
+    await beforeScan()
     const { width, height } = decoded
     if (width <= 0 || height <= 0) throw new ScanExtractionError('unreadable')
     const longest = Math.max(width, height)
@@ -207,10 +209,12 @@ export async function normalizeImageForOcr(
 /** Builds a bounded temporary preview Blob for side-by-side image review. */
 export async function buildImagePreviewBlob(
   file: Blob,
+  beforeScan: () => Promise<void>,
   maxDim = MAX_PREVIEW_IMAGE_DIM,
 ): Promise<{ readonly blob: Blob; readonly width: number; readonly height: number }> {
   const decoded = await decodeImageSizeAndBitmap(file)
   try {
+    await beforeScan()
     const { width, height } = decoded
     if (width <= 0 || height <= 0) throw new ScanExtractionError('unreadable')
     if (Math.max(width, height) <= maxDim) {
@@ -276,72 +280,84 @@ export interface LocalOcrSession {
   dispose(): Promise<void>
 }
 
-/**
- * Lazy-loads `tesseract.js` and starts one same-origin Web Worker (`workerBlobURL: false`,
- * `cacheMethod: 'none'`) for a batch. Always call `dispose()` in `finally` to destroy the worker,
- * WASM heap, and Emscripten MEMFS `/input`.
- */
+interface SessionOptions {
+  readonly signal?: AbortSignal
+  readonly beforeScan: () => Promise<void>
+  readonly onProgress?: (event: OcrProgressEvent) => void
+}
+
+// Tesseract 7 can report a lost language through errorHandler without ever
+// settling createWorker. Detach batch callbacks even if no handle comes back.
+async function startWorker(lang: ScanLanguageChoice, options: SessionOptions) {
+  const { signal } = options
+  throwIfAborted(signal)
+  let progress = options.onProgress
+  let stopped = false
+  let handle: import('tesseract.js').Worker | undefined
+  let rejectStartup!: (error: ScanExtractionError) => void
+  const failure = new Promise<never>((_, reject) => {
+    rejectStartup = reject
+  })
+  const fail = (): void => {
+    rejectStartup(new ScanExtractionError('startup'))
+  }
+  const abort = (): void => {
+    rejectStartup(new ScanExtractionError('cancelled'))
+  }
+  const timer = setTimeout(fail, 60_000)
+  signal?.addEventListener('abort', abort, { once: true })
+  const terminate = async (): Promise<void> => {
+    stopped = true
+    progress = undefined
+    const worker = handle
+    handle = undefined
+    await worker?.terminate().catch(() => undefined)
+  }
+  try {
+    const { createWorker, OEM, PSM } = await Promise.race([import('tesseract.js'), failure])
+    await Promise.race([options.beforeScan(), failure])
+    throwIfAborted(signal)
+    const coreFile = supportsWasmSimd() ? 'tesseract-core-simd-lstm.js' : 'tesseract-core-lstm.js'
+    const starting = createWorker(lang, OEM.LSTM_ONLY, {
+      workerPath: `${__OCR_ASSET_MANIFEST__.coreDir}/worker.min.js`,
+      workerBlobURL: false,
+      corePath: `${__OCR_ASSET_MANIFEST__.coreDir}/${coreFile}`,
+      langPath: __OCR_ASSET_MANIFEST__.langDir,
+      gzip: true,
+      cacheMethod: 'none',
+      errorHandler: fail,
+      logger: (message) => progress?.({ status: message.status, progress: message.progress }),
+    }).then((worker) => {
+      handle = worker
+      if (stopped) void terminate()
+      return worker
+    })
+    const worker = await Promise.race([starting, failure])
+    throwIfAborted(signal)
+    await Promise.race([
+      worker.setParameters({
+        tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
+        preserve_interword_spaces: '1',
+      }),
+      failure,
+    ])
+    throwIfAborted(signal)
+    return { worker, terminate }
+  } catch (error) {
+    await terminate()
+    if (error instanceof ScanExtractionError) throw error
+    throw new ScanExtractionError('startup')
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
+  }
+}
+
 export async function createLocalOcrSession(
   lang: ScanLanguageChoice,
-  options?: {
-    readonly signal?: AbortSignal
-    readonly onProgress?: (event: OcrProgressEvent) => void
-  },
+  options: SessionOptions,
 ): Promise<LocalOcrSession> {
-  throwIfAborted(options?.signal)
-  const { createWorker, OEM, PSM } = await import('tesseract.js')
-  throwIfAborted(options?.signal)
-
-  const simd = supportsWasmSimd()
-  const coreFile = simd ? 'tesseract-core-simd-lstm.js' : 'tesseract-core-lstm.js'
-  const corePath = `${__OCR_ASSET_MANIFEST__.coreDir}/${coreFile}`
-  const workerPath = `${__OCR_ASSET_MANIFEST__.coreDir}/worker.min.js`
-  const langPath = __OCR_ASSET_MANIFEST__.langDir
-
-  const worker = await createWorker(lang, OEM.LSTM_ONLY, {
-    workerPath,
-    workerBlobURL: false,
-    corePath,
-    langPath,
-    gzip: true,
-    cacheMethod: 'none',
-    logger: (message: { status?: string; progress?: number }) => {
-      if (typeof message.status === 'string') {
-        options?.onProgress?.({
-          status: message.status,
-          progress: typeof message.progress === 'number' ? message.progress : 0,
-        })
-      }
-    },
-  })
-
-  let terminated = false
-  const terminate = async (): Promise<void> => {
-    if (terminated) return
-    terminated = true
-    await worker.terminate().catch(() => undefined)
-  }
-
-  if (options?.signal?.aborted) {
-    await terminate()
-    throw new ScanExtractionError('cancelled')
-  }
-
-  try {
-    // Treat chord sheets as a single uniform text block so wide chord spacing is never split into bogus columns.
-    await worker.setParameters({
-      tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
-      preserve_interword_spaces: '1',
-    })
-  } catch {
-    await terminate()
-    throw new ScanExtractionError('unreadable')
-  }
-
-  if (options?.signal?.aborted) {
-    await terminate()
-    throw new ScanExtractionError('cancelled')
-  }
+  const { worker, terminate } = await startWorker(lang, options)
 
   return {
     async recognize(bytes, pageNumber, width, height, signal): Promise<PositionedPage> {

@@ -2,9 +2,12 @@ import { PrecacheController } from 'workbox-precaching'
 
 import {
   APPLY_UPDATE,
+  CHECK_PERFORMING,
   DOWNLOAD_OCR_ASSETS,
   OCR_ASSETS_STATUS,
+  OCR_UNAVAILABLE,
   REMOVE_OCR_ASSETS,
+  performingStatusMessage,
 } from '@/pwa/protocol'
 
 import { precacheIndexFrom, type WorkerContext } from './context'
@@ -15,7 +18,13 @@ import {
   type AttemptReason,
 } from './install'
 import { checkManifest } from './manifest-check'
-import { acceptMessage, handleApplyUpdate, respond, type UpdateGuardDeps } from './messages'
+import {
+  acceptMessage,
+  anyWindowPerforming,
+  handleApplyUpdate,
+  respond,
+  type UpdateGuardDeps,
+} from './messages'
 import {
   downloadOcrAssets,
   ocrAssetsStatusReply,
@@ -109,49 +118,50 @@ self.addEventListener('message', (event) => {
     )
     return
   }
-  if (accepted.request.type === OCR_ASSETS_STATUS) {
-    const req = accepted.request
-    event.waitUntil(
-      ocrAssetsStatusReply(req.nonce, req.simd, self.caches, origin, __OCR_ASSET_MANIFEST__)
-        .then((reply) => {
-          accepted.port.postMessage(reply)
-        })
-        .catch(() => {
-          accepted.port.close()
-        }),
-    )
-    return
-  }
-  if (accepted.request.type === DOWNLOAD_OCR_ASSETS) {
-    const req = accepted.request
-    event.waitUntil(
-      downloadOcrAssets(req, accepted.sourceId, ctx, updateGuard, __OCR_ASSET_MANIFEST__, (p) => {
-        accepted.port.postMessage(p)
-      })
-        .then((reply) => {
-          accepted.port.postMessage(reply)
-        })
-        .catch(() => {
-          accepted.port.close()
-        }),
-    )
-    return
-  }
-  if (accepted.request.type === REMOVE_OCR_ASSETS) {
-    const req = accepted.request
-    event.waitUntil(
-      removeOcrAssets(req, self.caches, origin, __OCR_ASSET_MANIFEST__)
-        .then((reply) => {
-          accepted.port.postMessage(reply)
-        })
-        .catch(() => {
-          accepted.port.close()
-        }),
-    )
+  const req = accepted.request
+  if (
+    req.type === CHECK_PERFORMING ||
+    req.type === OCR_ASSETS_STATUS ||
+    req.type === DOWNLOAD_OCR_ASSETS ||
+    req.type === REMOVE_OCR_ASSETS
+  ) {
+    const reply = (message: object): void => {
+      accepted.port.postMessage({ ...message, buildId })
+    }
+    const unavailable = (): void => {
+      reply({ type: OCR_UNAVAILABLE, nonce: req.nonce })
+    }
+    const run = async (): Promise<void> => {
+      if ('buildId' in req && req.buildId !== buildId) {
+        unavailable()
+        return
+      }
+      if (req.type === CHECK_PERFORMING) {
+        // Even the requesting window can enter performance during a continuing transfer.
+        reply(
+          performingStatusMessage(req.nonce, await anyWindowPerforming(origin, null, updateGuard)),
+        )
+      } else if (req.type === OCR_ASSETS_STATUS) {
+        reply(
+          await ocrAssetsStatusReply(
+            req.nonce,
+            req.simd,
+            self.caches,
+            origin,
+            __OCR_ASSET_MANIFEST__,
+          ),
+        )
+      } else if (req.type === DOWNLOAD_OCR_ASSETS) {
+        reply(await downloadOcrAssets(req, ctx, updateGuard, __OCR_ASSET_MANIFEST__, reply))
+      } else {
+        reply(await removeOcrAssets(req, self.caches, origin, __OCR_ASSET_MANIFEST__))
+      }
+    }
+    event.waitUntil(run().catch(unavailable))
     return
   }
   event.waitUntil(
-    respond(accepted.request, ctx).then((reply) => {
+    respond(req, ctx).then((reply) => {
       accepted.port.postMessage(reply)
     }),
   )

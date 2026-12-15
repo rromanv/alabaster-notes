@@ -103,16 +103,14 @@ export interface BatchPipelineOptions {
   readonly lang: ScanLanguageChoice
   readonly registry: TempAssetRegistry
   readonly signal?: AbortSignal
-  /**
-   * Called lazily right before starting Tesseract OCR (never called for selectable-text PDFs).
-   * Return `true` to proceed (after opt-in assets are ready), or `false` to pause as `waiting-assets`.
-   */
+  /** One lazy inventory per batch; the lightweight performance guard runs at each stage. */
   readonly ensureOcrReady: () => Promise<boolean>
+  readonly canScan: () => Promise<boolean>
   readonly onItemStart?: (id: string) => void
   readonly onItemPage?: (id: string, current: number, total: number) => void
   readonly onOcrProgress?: (id: string, event: OcrProgressEvent) => void
   readonly onItemDone?: (id: string, outcome: ProcessScanOutcome) => void
-  readonly onItemWaitingAssets?: (id: string) => void
+  readonly onItemWaitingAssets?: (id: string, startupFailed: boolean) => void
   readonly onItemError?: (id: string, reason: ScanErrorReason, pages?: number) => void
 }
 
@@ -124,30 +122,25 @@ export async function runScanBatch(
   items: readonly ProcessScanInput[],
   options: BatchPipelineOptions,
 ): Promise<void> {
-  const sessionHolder: {
-    current: LocalOcrSession | null
-    checked: boolean
-    allowed: boolean
-    activeItemId: string
-  } = {
-    current: null,
-    checked: false,
-    allowed: false,
-    activeItemId: '',
+  let admitted: boolean | undefined
+  let activeItemId = ''
+  const sessionHolder: { current: LocalOcrSession | null } = { current: null }
+  const beforeScan = async (): Promise<void> => {
+    if (options.signal?.aborted) throw new ScanExtractionError('cancelled')
+    admitted ??= await options.ensureOcrReady()
+    if (!admitted || !(await options.canScan())) throw new ScanExtractionError('waiting-assets')
+    if (options.signal?.aborted) throw new ScanExtractionError('cancelled')
   }
 
-  const getSession = async (activeId: string): Promise<LocalOcrSession | null> => {
-    sessionHolder.activeItemId = activeId
-    if (!sessionHolder.checked) {
-      sessionHolder.checked = true
-      sessionHolder.allowed = await options.ensureOcrReady()
-    }
-    if (!sessionHolder.allowed) return null
+  const getSession = async (): Promise<LocalOcrSession> => {
+    await beforeScan()
     if (sessionHolder.current === null) {
       sessionHolder.current = await createLocalOcrSession(options.lang, {
         signal: options.signal,
-        onProgress: (event) => options.onOcrProgress?.(sessionHolder.activeItemId, event),
+        beforeScan,
+        onProgress: (event) => options.onOcrProgress?.(activeItemId, event),
       })
+      await beforeScan()
     }
     return sessionHolder.current
   }
@@ -155,6 +148,7 @@ export async function runScanBatch(
   try {
     for (const item of items) {
       if (options.signal?.aborted) break
+      activeItemId = item.id
       options.onItemStart?.(item.id)
       try {
         if (item.kind === 'pdf') {
@@ -162,10 +156,10 @@ export async function runScanBatch(
             itemId: item.id,
             registry: options.registry,
             signal: options.signal,
+            beforeScan,
             onPageProgress: (current, total) => options.onItemPage?.(item.id, current, total),
             recognizeScannedPage: async (bytes, pageNumber, width, height, signal) => {
-              const session = await getSession(item.id)
-              if (session === null) throw new ScanExtractionError('offline')
+              const session = await getSession()
               return session.recognize(bytes, pageNumber, width, height, signal)
             },
           })
@@ -184,17 +178,14 @@ export async function runScanBatch(
           })
         } else {
           // Image / camera capture: confirm opt-in OCR assets before decoding/running Tesseract.
-          const session = await getSession(item.id)
-          if (session === null) {
-            options.onItemWaitingAssets?.(item.id)
-            continue
-          }
+          await beforeScan()
           options.onItemPage?.(item.id, 1, 1)
-          const preview = await buildImagePreviewBlob(item.file)
+          const preview = await buildImagePreviewBlob(item.file, beforeScan)
           if (options.signal?.aborted) throw new ScanExtractionError('cancelled')
           const previewUrl = options.registry.register(item.id, preview.blob)
-          const normalized = await normalizeImageForOcr(item.file)
-          if (options.signal?.aborted) throw new ScanExtractionError('cancelled')
+          await beforeScan()
+          const normalized = await normalizeImageForOcr(item.file, beforeScan)
+          const session = await getSession()
           const page = await session.recognize(
             normalized.bytes,
             1,
@@ -224,10 +215,13 @@ export async function runScanBatch(
             options.registry.revokeItem(item.id)
             break
           }
-          // When a scanned PDF needed opt-in assets not yet downloaded, pause as waiting-assets.
-          if (error.reason === 'offline' && !sessionHolder.allowed) {
+          if (error.reason === 'waiting-assets' || error.reason === 'startup') {
+            // Stop all further scan work, but keep extracting independent text PDFs.
+            admitted = false
+            await sessionHolder.current?.dispose()
+            sessionHolder.current = null
             options.registry.revokeItem(item.id)
-            options.onItemWaitingAssets?.(item.id)
+            options.onItemWaitingAssets?.(item.id, error.reason === 'startup')
             continue
           }
           options.registry.revokeItem(item.id)

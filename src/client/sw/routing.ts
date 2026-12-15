@@ -96,5 +96,7 @@ export function routeFetch(request: Request, ctx: WorkerContext): Promise<Respon
   if (cacheKey !== undefined) return handleAsset(url.href, cacheKey, ctx)
   const ocrAsset = ocrAssetForPathname(url.pathname, ctx.ocrManifest)
   if (ocrAsset !== undefined) return handleOcrFetch(url.href, ocrAsset, ctx)
+  // Old tabs can still reference a previous build's reader. Never repair it on demand.
+  if (/^\/ocr\/(?:core|lang)-/.test(url.pathname)) return Promise.resolve(Response.error())
   return undefined
 }

@@ -11,6 +11,7 @@ export const CHECK_PERFORMING = 'ALABASTER_CHECK_PERFORMING'
 export const PERFORMING_STATUS = 'ALABASTER_PERFORMING_STATUS'
 export const OCR_ASSETS_STATUS = 'ALABASTER_OCR_ASSETS_STATUS'
 export const OCR_ASSETS_STATUS_REPLY = 'ALABASTER_OCR_ASSETS_STATUS_REPLY'
+export const OCR_UNAVAILABLE = 'ALABASTER_OCR_UNAVAILABLE'
 export const DOWNLOAD_OCR_ASSETS = 'ALABASTER_DOWNLOAD_OCR_ASSETS'
 export const OCR_DOWNLOAD_PROGRESS = 'ALABASTER_OCR_DOWNLOAD_PROGRESS'
 export const OCR_DOWNLOAD_DONE = 'ALABASTER_OCR_DOWNLOAD_DONE'
@@ -103,6 +104,7 @@ export interface OcrAssetsStatusReply extends OcrAssetsSnapshot {
 
 export interface DownloadOcrAssetsRequest {
   readonly type: typeof DOWNLOAD_OCR_ASSETS
+  readonly buildId: string
   readonly nonce: string
   readonly packs: readonly OcrPackId[]
   readonly simd: boolean
@@ -127,6 +129,7 @@ export interface OcrDownloadDoneMessage {
 
 export interface RemoveOcrAssetsRequest {
   readonly type: typeof REMOVE_OCR_ASSETS
+  readonly buildId: string
   readonly nonce: string
   readonly packs: readonly OcrPackId[]
   readonly simd: boolean
@@ -137,6 +140,7 @@ export type WorkerRequest =
   | CheckPrecacheMessage
   | RepairPrecacheMessage
   | ApplyUpdateMessage
+  | CheckPerformingMessage
   | OcrAssetsStatusRequest
   | DownloadOcrAssetsRequest
   | RemoveOcrAssetsRequest
@@ -173,7 +177,7 @@ export function downloadOcrAssetsMessage(
   packs: readonly OcrPackId[],
   simd: boolean,
 ): DownloadOcrAssetsRequest {
-  return { type: DOWNLOAD_OCR_ASSETS, nonce, packs, simd }
+  return { type: DOWNLOAD_OCR_ASSETS, buildId: __BUILD_ID__, nonce, packs, simd }
 }
 
 export function removeOcrAssetsMessage(
@@ -181,7 +185,7 @@ export function removeOcrAssetsMessage(
   packs: readonly OcrPackId[],
   simd: boolean,
 ): RemoveOcrAssetsRequest {
-  return { type: REMOVE_OCR_ASSETS, nonce, packs, simd }
+  return { type: REMOVE_OCR_ASSETS, buildId: __BUILD_ID__, nonce, packs, simd }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -245,6 +249,7 @@ export function parseWorkerRequest(data: unknown): WorkerRequest | null {
   if (typeof nonce !== 'string' || nonce.length === 0) return null
   if (type === CHECK_PRECACHE) return { type: CHECK_PRECACHE, nonce }
   if (type === REPAIR_PRECACHE) return { type: REPAIR_PRECACHE, nonce }
+  if (type === CHECK_PERFORMING) return { type, nonce }
   if (type === APPLY_UPDATE) {
     const { buildId } = data
     if (typeof buildId !== 'string' || buildId.length === 0) return null
@@ -254,15 +259,12 @@ export function parseWorkerRequest(data: unknown): WorkerRequest | null {
     if (typeof data.simd !== 'boolean') return null
     return { type: OCR_ASSETS_STATUS, nonce, simd: data.simd }
   }
-  if (type === DOWNLOAD_OCR_ASSETS) {
+  if (type === DOWNLOAD_OCR_ASSETS || type === REMOVE_OCR_ASSETS) {
     const packs = parsePackList(data.packs)
-    if (packs === null || typeof data.simd !== 'boolean') return null
-    return { type: DOWNLOAD_OCR_ASSETS, nonce, packs, simd: data.simd }
-  }
-  if (type === REMOVE_OCR_ASSETS) {
-    const packs = parsePackList(data.packs)
-    if (packs === null || typeof data.simd !== 'boolean') return null
-    return { type: REMOVE_OCR_ASSETS, nonce, packs, simd: data.simd }
+    const { buildId, simd } = data
+    if (packs === null || typeof simd !== 'boolean' || typeof buildId !== 'string' || !buildId)
+      return null
+    return { type, buildId, nonce, packs, simd }
   }
   return null
 }

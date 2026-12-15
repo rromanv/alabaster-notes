@@ -1627,8 +1627,29 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.lang.spa': 'Español',
   'import.scan.lang.both': 'Inglés + Español',
   'import.scan.packsHeading': 'Idiomas para escanear sin conexión',
+  'import.scan.pack.checking': 'Comprobando los idiomas de escaneo en este dispositivo…',
+  'import.scan.pack.timeout':
+    'No se pudieron confirmar los idiomas de escaneo a tiempo. Intenta de nuevo.',
+  'import.scan.pack.unavailable':
+    'No se pudieron confirmar los idiomas de escaneo en este dispositivo. Intenta de nuevo.',
+  'import.scan.pack.unsupported':
+    'Este navegador no puede leer imágenes ni PDF escaneados. Aún puedes importar PDF con texto seleccionable.',
+  'import.scan.pack.detached':
+    'Esta ventana aún no está conectada al escaneo sin conexión. Termina cualquier revisión primero y luego recarga: recargar borra los escaneos temporales.',
+  'import.scan.pack.outdated':
+    'Esta ventana usa otra versión de Alabaster Notes. Termina cualquier revisión primero y luego recarga: recargar borra los escaneos temporales.',
+  'import.scan.pack.online':
+    'Esto necesita conexión a internet y descarga el lector de escaneo solo para estos archivos. No se guardará para usarlo sin conexión.',
+  'import.scan.pack.changed':
+    'Cambiaron los archivos de escaneo por descargar. Revisa el tamaño actualizado antes de descargar.',
+  'import.scan.pack.continues':
+    'Cancelar la conversión descarta los escaneos pendientes, pero una descarga ya iniciada puede continuar aunque salgas.',
+  'import.scan.pack.uncertain':
+    'La descarga podría seguir en curso. Comprueba el estado antes de volver a descargar.',
+  'import.scan.status.retry': 'Puedes volver a intentar la conversión.',
+  'import.scan.error.startup': 'No se pudo iniciar el lector de escaneo. Intenta de nuevo.',
   'import.scan.packsDevNote':
-    'Los paquetes de idioma sin conexión no se guardan en este modo, pero aún puedes convertir archivos con conexión.',
+    'Los idiomas de escaneo sin conexión no se guardan en este modo, pero aún puedes descargar el lector en línea para cada lote.',
   'import.scan.pack.available': 'Disponible sin conexión',
   'import.scan.pack.updateNeeded': 'Actualización necesaria ({size})',
   'import.scan.pack.notDownloaded': 'Sin descargar ({size})',
@@ -1674,7 +1695,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Tu cancionero local sigue seguro. Vuelve a iniciar sesión o recarga la app para descargar los archivos de escaneo.',
   'import.scan.error.storageFull':
     'Este dispositivo tiene poco espacio disponible. Libera espacio o exporta un respaldo antes de descargar idiomas de escaneo.',
-  'import.scan.error.performing': 'Sal del Modo escenario antes de descargar archivos de escaneo.',
+  'import.scan.error.performing':
+    'Sal del Modo escenario en todas las ventanas e intenta de nuevo.',
   'import.scan.error.failed':
     'No se pudieron descargar los archivos de escaneo en este momento. Revisa tu conexión e intenta de nuevo.',
   'import.scan.review.description':

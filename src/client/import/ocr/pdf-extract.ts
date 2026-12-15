@@ -23,6 +23,7 @@ export interface PdfExtractOptions {
   readonly registry: TempAssetRegistry
   readonly signal?: AbortSignal
   readonly onPageProgress?: (current: number, total: number) => void
+  readonly beforeScan: () => Promise<void>
   /** Invoked lazily only for pages lacking selectable text so selectable PDFs never load OCR. */
   readonly recognizeScannedPage: (
     bytes: Uint8Array,
@@ -126,6 +127,8 @@ export async function extractPdfFile(
           rawItems,
         )
 
+        const selectable = hasSelectablePdfText(textPage.tokens)
+        if (!selectable) await options.beforeScan()
         // Render temporary preview for side-by-side review (revoked on accept/cancel/unmount).
         const previewScale = Math.min(
           1.5,
@@ -158,13 +161,14 @@ export async function extractPdfFile(
           previewCanvas.height = 0
         }
 
-        if (hasSelectablePdfText(textPage.tokens)) {
+        if (selectable) {
           selectableCount += 1
           pages.push(textPage)
           continue
         }
 
         // Scanned PDF page: rasterize at bounded OCR resolution and hand Uint8Array to local OCR.
+        await options.beforeScan()
         scannedCount += 1
         const ocrScale = Math.min(
           2.0,
@@ -182,6 +186,7 @@ export async function extractPdfFile(
           if (ctx === null) throw new ScanExtractionError('unreadable')
           await page.render({ canvas: ocrCanvas, canvasContext: ctx, viewport: ocrViewport })
             .promise
+          await options.beforeScan()
           flatFieldNormalizeCanvas(ctx, ocrWidth, ocrHeight)
           const ocrBlob = await canvasToBlob(ocrCanvas)
           ocrBytes = new Uint8Array(await ocrBlob.arrayBuffer())

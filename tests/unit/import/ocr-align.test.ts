@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   alignPagesToChordPro,
@@ -212,8 +212,15 @@ describe('OCR asset download abort & flat-field normalization', () => {
   it('downloadOcrPacks returns status: null on abort so cached pack state is not overwritten', async () => {
     const controller = new AbortController()
     controller.abort()
-    const result = await downloadOcrPacks(['pdf', 'core', 'spa'], { signal: controller.signal })
+    const postMessage = vi.fn()
+    const result = await downloadOcrPacks(
+      { postMessage } as unknown as ServiceWorker,
+      ['pdf', 'core', 'spa'],
+      controller.signal,
+      vi.fn(),
+    )
     expect(result).toEqual({ ok: false, reason: 'cancelled', status: null })
+    expect(postMessage).not.toHaveBeenCalled()
   })
 
   it('flatFieldNormalizePixels rescues uneven shadows, paper on dark music stands, and dim photos', () => {

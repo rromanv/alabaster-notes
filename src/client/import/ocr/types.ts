@@ -64,6 +64,8 @@ export type ScanErrorReason =
   | 'auth'
   | 'storage-full'
   | 'performing'
+  | 'startup'
+  | 'waiting-assets'
 
 export interface ScanPreviewPage {
   readonly pageNumber: number
