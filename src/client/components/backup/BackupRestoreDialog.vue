@@ -10,6 +10,7 @@ import {
   type BackupRestorePreview,
 } from '@/backup/plan'
 import type { ParsedBackup } from '@/backup/schema'
+import { useBackupExport } from '@/backup/use-backup-export'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import { Alert } from '@/components/ui/alert'
@@ -29,20 +30,12 @@ import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, formatDateTime, t } from '@/copy'
 import { restoreBackup } from '@/db/library/backup-operations'
-import {
-  readBackupRestoreSnapshot,
-  readFullBackupSnapshot,
-  type BackupRestoreSnapshot,
-} from '@/db/library/live'
+import { readBackupRestoreSnapshot, type BackupRestoreSnapshot } from '@/db/library/live'
 import { ACCOUNT_LOCK } from '@/db/library/access'
 import { checkIdentity } from '@/db/library/writes'
-import { writePreference } from '@/db/library/preferences'
-import { snapshotUnresolvedDrafts } from '@/editor/unsaved'
-import type { PreparedFile } from '@/export/download'
 import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
 import { useAccountStore } from '@/stores/account'
-import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 
 const MAX_CONFLICT_ITEMS_SHOWN = 5
@@ -50,7 +43,7 @@ const MAX_CONFLICT_ITEMS_SHOWN = 5
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ restored: [] }>()
 
-const library = useLibraryStore()
+const { ownerKey, partial, prepareBackup, onBackupHanded, resetCoverage } = useBackupExport()
 const account = useAccountStore()
 const readiness = useReadinessStore()
 const owner = useOwnerSession()
@@ -68,12 +61,6 @@ const includeUnresolvedEdits = ref(false)
 const showAllConflicts = ref(false)
 let readGeneration = 0
 let previewOwnerKey: string | null = null
-let backupExportSession: { readonly userId: string; readonly libraryId: string } | null = null
-
-const ownerKey = computed(() => {
-  const session = library.session
-  return session === null ? null : `${session.userId}:${session.libraryId}`
-})
 
 const options = computed<BackupRestoreOptions>(() => ({
   mode: mode.value,
@@ -136,6 +123,7 @@ const totalConflictItems = computed(() => preview.value?.conflicts.items.length 
 const hasOverflowConflicts = computed(() => totalConflictItems.value > MAX_CONFLICT_ITEMS_SHOWN)
 
 function reset(): void {
+  resetCoverage()
   readGeneration += 1
   previewOwnerKey = null
   reading.value = false
@@ -265,41 +253,6 @@ function onModeChange(value: unknown): void {
   if (value === 'merge' || value === 'replace') {
     mode.value = value
   }
-}
-
-async function prepareBackupBeforeReplace(): Promise<PreparedFile | null> {
-  if (readiness.resuming) return null
-  const access = library.access()
-  const session = library.session
-  if (access === null || session === null) return null
-  backupExportSession = { userId: session.userId, libraryId: session.libraryId }
-  const [{ exportFullBackup }, full] = await Promise.all([
-    import('@/backup/archive'),
-    readFullBackupSnapshot(access, session),
-  ])
-  const result = await exportFullBackup(full, {
-    fallbackName: t('name.untitled'),
-    appVersion: __APP_VERSION__,
-    unresolvedDrafts: snapshotUnresolvedDrafts(session),
-    draftSuffix: t('backup.draftSuffix'),
-  })
-  return result.file
-}
-
-async function onReplaceBackupHanded(): Promise<void> {
-  if (readiness.resuming) return
-  const access = library.access()
-  const session = library.session
-  if (
-    access === null ||
-    session === null ||
-    backupExportSession === null ||
-    backupExportSession.userId !== session.userId ||
-    backupExportSession.libraryId !== session.libraryId
-  ) {
-    return
-  }
-  await writePreference(access, session, 'backup.lastExportedAt', Date.now())
 }
 
 async function onCommit(): Promise<void> {
@@ -465,13 +418,26 @@ async function onCommit(): Promise<void> {
                   : format('backup.restore.replaceUnsynced.other', { count: account.outbox })
               }}
             </p>
+            <p
+              v-if="partial || snapshot?.partialBackup"
+              data-testid="replace-partial-backup"
+              class="text-sm leading-relaxed"
+            >
+              {{ t('backup.partialReplace') }}
+            </p>
             <ExportPanel
-              :label="t('action.exportBackupFirst')"
-              :prepare="prepareBackupBeforeReplace"
+              :label="
+                t(
+                  partial || snapshot?.partialBackup
+                    ? 'backup.partialFirst'
+                    : 'action.exportBackupFirst',
+                )
+              "
+              :prepare="prepareBackup"
               :owner-key="ownerKey"
               :error-copy="backupErrorCopy"
               :disabled="readiness.resuming"
-              @handed="onReplaceBackupHanded"
+              @handed="onBackupHanded"
             />
           </Alert>
 

@@ -478,7 +478,7 @@ describe('SET-05 portable setlist bundle export/import & hardened ZIP security',
 
     // Import into a fresh library preserves stable IDs
     const freshCtx = await setup([])
-    const snap1 = await readLocalImportSnapshot(freshCtx.db)
+    const snap1 = await readLocalImportSnapshot(freshCtx.db, freshCtx.deps.session)
     const preview1 = previewSetlistImport(parsed, snap1)
     expect(preview1.importedCopy).toBe(false)
     expect(preview1.items[0]?.status).toBe('new-song')
@@ -497,7 +497,7 @@ describe('SET-05 portable setlist bundle export/import & hardened ZIP security',
     expect(importedDetail.entries[0]?.entry.capoOverride).toBe(2)
 
     // Re-importing same bundle creates labelled copy and reuses identical arrangement without duplicating song
-    const snap2 = await readLocalImportSnapshot(freshCtx.db)
+    const snap2 = await readLocalImportSnapshot(freshCtx.db, freshCtx.deps.session)
     const preview2 = previewSetlistImport(parsed, snap2)
     expect(preview2.importedCopy).toBe(true)
     expect(preview2.items[0]?.status).toBe('reuse')
@@ -512,7 +512,7 @@ describe('SET-05 portable setlist bundle export/import & hardened ZIP security',
     expect(staleCommit.kind).toBe('changed')
 
     // Re-plan after local edit surfaces conflict; default imports as new arrangement without overwriting local
-    const snap3 = await readLocalImportSnapshot(freshCtx.db)
+    const snap3 = await readLocalImportSnapshot(freshCtx.db, freshCtx.deps.session)
     const preview3 = previewSetlistImport(parsed, snap3)
     expect(preview3.items[0]?.status).toBe('conflict')
     const plan3 = buildSetlistImportPlan(parsed, snap3, new Map(), '(imported)', nextId)
@@ -525,7 +525,7 @@ describe('SET-05 portable setlist bundle export/import & hardened ZIP security',
     // Tombstone non-resurrection: delete song & setlist, then re-import -> new UUIDs assigned, tombstones intact
     await deleteSong(freshCtx.deps, songRes.value)
     await deleteSetlist(freshCtx.deps, sl.value)
-    const snap4 = await readLocalImportSnapshot(freshCtx.db)
+    const snap4 = await readLocalImportSnapshot(freshCtx.db, freshCtx.deps.session)
     const plan4 = buildSetlistImportPlan(parsed, snap4, new Map(), '(imported)', nextId)
     const commit4 = await importSetlistBundle(freshCtx.deps, plan4)
     expect(commit4.kind).toBe('ok')
@@ -687,7 +687,7 @@ describe('SET-05 portable setlist bundle export/import & hardened ZIP security',
       source: '{title: Song A}\n[G]Hello',
     })
 
-    const snap = await readLocalImportSnapshot(freshCtx.db)
+    const snap = await readLocalImportSnapshot(freshCtx.db, freshCtx.deps.session)
     const plan = buildSetlistImportPlan(parsed, snap, new Map(), '(imported)', nextId)
     // Delete the arrangement between preview and commit -> bidirectional check catches it!
     await deleteSong(freshCtx.deps, liveSongId)

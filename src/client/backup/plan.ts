@@ -216,6 +216,7 @@ export interface BackupRestoreCommitPlan {
   readonly preferences: BackupPreferences | null
   /** Bidirectional stale-preview preconditions checked before ANY write runs (AM4, AM15, AM16). */
   readonly preconditions: {
+    readonly partialBackup: boolean
     readonly liveSongs: readonly PlannedEntityRevCheck[]
     readonly liveArrangements: readonly PlannedEntityRevCheck[]
     readonly liveSetlists: readonly PlannedEntityRevCheck[]
@@ -586,7 +587,10 @@ export function buildBackupRestorePlan(
         unchangedLiveSongs.add(existingLive.id)
       } else {
         songConflicts += 1
-        conflictItems.push({ kind: 'song', label: existingLive.title })
+        conflictItems.push({
+          kind: 'song',
+          label: local.partialBackup ? bSong.title : existingLive.title,
+        })
         if (strategy === 'keep-both') {
           survivingSongIds.add(existingLive.id)
           const copyId = allocId(usedSongIds)
@@ -761,7 +765,9 @@ export function buildBackupRestorePlan(
         arrIdMap.set(bArr.id, existingLive.id)
       } else {
         arrConflicts += 1
-        const songTitle = liveSongs.get(targetSongId)?.title ?? backupSongTitleById.get(bArr.songId)
+        const songTitle = local.partialBackup
+          ? backupSongTitleById.get(bArr.songId)
+          : (liveSongs.get(targetSongId)?.title ?? backupSongTitleById.get(bArr.songId))
         conflictItems.push({
           kind: 'arrangement',
           label: songTitle === undefined ? bArr.name : `${songTitle} — ${bArr.name}`,
@@ -1281,7 +1287,10 @@ export function buildBackupRestorePlan(
         for (const bEntry of orderedBackup) resolveEntryArrangement(bEntry)
       } else {
         setlistConflicts += 1
-        conflictItems.push({ kind: 'setlist', label: existingLive.name })
+        conflictItems.push({
+          kind: 'setlist',
+          label: local.partialBackup ? bSl.name : existingLive.name,
+        })
         if (strategy === 'keep-both') {
           survivingSetlistIds.add(existingLive.id)
           for (const e of existingLocalEntries) survivingEntryIds.add(e.id)
@@ -1460,6 +1469,7 @@ export function buildBackupRestorePlan(
     },
     preferences: options.restorePreferences && prefCount > 0 ? preferences : null,
     preconditions: {
+      partialBackup: local.partialBackup === true,
       liveSongs: revList(liveSongs),
       liveArrangements: revList(liveArrs),
       liveSetlists: revList(liveSetlists),

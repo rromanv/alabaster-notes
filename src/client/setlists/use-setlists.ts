@@ -1,5 +1,8 @@
 import { onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 
+import { ACCOUNT_LOCK } from '@/db/library/access'
+import type { WriteDeps } from '@/db/library/operations'
+import { checkIdentity } from '@/db/library/writes'
 import {
   observe,
   readLocalImportSnapshot,
@@ -82,16 +85,24 @@ export function missingArrangementName(entry: ResolvedSetlistEntry, fallback: st
 }
 
 /** Reads a full local snapshot (including tombstones) for planning a setlist import. */
-export async function readImportSnapshot(
-  library: ReturnType<typeof useLibraryStore>,
-): Promise<LocalImportSnapshot | null> {
-  const handle = library.access()?.library() ?? null
-  const db = handle?.db ?? null
-  if (handle === null || db === null || handle.state !== 'open') return null
+export async function readImportSnapshot(deps: WriteDeps): Promise<LocalImportSnapshot | null> {
+  const { access, session } = deps
+  const handle = access.library()
+  const db = handle?.db
+  if (!handle || !db || handle.state !== 'open') return null
+  const read = async () => {
+    if ((await checkIdentity(access, session)) !== db) return null
+    const result = await readLocalImportSnapshot(db, session)
+    return access.library() === handle && handle.db === db && handle.state === 'open'
+      ? result
+      : null
+  }
   try {
-    return await readLocalImportSnapshot(db)
+    return await (access.locks
+      ? access.locks.request(ACCOUNT_LOCK, { mode: 'shared' }, read)
+      : read())
   } catch {
-    handle.markUnavailable()
+    // A refused match is not evidence that readable local storage is unavailable.
     return null
   }
 }

@@ -19,6 +19,7 @@ export function useEntryNotes(
   setlistId: Ref<string>,
   detail: Ref<SetlistDetail | null>,
   deps: () => WriteDeps | null,
+  prepareStart: (target: string | null) => (current: () => boolean) => Promise<boolean>,
 ) {
   const router = useRouter()
   const readiness = useReadinessStore()
@@ -141,6 +142,8 @@ export function useEntryNotes(
     const row = rows.value.find(({ cue }) => cue.state.dirty)
     if (row) {
       row.cue.focus()
+    } else if (detail.value?.incomplete) {
+      document.getElementById('setlist-launch-notice')?.focus()
     } else if (orphans.value[0]) {
       document.getElementById(`orphan-${orphans.value[0][0]}`)?.focus()
     }
@@ -186,19 +189,26 @@ export function useEntryNotes(
     staying.value = false
     const pop = lastPop?.path === to.fullPath ? lastPop : null
     lastPop = null
+    const checkStart =
+      to.name === 'perform-setlist' && to.params.setlistId === setlistId.value
+        ? prepareStart(typeof to.query.entry === 'string' ? to.query.entry : null)
+        : null
     departure ??= mayLeave()
     const leave = await departure
     // Superseded guards must cancel, not abort: aborting each one schedules
     // concurrent history.go calls, which WebKit can coalesce into a single step.
     if (heldFor !== to) return true
-    if (!pop) {
-      await restoreForLink()
-      return heldFor !== to || leave
+    if (!pop) await restoreForLink()
+    if (heldFor !== to) return true
+    if (leave && checkStart) {
+      const allowed = await checkStart(() => heldFor === to && !disposed)
+      if (heldFor !== to || allowed) return true
+    } else if (leave) {
+      return true
     }
-    if (leave) return true
     // Router undoes only the last aborted pop. Restore any preceding cancelled
     // movements after its popstate, without prompting for the same notes again.
-    if (pop.delta) restoreAfterPop = pop.delta - movement
+    if (pop?.delta) restoreAfterPop = pop.delta - movement
     return false
   }
   function release(to: RouteLocationNormalized): void {

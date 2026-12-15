@@ -184,6 +184,10 @@ export function duplicateSetlist(
     const entries = (await context.liveBy('setlistEntry', 'setlistId', setlist.id)).sort(
       byEntryOrder,
     )
+    await context.verifySources([
+      { type: 'setlist', id: setlist.id },
+      ...entries.map(({ id }) => ({ type: 'setlistEntry' as const, id })),
+    ])
     const copyId = newId()
     const copyBody: EntityBody<'setlist'> = {
       ...bodyOf('setlist', setlist),
@@ -434,6 +438,7 @@ export function saveEntryNotes(
     await context.live('setlist', input.setlistId)
     const entry = await context.live('setlistEntry', input.entryId)
     if (entry.setlistId !== input.setlistId) context.changed()
+    await context.verifySources([{ type: 'setlistEntry', id: entry.id }])
     const current = entryNotesVersion(entry)
     const notes = normalizeOptionalText(input.text, LIMITS.entryNotes)
     if (notes !== null && notes.length > LIMITS.entryNotes) context.invalid()
@@ -635,6 +640,21 @@ export function importSetlistBundle(
   plan: SetlistImportCommitPlan,
 ): Promise<WriteResult<string>> {
   return run(deps, async (context) => {
+    await context.verifySources([
+      { type: 'setlist', id: plan.setlistTargetId },
+      ...plan.songs.map((song) => ({
+        type: 'song' as const,
+        id: song.kind === 'existing' ? song.songId : song.targetId,
+      })),
+      ...plan.arrangements.map((arr) => ({
+        type: 'arrangement' as const,
+        id: arr.kind === 'create' ? arr.targetId : arr.arrangementId,
+      })),
+      ...plan.entries.map(({ targetId }) => ({ type: 'setlistEntry' as const, id: targetId })),
+      ...plan.entries.flatMap(({ missingCheck }) =>
+        missingCheck ? [{ type: 'arrangement' as const, id: missingCheck.arrangementId }] : [],
+      ),
+    ])
     if (plan.preserveSetlistId) {
       if ((await context.get('setlist', plan.setlistTargetId)) !== undefined) context.changed()
     }

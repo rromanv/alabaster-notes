@@ -317,7 +317,9 @@ export async function exportFullBackup(
     updatedAt: link.updatedAt,
   }))
 
-  const drafts = options.unresolvedDrafts ?? []
+  const drafts = (options.unresolvedDrafts ?? []).filter(
+    (draft) => !snapshot.excludesDraft?.(draft.songId, draft.arrangementId),
+  )
   const draftBases = drafts.map((draft) =>
     sanitizeFilename(`${draft.songTitle} (${draft.kind})`, options.fallbackName),
   )
@@ -421,7 +423,11 @@ export async function exportFullBackup(
   try {
     const blob = await buildHardenedZipBlob(files, BACKUP_ZIP_LIMITS)
     return {
-      file: { name: backupFilename(now), blob },
+      file: {
+        name: backupFilename(now),
+        blob,
+        ...(snapshot.partial ? { partialBackup: true as const } : {}),
+      },
       songCount: manifestSongs.length,
       arrangementCount: manifestArrs.length,
       setlistCount: manifestSetlists.length,

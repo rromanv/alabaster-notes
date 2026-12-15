@@ -686,7 +686,12 @@ async function saveCopy(bound: Binding): Promise<void> {
   await bound.autosave.hold()
   if (binding.value !== bound) return
   const source = bound.session.text
-  const result = await addArrangementFrom(deps, { songId: bound.songId, name, source })
+  const result = await addArrangementFrom(deps, {
+    songId: bound.songId,
+    sourceId: bound.arrangementId,
+    name,
+    source,
+  })
   // The musician moved to another chart while the copy was written: it's saved, and that's all.
   if (binding.value !== bound) {
     if (result.kind === 'ok') polite.value = format('editor.savedAsArrangement', { name })

@@ -262,10 +262,17 @@ export function duplicateSong(
 ): Promise<WriteResult<string>> {
   return run(deps, async (context, newId) => {
     const song = await context.live('song', songId)
+    const arrangements = await context.liveBy('arrangement', 'songId', song.id)
+    const links = await context.liveBy('songTag', 'songId', song.id)
+    await context.verifySources([
+      { type: 'song', id: songId },
+      ...arrangements.map(({ id }) => ({ type: 'arrangement' as const, id })),
+      ...links.map(({ id }) => ({ type: 'songTag' as const, id })),
+    ])
     const copyId = newId()
     const body = { ...bodyOf('song', song), title, isFavorite: false, isArchived: false }
     context.put('song', recordOf('song', body, envelope(context, copyId)))
-    for (const arrangement of await context.liveBy('arrangement', 'songId', song.id)) {
+    for (const arrangement of arrangements) {
       const copy = {
         ...bodyOf('arrangement', arrangement),
         songId: copyId,
@@ -273,7 +280,7 @@ export function duplicateSong(
       }
       context.put('arrangement', recordOf('arrangement', copy, envelope(context, newId())))
     }
-    for (const link of await context.liveBy('songTag', 'songId', song.id)) {
+    for (const link of links) {
       context.put(
         'songTag',
         recordOf('songTag', { songId: copyId, tagId: link.tagId }, envelope(context, newId())),
@@ -500,6 +507,7 @@ export function addArrangement(
 ): Promise<WriteResult<string>> {
   return run(deps, async (context, newId) => {
     const from = await context.live('arrangement', fromId)
+    await context.verifySources([{ type: 'arrangement', id: fromId }])
     const song = await context.live('song', from.songId)
     const id = newId()
     context.put('arrangement', newArrangement(context, id, song.id, name, from.source))
@@ -791,6 +799,7 @@ export function saveChart(
 
 export interface ArrangementFromInput {
   readonly songId: string
+  readonly sourceId?: string | null
   readonly name: string
   readonly source: string
 }
@@ -803,6 +812,10 @@ export function addArrangementFrom(
   return run(deps, async (context, newId) => {
     if (input.source.length > LIMITS.chartSource) context.invalid()
     const song = await context.live('song', input.songId)
+    await context.verifySources([
+      { type: 'song', id: song.id },
+      ...(input.sourceId ? [{ type: 'arrangement' as const, id: input.sourceId }] : []),
+    ])
     const created = newArrangement(context, newId(), song.id, input.name, input.source)
     context.put('arrangement', created)
     context.touch(song)

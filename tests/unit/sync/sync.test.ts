@@ -16,6 +16,7 @@ import {
   readArrangements,
   readBackupRestoreSnapshot,
   readFullBackupSnapshot,
+  readLocalImportSnapshot,
   readOutboxCount,
   readSetlistDetail,
   readSongDetail,
@@ -24,12 +25,19 @@ import {
 import {
   addSetlistEntry,
   addSongsToSetlist,
+  duplicateSetlist,
+  entryNotesVersion,
+  importSetlistBundle,
   removeSetlistEntry,
+  saveEntryNotes,
+  updateSetlist,
 } from '@/db/library/setlist-operations'
 import {
+  addArrangement,
   addArrangementFrom,
   createSong,
   deleteSong,
+  duplicateSong,
   saveChart,
   setSongsFlag,
 } from '@/db/library/operations'
@@ -55,7 +63,11 @@ import { deviceTables, libraryTables, type OutboxEntry } from '@/db/records'
 import { PerformingLock } from '@/performance/performing-lock'
 import { PERFORMING_LOCK } from '@/pwa/protocol'
 import { deriveSyncStatus, type SyncStatusInput } from '@/sync/state'
-import { exportSetlistBundle, parseSetlistBundleBytes } from '@/setlists/bundle'
+import {
+  buildSetlistImportPlan,
+  exportSetlistBundle,
+  parseSetlistBundleBytes,
+} from '@/setlists/bundle'
 
 import {
   PUSH_MAX_OPERATIONS,
@@ -1935,7 +1947,330 @@ async function ownershipFixture() {
   }
 }
 
+async function collectionFixture() {
+  const env = await ownershipFixture()
+  const { tables } = env
+  const base = { libraryId: LIBRARY, revision: 1, updatedAt: 1, deletedAt: null }
+  await tables.songs.add({
+    ...base,
+    id: SONG_ID,
+    title: 'Local',
+    titleSort: 'local',
+    language: null,
+    isFavorite: 0,
+    isDraft: 0,
+    isArchived: 0,
+  })
+  const arrangement = { songId: SONG_ID, name: 'Restricted version', source: '' }
+  await tables.arrangements.add({ ...base, ...arrangement, id: ARR_ID })
+  await tables.setlists.add({ ...base, id: SETLIST_ID, name: 'Local list' })
+  const body = {
+    setlistId: SETLIST_ID,
+    position: 0,
+    arrangementId: ARR_ID,
+    keyOverride: null,
+    capoOverride: null,
+    notes: 'Restricted notes',
+  }
+  const entry = { ...body, ...base, id: ENTRY_ID }
+  await tables.setlistEntries.bulkAdd([
+    entry,
+    { ...entry, id: crypto.randomUUID(), position: 1, notes: 'Visible' },
+  ])
+  return { ...env, write: { access: env.access, session: env.session }, entry, body, arrangement }
+}
+
 describe('sync ownership', () => {
+  it.each(['setlist', 'song'])(
+    'blocks disputed children before duplicating a %s under fresh IDs',
+    async (kind) => {
+      const { tables, write, body, arrangement, runtime, bodies } = await collectionFixture()
+      const isList = kind === 'setlist'
+      const row = queued({
+        userId: OTHER_USER,
+        entityType: isList ? 'setlistEntry' : 'arrangement',
+        entityId: isList ? ENTRY_ID : ARR_ID,
+        baseRevision: 1,
+        mutation: { op: 'put', body: isList ? body : arrangement },
+      })
+      const seq = await tables.outbox.add(row)
+      const duplicate = () =>
+        isList ? duplicateSetlist(write, SETLIST_ID, 'Copy') : duplicateSong(write, SONG_ID, 'Copy')
+      const result = await duplicate()
+      await runtime.syncNow()
+      expect(bodies.join('')).not.toContain('Restricted')
+      expect(result.kind).not.toBe('ok')
+      expect(await tables.outbox.toArray()).toEqual([{ ...row, seq }])
+      expect(await tables.setlists.count()).toBe(1)
+      expect(await tables.songs.count()).toBe(1)
+      await tables.outbox.update(seq, { userId: ALICE })
+      const valid = await duplicate()
+      expect(valid.kind).toBe('ok')
+      await runtime.syncNow()
+      expect(bodies.join('')).toContain('Copy')
+      expect(await tables.outbox.count()).toBe(0)
+    },
+  )
+
+  it('rejects isolated parent references for copies, notes and a previously previewed bundle', async () => {
+    const { tables, db, session, entry, write, runtime, bodies } = await collectionFixture()
+    const bundle = await exportSetlistBundle(
+      await readSetlistDetail(SETLIST_ID, session)(db),
+      'List',
+    )
+    const parsed = await parseSetlistBundleBytes(
+      new Uint8Array(await bundle.file.blob.arrayBuffer()),
+    )
+    const snapshot = await readLocalImportSnapshot(db, session)
+    const plan = buildSetlistImportPlan(parsed, snapshot, new Map(), '(copy)')
+    const seq = await tables.outbox.add(
+      queued({
+        entityType: 'song',
+        entityId: SONG_ID,
+        userId: OTHER_USER,
+        mutation: { op: 'delete' },
+        baseRevision: 1,
+      }),
+    )
+    const before = await tables.outbox.toArray()
+    await expect(readLocalImportSnapshot(db, session)).rejects.toThrow(
+      'Import ownership unavailable',
+    )
+    expect((await importSetlistBundle(write, plan)).kind).toBe('changed')
+    expect((await duplicateSetlist(write, SETLIST_ID, 'Copy')).kind).toBe('changed')
+    const backup = await exportFullBackup(await readFullBackupSnapshot(write.access, session), {
+      appVersion: '1.0.0',
+      fallbackName: 'List',
+      unresolvedDrafts: [
+        {
+          kind: 'recovery',
+          songId: SONG_ID,
+          arrangementId: ARR_ID,
+          songTitle: 'Restricted reference',
+          text: '',
+        },
+      ],
+    })
+    const exported = await parseBackupBytes(new Uint8Array(await backup.file.blob.arrayBuffer()))
+    expect(exported.manifest.unresolvedEdits).toHaveLength(0)
+    expect(JSON.stringify(exported.manifest)).not.toContain(ARR_ID)
+    expect((await addArrangement(write, ARR_ID, 'Copy')).kind).toBe('changed')
+    expect(
+      (
+        await addArrangementFrom(write, {
+          songId: SONG_ID,
+          sourceId: ARR_ID,
+          name: 'Copy',
+          source: '',
+        })
+      ).kind,
+    ).toBe('changed')
+    expect(
+      (
+        await saveEntryNotes(write, {
+          setlistId: SETLIST_ID,
+          entryId: ENTRY_ID,
+          base: entryNotesVersion(entry),
+          text: 'New',
+        })
+      ).kind,
+    ).toBe('changed')
+    expect(await tables.outbox.toArray()).toEqual(before)
+    expect(await tables.setlists.count()).toBe(1)
+    expect(await tables.setlistEntries.get(ENTRY_ID)).toEqual(entry)
+    await runtime.syncNow()
+    expect(bodies).toEqual([])
+    await tables.outbox.update(seq, { userId: ALICE })
+    expect((await importSetlistBundle(write, plan)).kind).toBe('ok')
+  })
+
+  it('reads freshly saved notes but refuses an isolated notes write or comparison', async () => {
+    const { tables, write, entry, body, db, session } = await collectionFixture()
+    const read = () => readSetlistDetail(SETLIST_ID, session)(db)
+    const input = {
+      setlistId: SETLIST_ID,
+      entryId: ENTRY_ID,
+      base: entryNotesVersion(entry),
+      text: 'Revised',
+    }
+    expect((await saveEntryNotes(write, input)).kind).toBe('ok')
+    const detail = await read()
+    expect(detail.entries).toHaveLength(2)
+    expect(detail.entries[0]?.entry.notes).toBe('Revised')
+    const seq = await tables.outbox.add(
+      queued({
+        userId: OTHER_USER,
+        entityType: 'setlistEntry',
+        entityId: ENTRY_ID,
+        mutation: { op: 'put', body },
+      }),
+    )
+    const before = await tables.outbox.toArray()
+    expect(await read()).toMatchObject({
+      incomplete: true,
+      entries: [{ entry: { notes: 'Visible' } }],
+    })
+    expect((await saveEntryNotes(write, input)).kind).not.toBe('ok')
+    expect(await tables.outbox.toArray()).toEqual(before)
+    await tables.outbox.update(seq, { userId: ALICE })
+    expect((await read()).entries).toHaveLength(2)
+  })
+
+  it('flags partial backup coverage when a disputed key also has a newer acknowledged local edit', async () => {
+    const { tables, write, session, access } = await collectionFixture()
+    const list = await tables.setlists.get(SETLIST_ID)
+    if (!list) throw new Error('Expected list')
+    const seq = await tables.outbox.add(
+      queued({
+        userId: OTHER_USER,
+        entityType: 'setlist',
+        entityId: SETLIST_ID,
+        mutation: { op: 'put', body: { name: list.name } },
+      }),
+    )
+    expect(
+      (
+        await updateSetlist(write, {
+          setlistId: SETLIST_ID,
+          rev: localRevOf(list),
+          patch: { notes: 'Saved edit' },
+        })
+      ).kind,
+    ).toBe('ok')
+    const snapshot = await readFullBackupSnapshot(access, session)
+    expect(snapshot.setlists.has(SETLIST_ID)).toBe(false)
+    expect(snapshot).toMatchObject({ partial: true })
+    expect(await tables.outbox.count()).toBe(2)
+    await tables.outbox.update(seq, { userId: ALICE })
+    const recovered = await readFullBackupSnapshot(access, session)
+    expect(recovered).toMatchObject({ partial: false })
+    expect(recovered.setlists.get(SETLIST_ID)?.notes).toBe('Saved edit')
+  })
+
+  it.each(['library', 'account'])(
+    'rolls back all restore writes on preference %s drift after preview',
+    async (stamp) => {
+      const { tables, db, access, session } = await ownershipFixture()
+      const list = {
+        id: SETLIST_ID,
+        libraryId: LIBRARY,
+        revision: 1,
+        updatedAt: 1,
+        deletedAt: null,
+        name: 'Archive',
+      }
+      const pref = { key: 'app.theme', value: 'dark', libraryId: LIBRARY, updatedAt: 1 }
+      await tables.preferences.put(pref)
+      await tables.setlists.add(list)
+      const archive = await exportFullBackup(await readFullBackupSnapshot(access, session), {
+        fallbackName: 'Test',
+        appVersion: '1.0.0',
+      })
+      const parsed = await parseBackupBytes(new Uint8Array(await archive.file.blob.arrayBuffer()))
+      const current = { ...list, name: 'Current' }
+      await tables.setlists.put(current)
+      const local = { ...pref, value: 'light' }
+      await tables.preferences.put(local)
+      const plan = buildBackupRestorePlan(parsed, await readBackupRestoreSnapshot(db, session), {
+        mode: 'merge',
+        conflictStrategy: 'replace-existing',
+        restorePreferences: true,
+        includeUnresolvedEdits: false,
+        copySuffix: '(copy)',
+        draftSuffix: '(draft)',
+      })
+      expect(plan.preferences).toMatchObject({ 'app.theme': 'dark' })
+      const drift = {
+        ...local,
+        ...(stamp === 'library' ? { libraryId: OTHER_LIBRARY } : { userId: OTHER_USER }),
+      }
+      await tables.preferences.put(drift)
+      expect((await restoreBackup({ access, session }, plan)).kind).not.toBe('ok')
+      expect(await tables.preferences.get(pref.key)).toEqual(drift)
+      expect(await tables.setlists.get(list.id)).toEqual(current)
+      expect(await tables.outbox.count()).toBe(0)
+      await tables.preferences.put(local)
+      expect((await restoreBackup({ access, session }, plan)).kind).toBe('ok')
+      expect((await tables.preferences.get(pref.key))?.value).toBe('dark')
+    },
+  )
+
+  it('requires renewed replacement review if backup coverage changes without a revision change', async () => {
+    const { db, session, access, tables } = await ownershipFixture()
+    const list = {
+      id: SETLIST_ID,
+      libraryId: LIBRARY,
+      name: 'Earlier',
+      revision: 1,
+      updatedAt: 1,
+      deletedAt: null,
+    }
+    await tables.setlists.add(list)
+    const backup = await exportFullBackup(await readFullBackupSnapshot(access, session), {
+      appVersion: '1.0.0',
+      fallbackName: 'List',
+    })
+    const parsed = await parseBackupBytes(new Uint8Array(await backup.file.blob.arrayBuffer()))
+    await tables.setlists.update(list.id, { name: 'Current' })
+    const plan = buildBackupRestorePlan(parsed, await readBackupRestoreSnapshot(db, session), {
+      mode: 'replace',
+      conflictStrategy: 'keep-both',
+      restorePreferences: false,
+      includeUnresolvedEdits: false,
+      copySuffix: '(copy)',
+      draftSuffix: '(draft)',
+    })
+    const original = queued({
+      entityType: 'setlist',
+      entityId: list.id,
+      userId: OTHER_USER,
+      mutation: { op: 'put', body: { name: 'Restricted' } },
+    })
+    const seq = await tables.outbox.add(original)
+    expect((await restoreBackup({ access, session }, plan)).kind).toBe('changed')
+    expect((await tables.setlists.get(list.id))?.name).toBe('Current')
+    expect(await tables.outbox.toArray()).toEqual([{ ...original, seq }])
+  })
+
+  it('refuses a malformed conflict without settling earlier receipts or hiding work after an empty pull', async () => {
+    const { tables, hooks, runtime, calls, pushes, state } = await ownershipFixture()
+    const rows = [queued(), queued()]
+    const ids = rows.map((row) => row.opId)
+    await tables.outbox.bulkAdd(rows)
+    const healthy = hooks.push
+    hooks.push = (operations) =>
+      Response.json({
+        libraryId: LIBRARY,
+        head: '6',
+        serverTime: 500,
+        receipts: operations.map((op, index) =>
+          index === 0
+            ? accepted(op)
+            : {
+                opId: op.opId,
+                entityType: op.entityType,
+                entityId: op.entityId,
+                status: 'conflict',
+                conflictReason: 'revision-mismatch',
+                serverData: '{}',
+                serverRevision: 2,
+                serverUpdatedAt: 3,
+                serverDeletedAt: null,
+              },
+        ),
+      })
+    await runtime.syncNow()
+    expect((await tables.outbox.toArray()).map((row) => row.opId)).toEqual(ids)
+    expect(await tables.conflicts.count()).toBe(0)
+    expect(state.syncPhase).toBe('error')
+    expect(calls.some((path) => path.startsWith('/api/sync/changes'))).toBe(false)
+    hooks.push = healthy
+    await runtime.syncNow()
+    expect(pushes.map((ops) => ops.map((op) => op.opId))).toEqual([ids, ids])
+    expect(calls.some((path) => path.startsWith('/api/sync/changes'))).toBe(true)
+    expect(await tables.outbox.count()).toBe(0)
+  })
+
   it.each(['outbox', 'conflict'])(
     'omits isolated missing references from both serialized exports with %s evidence',
     async (evidence) => {

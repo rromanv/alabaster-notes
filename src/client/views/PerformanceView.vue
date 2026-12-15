@@ -844,6 +844,7 @@ async function onConfirmSaveTransposed(name: string): Promise<void> {
   try {
     const result = await addArrangementFrom(deps, {
       songId: song.id,
+      sourceId: currentArrangement.value?.id ?? null,
       name,
       source: transposed.text,
     })

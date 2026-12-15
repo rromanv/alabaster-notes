@@ -199,6 +199,8 @@ describe('Slice C2: AUTH-06 Sign Out & guarded Remove Local Data', () => {
       expect(await outbox.toArray()).toEqual(rows)
       const isolated = must(await tab.runtime.readCurrentOutboxToken())
       expect(isolated.count).toBe(1)
+      expect(isolated.partialBackup).toBe(true)
+      expect(original.partialBackup).toBeUndefined()
       expect(isolated.token).not.toBe(original.token)
       expect(isolated.token).toMatch(/^[a-f0-9]{64}$/)
       await meta.delete('bootstrap')

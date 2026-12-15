@@ -10,9 +10,11 @@ import BackupSection from '@/components/backup/BackupSection.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import RemoveLocalDataDialog from '@/components/RemoveLocalDataDialog.vue'
 import SetlistFormDialog from '@/components/setlists/SetlistFormDialog.vue'
+import SetlistImportDialog from '@/components/setlists/SetlistImportDialog.vue'
 import SignOutDialog from '@/components/SignOutDialog.vue'
+import { format as localizedFormat, setActiveLocale, t as localized } from '@/copy'
 import { t } from '@/copy/en'
-import { readFullBackupSnapshot } from '@/db/library/live'
+import { readFullBackupSnapshot, readOutboxToken } from '@/db/library/live'
 import { libraryTables } from '@/db/records'
 import { registerEditor, resetUnsaved, type OpenEditor } from '@/editor/unsaved'
 import AppShell from '@/layouts/AppShell.vue'
@@ -31,12 +33,142 @@ const ALICE = {
 }
 
 afterEach(() => {
+  setActiveLocale('en')
   resetUnsaved()
   document.body.innerHTML = ''
   vi.restoreAllMocks()
 })
 
 describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
+  it.each(['library', 'account', 'enrollment', 'queue'])(
+    'never offers an unverified setlist import match after %s drift or a failed confirmation',
+    async (reason) => {
+      const env = await enrolledLibrary()
+      const { access, handle } = await env.connection()
+      const db = handle.db
+      if (!db) throw new Error('Missing database')
+      const { songs, arrangements, meta, outbox, setlists } = libraryTables(db)
+      const base = { libraryId: env.session.libraryId, revision: 1, updatedAt: 2, deletedAt: null }
+      const song = {
+        ...base,
+        id: crypto.randomUUID(),
+        title: 'Local marker',
+        titleSort: 'local marker',
+        language: null,
+        isFavorite: 0,
+        isDraft: 0,
+        isArchived: 0,
+      } as const
+      const arr = { ...base, id: crypto.randomUUID(), songId: song.id, name: 'Local', source: '' }
+      const bootstrap = await meta.get('bootstrap')
+      if (!bootstrap) throw new Error('Missing enrollment')
+      await songs.add(song)
+      await arrangements.add(arr)
+      setActivePinia(createPinia())
+      const library = useLibraryStore()
+      useAccountStore().profile = { ...ALICE, ...env.session }
+      library.session = env.session
+      library.connect(access)
+      useReadinessStore().library = 'complete'
+      const dialog = mount(SetlistImportDialog, { props: { open: true }, attachTo: document.body })
+      try {
+        await flushPromises()
+        const input = document.querySelector<HTMLInputElement>(
+          '[data-testid="setlist-import-input"]',
+        )
+        const confirm = document.querySelector<HTMLButtonElement>(
+          '[data-testid="setlist-import-confirm"]',
+        )
+        if (!input || !confirm) throw new Error('Import controls unavailable')
+        const bytes = new TextEncoder().encode('Title,Notes\nLocal marker,Local memo')
+        Object.defineProperty(input, 'files', {
+          value: [
+            {
+              name: 'List.csv',
+              size: bytes.length,
+              arrayBuffer: () => Promise.resolve(bytes.buffer),
+            },
+          ],
+          configurable: true,
+        })
+        const choose = async () => {
+          input.dispatchEvent(new Event('change', { bubbles: true }))
+          await flushPromises()
+          await vi.waitFor(() => {
+            expect(input.disabled).toBe(false)
+          })
+        }
+        let isolatedSeq: number | undefined
+        const drift = async () => {
+          if (reason === 'enrollment') await meta.delete('bootstrap')
+          else if (reason === 'queue') {
+            isolatedSeq = await outbox.add({
+              ...env.session,
+              userId: crypto.randomUUID(),
+              opId: crypto.randomUUID(),
+              entityType: 'song',
+              entityId: song.id,
+              mutation: { op: 'delete' },
+              baseRevision: 1,
+              status: 'pending',
+              attempts: 0,
+              createdAt: 1,
+            })
+          } else {
+            const foreign = {
+              ...song,
+              title: 'Private label',
+              ...(reason === 'library'
+                ? { libraryId: crypto.randomUUID() }
+                : { userId: crypto.randomUUID() }),
+            }
+            await songs.put(foreign)
+          }
+        }
+        const recover = async () => {
+          await songs.put(song)
+          await meta.put(bootstrap)
+          if (isolatedSeq !== undefined)
+            await outbox.update(isolatedSeq, { userId: env.session.userId })
+        }
+        const refused = () => {
+          expect(document.body.innerHTML).not.toContain(song.id)
+          expect(document.body.textContent).not.toContain('Private label')
+          expect(document.querySelector('[data-testid="setlist-helper-preview"]')).toBeNull()
+          expect(document.body.textContent).not.toContain(t('setlist.import.stale'))
+          expect(confirm.disabled).toBe(true)
+          expect(handle.state).toBe('open')
+        }
+        await choose()
+        expect(document.body.innerHTML).toContain(song.id)
+        await drift()
+        const before = await outbox.toArray()
+        confirm.click()
+        await vi.waitFor(() => {
+          expect(
+            document.querySelector('[data-testid="setlist-import-error"]')?.textContent.trim(),
+          ).toBeTruthy()
+        })
+        refused()
+        expect(await setlists.count()).toBe(0)
+        expect(await outbox.toArray()).toEqual(before)
+        await choose()
+        refused()
+        await recover()
+        await choose()
+        expect(document.body.innerHTML).toContain(song.id)
+        confirm.click()
+        await vi.waitFor(() => {
+          expect(dialog.emitted('imported')).toHaveLength(1)
+        })
+        expect(await setlists.count()).toBe(1)
+      } finally {
+        dialog.unmount()
+        env.close()
+      }
+    },
+  )
+
   it.each(['library', 'user', 'enrollment'])(
     'rejects a mismatched %s before exposing restore preview labels',
     async (source) => {
@@ -124,6 +256,266 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
     },
   )
 
+  it.each(['en', 'es'] as const)(
+    'distinguishes partial and complete backups in Settings and preserves freshness in %s',
+    async (locale) => {
+      setActiveLocale(locale)
+      const env = await enrolledLibrary()
+      const { access, handle } = await env.connection()
+      if (!handle.db) throw new Error('Missing database')
+      const { preferences, outbox, setlists } = libraryTables(handle.db)
+      const list = {
+        id: crypto.randomUUID(),
+        libraryId: env.session.libraryId,
+        name: 'Private label',
+        updatedAt: 1,
+        revision: 1,
+        deletedAt: null,
+      }
+      await setlists.add(list)
+      await setlists.add({ ...list, id: crypto.randomUUID(), name: 'Verified list' })
+      const seq = await outbox.add({
+        ...env.session,
+        userId: crypto.randomUUID(),
+        entityType: 'setlist',
+        entityId: list.id,
+        opId: crypto.randomUUID(),
+        mutation: { op: 'delete' },
+        baseRevision: 1,
+        status: 'pending',
+        attempts: 0,
+        createdAt: 1,
+      })
+      const key = 'backup.lastExportedAt'
+      await preferences.put({ key, libraryId: env.session.libraryId, value: 1234, updatedAt: 1 })
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+      setActivePinia(createPinia())
+      useAccountStore().profile = { ...ALICE, ...env.session }
+      useReadinessStore().library = 'complete'
+      const library = useLibraryStore()
+      library.session = env.session
+      library.connect(access)
+      const wrapper = mount(BackupSection, { attachTo: document.body })
+      try {
+        const panel = wrapper.getComponent(ExportPanel)
+        await panel.get('button').trigger('click')
+        await vi.waitFor(() => {
+          expect(panel.attributes('data-state')).toBe('ready')
+        })
+        expect(wrapper.text()).not.toContain(localized('backup.exportNote'))
+        expect(wrapper.text()).not.toContain(list.name)
+        expect(wrapper.get('[data-testid="backup-partial"]').text()).toBe(
+          localized('backup.partialWarning'),
+        )
+        expect(panel.attributes('data-label')).toBe(localized('backup.partialAction'))
+        const name = panel.text().match(/alabaster-backup-\d{4}-\d{2}-\d{2}\.zip/)?.[0]
+        if (!name) throw new Error('Expected dated archive')
+        expect(panel.get('[role="status"]').text()).toBe(
+          localizedFormat('backup.partialReady', { name }),
+        )
+        setActiveLocale(locale === 'en' ? 'es' : 'en')
+        await flushPromises()
+        expect(wrapper.get('[data-testid="backup-partial"]').text()).toBe(
+          localized('backup.partialWarning'),
+        )
+        expect(wrapper.text()).not.toContain(localized('backup.exportNote'))
+        setActiveLocale(locale)
+        await outbox.update(seq, { userId: env.session.userId })
+        await flushPromises()
+        expect(wrapper.find('[data-testid="backup-partial"]').exists()).toBe(true)
+        await panel.get('button').trigger('click')
+        await flushPromises()
+        expect(panel.attributes('data-state')).toBe('handed')
+        expect(panel.get('[role="status"]').text()).toBe(
+          localizedFormat('backup.partialHanded', { name }),
+        )
+        expect((await preferences.get(key))?.value).toBe(1234)
+        expect(wrapper.find('[data-testid="backup-partial"]').exists()).toBe(true)
+        wrapper.unmount()
+        const verified = mount(BackupSection)
+        try {
+          const complete = verified.getComponent(ExportPanel)
+          await complete.get('button').trigger('click')
+          await vi.waitFor(() => {
+            expect(complete.attributes('data-state')).toBe('ready')
+          })
+          expect(verified.text()).toContain(localized('backup.exportNote'))
+          expect(complete.attributes('data-label')).toBe(localized('backup.exportAction'))
+          expect(verified.find('[data-testid="backup-partial"]').exists()).toBe(false)
+          expect((await preferences.get(key))?.value).toBe(1234)
+          await complete.get('button').trigger('click')
+          await vi.waitFor(async () => {
+            expect((await preferences.get(key))?.value).toBeGreaterThan(1234)
+          })
+        } finally {
+          verified.unmount()
+        }
+      } finally {
+        if (wrapper.exists()) wrapper.unmount()
+        env.close()
+      }
+    },
+  )
+
+  it.each([
+    ['en', true],
+    ['es', true],
+    ['en', false],
+    ['es', false],
+  ] as const)(
+    'checks coverage and handoff before replacement and removal in %s (partial: %s)',
+    async (locale, partial) => {
+      setActiveLocale(locale)
+      const env = await enrolledLibrary()
+      const { access, handle } = await env.connection()
+      const db = handle.db
+      if (!db) throw new Error('Missing database')
+      const { outbox, setlists, preferences } = libraryTables(db)
+      const id = crypto.randomUUID()
+      const other = crypto.randomUUID()
+      const list = {
+        id,
+        name: 'Local list',
+        updatedAt: 1,
+        revision: 1,
+        deletedAt: null,
+        libraryId: env.session.libraryId,
+      }
+      await setlists.add(list)
+      const snapshot = await readFullBackupSnapshot(access, env.session)
+      const { file } = await exportFullBackup(snapshot, {
+        fallbackName: 'List',
+        appVersion: '1.0.0',
+      })
+      await outbox.add({
+        ...env.session,
+        userId: partial ? other : env.session.userId,
+        opId: crypto.randomUUID(),
+        entityType: 'setlist',
+        entityId: id,
+        status: 'pending',
+        attempts: 0,
+        createdAt: 1,
+        baseRevision: 1,
+        mutation: { op: 'put', body: { name: partial ? 'Private label' : list.name } },
+      })
+      const original = await outbox.toArray()
+      setActivePinia(createPinia())
+      const account = useAccountStore()
+      account.profile = { ...ALICE, ...env.session }
+      useReadinessStore().library = 'complete'
+      const library = useLibraryStore()
+      library.session = env.session
+      library.connect(access)
+      vi.spyOn(account, 'readOutboxToken').mockImplementation(() =>
+        readOutboxToken(db, env.session),
+      )
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+      const control = (id: string) =>
+        document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+      try {
+        for (const surface of ['replace', 'remove']) {
+          const key = 'backup.lastExportedAt'
+          const previous = { key, libraryId: env.session.libraryId, value: 4321, updatedAt: 1 }
+          await preferences.put(previous)
+          const options = { props: { open: true }, attachTo: document.body }
+          const dialog =
+            surface === 'replace'
+              ? mount(BackupRestoreDialog, options)
+              : mount(RemoveLocalDataDialog, options)
+          try {
+            await flushPromises()
+            if (surface === 'replace') {
+              const input = document.querySelector<HTMLInputElement>(
+                '[data-testid="backup-file-input"]',
+              )
+              if (!input) throw new Error('Missing file input')
+              Object.defineProperty(input, 'files', {
+                value: [
+                  {
+                    name: file.name,
+                    size: file.blob.size,
+                    arrayBuffer: () => file.blob.arrayBuffer(),
+                  },
+                ],
+              })
+              input.dispatchEvent(new Event('change', { bubbles: true }))
+              await vi.waitFor(() => {
+                expect(control('backup-mode-replace')).not.toBeNull()
+              })
+              control('backup-mode-replace')?.click()
+            }
+            const warning = localized(
+              surface === 'replace' ? 'backup.partialReplace' : 'backup.partialRemove',
+            )
+            await vi.waitFor(() => {
+              expect(control('export-panel')).not.toBeNull()
+            })
+            if (partial) {
+              expect(control(`${surface}-partial-backup`)?.textContent).toContain(warning)
+              expect(document.body.textContent).toContain(localized('backup.partialFirst'))
+              expect(document.body.textContent).not.toContain(
+                localized('account.remove.unsyncedBody'),
+              )
+            } else {
+              expect(control(`${surface}-partial-backup`)).toBeNull()
+              expect(document.body.textContent).toContain(
+                localized(
+                  surface === 'replace'
+                    ? 'backup.restore.replaceWarningTitle'
+                    : 'account.remove.unsyncedBody',
+                ),
+              )
+              expect(document.body.textContent).toContain(localized('action.exportBackupFirst'))
+            }
+            expect(document.body.textContent).not.toContain('Private label')
+            expect(document.body.innerHTML).not.toContain(other)
+            expect(
+              control(surface === 'replace' ? 'backup-restore-confirm' : 'remove-local-confirm'),
+            ).not.toBeNull()
+            const panel = control('export-panel')
+            if (!panel) throw new Error('Expected export panel')
+            panel.querySelector('button')?.click()
+            await vi.waitFor(() => {
+              expect(panel.dataset.state).toBe('ready')
+            })
+            const name = panel.textContent.match(/alabaster-backup-\d{4}-\d{2}-\d{2}\.zip/)?.[0]
+            if (!name) throw new Error('Expected dated archive')
+            const status = () => panel.querySelector('[role="status"]')?.textContent.trim()
+            expect(status()).toBe(
+              localizedFormat(partial ? 'backup.partialReady' : 'export.ready', { name }),
+            )
+            expect(await preferences.get(key)).toEqual(previous)
+            panel.querySelector('button')?.click()
+            await flushPromises()
+            expect(panel.dataset.state).toBe('handed')
+            expect(status()).toBe(
+              localizedFormat(partial ? 'backup.partialHanded' : 'export.handed', { name }),
+            )
+            if (partial) {
+              expect(document.body.textContent).toContain(warning)
+              expect(await preferences.get(key)).toEqual(previous)
+            } else {
+              expect(document.body.textContent).not.toContain(warning)
+              await vi.waitFor(async () => {
+                expect((await preferences.get(key))?.value).toBeGreaterThan(previous.value)
+              })
+            }
+            expect(await outbox.toArray()).toEqual(original)
+          } finally {
+            dialog.unmount()
+          }
+        }
+      } finally {
+        env.close()
+      }
+    },
+  )
+
   it('offers backup and confirmation for isolated work even with no active edits counted', async () => {
     setActivePinia(createPinia())
     const account = useAccountStore()
@@ -132,12 +524,31 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
     account.outbox = 0
     useLibraryStore().session = { userId: ALICE.userId, libraryId: ALICE.libraryId }
     useReadinessStore().library = 'complete'
-    vi.spyOn(account, 'readOutboxToken').mockResolvedValue({ count: 1, token: 'opaque' })
+    vi.spyOn(account, 'readOutboxToken').mockResolvedValue({
+      count: 1,
+      token: 'opaque',
+      partialBackup: true,
+    })
+    const title = vi.fn(() => 'Restricted label')
+    const unregister = registerEditor({
+      flush: () => Promise.resolve(false),
+      hasUnsaved: () => true,
+      risk: () => 'changes',
+      title,
+      exportCopy: () => Promise.resolve(),
+      setInert: () => undefined,
+      generation: () => 1,
+      stored: () => Promise.resolve(true),
+    })
     const dialog = mount(RemoveLocalDataDialog, { props: { open: true }, attachTo: document.body })
     await flushPromises()
-    expect(document.body.textContent).toContain(t('account.remove.unsyncedHeadline'))
-    expect(document.body.textContent).toContain(t('action.exportBackupFirst'))
+    expect(document.body.textContent).toContain(t('account.remove.title'))
+    expect(document.body.textContent).toContain(t('backup.partialRemove'))
+    expect(document.body.textContent).not.toContain('Restricted label')
+    expect(document.body.querySelector('[data-testid="remove-export-chart"]')).toBeNull()
+    expect(document.body.textContent).toContain(t('backup.partialFirst'))
     expect(document.body.querySelector('[data-testid="remove-local-confirm"]')).not.toBeNull()
+    unregister()
     dialog.unmount()
   })
 

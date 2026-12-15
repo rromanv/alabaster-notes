@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Archive, ArchiveRestore, Copy, Download, Play, Plus, Trash2 } from '@lucide/vue'
-import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { computed, nextTick, onScopeDispose, ref, watch, type Component } from 'vue'
+import { onBeforeRouteLeave, RouterLink, useRouter } from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -10,7 +10,7 @@ import LiveRegion from '@/components/LiveRegion.vue'
 import SetlistFormDialog from '@/components/setlists/SetlistFormDialog.vue'
 import SetlistImportDialog from '@/components/setlists/SetlistImportDialog.vue'
 import { Badge } from '@/components/ui/badge'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import SwipeRow from '@/components/ui/SwipeRow.vue'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, formatCalendarDate, t } from '@/copy'
@@ -29,6 +29,8 @@ import {
 import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
 import { cn } from '@/lib/utils'
+import { canQuickStart } from '@/setlists/readiness'
+import { prepareStartCheck } from '@/setlists/start-check'
 import { useSetlists } from '@/setlists/use-setlists'
 import { useReadinessStore } from '@/stores/readiness'
 
@@ -161,9 +163,40 @@ function onFilterChange(value: unknown): void {
   if (value === 'active' || value === 'archived') filter.value = value
 }
 
-function onSwipePerform(setlistId: string, close: () => void): void {
-  close()
-  void router.push({ name: 'perform-setlist', params: { setlistId } })
+let launch = 0
+function cancelLaunch(): void {
+  launch++
+}
+onBeforeRouteLeave(cancelLaunch)
+onScopeDispose(cancelLaunch)
+watch(
+  [
+    filter,
+    createOpen,
+    importOpen,
+    archiveConfirmOpen,
+    deleteConfirmOpen,
+    mutating,
+    () => readiness.resuming,
+  ],
+  cancelLaunch,
+  { flush: 'sync' },
+)
+
+async function quickPerform(setlistId: string): Promise<void> {
+  if (readiness.resuming || mutating.value) return
+  const request = ++launch
+  actionError.value = null
+  const detail = await prepareStartCheck(owner.deps, setlistId)()
+  if (request !== launch) return
+  if (!detail) {
+    actionError.value = t('setlist.check.unavailable')
+    return
+  }
+  await router.push({
+    name: canQuickStart(detail) ? 'perform-setlist' : 'setlist',
+    params: { setlistId },
+  })
 }
 
 function openSwipeArchive(id: string, name: string, close: () => void): void {
@@ -279,7 +312,8 @@ function triggerSetlistAction(
   close: () => void,
 ): void {
   if (action === 'perform') {
-    onSwipePerform(setlist.id, close)
+    close()
+    void quickPerform(setlist.id)
   } else if (action === 'duplicate') {
     void onSwipeDuplicate(setlist.id, setlist.name, close)
   } else if (action === 'archive') {
@@ -655,17 +689,17 @@ async function onConfirmDelete(): Promise<void> {
                   </span>
                 </RouterLink>
 
-                <RouterLink
+                <Button
                   v-if="item.entryCount > 0"
-                  :to="{ name: 'perform-setlist', params: { setlistId: item.setlist.id } }"
-                  :class="
-                    cn(buttonVariants({ variant: 'outline', size: 'icon' }), 'size-11 shrink-0')
-                  "
+                  type="button"
+                  variant="outline"
+                  size="icon"
                   :aria-label="`${t('setlist.startPerformance')}: ${item.setlist.name}`"
                   data-testid="setlist-quick-perform"
+                  @click="quickPerform(item.setlist.id)"
                 >
                   <Play aria-hidden="true" />
-                </RouterLink>
+                </Button>
               </div>
             </SwipeRow>
           </li>

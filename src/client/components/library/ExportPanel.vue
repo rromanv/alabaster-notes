@@ -149,9 +149,13 @@ const status = computed(() => {
     case 'preparing':
       return t('export.preparing')
     case 'ready':
-      return format('export.ready', { name: current.file.name })
+      return format(current.file.partialBackup ? 'backup.partialReady' : 'export.ready', {
+        name: current.file.name,
+      })
     case 'handed':
-      return format('export.handed', { name: current.file.name })
+      return format(current.file.partialBackup ? 'backup.partialHanded' : 'export.handed', {
+        name: current.file.name,
+      })
     case 'nothing':
       return t('export.nothing')
     case 'idle':
@@ -179,6 +183,7 @@ const status = computed(() => {
         v-if="state.kind !== 'ready' && state.kind !== 'handed'"
         ref="prepareButton"
         variant="outline"
+        class="max-w-full whitespace-normal"
         :disabled="props.disabled"
         :aria-disabled="props.disabled || state.kind === 'preparing' ? 'true' : undefined"
         :aria-busy="state.kind === 'preparing' ? 'true' : undefined"
@@ -206,7 +211,7 @@ const status = computed(() => {
         <X aria-hidden="true" />
       </Button>
     </div>
-    <LiveRegion :text="status" />
+    <LiveRegion :text="status" class="wrap-anywhere" />
     <LiveRegion role="alert" :text="state.kind === 'failed' ? state.message : null" />
     <p v-if="props.note" class="text-sm text-muted-foreground">{{ props.note }}</p>
   </div>

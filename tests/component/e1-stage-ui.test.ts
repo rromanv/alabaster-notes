@@ -2,6 +2,9 @@ import 'fake-indexeddb/auto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { format, t } from '@/copy/en'
+import { formatDateTime } from '@/copy'
+import { prepareStartCheck } from '@/setlists/start-check'
+import { libraryTables } from '@/db/records'
 import { PREFERENCE_DEFAULTS, writePreference } from '@/db/library/preferences'
 import { PEDAL_PRESETS } from '@/performance/pedals'
 
@@ -538,6 +541,90 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
 })
 
 describe('Slice E1: SetlistDetailView runtime & SettingsView pedal configuration', () => {
+  it('#63 keeps availability distinct from library sync and focuses repeated entries by ID', async () => {
+    app = await libraryApp(
+      [
+        song(1, { title: 'Checklist', isArchived: true }),
+        chart(1, 1, '{duration: 1:05}'),
+        setlist(1, 'Local list'),
+        setlistEntry(1, 1, 1, 0),
+        setlistEntry(2, 1, 1, 1),
+      ],
+      `/setlists/${SETLIST_1_ID}`,
+    )
+    app.account.lastSyncedAt = null
+    app.readiness.online = false
+    await app.settle()
+    const check = app.wrapper.get('[data-testid="setlist-check"]')
+    expect(check.text()).toContain(format('setlist.check.local', { usable: 2, total: 2 }))
+    expect(check.text()).toContain(format('setlist.check.archived', { count: 2 }))
+    expect(check.text()).toContain(t('setlist.check.noSync'))
+    expect(app.wrapper.get('[data-testid="setlist-runtime"]').text()).toBe(
+      format('setlist.runtime.full', { duration: '2:10' }),
+    )
+    const timestamp = Date.UTC(2026, 11, 15)
+    app.account.lastSyncedAt = timestamp
+    await app.settle()
+    expect(check.text()).toContain(
+      format('setlist.check.synced', { date: formatDateTime(timestamp) }),
+    )
+    await check.get('summary').trigger('click')
+    const row = must(app.wrapper.findAll('[data-testid="setlist-entry-row"]')[1]).element
+    const scroll = vi.fn()
+    row.scrollIntoView = scroll
+    await must(check.findAll('details button')[1]).trigger('click')
+    await app.settle()
+    expect(document.activeElement).toBe(row)
+    expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ block: 'center' }))
+    expect(app.router.currentRoute.value.fullPath).toBe(`/setlists/${SETLIST_1_ID}`)
+  })
+
+  it('checks fresh notes and refuses to start a silently shortened setlist during isolation', async () => {
+    const entry = setlistEntry(1, 1, 1, 0)
+    app = await libraryApp(
+      [
+        song(1, { title: 'Local' }),
+        chart(1, 1, ''),
+        setlist(1, 'List'),
+        entry,
+        setlistEntry(2, 1, 1, 1),
+      ],
+      '/setlists',
+    )
+    const { access, session } = must(app.library.writeDeps())
+    const { setlistEntries, outbox } = libraryTables(must(access.library()?.db))
+    const check = prepareStartCheck(app.library.writeDeps, SETLIST_1_ID)
+    await setlistEntries.update(entry.id, { notes: 'Revised' })
+    const fresh = must(await check())
+    expect(fresh.entries).toHaveLength(2)
+    expect(fresh.entries[0]?.entry.notes).toBe('Revised')
+    const seq = await outbox.add({
+      ...session,
+      userId: crypto.randomUUID(),
+      opId: crypto.randomUUID(),
+      entityType: 'setlistEntry',
+      entityId: entry.id,
+      mutation: { op: 'delete' },
+      status: 'pending',
+      attempts: 0,
+      createdAt: 1,
+      baseRevision: 1,
+    })
+    expect(await check()).toBeNull()
+    await outbox.update(seq, {
+      userId: session.userId,
+      mutation: { op: 'put', body: JSON.parse(entry.data) as unknown },
+    })
+    expect((await check())?.entries).toHaveLength(2)
+  })
+
+  it('#63 refuses a snapshot after the library session closes, even for the same list ID', async () => {
+    app = await libraryApp([setlist(1, 'Local list')], '/setlists')
+    const check = prepareStartCheck(app.library.writeDeps, SETLIST_1_ID)
+    app.library.stop()
+    expect(await check()).toBeNull()
+  })
+
   it('shows truthful full and partial setlist runtime in SetlistDetailView', async () => {
     app = await libraryApp(
       [

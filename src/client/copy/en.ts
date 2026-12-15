@@ -719,6 +719,24 @@ export const proposed = {
   'setlist.actions': 'Setlist actions',
   'setlist.moreActions': 'More setlist actions',
   'setlist.startPerformance': 'Start Performance',
+  'setlist.check.local': '{usable} of {total} available on this device',
+  'setlist.check.missing': 'Missing: {count}',
+  'setlist.check.archived': 'Archived, still available: {count}',
+  'setlist.check.unknown': 'Without duration: {count}',
+  'setlist.check.synced': 'Last library sync: {date}',
+  'setlist.check.noSync': 'No library sync recorded',
+  'setlist.check.review': 'Entries to review',
+  'setlist.check.missingRow': 'Missing arrangement',
+  'setlist.check.untimed': 'No duration',
+  'setlist.check.none':
+    'No entries are available. Pick another arrangement or add a song to start.',
+  'setlist.check.opener':
+    'The first arrangement is missing. Missing entries keep their place—start at song 1 or from another song below.',
+  'setlist.check.order': 'Missing arrangements keep their place in the setlist.',
+  'setlist.check.start': 'Start at Song {n}',
+  'setlist.check.changed': 'This setlist changed. Review the entries before starting.',
+  'setlist.check.unavailable':
+    'Couldn’t check this setlist on this device. Try again before starting.',
   'setlist.addSong': 'Add Song',
   'setlist.editDetails': 'Edit Details',
   'setlist.duplicate': 'Duplicate Setlist',
@@ -927,6 +945,18 @@ export const proposed = {
   'action.retryRemoval': 'Retry Removal',
   'backup.heading': 'Backup & Restore',
   'backup.exportAction': 'Export Full Backup',
+  'backup.partialAction': 'Export Partial Backup',
+  'backup.partialFirst': 'Export Partial Backup First',
+  'backup.partialWarning':
+    'This partial backup leaves out items or recent edits that couldn’t be verified. It won’t update the last full backup date.',
+  'backup.partialRemove':
+    'Removing local data erases this device’s copy of your library. A backup exported here leaves out unverified items and edits. Cancel to keep them on this device.',
+  'backup.partialReplace':
+    'A backup exported here leaves out unverified items and edits. Replacing your songbook could overwrite or remove them. Cancel to keep them on this device.',
+  'backup.partialReady':
+    'Partial backup “{name}” is ready. Unverified items and edits aren’t included.',
+  'backup.partialHanded':
+    'Alabaster Notes handed the partial backup “{name}” to your browser. The last full backup date hasn’t changed.',
   'backup.exportNote':
     'Includes all songs, arrangements, setlists, tags, and display settings. Never includes sign-in credentials.',
   'backup.restoreAction': 'Restore From Backup…',

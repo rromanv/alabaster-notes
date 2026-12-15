@@ -478,6 +478,35 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
     },
   )
 
+  it.each([
+    ['locks-unavailable', 0, 'sync.error.locksUnavailable'],
+    ['validation', 1, 'sync.error.validation'],
+    [null, 1, 'sync.error.failedItems'],
+    ['server-error', 1, 'sync.error.failedItems'],
+  ] as const)(
+    'preserves actionable guidance during isolation: %s, %i failed',
+    (reason, count, copy) => {
+      const { pinia, account } = seedStores()
+      account.isolatedWork = true
+      account.syncPhase = 'error'
+      account.syncError = reason
+      account.failedCount = count
+      const wrapper = mount(SyncSection, {
+        global: { plugins: [pinia], stubs: { RouterLink: true } },
+      })
+      try {
+        expect(wrapper.text()).toContain(t(copy))
+        const locked = reason === 'locks-unavailable'
+        expect(
+          wrapper.get<HTMLButtonElement>('[data-testid="sync-now-button"]').element.disabled,
+        ).toBe(locked)
+        expect(wrapper.find('[data-testid="sync-backup-shortcut"]').exists()).toBe(locked)
+      } finally {
+        wrapper.unmount()
+      }
+    },
+  )
+
   it('keeps an ownership stop visible after performance without disabling manual recovery', async () => {
     const { pinia, account, readiness } = seedStores()
     account.lastSyncedAt = 100

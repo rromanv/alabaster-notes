@@ -81,7 +81,7 @@ export async function readIsolatedKeys(
   owner: LibrarySession,
   rows?: readonly OutboxEntry[],
   conflicts?: readonly ConflictRecord[],
-  incoming: readonly { type: EntityType; id: string }[] = [],
+  targets: readonly { type: EntityType; id: string; checkSourceLinks?: boolean }[] = [],
 ): Promise<Set<string>> {
   const outbox = rows ?? (await db.table<OutboxEntry, number>('outbox').toArray())
   const conflictRows = conflicts ?? (await db.table<ConflictRecord, string>('conflicts').toArray())
@@ -106,7 +106,11 @@ export async function readIsolatedKeys(
     pending.clear()
   }
 
-  const subjects: { subject: OutboxEntry | ConflictRecord; type: EntityType; key: string }[] = []
+  const subjects: {
+    subject: OutboxEntry | ConflictRecord | null
+    type: EntityType
+    key: string
+  }[] = []
   const include = (subject: OutboxEntry | ConflictRecord) => {
     const type = EntityTypeSchema.safeParse(subject.entityType)
     const key = entityKey(subject.entityType, subject.entityId)
@@ -127,7 +131,12 @@ export async function readIsolatedKeys(
       isolated.add(entityKey(conflict.entityType, conflict.entityId))
     else include(conflict)
   }
-  for (const item of incoming) request(item.type, item.id)
+  for (const { type, id, checkSourceLinks } of targets) {
+    request(type, id)
+    // A new ID will sever the link to the original key. Validate the stored source graph
+    // before copying, even when the source itself has no queued operation.
+    if (checkSourceLinks) subjects.push({ subject: null, type, key: entityKey(type, id) })
+  }
   if (pending.size > 0) await readRequested()
 
   const links: { key: string; type: EntityType; id: string | null }[] = []
@@ -135,7 +144,10 @@ export async function readIsolatedKeys(
   for (const { subject, type, key } of subjects) {
     if (isolated.has(key) || references[type].length === 0) continue
     const bodies: unknown[] = []
-    if ('mutation' in subject) {
+    if (subject === null) {
+      const source = records.get(key)
+      if (source !== undefined) bodies.push(source)
+    } else if ('mutation' in subject) {
       const mutation = subject.mutation
       if (typeof mutation !== 'object' || mutation === null) continue
       // Deletes carry no body. Only a same-library tombstone can establish their parent links.
@@ -157,7 +169,7 @@ export async function readIsolatedKeys(
             ? (body as Record<string, unknown>)[field]
             : null
         const id = typeof value === 'string' && value !== '' ? value : null
-        if (id === null && !('mutation' in subject)) continue
+        if (id === null && subject !== null && !('mutation' in subject)) continue
         links.push({ key, type: parent, id })
         if (parent === 'arrangement' && id !== null) referencedArrangements.add(id)
         if (id !== null && !records.has(entityKey(parent, id))) request(parent, id)
@@ -202,7 +214,7 @@ export async function readEditableWork(
 ) {
   const pending = new Map<string, number>()
   const open = new Map<string, ConflictRecord>()
-  if (targets?.length === 0) return { pending, open }
+  if (targets?.length === 0) return { pending, open, partialBackup: false }
   const outbox = transaction.table<OutboxEntry, number>('outbox')
   const conflicts = transaction.table<ConflictRecord, string>('conflicts')
   const index = '[entityType+entityId]'
@@ -221,7 +233,7 @@ export async function readEditableWork(
           .filter((row) => row.status === 'open')
     ).toArray(),
   ])
-  if (rows.length === 0 && active.length === 0) return { pending, open }
+  if (rows.length === 0 && active.length === 0) return { pending, open, partialBackup: false }
 
   // A child can inherit isolation from work outside the write set. Root entities cannot.
   const isolated = targets?.some(([type]) => references[type].length > 0)
@@ -239,5 +251,5 @@ export async function readEditableWork(
     const key = entityKey(conflict.entityType, conflict.entityId)
     if (!isolated.has(key) && !open.has(key)) open.set(key, conflict)
   }
-  return { pending, open }
+  return { pending, open, partialBackup: isolated.size > 0 }
 }

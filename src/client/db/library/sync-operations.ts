@@ -784,7 +784,11 @@ export async function applyPushReceipts(
         const type = receipt.entityType
         const remoteBody =
           receipt.status === 'conflict' ? parseServerBody(type, receipt.serverData) : null
-        if (remoteBody === 'blocked-owner') return invalid
+        if (
+          remoteBody === 'blocked-owner' ||
+          (receipt.status === 'conflict' && remoteBody === null)
+        )
+          return invalid
         const entityTable = db.table<RecordOfType[typeof type], string>(TABLE_OF[type])
         const liveRecord = await entityTable.get(receipt.entityId)
         if (liveRecord !== undefined && !ownsRecord(liveRecord, libraryId)) return invalid

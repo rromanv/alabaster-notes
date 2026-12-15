@@ -30,6 +30,7 @@ import {
   PEDAL_PRESETS,
 } from '@/performance/pedals'
 import { summarizeSetlistDuration } from '@/setlists/duration'
+import { canQuickStart, sameSelection, summarizeReadiness } from '@/setlists/readiness'
 
 import { enrolledLibrary } from '../../support/library-session'
 
@@ -92,6 +93,62 @@ function makeEntry(overrides: {
     siblings: [],
   }
 }
+
+describe('#63 local setlist readiness', () => {
+  const first = makeEntry({ id: 'first', source: '{duration: 2:10}' })
+  const repeated = { ...first, entry: { ...first.entry, id: 'repeat' } }
+  const missing = makeEntry({ id: 'missing', status: 'missing' })
+  const archived = makeEntry({ id: 'archived', status: 'archived', source: '{duration: 0}' })
+  const setlist = {
+    id: 'sl-1',
+    libraryId: 'lib-1',
+    name: 'Checklist',
+    revision: 1,
+    updatedAt: 1,
+    deletedAt: null,
+    isArchived: true,
+  }
+
+  it('counts each slot, flags archived but usable entries and never times missing arrangements', () => {
+    const entries = [first, { ...missing, arrangement: first.arrangement }, repeated, archived]
+    const result = summarizeReadiness(entries)
+    expect(result).toMatchObject({
+      usable: 3,
+      missing: 1,
+      archived: 1,
+      timedCount: 2,
+      unknown: 2,
+      totalSeconds: 260,
+      totalCount: 4,
+    })
+    expect(result.issues.map(({ number }) => number)).toEqual([2, 4])
+    expect(summarizeReadiness([missing]).usable).toBe(0)
+    expect(summarizeReadiness([]).usable).toBe(0)
+    expect(canQuickStart({ setlist, entries: [first, repeated] })).toBe(true)
+    expect(canQuickStart({ setlist, entries: [archived] })).toBe(false)
+    expect(canQuickStart({ setlist, entries: [] })).toBe(false)
+    expect(canQuickStart({ setlist: null, entries: [] })).toBe(false)
+  })
+
+  it('allows note-only refreshes, not position, reference or availability changes', () => {
+    const entries = [first, missing, repeated]
+    const saved = { ...first, entry: { ...first.entry, revision: 2, notes: 'Check doors' } }
+    expect(sameSelection(entries, [saved, missing, repeated], 'repeat')).toBe(true)
+    expect(sameSelection(entries, [repeated, missing, first], 'repeat')).toBe(false)
+    expect(sameSelection(entries, [first, missing], 'repeat')).toBe(false)
+    expect(sameSelection(entries, entries, 'missing')).toBe(false)
+    expect(sameSelection([missing, archived], [missing, archived], null)).toBe(true)
+    expect(sameSelection([missing], [missing], null)).toBe(false)
+    expect(sameSelection([first], [{ ...first, status: 'archived' }], null)).toBe(false)
+    expect(
+      sameSelection(
+        [first],
+        [{ ...first, entry: { ...first.entry, arrangementId: 'changed' } }],
+        null,
+      ),
+    ).toBe(false)
+  })
+})
 
 describe('Slice E1 page-turn scrolling & pedal debounce (PERF-10)', () => {
   it('advances by 85% (15% overlap) and snaps Page Down above straddling lines', () => {
@@ -422,6 +479,7 @@ describe('Slice E1 device-local stage preferences & backup exclusion', () => {
           tags: new Map(),
           songTags: new Map(),
           preferences: await libraryTables(db).preferences.toArray(),
+          partial: false,
           openConflicts: [],
         },
         { fallbackName: 'Untitled', appVersion: '1.2.0' },

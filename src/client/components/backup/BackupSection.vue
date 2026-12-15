@@ -2,14 +2,11 @@
 import { HardDriveDownload } from '@lucide/vue'
 import { computed, ref, useTemplateRef } from 'vue'
 
+import { useBackupExport } from '@/backup/use-backup-export'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import { Button } from '@/components/ui/button'
 import { format, formatDateTime, t } from '@/copy'
-import { readFullBackupSnapshot } from '@/db/library/live'
-import { writePreference } from '@/db/library/preferences'
-import { snapshotUnresolvedDrafts } from '@/editor/unsaved'
-import type { PreparedFile } from '@/export/download'
 import { usePreference } from '@/library/use-preference'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
@@ -28,38 +25,13 @@ const restoring = ref(false)
 const restoredAnnouncement = ref<string | null>(null)
 const exportPanel = useTemplateRef<{ reset: () => void }>('exportPanel')
 
-const ownerKey = computed(() => {
-  const session = library.session
-  return session === null ? null : `${session.userId}:${session.libraryId}`
-})
+const { ownerKey, partial, prepareBackup, onBackupHanded, resetCoverage } = useBackupExport()
 
 const lastBackupLine = computed(() => {
   const timestamp = lastExported.value.value
   if (timestamp === null) return t('backup.neverExported')
   return format('backup.lastBackup', { date: formatDateTime(timestamp) })
 })
-
-let preparedSession: { readonly userId: string; readonly libraryId: string } | null = null
-
-async function prepareFullBackup(): Promise<PreparedFile | null> {
-  if (readiness.resuming) return null
-  const access = library.access()
-  const session = library.session
-  if (access === null || session === null) return null
-  preparedSession = { userId: session.userId, libraryId: session.libraryId }
-  const [{ exportFullBackup }, snapshot] = await Promise.all([
-    import('@/backup/archive'),
-    readFullBackupSnapshot(access, session),
-  ])
-  const unresolvedDrafts = snapshotUnresolvedDrafts(session)
-  const result = await exportFullBackup(snapshot, {
-    fallbackName: t('name.untitled'),
-    appVersion: __APP_VERSION__,
-    unresolvedDrafts,
-    draftSuffix: t('backup.draftSuffix'),
-  })
-  return result.file
-}
 
 function backupErrorCopy(error: unknown): string {
   if (
@@ -73,23 +45,8 @@ function backupErrorCopy(error: unknown): string {
   return t('backup.creationFailed')
 }
 
-async function onBackupHanded(): Promise<void> {
-  if (readiness.resuming) return
-  const access = library.access()
-  const session = library.session
-  if (
-    access === null ||
-    session === null ||
-    preparedSession === null ||
-    preparedSession.userId !== session.userId ||
-    preparedSession.libraryId !== session.libraryId
-  ) {
-    return
-  }
-  await writePreference(access, session, 'backup.lastExportedAt', Date.now())
-}
-
 function onRestored(): void {
+  resetCoverage()
   exportPanel.value?.reset()
   restoredAnnouncement.value = t('backup.restored')
 }
@@ -110,7 +67,10 @@ function onRestored(): void {
     <div class="divide-y divide-border rounded-xl border bg-card">
       <div class="flex flex-col gap-1 p-4">
         <p class="text-sm font-medium">{{ t('backup.reminder.headline') }}</p>
-        <p class="text-sm leading-relaxed text-muted-foreground">
+        <p v-if="partial" role="alert" data-testid="backup-partial" class="text-sm leading-relaxed">
+          {{ t('backup.partialWarning') }}
+        </p>
+        <p v-else class="text-sm leading-relaxed text-muted-foreground">
           {{ t('backup.reminder.body') }}
         </p>
         <p
@@ -123,11 +83,11 @@ function onRestored(): void {
       <div class="flex flex-col gap-3 p-4">
         <ExportPanel
           ref="exportPanel"
-          :label="t('backup.exportAction')"
-          :prepare="prepareFullBackup"
+          :label="t(partial ? 'backup.partialAction' : 'backup.exportAction')"
+          :prepare="prepareBackup"
           :owner-key="ownerKey"
           :error-copy="backupErrorCopy"
-          :note="t('backup.exportNote')"
+          :note="partial ? undefined : t('backup.exportNote')"
           :disabled="readiness.resuming"
           @handed="onBackupHanded"
         />

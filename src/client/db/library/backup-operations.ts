@@ -254,6 +254,9 @@ export async function restoreBackup(
 
         // 3. Shared writer matching `writes.ts` validation, lineage, and outbox coalescing.
         const editable = await readEditableWork(transaction, deps.session)
+        if (plan.mode === 'replace' && editable.partialBackup !== pre.partialBackup) {
+          throw new RestoreChanged('Backup coverage changed')
+        }
 
         async function commitEntity<T extends EntityType>(
           type: T,
@@ -525,6 +528,10 @@ export async function restoreBackup(
             const rawVal = plan.preferences[key]
             const parsed = PREFERENCE_SCHEMAS[key].safeParse(rawVal)
             if (!parsed.success) continue
+            const existing = await tables.preferences.get(key)
+            if (existing && !ownsRecord(existing, deps.session.libraryId)) {
+              throw new Error('Restore ownership unavailable')
+            }
             await tables.preferences.put({
               key,
               libraryId: deps.session.libraryId,

@@ -733,6 +733,24 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'setlist.actions': 'Acciones de la lista',
   'setlist.moreActions': 'Más acciones de la lista',
   'setlist.startPerformance': 'Modo escenario',
+  'setlist.check.local': 'En este dispositivo: {usable} de {total}',
+  'setlist.check.missing': 'Faltantes: {count}',
+  'setlist.check.archived': 'Archivadas, aún disponibles: {count}',
+  'setlist.check.unknown': 'Sin duración: {count}',
+  'setlist.check.synced': 'Última sincronización de la biblioteca: {date}',
+  'setlist.check.noSync': 'Sincronización de la biblioteca: sin registro',
+  'setlist.check.review': 'Entradas para revisar',
+  'setlist.check.missingRow': 'Falta el arreglo',
+  'setlist.check.untimed': 'Sin duración',
+  'setlist.check.none':
+    'No hay entradas disponibles. Elige otro arreglo o agrega una canción para empezar.',
+  'setlist.check.opener':
+    'Falta el primer arreglo. Las entradas faltantes conservan su lugar: empieza en la canción 1 o desde otra canción abajo.',
+  'setlist.check.order': 'Los arreglos que faltan conservan su lugar en la lista.',
+  'setlist.check.start': 'Empezar en la canción {n}',
+  'setlist.check.changed': 'Esta lista cambió. Revisa las entradas antes de empezar.',
+  'setlist.check.unavailable':
+    'No se pudo revisar esta lista en este dispositivo. Intenta de nuevo antes de empezar.',
   'setlist.addSong': 'Agregar canción',
   'setlist.editDetails': 'Editar detalles',
   'setlist.duplicate': 'Duplicar lista',
@@ -943,6 +961,18 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'action.retryRemoval': 'Reintentar borrado',
   'backup.heading': 'Respaldo y restauración',
   'backup.exportAction': 'Exportar respaldo completo',
+  'backup.partialAction': 'Exportar respaldo parcial',
+  'backup.partialFirst': 'Exportar respaldo parcial primero',
+  'backup.partialWarning':
+    'Este respaldo parcial no incluye los elementos o cambios recientes que no se pudieron verificar. No actualizará la fecha del último respaldo completo.',
+  'backup.partialRemove':
+    'Quitar los datos locales borrará la copia de tu biblioteca en este dispositivo. El respaldo que exportes aquí no incluirá los elementos ni los cambios sin verificar. Cancela para conservarlos en este dispositivo.',
+  'backup.partialReplace':
+    'El respaldo que exportes aquí no incluirá los elementos ni los cambios sin verificar. Reemplazar tu cancionero podría sobrescribirlos o borrarlos. Cancela para conservarlos en este dispositivo.',
+  'backup.partialReady':
+    'El respaldo parcial “{name}” está listo. No incluye los elementos ni los cambios sin verificar.',
+  'backup.partialHanded':
+    'Alabaster Notes entregó el respaldo parcial “{name}” a tu navegador. La fecha del último respaldo completo no cambió.',
   'backup.exportNote':
     'Incluye todas las canciones, arreglos, listas, etiquetas y ajustes de pantalla. Nunca incluye credenciales de acceso.',
   'backup.restoreAction': 'Restaurar desde respaldo…',

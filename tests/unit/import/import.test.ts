@@ -722,6 +722,7 @@ describe('multi-file ZIP chart import and hardened two-phase preflight', () => {
         tags: new Map(),
         songTags: new Map(),
         preferences: [],
+        partial: false,
         openConflicts: [],
       },
       {

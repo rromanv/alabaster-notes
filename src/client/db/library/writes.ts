@@ -5,12 +5,13 @@ import { utf8Bytes } from '@/bootstrap/snapshot'
 import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityType } from '../../../shared/entities'
 import type { Mutation } from '../../../shared/mutations'
 import { isQuotaError } from '../bootstrap-commit'
+import { readBootstrapRecord } from '../library-status'
 import { libraryDbName } from '../names'
 import { readActiveProfile } from '../profiles'
 import { libraryTables, type SongRecord } from '../records'
 
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
-import { entityKey, ownsRecord, readEditableWork } from './ownership'
+import { entityKey, ownsRecord, readEditableWork, readIsolatedKeys } from './ownership'
 import { bodyOf, localRevOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
 
 /**
@@ -75,6 +76,8 @@ interface Queued {
 export interface WriteContext {
   readonly now: number
   readonly libraryId: string
+  /** Check the original records and their parents before reusing them under new identities. */
+  verifySources(sources: readonly { type: EntityType; id: string }[]): Promise<void>
   /** Raw lookup for existence checks (including tombstones). Check ownership before using data. */
   get<T extends EntityType>(type: T, id: string): Promise<RecordOfType[T] | undefined>
   /** Live records of a type matching an indexed field. */
@@ -177,7 +180,7 @@ export async function runWrite<T>(
     let value: T | undefined
     await db.transaction(
       'rw',
-      [...entityTables, tables.outbox, tables.conflicts],
+      [...entityTables, tables.outbox, tables.conflicts, tables.meta],
       async (transaction) => {
         // Every write is queued and only flushed at the end, so an operation that awaits anything
         // but this transaction (AM9) can only fail the whole write, never save part of it. This
@@ -205,6 +208,20 @@ export async function runWrite<T>(
         const context: WriteContext = {
           now,
           libraryId: session.libraryId,
+          async verifySources(sources) {
+            inside()
+            if (!(await readBootstrapRecord(db, session))) throw new Changed('Enrollment changed')
+            const isolated = await readIsolatedKeys(
+              transaction,
+              session,
+              undefined,
+              undefined,
+              sources.map((source) => ({ ...source, checkSourceLinks: true })),
+            )
+            if (sources.some(({ type, id }) => isolated.has(entityKey(type, id)))) {
+              throw new Changed('Source unavailable')
+            }
+          },
           async get(type, id) {
             inside()
             return pending(type, id) ?? (await table(type).get(id))

@@ -6,6 +6,7 @@
 export interface PreparedFile {
   readonly name: string
   readonly blob: Blob
+  readonly partialBackup?: true
 }
 
 const TEXT = 'text/plain;charset=utf-8'
