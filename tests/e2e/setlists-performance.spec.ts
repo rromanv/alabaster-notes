@@ -5,6 +5,7 @@ import { expect, test, type Page } from '@playwright/test'
 import JSZip from 'jszip'
 
 import { format, t } from '../../src/client/copy/en.ts'
+import { format as formatEs, t as tEs } from '../../src/client/copy/es.ts'
 
 import { AccessProxy, signedIn } from './support/access-proxy.ts'
 import {
@@ -134,6 +135,304 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
         }),
     )
   }
+
+  const checkId = '70000001-0000-4000-8000-000000000063'
+  const checkUrl = `/setlists/${checkId}`
+  const checkName = 'Room inspection'
+  type Slot = 'timed' | 'untimed' | 'archived' | 'missing'
+
+  async function offlineChecklist(slots: Slot[]): Promise<Page> {
+    session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
+    const { page, context } = session
+    await enrollAlice(page, proxy.origin)
+    await context.setOffline(true)
+    await page.evaluate(
+      async ({ slots, libraryId, setlistId, name }) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const request = indexedDB.open(`alabaster-library-${libraryId}`)
+          request.onsuccess = () => {
+            resolve(request.result)
+          }
+          request.onerror = () => {
+            reject(request.error ?? new Error('open'))
+          }
+        })
+        const tx = db.transaction(
+          ['songs', 'arrangements', 'setlists', 'setlistEntries'],
+          'readwrite',
+        )
+        const base = { libraryId, revision: 1, updatedAt: Date.now(), deletedAt: null }
+        tx.objectStore('setlists').add({ ...base, id: setlistId, name, isArchived: false })
+        const ids = new Map<string, string>()
+        for (const [position, slot] of slots.entries()) {
+          const arrangementId = ids.get(slot) ?? crypto.randomUUID()
+          if (!ids.has(slot) && slot !== 'missing') {
+            const songId = crypto.randomUUID()
+            tx.objectStore('songs').add({
+              ...base,
+              id: songId,
+              title: slot,
+              titleSort: slot,
+              language: 'en',
+              isArchived: slot === 'archived' ? 1 : 0,
+              isDraft: 0,
+              isFavorite: 0,
+            })
+            const arrangement = {
+              ...base,
+              id: arrangementId,
+              songId,
+              name: 'Checklist',
+              source: slot === 'timed' ? '{duration: 1:05}\nInspect windows' : 'Check locks',
+            }
+            tx.objectStore('arrangements').add(arrangement)
+            if (slot === 'timed')
+              tx.objectStore('arrangements').add({
+                ...arrangement,
+                id: crypto.randomUUID(),
+                name: 'Alternate',
+                source: 'Inspect lights',
+              })
+            ids.set(slot, arrangementId)
+          }
+          tx.objectStore('setlistEntries').add({
+            ...base,
+            id: crypto.randomUUID(),
+            position,
+            setlistId,
+            arrangementId,
+            notes: `Station ${position + 1}`,
+            arrangementName: 'Checklist',
+            songTitle: slot,
+            keyOverride: null,
+            capoOverride: null,
+          })
+        }
+        await new Promise<void>((resolve, reject) => {
+          tx.oncomplete = () => {
+            resolve()
+          }
+          tx.onabort = () => {
+            reject(tx.error ?? new Error('seed'))
+          }
+        })
+        db.close()
+      },
+      { slots, libraryId: ALICE_LIBRARY, setlistId: checkId, name: checkName },
+    )
+    await page.goto(`${proxy.origin}/setlists`)
+    await expect(page.getByRole('link', { name: new RegExp(checkName) })).toBeVisible()
+    return page
+  }
+
+  async function swipeChecklist(page: Page, full: boolean): Promise<void> {
+    const row = page.getByTestId('setlist-row').filter({ hasText: checkName })
+    const foreground = row.getByTestId('swipe-foreground')
+    await foreground.scrollIntoViewIfNeeded()
+    await foreground.evaluate((element, long) => {
+      const box = element.getBoundingClientRect()
+      const dispatch = (type: string, distance: number) =>
+        element.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerType: 'touch',
+            isPrimary: true,
+            pointerId: 1,
+            clientX: box.x + 48 + distance,
+            clientY: box.y + box.height / 2,
+          }),
+        )
+      dispatch('pointerdown', 0)
+      dispatch('pointermove', 45)
+      dispatch('pointermove', long ? 295 : 98)
+      dispatch('pointerup', long ? 295 : 98)
+    }, full)
+    if (!full) await row.getByTestId('setlist-swipe-perform').click()
+  }
+
+  test('#63 offline quick start shows the missing opener before stage and keeps every slot @webkit', async () => {
+    const page = await offlineChecklist(['missing', 'timed', 'untimed'])
+    const requests: string[] = []
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname
+      if (path.startsWith('/api/')) requests.push(path)
+    })
+    const row = page.getByTestId('setlist-row').filter({ hasText: checkName })
+    await row.getByTestId('setlist-quick-perform').click()
+    await expect(page).toHaveURL(`${proxy.origin}${checkUrl}`)
+    const check = page.getByTestId('setlist-check')
+    await expect(check).toContainText(format('setlist.check.local', { usable: 2, total: 3 }))
+    await expect(check).toContainText(format('setlist.check.unknown', { count: 2 }))
+    await expect(check).toContainText(t('setlist.check.opener'))
+    await expect(page.getByTestId('setlist-runtime')).toHaveText(
+      format('setlist.runtime.partial', { duration: '1:05', timed: 1, total: 3 }),
+    )
+    const rows = page.getByTestId('setlist-entry-row')
+    await check.locator('summary').click()
+    await check.getByRole('button', { name: /Song 1/ }).click()
+    await expect(rows.first()).toBeFocused()
+    await expect(rows.first().getByTestId('entry-pick-another')).toBeEnabled()
+    await page.getByTestId('start-performance').click()
+    await expect(page.getByTestId('confirm-start')).toBeFocused()
+    await page.getByRole('button', { name: format('setlist.check.start', { n: 1 }) }).click()
+    await expect(page.getByTestId('perf-missing-entry')).toBeVisible()
+    await expect(page.getByTestId('perf-position')).toHaveText(
+      format('perform.position', { current: 1, total: 3 }),
+    )
+    for (const position of [2, 3]) {
+      await page.getByTestId('perf-next-song').click()
+      await expect(page.getByTestId('perf-entry-notes')).toHaveText(`Station ${position}`)
+      await expect(check).toHaveCount(0)
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+    }
+    expect(requests).toEqual([])
+  })
+
+  test('#63 offline swipe reviews a missing middle and keeps a selected repeated entry and note @webkit', async () => {
+    const page = await offlineChecklist(['timed', 'missing', 'timed'])
+    await swipeChecklist(page, true)
+    await expect(page.getByTestId('setlist-check')).toContainText(t('setlist.check.order'))
+    const last = page.getByTestId('setlist-entry-row').last()
+    await last.getByTestId('entry-expand').click()
+    await last.getByTestId('entry-notes-input').fill('Inspect stairs')
+    await last.getByTestId('entry-perform').click()
+    const confirm = page.getByTestId('confirm-start')
+    await expect(confirm).toBeFocused()
+    await confirm.getByText(t('action.cancel')).click()
+    await expect(last.getByTestId('entry-perform')).toBeFocused()
+    await last.getByTestId('entry-perform').click()
+    await confirm.getByText(format('setlist.check.start', { n: 3 })).click()
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Inspect stairs')
+    await page.getByTestId('perf-prev-song').click()
+    await expect(page.getByTestId('perf-missing-entry')).toBeVisible()
+    await page.getByTestId('perf-prev-song').click()
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Station 1')
+  })
+
+  test('#63 offline swipe button guides repair when nothing is available @webkit', async () => {
+    const page = await offlineChecklist(['missing', 'missing'])
+    await swipeChecklist(page, false)
+    const check = page.getByTestId('setlist-check')
+    await expect(check).toContainText(t('setlist.check.none'))
+    await expect(page.getByTestId('start-performance')).toBeDisabled()
+    await expect(page.getByTestId('entry-perform')).toHaveCount(0)
+    await expect(page.getByTestId('setlist-runtime')).toHaveCount(0)
+    await check.locator('summary').click()
+    await check.locator('details button').last().click()
+    const row = page.getByTestId('setlist-entry-row').last()
+    await expect(row).toBeFocused()
+    await row.getByTestId('entry-pick-another').click()
+    await expect(page.getByRole('dialog')).toBeVisible()
+  })
+
+  test('#63 offline archived items are usable; restoring re-enables a direct launch @webkit', async () => {
+    const page = await offlineChecklist(['archived', 'timed'])
+    const row = page.getByTestId('setlist-row').filter({ hasText: checkName })
+    await row.getByTestId('setlist-quick-perform').click()
+    await expect(page.getByTestId('setlist-check')).toContainText(
+      format('setlist.check.archived', { count: 1 }),
+    )
+    await page.getByTestId('start-performance').click()
+    await page
+      .getByTestId('confirm-start')
+      .getByText(format('setlist.check.start', { n: 1 }))
+      .click()
+    await expect(page.getByTestId('perf-archived-badge')).toBeVisible()
+    await page.getByTestId('perf-exit').click()
+    await page.getByTestId('entry-restore-song').click()
+    await expect(page.getByTestId('entry-archived-notice')).toHaveCount(0)
+    await page.getByRole('link', { name: t('setlists.backToList') }).click()
+    await row.getByTestId('setlist-quick-perform').click()
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Station 1')
+    await page.getByTestId('perf-exit').click()
+    await page.getByRole('link', { name: t('setlists.backToList') }).click()
+    await swipeChecklist(page, true)
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Station 1')
+  })
+
+  test('#63 Spanish repair links fit a narrow offline screen and focus the affected row @webkit', async () => {
+    const page = await offlineChecklist(['timed', 'archived', 'missing'])
+    await page
+      .getByRole('link', { name: t('nav.settings') })
+      .first()
+      .click()
+    await page.getByTestId('settings-language-es').click()
+    await expect(page.locator('html')).toHaveAttribute('lang', 'es')
+    await page.goto(`${proxy.origin}${checkUrl}`)
+    const check = page.getByTestId('setlist-check')
+    await expect(check).toContainText(formatEs('setlist.check.local', { usable: 2, total: 3 }))
+    await expect(check).toContainText(tEs('setlist.check.order'))
+    await check.getByText(tEs('setlist.check.review')).click()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    expect(await seriousAxeViolations(page, 'setlist-check-es')).toEqual([])
+    await check.locator('details button').last().click()
+    const row = page.getByTestId('setlist-entry-row').last()
+    await expect(row).toBeFocused()
+    await expect(row.getByTestId('entry-pick-another')).toBeInViewport({ ratio: 1 })
+  })
+
+  test('#63 checks committed removal despite a delayed observer and preserves the failed draft @webkit', async () => {
+    const page = await offlineChecklist(['timed', 'timed'])
+    await page.goto(`${proxy.origin}${checkUrl}`)
+    const rows = page.getByTestId('setlist-entry-row')
+    await rows.first().getByTestId('entry-expand').click()
+    await failNextNoteWrite(page)
+    const input = rows.first().getByTestId('entry-notes-input')
+    await input.fill('Keep this draft')
+    await rows.last().getByTestId('entry-perform').click()
+    const dialog = page.getByTestId('leave-notes')
+    await expect(dialog).toBeVisible()
+    // Native IDB commits without notifying Dexie liveQuery, reproducing observer lag.
+    await page.evaluate(
+      async ({ name, id }) => {
+        if (!id) throw new Error('No selected entry')
+        await new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open(name)
+          request.onerror = () => {
+            reject(request.error ?? new Error('open'))
+          }
+          request.onsuccess = () => {
+            const db = request.result
+            const tx = db.transaction('setlistEntries', 'readwrite')
+            tx.objectStore('setlistEntries').delete(id)
+            tx.oncomplete = () => {
+              db.close()
+              resolve()
+            }
+            tx.onabort = () => {
+              reject(tx.error ?? new Error('remove'))
+            }
+          }
+        })
+      },
+      {
+        name: `alabaster-library-${ALICE_LIBRARY}`,
+        id: await rows.last().getAttribute('data-entry-id'),
+      },
+    )
+    await expect(rows).toHaveCount(2)
+    await dialog.getByText(t('setlist.notes.discardLeave')).click()
+    await expect(page.getByTestId('launch-notice')).toHaveText(t('setlist.check.changed'))
+    await expect(page.getByTestId('launch-notice')).toBeFocused()
+    await expect(input).toHaveValue('Keep this draft')
+    await expect(input).toBeEditable()
+    await expect(page).toHaveURL(`${proxy.origin}${checkUrl}`)
+  })
+
+  test('#63 immediate offline launch accepts the selected alternative queued behind notes @webkit', async () => {
+    const page = await offlineChecklist(['timed'])
+    await page.goto(`${proxy.origin}${checkUrl}`)
+    await page.getByTestId('entry-expand').click()
+    await holdNoteWrite(page)
+    await page.getByTestId('entry-notes-input').fill('Inspect landing')
+    await expect(page.getByTestId('entry-notes-status')).toHaveText(t('save.saving'))
+    await page.getByTestId('entry-arrangement-select').selectOption({ label: 'Alternate' })
+    await page.getByTestId('start-performance').click()
+    await page.evaluate(() => window.dispatchEvent(new Event('release-write')))
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Inspect landing')
+    await expect(page.getByTestId('performance-view')).toContainText('Inspect lights')
+  })
 
   test('#45 edits made during a late save survive an immediate override and stage entry', async () => {
     const page = await openOfflineSetlist()
