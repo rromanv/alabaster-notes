@@ -53,6 +53,7 @@ export function useSetlistDetail(setlistId: Ref<string>): Ref<SetlistDetail | nu
     observer = null
     const access = library.access()
     const id = setlistId.value
+    if (detail.value?.setlist?.id !== id) detail.value = null
     if (access === null || library.session === null || id === '') {
       detail.value = null
       return

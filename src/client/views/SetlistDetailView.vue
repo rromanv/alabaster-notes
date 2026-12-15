@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowLeft, Ellipsis, Play, Plus } from '@lucide/vue'
 import { useTitle } from '@vueuse/core'
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -11,6 +11,15 @@ import ExportPanel from '@/components/library/ExportPanel.vue'
 import SetlistEntryRow from '@/components/setlists/SetlistEntryRow.vue'
 import SetlistFormDialog from '@/components/setlists/SetlistFormDialog.vue'
 import SongPickerDialog from '@/components/setlists/SongPickerDialog.vue'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
@@ -23,7 +32,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { documentTitle, documentTitleFor, format, formatCalendarDate, t } from '@/copy'
-import type { ResolvedSetlistEntry } from '@/db/library/live'
+import { readSetlistDetail, type ResolvedSetlistEntry } from '@/db/library/live'
 import { setFlag } from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
 import {
@@ -35,7 +44,10 @@ import {
   setSetlistArchived,
   updateSetlist,
   updateSetlistEntry,
+  type UpdateSetlistEntryInput,
 } from '@/db/library/setlist-operations'
+import { checkIdentity, type WriteResult } from '@/db/library/writes'
+import { libraryTables } from '@/db/records'
 import type { PreparedFile } from '@/export/download'
 import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
@@ -45,6 +57,7 @@ import { cn } from '@/lib/utils'
 import { formatDuration, instrumentSupportsCapo } from '@/music/light'
 import { exportSetlistBundle, SetlistBundleError } from '@/setlists/bundle'
 import { summarizeSetlistDuration } from '@/setlists/duration'
+import { useEntryNotes } from '@/setlists/use-entry-notes'
 import { useSetlistDetail } from '@/setlists/use-setlists'
 import { useReadinessStore } from '@/stores/readiness'
 
@@ -59,6 +72,33 @@ const setlistId = computed(() => String(route.params.setlistId ?? ''))
 const detail = useSetlistDetail(setlistId)
 const setlist = computed(() => detail.value?.setlist ?? null)
 const entries = computed(() => detail.value?.entries ?? [])
+const {
+  rows,
+  notes,
+  dirty,
+  orphans,
+  leaving,
+  asking,
+  staying,
+  retrying,
+  retryFailed,
+  canRetry,
+  flush,
+  focusUnresolved,
+  answer,
+  retryLeave,
+} = useEntryNotes(setlistId, detail, owner.deps)
+const snapshotting = ref(false)
+const held = computed(() => leaving.value || snapshotting.value)
+const resetSelects = ref(0)
+const exportOwner = computed(() => {
+  const session = owner.deps()?.session
+  return session ? JSON.stringify([session.userId, session.libraryId, setlistId.value]) : null
+})
+let disposed = false
+onScopeDispose(() => {
+  disposed = true
+})
 
 const headingEl = useTemplateRef<HTMLElement>('headingEl')
 useRouteHeading(headingEl)
@@ -74,6 +114,13 @@ const showCapo = computed(() => instrumentSupportsCapo(instrument.value.value))
 
 const busy = ref(false)
 const message = ref<string | null>(null)
+const snapshotBlocked = ref(false)
+const orphanAlert = computed(() => {
+  const cue = orphans.value[0]?.[1]
+  if (!cue) return null
+  const number = format('setlist.entry.songNumber', { n: cue.number })
+  return `${number}: ${t(cue.state.text.trim() ? 'setlist.notes.removed' : 'setlist.notes.removedEmpty')}`
+})
 const editOpen = ref(false)
 const editError = ref<string | null>(null)
 const pickerOpen = ref(false)
@@ -85,6 +132,34 @@ const dragState = ref<{ readonly entryId: string; readonly order: readonly strin
 const exportPanel = useTemplateRef<InstanceType<typeof ExportPanel>>('exportPanel')
 const moreTriggerRef = useTemplateRef<{ $el: HTMLElement }>('moreTriggerRef')
 const moreTrigger = (): HTMLElement | null => moreTriggerRef.value?.$el ?? null
+watch(
+  dirty,
+  (pending) => {
+    if (pending) exportPanel.value?.reset()
+    else snapshotBlocked.value = false
+  },
+  { flush: 'sync' },
+)
+
+function onLeaveClose(event: Event): void {
+  if (!staying.value || !dirty.value || disposed) return
+  event.preventDefault()
+  focusUnresolved()
+}
+
+function updateOverrides(
+  item: ResolvedSetlistEntry,
+  patch: UpdateSetlistEntryInput['patch'],
+): Promise<WriteResult<void>> {
+  const { entry } = item
+  const cue = notes.get(entry.id)
+  if (!cue) return Promise.resolve({ kind: 'changed' })
+  return cue.update(localRevOf(entry), (rev) => {
+    const deps = owner.deps()
+    if (!deps || entry.setlistId !== setlistId.value) return Promise.resolve({ kind: 'changed' })
+    return updateSetlistEntry(deps, { setlistId: entry.setlistId, entryId: entry.id, rev, patch })
+  })
+}
 
 const missingCount = computed(
   () => entries.value.filter((item) => item.status === 'missing').length,
@@ -178,12 +253,7 @@ async function onPickerSelect(arrangementId: string): Promise<void> {
     const result =
       target === null
         ? await addSetlistEntry(deps, { setlistId: setlist.value.id, arrangementId })
-        : await updateSetlistEntry(deps, {
-            setlistId: setlist.value.id,
-            entryId: target.entry.id,
-            rev: localRevOf(target.entry),
-            patch: { arrangementId },
-          })
+        : await updateOverrides(target, { arrangementId })
     if (result.kind === 'ok') {
       if (target !== null) pickerOpen.value = false
       else pickerStatus.value = t('save.saved')
@@ -197,36 +267,24 @@ async function onPickerSelect(arrangementId: string): Promise<void> {
 
 async function onUpdateEntry(
   item: ResolvedSetlistEntry,
-  patch: {
-    readonly arrangementId?: string
-    readonly keyOverride?: string | null
-    readonly capoOverride?: number | null
-    readonly notes?: string | null
-  },
+  patch: UpdateSetlistEntryInput['patch'],
 ): Promise<void> {
   if (setlist.value === null) return
-  const deps = owner.deps()
-  if (deps === null) {
-    message.value = t(failureKey('stale'))
-    return
-  }
   busy.value = true
   message.value = null
   try {
-    const result = await updateSetlistEntry(deps, {
-      setlistId: setlist.value.id,
-      entryId: item.entry.id,
-      rev: localRevOf(item.entry),
-      patch,
-    })
-    if (result.kind !== 'ok') message.value = t(failureKey(result.kind))
+    const result = await updateOverrides(item, patch)
+    if (result.kind !== 'ok') {
+      resetSelects.value++
+      message.value = t(failureKey(result.kind))
+    }
   } finally {
     busy.value = false
   }
 }
 
 async function onRemoveEntry(item: ResolvedSetlistEntry): Promise<void> {
-  if (setlist.value === null) return
+  if (setlist.value === null || held.value || notes.get(item.entry.id)?.state.dirty) return
   const deps = owner.deps()
   if (deps === null) {
     message.value = t(failureKey('stale'))
@@ -352,8 +410,19 @@ async function onToggleArchived(): Promise<void> {
   }
 }
 
+async function prepareSnapshot(): Promise<boolean> {
+  const saved = await flush()
+  if (disposed) return false
+  if (saved) return true
+  snapshotBlocked.value = true
+  exportPanel.value?.reset()
+  focusUnresolved()
+  return false
+}
+
 async function onDuplicate(): Promise<void> {
-  if (setlist.value === null) return
+  if (setlist.value === null || held.value) return
+  const original = setlist.value
   const deps = owner.deps()
   if (deps === null) {
     message.value = t(failureKey('stale'))
@@ -361,24 +430,25 @@ async function onDuplicate(): Promise<void> {
   }
   busy.value = true
   message.value = null
+  snapshotting.value = true
   try {
-    const copyName = fitUtf16(
-      `${setlist.value.name} ${t('setlist.copySuffix')}`,
-      LIMITS.setlistName,
-    )
-    const result = await duplicateSetlist(deps, setlist.value.id, copyName)
+    if (!(await prepareSnapshot()) || setlistId.value !== original.id || !owner.deps()) return
+    const copyName = fitUtf16(`${original.name} ${t('setlist.copySuffix')}`, LIMITS.setlistName)
+    const result = await duplicateSetlist(deps, original.id, copyName)
+    if (disposed || setlistId.value !== original.id || !owner.deps()) return
     if (result.kind === 'ok') {
       await router.push({ name: 'setlist', params: { setlistId: result.value } })
       return
     }
     message.value = t(failureKey(result.kind))
   } finally {
+    snapshotting.value = false
     busy.value = false
   }
 }
 
 async function onConfirmDelete(): Promise<void> {
-  if (setlist.value === null) return
+  if (setlist.value === null || dirty.value || held.value) return
   const deps = owner.deps()
   if (deps === null) {
     message.value = t(failureKey('stale'))
@@ -400,10 +470,28 @@ async function onConfirmDelete(): Promise<void> {
 }
 
 async function prepareExport(): Promise<PreparedFile | null> {
-  if (detail.value === null || detail.value.setlist === null) return null
+  const deps = owner.deps()
+  const original = setlistId.value
+  if (!deps || held.value) {
+    exportPanel.value?.reset()
+    return null
+  }
   message.value = null
+  snapshotting.value = true
   try {
-    const result = await exportSetlistBundle(detail.value, t('name.untitled'))
+    if (!(await prepareSnapshot())) return null
+    const db = await checkIdentity(deps.access, deps.session)
+    const tables = libraryTables(db)
+    const fresh = await db.transaction(
+      'r',
+      [tables.setlists, tables.setlistEntries, tables.arrangements, tables.songs],
+      () => readSetlistDetail(original)(db),
+    )
+    if (disposed || original !== setlistId.value || !owner.deps() || !fresh.setlist) {
+      exportPanel.value?.reset()
+      return null
+    }
+    const result = await exportSetlistBundle(fresh, t('name.untitled'))
     return result.file
   } catch (error: unknown) {
     if (
@@ -411,9 +499,12 @@ async function prepareExport(): Promise<PreparedFile | null> {
       (error.code === 'tooLarge' || error.code === 'tooManyEntries')
     ) {
       message.value = t('setlist.exportTooLarge')
+      exportPanel.value?.reset()
       return null
     }
     throw error
+  } finally {
+    snapshotting.value = false
   }
 }
 
@@ -441,6 +532,30 @@ function onExportDismiss(): void {
     </div>
 
     <LibraryGate>
+      <LiveRegion class="sr-only" role="alert" :text="orphanAlert" />
+      <div
+        v-for="[id, cue] in orphans"
+        :key="id"
+        class="flex flex-col gap-2 rounded-lg border p-3"
+        data-testid="orphan-notes"
+      >
+        <p class="font-medium wrap-anywhere">
+          {{ format('setlist.entry.songNumber', { n: cue.number }) }} {{ cue.title }}
+        </p>
+        <p>
+          {{ t(cue.state.text.trim() ? 'setlist.notes.removed' : 'setlist.notes.removedEmpty') }}
+        </p>
+        <p :id="`orphan-${id}`" tabindex="-1" class="select-text whitespace-pre-wrap wrap-anywhere">
+          {{ cue.state.text.trim() ? cue.state.text : t('setlist.notes.empty') }}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          :disabled="held || cue.state.saving"
+          @click="cue.discard()"
+          >{{ t('action.discard') }}</Button
+        >
+      </div>
       <template v-if="detail !== null && setlist === null">
         <div class="flex flex-col gap-3 rounded-lg border bg-card p-6">
           <h1 tabindex="-1" class="text-xl font-semibold">{{ t('setlists.notFound') }}</h1>
@@ -541,12 +656,17 @@ function onExportDismiss(): void {
                   align="end"
                   :inert="readiness.resuming"
                   data-testid="setlist-menu"
+                  @close-auto-focus="
+                    (event) => {
+                      if (snapshotBlocked) event.preventDefault()
+                    }
+                  "
                 >
                   <DropdownMenuGroup>
                     <DropdownMenuItem @select="openEditDialog">
                       {{ t('setlist.editDetails') }}
                     </DropdownMenuItem>
-                    <DropdownMenuItem @select="onDuplicate">
+                    <DropdownMenuItem :disabled="held || busy" @select="onDuplicate">
                       {{ t('setlist.duplicate') }}
                     </DropdownMenuItem>
                     <DropdownMenuItem @select="onToggleArchived">
@@ -582,13 +702,17 @@ function onExportDismiss(): void {
                     >
                       {{ t('print.action.booklet') }}
                     </DropdownMenuItem>
-                    <DropdownMenuItem @select="startExport">
+                    <DropdownMenuItem :disabled="held || busy" @select="startExport">
                       {{ t('setlist.exportBundle') }}
                     </DropdownMenuItem>
                   </DropdownMenuGroup>
                   <DropdownMenuSeparator />
                   <DropdownMenuGroup>
-                    <DropdownMenuItem variant="destructive" @select="deleteOpen = true">
+                    <DropdownMenuItem
+                      variant="destructive"
+                      :disabled="dirty || held"
+                      @select="deleteOpen = true"
+                    >
                       {{ t('setlist.delete') }}
                     </DropdownMenuItem>
                   </DropdownMenuGroup>
@@ -607,9 +731,15 @@ function onExportDismiss(): void {
         </header>
 
         <LiveRegion role="alert" :text="message" class="text-destructive" />
+        <LiveRegion
+          role="alert"
+          :text="snapshotBlocked ? t('setlist.notes.review') : null"
+          class="text-destructive"
+        />
 
         <ExportPanel
           ref="exportPanel"
+          :owner-key="exportOwner"
           :label="t('setlist.exportBundle')"
           :prepare="prepareExport"
           :note="exportNote"
@@ -631,14 +761,18 @@ function onExportDismiss(): void {
 
         <ol v-else class="flex flex-col gap-3" data-testid="setlist-entries">
           <SetlistEntryRow
-            v-for="(item, index) in entries"
+            v-for="({ item, cue }, index) in rows"
             :key="item.entry.id"
             :item="item"
+            :cue="cue"
+            :offline="!readiness.online"
+            :reset-selects="resetSelects"
+            :held="held"
             :index="index"
             :total="entries.length"
             :setlist-id="setlist.id"
             :show-capo="showCapo"
-            :busy="busy"
+            :busy="busy || held"
             @move="(dir) => onMoveEntry(index, dir)"
             @remove="onRemoveEntry(item)"
             @pick-another="openReplacePicker(item)"
@@ -681,5 +815,46 @@ function onExportDismiss(): void {
         />
       </article>
     </LibraryGate>
+    <AlertDialog
+      :open="asking"
+      @update:open="
+        (open) => {
+          if (!open) answer(false)
+        }
+      "
+    >
+      <AlertDialogContent
+        data-testid="leave-notes"
+        class="sm:max-w-xl"
+        @close-auto-focus="onLeaveClose"
+      >
+        <AlertDialogHeader>
+          <AlertDialogTitle>{{ t('setlist.notes.leaveTitle') }}</AlertDialogTitle>
+          <AlertDialogDescription>{{ t('setlist.notes.leaveBody') }}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <LiveRegion role="alert" :text="retryFailed ? t('setlist.notes.review') : null" />
+        <AlertDialogFooter class="flex-wrap">
+          <AlertDialogCancel :disabled="retrying || readiness.resuming">{{
+            t('setlist.notes.stay')
+          }}</AlertDialogCancel>
+          <Button
+            v-if="canRetry || retrying"
+            type="button"
+            :disabled="retrying || readiness.resuming"
+            @click="retryLeave"
+          >
+            {{ retrying ? t('save.saving') : t('setlist.notes.retryLeave') }}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            :disabled="retrying || readiness.resuming"
+            @click="answer(true)"
+          >
+            {{ t('setlist.notes.discardLeave') }}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </section>
 </template>

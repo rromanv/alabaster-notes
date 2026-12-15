@@ -414,6 +414,43 @@ export function addSongsToSetlist(
   })
 }
 
+export interface EntryNotesVersion {
+  readonly rev: number
+  readonly notes: string | null
+}
+
+export function entryNotesVersion(entry: SetlistEntryRecord): EntryNotesVersion {
+  return { rev: localRevOf(entry), notes: entry.notes ?? null }
+}
+
+export interface EntryNotesResult {
+  readonly version: EntryNotesVersion
+  /** Only an actual notes-only commit can advance a pending override's revision. */
+  readonly writtenFrom: number | null
+}
+
+/** Return the competing version without touching either the entry or its outbox. */
+export function saveEntryNotes(
+  deps: WriteDeps,
+  input: { setlistId: string; entryId: string; base: EntryNotesVersion; text: string },
+): Promise<WriteResult<EntryNotesResult>> {
+  return run(deps, async (context) => {
+    await context.live('setlist', input.setlistId)
+    const entry = await context.live('setlistEntry', input.entryId)
+    if (entry.setlistId !== input.setlistId) context.changed()
+    const current = entryNotesVersion(entry)
+    const notes = normalizeOptionalText(input.text, LIMITS.entryNotes)
+    if (notes !== null && notes.length > LIMITS.entryNotes) context.invalid()
+    // A reorder or a change to an override needn't conflict with an unchanged notes field.
+    if (current.rev < input.base.rev) context.changed()
+    if (current.notes !== input.base.notes || current.notes === notes) {
+      return { version: current, writtenFrom: null }
+    }
+    context.put('setlistEntry', patchEntry(entry, { notes }))
+    return { version: { rev: current.rev + 1, notes }, writtenFrom: current.rev }
+  })
+}
+
 export interface UpdateSetlistEntryInput {
   readonly setlistId: string
   readonly entryId: string

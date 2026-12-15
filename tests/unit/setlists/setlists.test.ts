@@ -16,9 +16,11 @@ import {
   createSetlist,
   deleteSetlist,
   duplicateSetlist,
+  entryNotesVersion,
   importSetlistBundle,
   removeSetlistEntry,
   reorderSetlistEntries,
+  saveEntryNotes,
   setSetlistArchived,
   updateSetlist,
   updateSetlistEntry,
@@ -167,6 +169,70 @@ describe('isRealCalendarDate', () => {
 })
 
 describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
+  it('compares notes in the write transaction and never reuses a stale conflict decision', async () => {
+    const { deps, db } = await setup()
+    const { setlistEntries, outbox } = libraryTables(db)
+    const entry = must(await setlistEntries.toCollection().first())
+    const target = { setlistId: entry.setlistId, entryId: entry.id }
+    expect(entry.notes).toBeUndefined()
+    const base = entryNotesVersion(entry)
+    expect(base.notes).toBeNull()
+    const write = (text: string, expected = base) =>
+      saveEntryNotes(deps, { ...target, base: expected, text })
+    expect(await write('  First draft ')).toEqual({
+      kind: 'ok',
+      value: { version: { notes: 'First draft', rev: base.rev + 1 }, writtenFrom: base.rev },
+    })
+    const original = await outbox.toArray()
+    expect(original).toMatchObject([
+      { entityId: entry.id, mutation: { body: { notes: 'First draft' } } },
+    ])
+    const secondTab = await write('Other draft')
+    expect(secondTab).toMatchObject({
+      kind: 'ok',
+      value: { writtenFrom: null, version: { notes: 'First draft' } },
+    })
+    expect(await outbox.toArray()).toEqual(original)
+    if (secondTab.kind !== 'ok') throw new Error('missing comparison')
+    const shown = secondTab.value.version
+    await write('Changed again', shown)
+    expect(await write('Other draft', shown)).toMatchObject({
+      kind: 'ok',
+      value: { writtenFrom: null, version: { notes: 'Changed again' } },
+    })
+    const latest = entryNotesVersion(must(await setlistEntries.get(entry.id)))
+    expect(latest.notes).toBe('Changed again')
+    await updateSetlistEntry(deps, { ...target, rev: latest.rev, patch: { capoOverride: null } })
+    expect(await write(' ', latest)).toMatchObject({
+      kind: 'ok',
+      value: { writtenFrom: latest.rev + 1, version: { notes: null } },
+    })
+    expect(await setlistEntries.get(entry.id)).toMatchObject({ notes: null, capoOverride: null })
+    await removeSetlistEntry(deps, target.setlistId, entry.id)
+    expect(await write('No restoration')).toEqual({ kind: 'changed' })
+    expect((await setlistEntries.get(entry.id))?.deletedAt).not.toBeNull()
+  })
+
+  it('rolls back the note on outbox failure and refuses another user', async () => {
+    const { deps, db } = await setup()
+    const { setlistEntries, outbox } = libraryTables(db)
+    const entry = must(await setlistEntries.toCollection().first())
+    const input = {
+      entryId: entry.id,
+      setlistId: entry.setlistId,
+      base: entryNotesVersion(entry),
+      text: 'Only here',
+    }
+    const other = { ...deps, session: { ...deps.session, userId: nextId() } }
+    expect(await saveEntryNotes(other, input)).toEqual({ kind: 'stale', reason: 'switched' })
+    outbox.hook('creating', () => {
+      throw new Error('Outbox unavailable')
+    })
+    expect(await saveEntryNotes(deps, input)).toEqual({ kind: 'failed' })
+    expect(await setlistEntries.get(entry.id)).toEqual(entry)
+    expect(await outbox.count()).toBe(0)
+  })
+
   it('creates, updates with localRev check, archives, duplicates, and deletes setlists atomically', async () => {
     const { deps, db } = await setup()
     const created = await createSetlist(deps, {

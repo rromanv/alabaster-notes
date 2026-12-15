@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import AppShell from '@/layouts/AppShell.vue'
 import SetlistEntryRow from '@/components/setlists/SetlistEntryRow.vue'
@@ -7,6 +7,7 @@ import { format, t } from '@/copy/en'
 import type { ResolvedSetlistEntry } from '@/db/library/live'
 import { hasDirtyForms } from '@/editor/unsaved'
 import { formatAppVersion } from '@/lib/version'
+import { createEntryNotes } from '@/setlists/entry-notes'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import SettingsView from '@/views/SettingsView.vue'
@@ -104,6 +105,7 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
     const wrapper = mount(SetlistEntryRow, {
       props: {
         item: baseEntry,
+        cue: createEntryNotes({ rev: 1, notes: null }, () => Promise.resolve({ kind: 'failed' })),
         index: 0,
         total: 1,
         setlistId: 'sl1',
@@ -116,6 +118,42 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
     )
     expect(wrapper.find('[data-testid="entry-pick-another"]').exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  it('protects the composition-start version against updates before the IME commits input', async () => {
+    const save = vi.fn(() => Promise.resolve({ kind: 'failed' } as const))
+    const cue = createEntryNotes({ rev: 1, notes: 'Original' }, save)
+    const wrapper = mount(SetlistEntryRow, {
+      props: {
+        item: { ...baseEntry, status: 'ok' },
+        cue,
+        index: 0,
+        total: 1,
+        setlistId: 'sl1',
+        showCapo: false,
+      },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    })
+    try {
+      await wrapper.get('[data-testid="entry-expand"]').trigger('click')
+      const input = wrapper.get<HTMLTextAreaElement>('[data-testid="entry-notes-input"]')
+      await input.trigger('compositionstart')
+      input.element.value = 'Local draft'
+      await input.trigger('input')
+      cue.observe({ rev: 2, notes: 'Other tab' })
+      await cue.flush()
+      expect(save).not.toHaveBeenCalled()
+      await input.trigger('compositionend')
+      await flushPromises()
+      await cue.flush()
+      expect(save).not.toHaveBeenCalled()
+      expect(input.element.value).toBe('Local draft')
+      expect(wrapper.get('[data-testid="entry-notes-conflict"]').text()).toContain('Other tab')
+      expect(hasDirtyForms()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      cue.dispose()
+    }
   })
 
   it('shows capo control on guitar and hides it on piano (MUS-07)', async () => {
@@ -148,8 +186,9 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
       siblings: [],
     }
 
+    const cue = createEntryNotes({ rev: 1, notes: null }, () => Promise.resolve({ kind: 'failed' }))
     const guitarRow = mount(SetlistEntryRow, {
-      props: { item: okEntry, index: 0, total: 1, setlistId: 'sl1', showCapo: true },
+      props: { item: okEntry, cue, index: 0, total: 1, setlistId: 'sl1', showCapo: true },
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
     })
     await guitarRow.get('[data-testid="entry-expand"]').trigger('click')
@@ -160,11 +199,31 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
     expect(hasDirtyForms()).toBe(false)
     await guitarRow.get('[data-testid="entry-notes-input"]').setValue('Unsaved rehearsal note')
     expect(hasDirtyForms()).toBe(true)
+    await guitarRow.get('[data-testid="entry-expand"]').trigger('click')
+    await cue.flush()
+    await guitarRow.setProps({ item: baseEntry })
+    expect(guitarRow.get('[data-testid="entry-notes-status"]').text()).toBe(
+      t('setlist.notes.failed'),
+    )
+    expect(guitarRow.get('[data-testid="entry-remove"]').attributes('disabled')).toBeDefined()
+    await guitarRow.get('[data-testid="entry-expand"]').trigger('click')
+    expect(
+      guitarRow.get<HTMLTextAreaElement>('[data-testid="entry-notes-input"]').element.value,
+    ).toBe('Unsaved rehearsal note')
+    expect(guitarRow.get('[data-testid="entry-save-notes"]').text()).toBe(t('action.tryAgain'))
     guitarRow.unmount()
+    cue.dispose()
     expect(hasDirtyForms()).toBe(false)
 
     const pianoRow = mount(SetlistEntryRow, {
-      props: { item: okEntry, index: 0, total: 1, setlistId: 'sl1', showCapo: false },
+      props: {
+        item: okEntry,
+        cue: createEntryNotes({ rev: 1, notes: null }, () => Promise.resolve({ kind: 'failed' })),
+        index: 0,
+        total: 1,
+        setlistId: 'sl1',
+        showCapo: false,
+      },
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
     })
     await pianoRow.get('[data-testid="entry-expand"]').trigger('click')
