@@ -1,4 +1,4 @@
-import MiniSearch, { type SearchResult } from 'minisearch'
+import MiniSearch from 'minisearch'
 
 import {
   describeSong,
@@ -18,6 +18,8 @@ function createIndex(): MiniSearch<SongDocument> {
   return new MiniSearch<SongDocument>({
     fields: [...FIELDS],
     storeFields: [],
+    // MiniSearch removal warnings include the indexed term and document ID.
+    logger: () => undefined,
     // Our tokenizer normalises; MiniSearch must not lower-case or split differently.
     tokenize,
     processTerm: (term) => term,
@@ -34,24 +36,27 @@ function createIndex(): MiniSearch<SongDocument> {
 
 export class SongIndex {
   readonly #index = createIndex()
-  /** The change token each indexed song had (§17 AM3), to skip songs that haven't changed. */
-  readonly #tokens = new Map<string, number>()
-  readonly #summaries = new Map<string, RowSummary>()
+  // MiniSearch.discard cleans postings while scoring, changing the first query after an edit.
+  // Keep the exact indexed fields (not the source records) for synchronous removal instead.
+  readonly #entries = new Map<
+    string,
+    { document: SongDocument; token: number; summary: RowSummary }
+  >()
 
   get size(): number {
-    return this.#tokens.size
+    return this.#entries.size
   }
 
   ids(): string[] {
-    return [...this.#tokens.keys()]
+    return [...this.#entries.keys()]
   }
 
   tokenOf(id: string): number | undefined {
-    return this.#tokens.get(id)
+    return this.#entries.get(id)?.token
   }
 
   summaryOf(id: string): RowSummary | undefined {
-    return this.#summaries.get(id)
+    return this.#entries.get(id)?.summary
   }
 
   upsert(
@@ -61,21 +66,25 @@ export class SongIndex {
     tags: readonly string[],
   ): void {
     const { document, summary } = describeSong(song, arrangements, tags)
-    if (this.#index.has(song.id)) this.#index.discard(song.id)
+    const previous = this.#entries.get(song.id)
+    if (previous) this.#index.remove(previous.document)
     this.#index.add(document)
-    this.#tokens.set(song.id, token)
-    this.#summaries.set(song.id, summary)
+    this.#entries.set(song.id, { document, token, summary })
   }
 
   remove(id: string): void {
-    if (this.#index.has(id)) this.#index.discard(id)
-    this.#tokens.delete(id)
-    this.#summaries.delete(id)
+    const previous = this.#entries.get(id)
+    if (!previous) return
+    this.#index.remove(previous.document)
+    this.#entries.delete(id)
   }
 
   /** Song ids in score order. An empty query matches nothing (the list shows everything). */
   search(query: string): string[] {
     if (tokenize(query).length === 0) return []
-    return this.#index.search(query).map((result: SearchResult) => String(result.id))
+    return this.#index
+      .search(query)
+      .sort((a, b) => b.score - a.score || String(a.id).localeCompare(String(b.id)))
+      .map((result) => String(result.id))
   }
 }

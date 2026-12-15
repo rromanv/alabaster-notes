@@ -7,7 +7,7 @@ import {
   forEachArrangementPage,
   observe,
   readArrangements,
-  readLists,
+  readListSnapshot,
   readLiveSongs,
   readSyncSummary,
   type LibraryLists,
@@ -15,12 +15,14 @@ import {
   type SyncSummary,
 } from '@/db/library/live'
 import type { WriteDeps } from '@/db/library/operations'
+import type { BootstrapRecord } from '@/db/library-status'
 import { isValidLibraryId, libraryDbName } from '@/db/names'
 import type { ManagedDatabase } from '@/db/open'
 import { touchedAtOf, touchRevOf } from '@/db/library/records'
 import type { ArrangementRecord, SongRecord } from '@/db/records'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import type { ListSong } from '@/library/filters'
+import { watchIndexProgress } from '@/library/index-progress'
 import { titleMatches, type RowSummary } from '@/library/search'
 import type { SongIndex } from '@/library/song-index'
 
@@ -52,6 +54,11 @@ interface Read {
   readonly libraryId: string
 }
 
+interface IndexJob {
+  readonly read: Read
+  readonly progress: ReturnType<typeof watchIndexProgress>
+}
+
 export const useLibraryStore = defineStore('library', () => {
   const account = useAccountStore()
   const readiness = useReadinessStore()
@@ -59,14 +66,22 @@ export const useLibraryStore = defineStore('library', () => {
 
   const session = shallowRef<LibrarySession | null>(null)
   const lists = shallowRef<LibraryLists | null>(null)
+  const listsCurrent = ref(false)
   const syncSummary = shallowRef<SyncSummary | null>(null)
-  const indexReady = ref(false)
+  const indexPhase = ref<'building' | 'updating' | 'ready' | 'degraded'>('building')
+  // A job can finish against the previous lists before the next live read settles.
+  const indexState = computed(() =>
+    !listsCurrent.value && indexPhase.value === 'ready' ? 'updating' : indexPhase.value,
+  )
+  const indexReady = computed(() => indexState.value === 'ready')
   /** The index itself; `triggerRef` after each change makes search and row summaries recompute. */
   const indexRef = shallowRef<SongIndex | null>(null)
   let observers: Observer[] = []
+  let observedHandle: ManagedDatabase | null = null
+  let unsubscribeHandle: (() => void) | undefined
   let generation = 0
-  /** Per-song request numbers, so an older re-index never overwrites a newer one. */
-  const requests = new Map<string, number>()
+  let indexing: IndexJob | null = null
+  let listProgress: ReturnType<typeof watchIndexProgress> | null = null
 
   function connect(next: LibraryAccess): void {
     access = next
@@ -77,46 +92,113 @@ export const useLibraryStore = defineStore('library', () => {
     generation += 1
     for (const observer of observers) observer.stop()
     observers = []
+    unsubscribeHandle?.()
+    unsubscribeHandle = undefined
+    observedHandle = null
     session.value = null
     lists.value = null
+    listsCurrent.value = false
     syncSummary.value = null
     indexRef.value = null
-    indexReady.value = false
-    requests.clear()
-    building = null
+    indexPhase.value = 'building'
+    stopListWatch()
+    stopIndexing()
+  }
+
+  function stopListWatch(): void {
+    listProgress?.stop()
+    listProgress = null
+  }
+
+  function invalidateLists(): void {
+    // Keep the last index for provisional matches, never for a definitive miss after a disconnect.
+    stopListWatch()
+    stopIndexing()
+    listsCurrent.value = false
+    indexPhase.value = 'degraded'
+  }
+
+  function sessionHandle(): ManagedDatabase | null {
+    const current = session.value
+    const handle = access?.library() ?? null
+    if (current === null || !isValidLibraryId(current.libraryId)) return null
+    return handle?.name === libraryDbName(current.libraryId) ? handle : null
+  }
+
+  function followHandle(handle: ManagedDatabase | null): void {
+    unsubscribeHandle?.()
+    observedHandle = handle
+    if (handle?.state !== 'open') invalidateLists()
+    unsubscribeHandle = handle?.subscribe((state) => {
+      // Other readers and page suspension can close storage without an observer error.
+      if (state !== 'open') invalidateLists()
+    })
   }
 
   function start(next: LibrarySession): void {
-    const current = access
-    if (current === null) return
+    if (access === null) return
     stop()
     session.value = next
+    followHandle(sessionHandle())
     const mine = generation
+    let enrollment: BootstrapRecord['value'] | undefined
     let seenInitialSyncSummary = false
     let prevPendingCount = 0
+    const active = () => mine === generation && observedHandle === access?.library()
     const onError = (): void => {
-      current.library()?.markUnavailable()
+      if (active()) observedHandle?.markUnavailable()
     }
     observers = [
       observe(
-        () => current.library(),
-        (db) => readLists(db, next.libraryId),
-        (value) => {
-          if (mine !== generation) return
-          lists.value = value
-          // Failures are reported where they happen; the index stays title-only until the next
-          // list change builds it again.
-          refreshIndex(value, mine).catch((error: unknown) => {
-            reportIndexFailure(error, mine)
+        () => observedHandle,
+        async (db) => {
+          // A live read can stall before the indexing watchdog has a job to monitor.
+          stopListWatch()
+          listsCurrent.value = false
+          const pending = watchIndexProgress(() => {
+            if (listProgress === pending && observedHandle?.db === db) onError()
           })
+          listProgress = pending
+          try {
+            return await readListSnapshot(db, next)
+          } catch {
+            // liveQuery swallows AbortError and DatabaseClosedError even on an active read.
+            // It still discards all failures from detached or superseded queries.
+            throw new LibraryReadError('Library list read failed.')
+          }
+        },
+        ({ lists: value, record }) => {
+          if (!active()) return
+          if (record === null) {
+            // On reconnect the enrollment gate checks this too. If already open, request a recheck.
+            invalidateLists()
+            indexRef.value = null
+            lists.value = null
+            enrollment = undefined
+            if (readiness.library === 'complete') onError()
+            return
+          }
+          stopListWatch()
+          // Local touch revisions start over if another tab re-enrolls the same library.
+          if (
+            enrollment?.completedAt !== record.value.completedAt ||
+            enrollment.cursor !== record.value.cursor
+          ) {
+            stopIndexing()
+            indexRef.value = null
+          }
+          enrollment = record.value
+          lists.value = value
+          refreshIndex()
+          listsCurrent.value = true
         },
         onError,
       ),
       observe(
-        () => current.library(),
+        () => observedHandle,
         (db) => readSyncSummary(db, next.libraryId),
         (summary) => {
-          if (mine !== generation) return
+          if (!active()) return
           syncSummary.value = summary
           const totalOutbox =
             summary.pendingCount + summary.failedCount + summary.openConflicts.length
@@ -154,6 +236,13 @@ export const useLibraryStore = defineStore('library', () => {
     if (session.value === null && profile !== null && readiness.library === 'complete') {
       start({ userId: profile.userId, libraryId: profile.libraryId })
     }
+    const handle = sessionHandle()
+    if (handle !== observedHandle) {
+      // The runtime can replace the whole manager for the same account, not just reopen it.
+      invalidateLists()
+      followHandle(handle)
+      for (const observer of observers) observer.restart()
+    }
   }
 
   watch(
@@ -165,12 +254,10 @@ export const useLibraryStore = defineStore('library', () => {
 
   function currentRead(): Read | null {
     const current = session.value
-    const handle = access?.library() ?? null
+    const handle = sessionHandle()
     const db = handle?.db ?? null
     if (current === null || handle === null || db === null || handle.state !== 'open') return null
-    if (!isValidLibraryId(current.libraryId) || db.name !== libraryDbName(current.libraryId)) {
-      return null
-    }
+    if (db.name !== handle.name) return null
     return { handle, db, libraryId: current.libraryId }
   }
 
@@ -183,11 +270,6 @@ export const useLibraryStore = defineStore('library', () => {
     if (mine !== generation || access?.library() !== read.handle) return
     if (read.handle.state !== 'open' || read.handle.db !== read.db) return
     read.handle.markUnavailable()
-  }
-
-  /** A missing index chunk shows Reload; any other index failure leaves search on titles. */
-  function reportIndexFailure(error: unknown, mine: number): void {
-    if (mine === generation && isChunkLoadError(error)) readiness.reportChunkFailure()
   }
 
   // Index -----------------------------------------------------------------------------------
@@ -228,12 +310,90 @@ export const useLibraryStore = defineStore('library', () => {
     }
   }
 
-  async function buildIndex(value: LibraryLists, mine: number): Promise<void> {
+  function stopIndexing(): void {
+    indexing?.progress.stop()
+    indexing = null
+  }
+
+  function isCurrent(job: IndexJob): boolean {
+    return indexing === job && job.read.db === currentRead()?.db
+  }
+
+  function progress(job: IndexJob): void {
+    if (!isCurrent(job)) throw new LibraryReadError('Index job superseded.')
+    job.progress.renew()
+    indexPhase.value = indexRef.value === null ? 'building' : 'updating'
+  }
+
+  // One writer per open connection. Its catch-up loop consumes list changes made during a read.
+  function refreshIndex(): void {
     const read = currentRead()
-    if (read === null) return
+    if (indexing !== null && indexing.read.db === read?.db) return
+    stopIndexing()
+    if (read === null || lists.value === null) {
+      indexPhase.value = 'degraded'
+      return
+    }
+    const job: IndexJob = {
+      read,
+      progress: watchIndexProgress(() => {
+        if (indexing === job) indexPhase.value = 'degraded'
+      }),
+    }
+    indexing = job
+    void runIndex(job, lists.value)
+  }
+
+  const canRetryIndex = computed(() => listsCurrent.value && indexState.value === 'degraded')
+  function retryIndex(): void {
+    if (!canRetryIndex.value) return
+    stopIndexing()
+    refreshIndex()
+  }
+
+  async function runIndex(job: IndexJob, initial: LibraryLists): Promise<void> {
+    try {
+      const index = indexRef.value ?? (await buildIndex(job, initial))
+      while (isCurrent(job) && lists.value !== null) {
+        const songs = lists.value.songs
+        for (const id of index.ids()) {
+          if (!songsById.value.has(id)) index.remove(id)
+        }
+        const changed = songs.filter((song) => index.tokenOf(song.id) !== touchRevOf(song))
+        if (changed.length === 0) {
+          indexRef.value = index
+          triggerRef(indexRef)
+          indexPhase.value = 'ready'
+          return
+        }
+        progress(job)
+        await reindex(job, index, changed)
+      }
+    } catch (error) {
+      if (!isCurrent(job)) return
+      indexPhase.value = 'degraded'
+      // A partially failed upsert cannot be trusted, even if the old revision token survived.
+      if (error instanceof LibraryReadError) {
+        listsCurrent.value = false
+        reportReadFailure(job.read, generation)
+      } else {
+        indexRef.value = null
+        if (isChunkLoadError(error)) readiness.reportChunkFailure()
+      }
+    } finally {
+      if (indexing === job) {
+        stopIndexing()
+        if (indexPhase.value !== 'ready') indexPhase.value = 'degraded'
+      }
+    }
+  }
+
+  async function buildIndex(job: IndexJob, value: LibraryLists): Promise<SongIndex> {
+    progress(job)
     const bySong = new Map<string, ArrangementRecord[]>()
     try {
-      await forEachArrangementPage(read.db, PAGE, async (page) => {
+      await forEachArrangementPage(job.read.db, PAGE, async (page) => {
+        progress(job)
         for (const arrangement of page) {
           const list = bySong.get(arrangement.songId) ?? []
           list.push(arrangement)
@@ -242,101 +402,61 @@ export const useLibraryStore = defineStore('library', () => {
         await yieldToBrowser()
       })
     } catch {
-      reportReadFailure(read, mine)
-      return
+      throw new LibraryReadError('Index page read failed.')
     }
     // MiniSearch loads only now, so the first screen never carries it.
+    progress(job)
     const { SongIndex } = await import('@/library/song-index')
-    if (mine !== generation) return
+    progress(job)
     const index = new SongIndex()
     let sliceStart = performance.now()
     for (const song of value.songs) {
-      if (mine !== generation) return
       const arrangements = (bySong.get(song.id) ?? []).sort(byCreation)
       index.upsert(songInput(song), touchRevOf(song), arrangements, labelsOf(song.id))
       if (performance.now() - sliceStart > SLICE_MS) {
         await yieldToBrowser()
+        progress(job)
         sliceStart = performance.now()
       }
     }
-    if (mine !== generation) return
-    indexRef.value = index
-    indexReady.value = true
-    triggerRef(indexRef)
+    return index
   }
 
-  /** The build under way for one session; a new session never waits on the last one's. */
-  let building: { generation: number; done: Promise<void> } | null = null
-
-  async function refreshIndex(value: LibraryLists, mine: number): Promise<void> {
-    if (!indexReady.value) {
-      if (building?.generation !== mine) {
-        const current = {
-          generation: mine,
-          done: buildIndex(value, mine).finally(() => {
-            if (building === current) building = null
-          }),
-        }
-        building = current
-      }
-      await building.done
-      if (mine !== generation || lists.value === null) return
-      // Anything that changed while building is picked up by the incremental pass below.
-      value = lists.value
-    }
-    const index = indexRef.value
-    if (index === null) return
-    const live = new Set(value.songs.map((song) => song.id))
-    let removed = false
-    for (const id of index.ids()) {
-      if (live.has(id)) continue
-      index.remove(id)
-      // A re-index still reading this song's charts must not bring it back.
-      requests.set(id, (requests.get(id) ?? 0) + 1)
-      removed = true
-    }
-    const changed = value.songs.filter((song) => index.tokenOf(song.id) !== touchRevOf(song))
-    if (changed.length > 0) await reindex(changed, mine)
-    else if (removed) triggerRef(indexRef)
-  }
-
-  async function reindex(songs: readonly SongRecord[], mine: number): Promise<void> {
-    const read = currentRead()
-    if (read === null) return
-    const stamp = new Map(songs.map((song) => [song.id, (requests.get(song.id) ?? 0) + 1]))
-    for (const [id, number] of stamp) requests.set(id, number)
-    let arrangements: ArrangementRecord[]
-    try {
-      arrangements = await readArrangements(
-        read.db,
-        songs.map((song) => song.id),
-      )
-    } catch {
-      reportReadFailure(read, mine)
-      return
-    }
-    const index = indexRef.value
-    if (mine !== generation || index === null) return
-    // Only songs still in the library: one removed while its charts were read never comes back.
-    let live = new Set((lists.value?.songs ?? []).map((song) => song.id))
+  async function reindex(
+    job: IndexJob,
+    index: SongIndex,
+    songs: readonly SongRecord[],
+  ): Promise<void> {
     let sliceStart = performance.now()
-    for (const song of songs) {
-      if (mine !== generation) return
-      if (requests.get(song.id) !== stamp.get(song.id) || !live.has(song.id)) continue
-      index.upsert(
-        songInput(song),
-        touchRevOf(song),
-        arrangements.filter((entry) => entry.songId === song.id),
-        labelsOf(song.id),
-      )
-      if (performance.now() - sliceStart > SLICE_MS) {
-        await yieldToBrowser()
-        if (mine !== generation || indexRef.value !== index) return
-        live = new Set((lists.value?.songs ?? []).map((s) => s.id))
-        sliceStart = performance.now()
+    // Give the inactivity timer a progress signal even for a large sync or bulk edit.
+    for (let offset = 0; offset < songs.length; offset += PAGE) {
+      const batch = songs.slice(offset, offset + PAGE)
+      let arrangements: ArrangementRecord[]
+      try {
+        arrangements = await readArrangements(
+          job.read.db,
+          batch.map((song) => song.id),
+        )
+      } catch {
+        throw new LibraryReadError('Index update read failed.')
+      }
+      progress(job)
+      for (const song of batch) {
+        const live = songsById.value.get(song.id)
+        if (!live || touchRevOf(live) !== touchRevOf(song)) continue
+        index.upsert(
+          songInput(song),
+          touchRevOf(song),
+          arrangements.filter((entry) => entry.songId === song.id),
+          labelsOf(song.id),
+        )
+        if (performance.now() - sliceStart > SLICE_MS) {
+          await yieldToBrowser()
+          progress(job)
+          sliceStart = performance.now()
+        }
       }
     }
-    triggerRef(indexRef)
   }
 
   // Views -------------------------------------------------------------------------------------
@@ -357,9 +477,9 @@ export const useLibraryStore = defineStore('library', () => {
     () => new Map((lists.value?.songs ?? []).map((song) => [song.id, song])),
   )
 
-  /** Search hits in score order; titles only until the index is ready. */
+  /** Keep serving the existing index during catch-up so non-title matches stay mounted. */
   function search(query: string): string[] {
-    if (indexReady.value && indexRef.value !== null) return indexRef.value.search(query)
+    if (indexRef.value !== null) return indexRef.value.search(query)
     return titleMatches((lists.value?.songs ?? []).map(songInput), query)
   }
 
@@ -421,7 +541,10 @@ export const useLibraryStore = defineStore('library', () => {
     session,
     lists,
     syncSummary,
+    indexState,
     indexReady,
+    canRetryIndex,
+    retryIndex,
     listSongs,
     songsById,
     tagLabels,

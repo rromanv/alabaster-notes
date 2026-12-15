@@ -359,11 +359,20 @@ describe('Library bulk management & swipe integration (E0-02, E0-04, E0-05)', ()
     const confirmBtn = [
       ...document.querySelectorAll<HTMLButtonElement>('[data-testid="confirm-dialog"] button'),
     ].find((b) => b.textContent.trim() === t('action.delete'))
-    confirmBtn?.click()
-    await app.settle()
-
-    expect(app.wrapper.findAll('[data-testid="song-row"]')).toHaveLength(1)
-    expect(document.activeElement?.getAttribute('data-testid')).toBe('song-count')
+    if (!confirmBtn) throw new Error('Missing delete confirmation')
+    expect(confirmBtn.disabled).toBe(false)
+    confirmBtn.click()
+    // The transaction and the live list render finish independently of the dialog closing.
+    await vi.waitFor(() => {
+      expect(app?.wrapper.findAll('[data-testid="song-row"]')).toHaveLength(1)
+      expect(document.activeElement?.getAttribute('data-testid')).toBe('song-count')
+    })
+    const stored = await tables.songs.toArray()
+    expect(stored.filter((row) => row.deletedAt !== null).map((row) => row.id)).toEqual([
+      songId(1),
+      songId(3),
+    ])
+    expect(app.wrapper.get('[data-testid="song-row"]').attributes('data-song')).toBe(songId(2))
     // Setlist entries are never deleted (SET-04).
     expect(
       (await tables.setlistEntries.toArray()).filter((e) => e.deletedAt === null),

@@ -1,5 +1,6 @@
 import { liveQuery, type Collection, type Dexie } from 'dexie'
 
+import { readBootstrapRecord, type BootstrapRecord } from '../library-status'
 import type { ManagedDatabase } from '../open'
 import {
   libraryTables,
@@ -108,6 +109,24 @@ export async function readLists(db: Dexie, libraryId: string): Promise<LibraryLi
     tags: tags.filter((tag) => tag.deletedAt === null && tag.libraryId === libraryId),
     songTags: songTags.filter((link) => link.deletedAt === null && link.libraryId === libraryId),
   }
+}
+
+export interface LibraryListSnapshot {
+  readonly lists: LibraryLists
+  readonly record: BootstrapRecord | null
+}
+
+/** An explicit transaction bypasses Dexie's live-query cache, which can outlive a suspended tab's
+ * connection. Read the rows and their enrollment together even if a peer notification was missed. */
+export function readListSnapshot(db: Dexie, session: LibrarySession): Promise<LibraryListSnapshot> {
+  const { songs, tags, songTags, meta } = libraryTables(db)
+  return db.transaction('r', [songs, tags, songTags, meta], async () => {
+    const [lists, record] = await Promise.all([
+      readLists(db, session.libraryId),
+      readBootstrapRecord(db, session),
+    ])
+    return { lists, record }
+  })
 }
 
 export interface SongDetail {

@@ -190,8 +190,19 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'drafts.count.one': '1 borrador',
   'drafts.count.other': '{count} borradores',
   'library.search.label': 'Buscar en tu cancionero',
-  'library.search.preparing': 'Preparando la búsqueda…',
+  'library.search.preparing': 'Buscando en títulos mientras se prepara la búsqueda completa…',
+  'library.search.updating': 'Actualizando resultados de búsqueda…',
+  'library.search.limited':
+    'La búsqueda está limitada por ahora. Aún puedes explorar tus canciones.',
+  'library.search.titlesOnly':
+    'Por ahora solo se buscan títulos. Intenta de nuevo para una búsqueda completa.',
+  'library.search.delayed':
+    'Los resultados pueden estar desactualizados. Intenta de nuevo para actualizarlos.',
+  'library.search.summary': '{results} — Orden: {order}',
+  'library.search.changed':
+    'Las canciones mostradas se actualizaron. Revísalas e intenta de nuevo.',
   'library.sort.label': 'Ordenar',
+  'library.sort.relevance': 'Relevancia',
   'library.sort.title': 'Título A–Z',
   'library.sort.recent': 'Editadas recientemente',
   'library.filter.favorites': 'Favoritas',

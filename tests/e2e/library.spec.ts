@@ -4,6 +4,7 @@ import { expect, test, type Page } from '@playwright/test'
 import JSZip from 'jszip'
 
 import { format, t } from '../../src/client/copy/en.ts'
+import { t as tEs } from '../../src/client/copy/es.ts'
 
 import { AccessProxy, signedIn } from './support/access-proxy.ts'
 import {
@@ -107,6 +108,194 @@ const BOM_CHART = Buffer.concat([
     'utf8',
   ),
 ])
+
+async function createTitles(page: Page, titles: readonly string[]): Promise<void> {
+  for (const title of titles) {
+    await page
+      .getByRole('link', { name: t('action.newSong') })
+      .first()
+      .click()
+    await page.locator('input[name="title"]').fill(title)
+    await page.getByRole('button', { name: t('action.save') }).click()
+    await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible()
+    await page
+      .getByRole('link', { name: t('nav.library') })
+      .first()
+      .click()
+  }
+}
+
+test('Library search: offline ordering, reload and browse restoration in both languages @webkit', async () => {
+  session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
+  const { page, context } = session
+  await enrollAlice(page, proxy.origin)
+  await context.setOffline(true)
+  await createTitles(page, ['Folder53', 'Amber Folder53 storage box', 'Blue Folder53'])
+  const sort = page.locator('#library-sort')
+  const label = page.getByTestId('song-sort-label')
+  const status = page.getByTestId('song-results-status')
+  const rows = page.getByTestId('song-row').getByRole('link')
+  for (const copy of [t, tEs]) {
+    if (copy === tEs) {
+      await page
+        .getByRole('link', { name: t('nav.settings') })
+        .first()
+        .click()
+      await page.getByTestId('settings-language-es').click()
+      await page
+        .getByRole('link', { name: tEs('nav.library') })
+        .first()
+        .click()
+    }
+    await page.getByTestId('filters-trigger').click()
+    await expect(sort.locator('option[value="relevance"]')).toHaveCount(0)
+    await sort.selectOption('recent')
+    await page.keyboard.press('Escape')
+    await expect(label).toHaveText(copy('library.sort.recent'))
+    const search = page.getByTestId('library-search')
+    await search.fill('folder53')
+    await expect(label).toHaveText(copy('library.sort.relevance'))
+    await expect(search).toBeFocused()
+    await expect(rows).toContainText(['Folder53', 'Blue Folder53', 'Amber Folder53'])
+    await page.getByTestId('filters-trigger').click()
+    await expect(sort).toHaveValue('relevance')
+    await sort.selectOption('recent')
+    await expect(rows).toContainText(['Blue Folder53', 'Amber Folder53', 'Folder53'])
+    await sort.selectOption('title')
+    await expect(rows).toContainText(['Amber Folder53', 'Blue Folder53', 'Folder53'])
+    await page.keyboard.press('Escape')
+    await page.reload()
+    await expect(label).toHaveText(copy('library.sort.title'))
+    await expect(status).toContainText(copy('library.sort.title'))
+    await expect(rows).toContainText(['Amber Folder53', 'Blue Folder53', 'Folder53'])
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    await page.getByTestId('clear-search-button').click()
+    await expect(label).toHaveText(copy('library.sort.recent'))
+    await expect(rows.first()).toContainText('Blue Folder53')
+    const longQuery = 'a'.repeat(199)
+    await search.fill(longQuery)
+    const miss = page.getByRole('heading', { level: 2 }).filter({ hasText: longQuery })
+    await expect(miss).toBeVisible()
+    expect(await miss.evaluate((heading) => heading.scrollWidth)).toBeLessThanOrEqual(390)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    await page.getByTestId('clear-search-button').click()
+    await expect(label).toHaveText(copy('library.sort.recent'))
+  }
+
+  // A keyboard favorite moves a deep result to the top in Recently edited order.
+  await page.getByTestId('library-search').fill('english')
+  await expect(label).toHaveText(tEs('library.sort.relevance'))
+  await page.getByTestId('filters-trigger').click()
+  await sort.selectOption('recent')
+  await page.keyboard.press('Escape')
+  await expect(sort).not.toBeVisible()
+  await expect(label).toHaveText(tEs('library.sort.recent'))
+  const results = page.getByTestId('song-row')
+  const row = results.nth(40)
+  await expect(row).toBeAttached()
+  const id = await row.getAttribute('data-song')
+  if (!id) throw new Error('Missing search result ID')
+  const star = page.locator(`[data-song="${id}"] button[aria-pressed]`)
+  await star.scrollIntoViewIfNeeded()
+  await star.focus()
+  await expect(star).toBeFocused()
+  await expect(star).toBeInViewport()
+  await expect(results.first()).not.toBeInViewport()
+  await page.keyboard.press('Space')
+  await expect(results.first()).toHaveAttribute('data-song', id)
+  await expect(star).toBeFocused()
+  await expect(star).toBeInViewport({ ratio: 1, timeout: 3000 })
+})
+
+test('Library search: peer edits keep keyboard focus clear of the mobile bars @webkit', async () => {
+  session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
+  const { page, context } = session
+  await enrollAlice(page, proxy.origin)
+  await context.setOffline(true)
+  const titles = Array.from({ length: 16 }, (_, index) => `Folder53 ${index + 1}`)
+  await createTitles(page, titles)
+  const peer = await context.newPage()
+  const url = `${proxy.origin}/library?q=folder53&sort=recent`
+  await peer.goto(url)
+  await page.goto(url)
+  await page.bringToFront()
+  const rows = page.getByTestId('song-row')
+  await expect(rows).toHaveCount(titles.length)
+  await expect(peer.getByTestId('song-row')).toHaveCount(titles.length)
+
+  const resetScroll = () =>
+    page.evaluate(() => {
+      window.scrollTo(0, 0)
+    })
+
+  async function moveLastToTop(): Promise<void> {
+    const id = await rows.last().getAttribute('data-song')
+    if (!id) throw new Error('Missing peer target')
+    // Activate in the background without switching tabs or moving keyboard focus.
+    await peer
+      .locator(`[data-song="${id}"] button[aria-pressed]`)
+      .evaluate((button: HTMLButtonElement) => {
+        button.click()
+      })
+    await expect(rows.first()).toHaveAttribute('data-song', id)
+  }
+
+  await page.getByRole('button', { name: t('library.select'), exact: true }).click()
+  for (const barId of ['bulk-action-bar', 'tab-bar']) {
+    const bar = page.getByTestId(barId)
+    await expect(bar).toBeVisible()
+    await resetScroll()
+    const barTop = await bar.evaluate((element) => element.getBoundingClientRect().top)
+    const index = await rows
+      .locator('button[aria-pressed]')
+      .evaluateAll(
+        (buttons, top) =>
+          buttons.findLastIndex((button) => button.getBoundingClientRect().bottom < top - 4),
+        barTop,
+      )
+    expect(index).toBeGreaterThan(0)
+    const row = rows.nth(index)
+    const id = await row.getAttribute('data-song')
+    if (!id) throw new Error('Missing focused result')
+    const star = page.locator(`[data-song="${id}"] button[aria-pressed]`)
+    await row.getByRole('link').focus()
+    await page.keyboard.press('Tab')
+    await expect(star).toBeFocused()
+    // At the scroll origin browser scroll anchoring cannot mask a downward move.
+    await resetScroll()
+    expect(await star.evaluate((button) => button.getBoundingClientRect().bottom)).toBeLessThan(
+      barTop,
+    )
+    await moveLastToTop()
+    await moveLastToTop()
+    await expect(rows.nth(index + 2)).toHaveAttribute('data-song', id)
+    await expect(star).toBeFocused()
+    const clearance = await star.evaluate((button) => {
+      const rect = button.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      return { top: rect.top, bottom: rect.bottom, unobstructed: button.contains(hit) }
+    })
+    expect(clearance.top).toBeGreaterThanOrEqual(0)
+    expect(clearance.bottom).toBeLessThanOrEqual(barTop)
+    expect(clearance.unobstructed).toBe(true)
+    if (barId === 'bulk-action-bar') {
+      await page.getByRole('button', { name: t('library.selectDone'), exact: true }).click()
+      await expect(bar).not.toBeAttached()
+    }
+  }
+
+  const first = rows.first().locator('button[aria-pressed]')
+  await first.focus()
+  await resetScroll()
+  await moveLastToTop()
+  await expect(rows.nth(1).locator('button[aria-pressed]')).toBeFocused()
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  const search = page.getByTestId('library-search')
+  await search.focus()
+  await moveLastToTop()
+  await expect(search).toBeFocused()
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+})
 
 test('B2-1. offline: create, import, search, export, archive and delete, all saved on this device', async () => {
   const page = await enrolledOffline()
