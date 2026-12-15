@@ -902,12 +902,13 @@ function onExportDismiss(): void {
                 {{ t('setlist.check.review') }}
               </summary>
               <div class="flex flex-wrap gap-2">
+                <!-- Chromium can suspend theme transitions indefinitely inside closed details. -->
                 <Button
                   v-for="issue in summary.issues"
                   :key="issue.item.entry.id"
                   type="button"
                   variant="outline"
-                  class="max-w-full flex-wrap justify-start text-left whitespace-normal"
+                  class="max-w-full flex-wrap justify-start text-left whitespace-normal transition-none"
                   @click="reviewEntry(issue.item.entry.id)"
                 >
                   {{ issueLabel(issue) }}
