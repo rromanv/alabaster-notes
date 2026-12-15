@@ -112,10 +112,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(first.getByTestId('entry-notes-preview')).toHaveText('Close the door')
   })
 
-  test('#45 edits made during a late save survive an immediate override and stage entry', async () => {
-    const page = await openOfflineSetlist()
-    const first = page.getByTestId('setlist-entry-row').first()
-    await first.getByTestId('entry-expand').click()
+  async function holdNoteWrite(page: Page): Promise<void> {
     // Hold the real write at the account lock without changing its transaction or result.
     await page.evaluate(
       () =>
@@ -136,18 +133,79 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
           )
         }),
     )
+  }
+
+  test('#45 edits made during a late save survive an immediate override and stage entry', async () => {
+    const page = await openOfflineSetlist()
+    const first = page.getByTestId('setlist-entry-row').first()
+    await first.getByTestId('entry-expand').click()
+    await holdNoteWrite(page)
     const input = first.getByTestId('entry-notes-input')
     await input.fill('Earlier')
     await expect(first.getByTestId('entry-notes-status')).toHaveText(t('save.saving'))
     await input.fill('Latest')
     await first.getByTestId('entry-capo-select').selectOption('1')
+    await expect(input).toBeEditable()
+    await page.getByTestId('start-performance').click()
     await page.getByTestId('start-performance').click()
     await expect(page.getByTestId('performance-view')).toHaveCount(0)
     await page.evaluate(() => window.dispatchEvent(new Event('release-write')))
     await expect(page.getByTestId('perf-entry-notes')).toHaveText('Latest')
+    await expect(page).toHaveURL(/\/perform\/setlist\//)
     await page.getByTestId('perf-exit').click()
     await expect(first.getByTestId('entry-capo-badge')).toBeVisible()
     await expect(first.getByTestId('entry-notes-preview')).toHaveText('Latest')
+  })
+
+  async function openWithHistory(): Promise<Page> {
+    session = await launch(profile)
+    const { page, context } = session
+    await enrollAlice(page, proxy.origin)
+    await context.setOffline(true)
+    await page
+      .getByTestId('sidebar')
+      .getByRole('link', { name: t('nav.setlists') })
+      .click()
+    await page.getByTestId('setlist-row').first().locator('a').first().click()
+    await page.getByTestId('entry-expand').first().click()
+    return page
+  }
+
+  test('#45 overlapping Back movements during a save reach the latest destination', async () => {
+    const page = await openWithHistory()
+    await holdNoteWrite(page)
+    await page.getByTestId('entry-notes-input').fill('Before back')
+    await page.goBack()
+    await expect(page.getByTestId('entry-notes-input')).not.toBeEditable()
+    await page.goBack()
+    await page.evaluate(() => window.dispatchEvent(new Event('release-write')))
+    await expect(page.getByTestId('song-count')).toBeVisible()
+    await expect(page).toHaveURL(/\/library$/)
+    await page.goForward()
+    await expect(page.getByTestId('setlist-count')).toBeVisible()
+    await page.goForward()
+    await expect(page.getByTestId('entry-notes-preview').first()).toHaveText('Before back')
+  })
+
+  test('#45 overlapping Back during a leave decision restores history on Stay and honors Discard', async () => {
+    const page = await openWithHistory()
+    const original = page.url()
+    const dialog = page.getByTestId('leave-notes')
+    await failNextNoteWrite(page)
+    await page.getByTestId('entry-notes-input').fill('Keep on screen')
+    await page.goBack()
+    await expect(dialog).toBeVisible()
+    await page.goBack()
+    await dialog.getByText(t('setlist.notes.stay')).click()
+    await expect(page).toHaveURL(original)
+    await expect(page.getByTestId('entry-notes-input')).toHaveValue('Keep on screen')
+    await expect(page.getByTestId('entry-notes-input')).toBeEditable()
+    await page.getByTestId('start-performance').click()
+    await expect(dialog).toBeVisible()
+    await page.goBack()
+    await dialog.getByText(t('setlist.notes.discardLeave')).click()
+    await expect(page).toHaveURL(/\/setlists$/)
+    await expect(page.getByTestId('setlist-count')).toBeVisible()
   })
 
   test('#45 failed writes keep collapsed text, block snapshots, and allow stay, retry or discard', async () => {
@@ -171,12 +229,17 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     expect((await readDatabase(page, `alabaster-library-${ALICE_LIBRARY}`))?.counts.setlists).toBe(
       3,
     )
+    await first.getByTestId('entry-save-notes').click()
+    await expect(first.getByTestId('entry-notes-preview')).toHaveText('Pending text')
+    await expect(page.getByText(t('setlist.notes.review'))).toHaveCount(0)
+    await failNextNoteWrite(page)
+    await input.fill('Retry this note')
     await page.getByTestId('start-performance').click()
     await failNextNoteWrite(page)
     await dialog.getByText(t('setlist.notes.retryLeave')).click()
     await expect(dialog.getByRole('alert')).toHaveText(t('setlist.notes.review'))
     await dialog.getByText(t('setlist.notes.retryLeave')).click()
-    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Pending text')
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Retry this note')
     await expect(dialog).toHaveCount(0)
     await page.getByTestId('perf-exit').click()
     await first.getByTestId('entry-expand').click()
@@ -184,7 +247,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await input.fill('Discard this')
     await page.getByTestId('start-performance').click()
     await dialog.getByText(t('setlist.notes.discardLeave')).click()
-    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Pending text')
+    await expect(page.getByTestId('perf-entry-notes')).toHaveText('Retry this note')
   })
 
   test('#45 conflicting tab changes stay reviewable even after entry and setlist deletion', async () => {

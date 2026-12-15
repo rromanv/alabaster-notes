@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import AppShell from '@/layouts/AppShell.vue'
 import SetlistEntryRow from '@/components/setlists/SetlistEntryRow.vue'
@@ -118,6 +118,42 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
     )
     expect(wrapper.find('[data-testid="entry-pick-another"]').exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  it('protects the composition-start version against updates before the IME commits input', async () => {
+    const save = vi.fn(() => Promise.resolve({ kind: 'failed' } as const))
+    const cue = createEntryNotes({ rev: 1, notes: 'Original' }, save)
+    const wrapper = mount(SetlistEntryRow, {
+      props: {
+        item: { ...baseEntry, status: 'ok' },
+        cue,
+        index: 0,
+        total: 1,
+        setlistId: 'sl1',
+        showCapo: false,
+      },
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    })
+    try {
+      await wrapper.get('[data-testid="entry-expand"]').trigger('click')
+      const input = wrapper.get<HTMLTextAreaElement>('[data-testid="entry-notes-input"]')
+      await input.trigger('compositionstart')
+      input.element.value = 'Local draft'
+      await input.trigger('input')
+      cue.observe({ rev: 2, notes: 'Other tab' })
+      await cue.flush()
+      expect(save).not.toHaveBeenCalled()
+      await input.trigger('compositionend')
+      await flushPromises()
+      await cue.flush()
+      expect(save).not.toHaveBeenCalled()
+      expect(input.element.value).toBe('Local draft')
+      expect(wrapper.get('[data-testid="entry-notes-conflict"]').text()).toContain('Other tab')
+      expect(hasDirtyForms()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      cue.dispose()
+    }
   })
 
   it('shows capo control on guitar and hides it on piano (MUS-07)', async () => {

@@ -79,6 +79,7 @@ const {
   orphans,
   leaving,
   asking,
+  staying,
   retrying,
   retryFailed,
   canRetry,
@@ -113,6 +114,13 @@ const showCapo = computed(() => instrumentSupportsCapo(instrument.value.value))
 
 const busy = ref(false)
 const message = ref<string | null>(null)
+const snapshotBlocked = ref(false)
+const orphanAlert = computed(() => {
+  const cue = orphans.value[0]?.[1]
+  if (!cue) return null
+  const number = format('setlist.entry.songNumber', { n: cue.number })
+  return `${number}: ${t(cue.state.text.trim() ? 'setlist.notes.removed' : 'setlist.notes.removedEmpty')}`
+})
 const editOpen = ref(false)
 const editError = ref<string | null>(null)
 const pickerOpen = ref(false)
@@ -128,12 +136,13 @@ watch(
   dirty,
   (pending) => {
     if (pending) exportPanel.value?.reset()
+    else snapshotBlocked.value = false
   },
   { flush: 'sync' },
 )
 
 function onLeaveClose(event: Event): void {
-  if (!dirty.value || disposed) return
+  if (!staying.value || !dirty.value || disposed) return
   event.preventDefault()
   focusUnresolved()
 }
@@ -403,7 +412,7 @@ async function onToggleArchived(): Promise<void> {
 
 async function prepareSnapshot(): Promise<boolean> {
   if (await flush()) return true
-  message.value = t('setlist.notes.review')
+  snapshotBlocked.value = true
   exportPanel.value?.reset()
   focusUnresolved()
   return false
@@ -521,6 +530,7 @@ function onExportDismiss(): void {
     </div>
 
     <LibraryGate>
+      <LiveRegion class="sr-only" role="alert" :text="orphanAlert" />
       <div
         v-for="[id, cue] in orphans"
         :key="id"
@@ -530,7 +540,7 @@ function onExportDismiss(): void {
         <p class="font-medium wrap-anywhere">
           {{ format('setlist.entry.songNumber', { n: cue.number }) }} {{ cue.title }}
         </p>
-        <p role="alert">
+        <p>
           {{ t(cue.state.text.trim() ? 'setlist.notes.removed' : 'setlist.notes.removedEmpty') }}
         </p>
         <p :id="`orphan-${id}`" tabindex="-1" class="select-text whitespace-pre-wrap wrap-anywhere">
@@ -646,7 +656,7 @@ function onExportDismiss(): void {
                   data-testid="setlist-menu"
                   @close-auto-focus="
                     (event) => {
-                      if (message === t('setlist.notes.review') && dirty) event.preventDefault()
+                      if (snapshotBlocked) event.preventDefault()
                     }
                   "
                 >
@@ -719,6 +729,11 @@ function onExportDismiss(): void {
         </header>
 
         <LiveRegion role="alert" :text="message" class="text-destructive" />
+        <LiveRegion
+          role="alert"
+          :text="snapshotBlocked ? t('setlist.notes.review') : null"
+          class="text-destructive"
+        />
 
         <ExportPanel
           ref="exportPanel"
@@ -750,7 +765,7 @@ function onExportDismiss(): void {
             :cue="cue"
             :offline="!readiness.online"
             :reset-selects="resetSelects"
-            :held="held || busy"
+            :held="held"
             :index="index"
             :total="entries.length"
             :setlist-id="setlist.id"

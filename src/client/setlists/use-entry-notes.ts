@@ -40,9 +40,27 @@ export function useEntryNotes(
   const asking = ref(false)
   const retrying = ref(false)
   const retryFailed = ref(false)
+  const staying = ref(false)
   let heldFor: RouteLocationNormalized | null = null
+  let departure: Promise<boolean> | null = null
   let decide: ((leave: boolean) => void) | null = null
   let disposed = false
+  const history = router.options.history
+  let movement = 0
+  let lastPop: { path: string; delta: number } | null = null
+  let restoreAfterPop = 0
+  onScopeDispose(
+    history.listen((path, _from, info) => {
+      movement += info.delta
+      lastPop = { path, delta: info.delta }
+    }),
+  )
+  useEventListener(window, 'popstate', () => {
+    if (restoreAfterPop) {
+      history.go(restoreAfterPop, false)
+      restoreAfterPop = 0
+    }
+  })
 
   function reset(): void {
     for (const cue of notes.values()) cue.dispose()
@@ -101,6 +119,7 @@ export function useEntryNotes(
 
   function answer(leave: boolean): void {
     if (retrying.value || !decide) return
+    staying.value = !leave
     asking.value = false
     decide(leave)
     decide = null
@@ -116,12 +135,7 @@ export function useEntryNotes(
     else retryFailed.value = true
   }
 
-  // Hold the outgoing editor through lazy route loading. A cancelled navigation must
-  // not clear a draft, even when the user had agreed to discard it for that route.
-  async function guard(to: RouteLocationNormalized): Promise<boolean> {
-    if (leaving.value) return false
-    heldFor = to
-    leaving.value = true
+  async function mayLeave(): Promise<boolean> {
     if (await flush()) return true
     if (disposed) return false
     retryFailed.value = false
@@ -130,13 +144,41 @@ export function useEntryNotes(
       decide = resolve
     })
   }
+
+  // Vue Router supersedes earlier destinations before entering this guard. Share
+  // one save/decision, but let only the newest navigation release the editing hold.
+  async function guard(to: RouteLocationNormalized): Promise<boolean> {
+    heldFor = to
+    leaving.value = true
+    staying.value = false
+    const pop = lastPop
+    lastPop = null
+    departure ??= mayLeave()
+    const leave = await departure
+    // Superseded guards must cancel, not abort: aborting each one schedules
+    // concurrent history.go calls, which WebKit can coalesce into a single step.
+    if (heldFor !== to || leave) return true
+    // Router undoes only the last aborted pop. Restore any preceding cancelled
+    // movements after its popstate, without prompting for the same notes again.
+    const undo = pop?.path === to.fullPath ? pop.delta : 0
+    if (undo) restoreAfterPop = undo - movement
+    else if (movement) history.go(-movement, false)
+    return false
+  }
   function release(to: RouteLocationNormalized): void {
     if (heldFor !== to) return
+    movement = 0
+    departure = null
     heldFor = null
     leaving.value = false
   }
   onBeforeRouteLeave(guard)
-  onBeforeRouteUpdate((to) => to.params.setlistId === setlistId.value || guard(to))
+  onBeforeRouteUpdate((to) => {
+    if (to.params.setlistId !== setlistId.value) return guard(to)
+    movement = 0
+    lastPop = null
+    return true
+  })
   onScopeDispose(router.afterEach(release))
   onScopeDispose(
     router.onError((_error, to) => {
@@ -171,6 +213,7 @@ export function useEntryNotes(
     dirty,
     leaving,
     asking,
+    staying,
     retrying,
     retryFailed,
     canRetry,

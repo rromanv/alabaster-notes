@@ -15,6 +15,32 @@ afterEach(() => {
 })
 
 describe('entry notes', () => {
+  it('keeps the raw separator across a metadata-only observation', () => {
+    const cue = createEntryNotes(initial, () => Promise.resolve({ kind: 'failed' }))
+    cue.edit('Original ')
+    cue.observe({ ...initial, rev: 2 })
+    expect(cue.state.text).toBe('Original ')
+    expect(cue.state.dirty).toBe(false)
+  })
+
+  it('does not flag an unsaved edit after a failed write when the user already reverted', async () => {
+    const delay = deferred<{ kind: 'failed' }>()
+    const cue = createEntryNotes(initial, () => delay.promise)
+    cue.edit('Temporary')
+    const pending = cue.flush()
+    await Promise.resolve()
+    expect(cue.state.saving).toBe(true)
+    cue.edit(initial.notes)
+    delay.resolve({ kind: 'failed' })
+    await pending
+    expect(cue.state).toMatchObject({
+      dirty: false,
+      failure: null,
+      saved: false,
+      text: initial.notes,
+    })
+  })
+
   it.each(['More typing', 'Original'])(
     'drains edits made during a late save: %s',
     async (latest) => {

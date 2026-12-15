@@ -107,6 +107,22 @@ const hasOverrides = computed(
 
 const unregisterDirtyNotes = registerDirtyForm(() => notes.value.dirty)
 onScopeDispose(unregisterDirtyNotes)
+onScopeDispose(() => {
+  props.cue.endComposition()
+})
+
+function finishComposition(event: Event): void {
+  if (event.target instanceof HTMLTextAreaElement) props.cue.endComposition(event.target.value)
+}
+
+function onNotesInput(event: Event): void {
+  if (event.target instanceof HTMLTextAreaElement) props.cue.edit(event.target.value)
+}
+
+function toggleExpanded(): void {
+  props.cue.endComposition()
+  expanded.value = !expanded.value
+}
 
 const capoOptions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const
 
@@ -262,7 +278,7 @@ function onCapoChange(value: unknown): void {
             )
           "
           data-testid="entry-expand"
-          @click="expanded = !expanded"
+          @click="toggleExpanded"
         >
           <ChevronDown
             :class="cn('transition-transform', expanded && 'rotate-180')"
@@ -426,7 +442,11 @@ function onCapoChange(value: unknown): void {
           :maxlength="LIMITS.entryNotes"
           :placeholder="t('setlist.entry.notesPlaceholder')"
           data-testid="entry-notes-input"
-          @update:model-value="props.cue.edit"
+          @input="onNotesInput"
+          @compositionstart="props.cue.beginComposition()"
+          @compositionend="finishComposition"
+          @change="finishComposition"
+          @blur="finishComposition"
         />
       </Field>
       <div
@@ -464,7 +484,7 @@ function onCapoChange(value: unknown): void {
           {{ t('action.discard') }}
         </Button>
         <Button
-          v-if="!notes.failure || props.cue.retryable()"
+          v-if="(notes.dirty || notes.saved) && (!notes.failure || props.cue.retryable())"
           type="button"
           :disabled="props.held || notes.saving"
           data-testid="entry-save-notes"

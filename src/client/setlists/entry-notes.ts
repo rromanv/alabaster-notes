@@ -13,6 +13,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
     focusRequest: 0,
     stored: initial,
     dirty: false,
+    composing: false,
     saving: false,
     saved: false,
     conflict: false,
@@ -20,6 +21,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
   })
   let base = initial
   let generation = 0
+  let composition: { text: string; dirty: boolean } | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
   let retriedClosure = false
@@ -46,6 +48,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
   }
 
   function reconcile(): void {
+    if (state.composing) return
     if (!state.dirty || state.stored.notes === (state.text.trim() || null)) {
       acceptStored(state.dirty)
       return
@@ -57,10 +60,25 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
   function observe(next: EntryNotesVersion): void {
     if (next.rev < state.stored.rev || disposed) return
     if (next.rev === state.stored.rev && next.notes === state.stored.notes) return
+    const sameNotes = next.notes === state.stored.notes
     state.stored = next
+    if (sameNotes) return
     // A liveQuery echo can race ahead of the transaction's promise. Only its receipt
     // tells us whether to advance the base for text typed during that transaction.
     if (!state.saving) reconcile()
+  }
+
+  function schedule(): void {
+    if (state.saving || state.composing) return
+    if ((state.text.trim() || null) === state.stored.notes) {
+      state.dirty = false
+      state.conflict = false
+      state.failure = null
+    } else if (base.notes !== state.stored.notes) {
+      state.conflict = true
+    } else if (!state.conflict && !state.failure) {
+      timer = setTimeout(() => void flush(), 500)
+    }
   }
 
   function edit(text: string): void {
@@ -73,19 +91,36 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
     state.failure = null
     retriedClosure = false
     generation++
-    if (state.saving) return
-    if ((text.trim() || null) === state.stored.notes) {
-      state.dirty = false
-      state.conflict = false
-    } else if (!state.conflict) {
-      timer = setTimeout(() => void flush(), 500)
-    }
+    schedule()
+  }
+
+  // v-model won't emit intermediate IME input. Pin the version the user actually
+  // saw, but don't autosave candidate text or replace it with a liveQuery update.
+  function beginComposition(): void {
+    if (disposed || composition) return
+    clearTimeout(timer)
+    composition = { text: state.text, dirty: state.dirty }
+    if (!state.dirty) base = state.stored
+    state.composing = true
+    state.dirty = true
+    state.saved = false
+    generation++
+  }
+
+  function endComposition(text = state.text): void {
+    if (!composition || disposed) return
+    const cancelled = !composition.dirty && composition.text === text
+    edit(text)
+    composition = null
+    state.composing = false
+    if (cancelled) acceptStored()
+    else schedule()
   }
 
   function flush(): Promise<void> {
     clearTimeout(timer)
     return serialize(async () => {
-      while (state.dirty && !state.conflict && !state.failure) {
+      while (state.dirty && !state.composing && !state.conflict && !state.failure) {
         if (disposed) return
         const submitted = generation
         const text = state.text
@@ -99,7 +134,8 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
         state.saving = false
         if (result.kind !== 'ok') {
           state.failure = result.kind === 'stale' ? result.reason : result.kind
-          if (state.stored.notes !== base.notes) reconcile()
+          if (!composition && (state.text.trim() || null) === state.stored.notes) acceptStored()
+          else if (state.stored.notes !== base.notes) reconcile()
           return
         }
         const { version, writtenFrom } = result.value
@@ -138,6 +174,8 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
       state.focusRequest++
     },
     edit,
+    beginComposition,
+    endComposition,
     observe,
     flush,
     retry,
