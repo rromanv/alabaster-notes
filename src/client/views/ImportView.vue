@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { useEventListener } from '@vueuse/core'
 import {
   computed,
   nextTick,
+  onScopeDispose,
   onUnmounted,
   reactive,
   ref,
@@ -9,18 +11,17 @@ import {
   useTemplateRef,
   watch,
 } from 'vue'
-import { RouterLink } from 'vue-router'
+import { onBeforeRouteLeave, RouterLink, useRouter, type RouteLocationNormalized } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
+import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import ImportCard, {
   type BatchTargetOption,
   type TargetStatus,
 } from '@/components/library/ImportCard.vue'
-import ScanImportPanel, {
-  type AcceptedScanEntry,
-  type AcceptScansResult,
-} from '@/components/library/ScanImportPanel.vue'
+import ScanImportPanel, { type AcceptedScanEntry } from '@/components/library/ScanImportPanel.vue'
+import SegmentRecovery from '@/components/library/SegmentRecovery.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldLabel, FieldSet } from '@/components/ui/field'
@@ -28,12 +29,8 @@ import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { compareStrings, format, t, type CopyKey } from '@/copy'
 import { importBatch, type ExpectedStoredCount, type ImportItem } from '@/db/library/operations'
-import { utf8Bytes } from '@/bootstrap/snapshot'
+import { registerDirtyForm } from '@/editor/unsaved'
 import {
-  decodeText,
-  fitsLimits,
-  isEmptyChart,
-  MAX_FILE_BYTES,
   MAX_IMPORT_FILES,
   MAX_IMPORT_ZIPS,
   MAX_REJECTION_ITEMS,
@@ -42,7 +39,7 @@ import {
   type RejectedResult,
   type RejectReason,
 } from '@/import/read-files'
-import { splitMultiSong } from '@/import/split'
+import { discardSegment, editSegment, queueSegments, startReview } from '@/import/segments'
 import {
   arrangementBodyFits,
   candidateFrom,
@@ -105,7 +102,11 @@ const ARCHIVE_MORE_KEYS: Partial<Record<RejectReason, CopyKey>> = {
 
 const candidates = reactive<Candidate[]>([])
 const rejected = ref<RejectedResult[]>([])
-const pasted = ref('')
+const paste = ref(startReview())
+const pasteComplete = ref<number | null>(null)
+const pasted = computed(() => paste.value.remaining[paste.value.current]?.text ?? '')
+const reviewingPaste = ref(false)
+const scanPanel = useTemplateRef<InstanceType<typeof ScanImportPanel>>('scanPanel')
 const drafts = ref(false)
 const index = shallowRef<DuplicateIndex | null>(null)
 let counter = 0
@@ -131,6 +132,11 @@ const sessionKey = computed(() =>
 
 watch(sessionKey, () => {
   sessionGeneration += 1
+  finishLeave(false)
+  paste.value = startReview()
+  reviewingPaste.value = false
+  readingFiles.value = false
+  resetList()
   invalidations++
   readAt = -1
   index.value = null
@@ -149,8 +155,67 @@ const outcome = ref<Outcome>({ kind: 'idle' })
  * adds its card and resets the outcome, but never unlocks the cards being imported (MR F11).
  */
 const importing = ref(false)
+const router = useRouter()
+const heldFor = shallowRef<RouteLocationNormalized | null>(null)
+const leaving = computed(() => heldFor.value !== null)
+const admissionBusy = computed(
+  () => leaving.value || reviewingPaste.value || scanPanel.value?.accepting === true,
+)
+const listLocked = computed(() => importing.value || readingFiles.value || admissionBusy.value)
 /** True when reading the songbook to check new charts failed (other than storage closing). */
 const readFailed = ref(false)
+
+const dirty = computed(
+  () =>
+    paste.value.added !== null ||
+    pasted.value.trim() !== '' ||
+    candidates.length > 0 ||
+    scanPanel.value?.hasPending === true,
+)
+const leaveOpen = ref(false)
+let resolveLeave: ((allowed: boolean) => void) | null = null
+
+function finishLeave(allowed: boolean): void {
+  resolveLeave?.(allowed)
+  resolveLeave = null
+  leaveOpen.value = false
+}
+
+// AlertDialogAction can close before its click handler emits confirm in the same tick.
+watch(leaveOpen, (open) => {
+  if (!open) finishLeave(false)
+})
+
+onBeforeRouteLeave(async (to) => {
+  resolveLeave?.(false)
+  if (dirty.value) {
+    const allowed = await new Promise<boolean>((resolve) => {
+      resolveLeave = resolve
+      leaveOpen.value = true
+    })
+    if (!allowed) return false
+  }
+  // Even a clean departure can wait on a lazy route. Don't take new edits after approval.
+  heldFor.value = to
+  return true
+})
+onScopeDispose(
+  router.afterEach((to, _from, failure) => {
+    if (failure && heldFor.value === to) heldFor.value = null
+  }),
+)
+onScopeDispose(
+  router.onError((_error, to) => {
+    if (heldFor.value === to) heldFor.value = null
+  }),
+)
+onScopeDispose(() => {
+  finishLeave(false)
+})
+onScopeDispose(registerDirtyForm(() => dirty.value))
+useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
+  if (dirty.value) event.preventDefault()
+})
 
 /**
  * Duplicate checks (IMP-03). The index is read straight from storage, one read at a time. Any
@@ -547,15 +612,16 @@ watch(
 )
 
 /** Reads the songbook before adding cards; reports failure if it can't be read. */
-async function indexed(gen: number): Promise<boolean> {
+async function indexed(gen: number, signal?: AbortSignal): Promise<boolean> {
   try {
     await ensureIndex({ allowStalePublish: () => !importing.value })
-    if (!isSessionCurrent(gen)) return false
+    if (!isSessionCurrent(gen) || signal?.aborted) return false
     readFailed.value = false
     return true
   } catch (error) {
-    if (!isSessionCurrent(gen)) return false
-    readFailed.value = !(error instanceof LibraryReadError)
+    if (!isSessionCurrent(gen) || signal?.aborted) return false
+    // A scan has its own per-part reason; a failed scan may have successful siblings.
+    readFailed.value = signal === undefined && !(error instanceof LibraryReadError)
     return false
   }
 }
@@ -575,13 +641,14 @@ interface PendingTextEntry {
 async function addTexts(
   entries: readonly PendingTextEntry[],
   gen: number,
+  signal?: AbortSignal,
 ): Promise<{
   readonly added: number
   readonly overflow: RejectedResult[]
 }> {
   if (entries.length === 0) return { added: 0, overflow: [] }
-  if (!(await indexed(gen))) return { added: -1, overflow: [] }
-  if (!isSessionCurrent(gen)) return { added: 0, overflow: [] }
+  if (!(await indexed(gen, signal))) return { added: -1, overflow: [] }
+  if (!isSessionCurrent(gen) || signal?.aborted) return { added: 0, overflow: [] }
 
   // If the remaining cap splits any incoming manifest group, strip its `groupKey` so partial groups
   // never auto-link silently (AM7 / Opus NB4).
@@ -650,7 +717,7 @@ async function onFiles(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const files = [...(input.files ?? [])]
   input.value = ''
-  if (files.length === 0 || readingFiles.value || importing.value) return
+  if (files.length === 0 || listLocked.value) return
   const gen = sessionGeneration
   const remaining = Math.max(0, MAX_IMPORT_FILES - candidates.length)
   readingFiles.value = true
@@ -694,80 +761,50 @@ async function onFiles(event: Event): Promise<void> {
     readingStatus.value = null
     readFailed.value = true
   } finally {
-    if (viewMounted) readingFiles.value = false
+    if (isSessionCurrent(gen)) readingFiles.value = false
   }
+}
+
+function updatePaste(text: string): void {
+  if (admissionBusy.value || importing.value) return
+  pasteComplete.value = null
+  editSegment(paste.value, text)
 }
 
 async function onPaste(): Promise<void> {
-  if (readingFiles.value || importing.value) return
-  if (utf8Bytes(pasted.value) > MAX_FILE_BYTES) {
-    rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'tooLarge' }]
-    return
-  }
-  const text = decodeText(new TextEncoder().encode(pasted.value))
-  if (text === null || isEmptyChart(text)) return
-  if (candidates.length >= MAX_IMPORT_FILES) {
-    rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'tooMany' }]
-    return
-  }
-  const { split, segments } = splitMultiSong(text)
-  if (segments.length === 0) {
-    rejected.value = [{ kind: 'rejected', name: t('import.pastedName'), reason: 'empty' }]
-    return
-  }
-  const pasteLabel = t('import.pastedName')
-  const remaining = Math.max(0, MAX_IMPORT_FILES - candidates.length)
-  const pasteRejected: RejectedResult[] = []
-  const validEntries: PendingTextEntry[] = []
-  for (let idx = 0; idx < segments.length; idx += 1) {
-    const segment = segments[idx]
-    if (segment === undefined) continue
-    const label = split && segments.length > 1 ? `${pasteLabel} (#${idx + 1})` : pasteLabel
-    if (validEntries.length >= remaining) {
-      pasteRejected.push({ kind: 'rejected', name: label, reason: 'tooMany' })
-      continue
-    }
-    if (isEmptyChart(segment)) {
-      pasteRejected.push({ kind: 'rejected', name: label, reason: 'empty' })
-      continue
-    }
-    if (!fitsLimits(segment)) {
-      pasteRejected.push({ kind: 'rejected', name: label, reason: 'tooLarge' })
-      continue
-    }
-    validEntries.push({
-      name: split && segments.length > 1 ? label : null,
-      extension: null,
-      text: segment,
-    })
-  }
-  if (validEntries.length === 0) {
-    rejected.value = pasteRejected
-    return
-  }
+  if (listLocked.value) return
   const gen = sessionGeneration
-  const { added, overflow } = await addTexts(validEntries, gen)
-  if (!isSessionCurrent(gen)) return
-  rejected.value = mergeRejections(pasteRejected, overflow)
-  // Clear the paste box whenever at least one song card was added.
-  if (added > 0) pasted.value = ''
+  pasteComplete.value = null
+  reviewingPaste.value = true
+  try {
+    const result = await queueSegments(
+      paste.value,
+      { kind: 'paste', name: t('import.pastedName') },
+      async (entries) => {
+        const pending = entries.map((entry) => ({ ...entry, extension: null }))
+        return (await addTexts(pending, gen)).added
+      },
+    )
+    if (!isSessionCurrent(gen)) return
+    paste.value = result.remaining.length > 0 ? result : startReview()
+    if (result.remaining.length === 0) pasteComplete.value = result.added
+  } finally {
+    if (isSessionCurrent(gen)) reviewingPaste.value = false
+  }
 }
 
-async function onAcceptScans(entries: readonly AcceptedScanEntry[]): Promise<AcceptScansResult> {
-  if (importing.value || entries.length === 0) return { added: 0, overflowCount: 0 }
-  const gen = sessionGeneration
-  const pending: PendingTextEntry[] = entries.map((entry) => ({
-    name: entry.name,
-    extension: null,
-    text: entry.text,
-    ...(entry.ocrFlags === undefined || entry.ocrFlags.length === 0
-      ? {}
-      : { ocrFlags: entry.ocrFlags }),
-  }))
-  const { added, overflow } = await addTexts(pending, gen)
-  if (!isSessionCurrent(gen)) return { added: 0, overflowCount: 0 }
-  if (overflow.length > 0) rejected.value = mergeRejections(rejected.value, overflow)
-  return { added: Math.max(0, added), overflowCount: overflow.length }
+function discardPastePart(): void {
+  discardSegment(paste.value)
+  if (paste.value.remaining.length === 0) paste.value = startReview()
+}
+
+async function onAcceptScans(
+  entries: readonly AcceptedScanEntry[],
+  signal: AbortSignal,
+): Promise<number> {
+  if (importing.value || readingFiles.value || reviewingPaste.value || signal.aborted) return -1
+  const pending = entries.map((entry) => ({ ...entry, extension: null }))
+  return (await addTexts(pending, sessionGeneration, signal)).added
 }
 
 function isConfirmedAutoSkip(candidate: Candidate): boolean {
@@ -780,7 +817,7 @@ function isConfirmedAutoSkip(candidate: Candidate): boolean {
 }
 
 async function clearSkipped(): Promise<void> {
-  if (importing.value || readingFiles.value) return
+  if (listLocked.value) return
   const affectedGroups = new Set<string>()
   let removed = 0
   for (let i = candidates.length - 1; i >= 0; i--) {
@@ -817,6 +854,7 @@ async function clearSkipped(): Promise<void> {
     }
   }
   if (removed === 0) return
+  pasteComplete.value = null
   pruneRemovedGroupEvidence()
   // Re-evaluate unchosen group-mates: promotes survivors of a removed skipped in-batch parent (AM4)
   // while keeping songbook-matched siblings attached via preserved match evidence (Sol B1 / Opus B1).
@@ -834,8 +872,8 @@ async function clearSkipped(): Promise<void> {
   else importButton.value?.$el.focus()
 }
 
-async function clearAll(): Promise<void> {
-  if (importing.value || readingFiles.value) return
+function resetList(): void {
+  pasteComplete.value = null
   candidates.splice(0)
   checkedAt.clear()
   chosen.clear()
@@ -846,6 +884,11 @@ async function clearAll(): Promise<void> {
   readingStatus.value = null
   readFailed.value = false
   outcome.value = { kind: 'idle' }
+}
+
+async function clearAll(): Promise<void> {
+  if (listLocked.value) return
+  resetList()
   await nextTick()
   fileInput.value?.focus()
 }
@@ -1120,7 +1163,7 @@ const doneSummary = useTemplateRef<HTMLElement>('doneSummary')
 
 /** Import stays focusable while it runs (MR F11), so a second activation does nothing (A5). */
 async function commit(): Promise<void> {
-  if (importing.value) return
+  if (importing.value || admissionBusy.value) return
   importing.value = true
   let refreshAfter = false
   try {
@@ -1225,6 +1268,7 @@ async function runImport(): Promise<boolean> {
     pruneRemovedGroupEvidence()
     if (!isSessionCurrent(gen)) return false
     invalidations++
+    pasteComplete.value = null
     outcome.value = { kind: 'done', ids: result.value }
     if (hadFocus) {
       await nextTick()
@@ -1356,10 +1400,10 @@ const importLabel = computed(() =>
       {{ t('import.title') }}
     </h1>
     <LibraryGate class="mt-6">
-      <div class="flex flex-col gap-8" data-testid="import-view">
+      <div class="flex flex-col gap-8" data-testid="import-view" :inert="leaving">
         <p>{{ t('import.intro') }}</p>
         <!-- Frozen while an import runs, so nothing added or edited meanwhile is lost (F11). -->
-        <FieldSet :disabled="importing" class="min-w-0 gap-8">
+        <FieldSet :disabled="importing || admissionBusy" class="min-w-0 gap-8">
           <Field>
             <FieldLabel for="import-files">{{ t('import.filesLabel') }}</FieldLabel>
             <!-- Native on purpose: a file input can't take a v-model value (MR F18). -->
@@ -1389,27 +1433,49 @@ const importLabel = computed(() =>
           </Field>
           <Field>
             <FieldLabel for="import-paste">{{ t('import.pasteLabel') }}</FieldLabel>
+            <LiveRegion
+              data-testid="paste-complete"
+              :text="
+                pasteComplete === null
+                  ? null
+                  : format('import.review.summary', { added: pasteComplete, remaining: 0 })
+              "
+            />
+            <SegmentRecovery
+              :review="paste"
+              :retrying="reviewingPaste"
+              :disabled="listLocked"
+              :name="t('import.pastedName')"
+              data-testid="paste-recovery"
+              @select="paste.current = $event"
+              @discard="discardPastePart"
+            />
             <Textarea
               id="import-paste"
-              v-model="pasted"
+              :model-value="pasted"
               rows="6"
               data-testid="import-paste"
-              class="font-mono text-sm"
+              class="max-h-72 font-mono text-sm"
+              @update:model-value="updatePaste"
             />
             <div>
               <Button
                 variant="outline"
-                :disabled="readingFiles || pasted.trim() === ''"
+                :disabled="readingFiles || (paste.remaining.length === 1 && pasted.trim() === '')"
+                data-testid="review-paste"
                 @click="onPaste"
               >
-                {{ t('action.reviewPaste') }}
+                {{
+                  paste.remaining.length > 1 ? t('import.review.retry') : t('action.reviewPaste')
+                }}
               </Button>
             </div>
           </Field>
         </FieldSet>
 
         <ScanImportPanel
-          :disabled="importing || readingFiles"
+          ref="scanPanel"
+          :disabled="leaving || importing || readingFiles || reviewingPaste"
           :session-key="sessionKey"
           :accept-scans="onAcceptScans"
         />
@@ -1459,7 +1525,11 @@ const importLabel = computed(() =>
           </div>
         </div>
 
-        <FieldSet v-if="candidates.length > 0" :disabled="importing" class="min-w-0 gap-8">
+        <FieldSet
+          v-if="candidates.length > 0"
+          :disabled="leaving || importing"
+          class="min-w-0 gap-8"
+        >
           <ImportCard
             v-for="(candidate, position) in candidates"
             :key="candidate.key"
@@ -1490,7 +1560,9 @@ const importLabel = computed(() =>
           <Button
             ref="importButton"
             data-testid="import-commit"
-            :aria-disabled="importing || items.length === 0 || blocked ? 'true' : undefined"
+            :aria-disabled="
+              importing || admissionBusy || items.length === 0 || blocked ? 'true' : undefined
+            "
             :aria-busy="importing ? 'true' : undefined"
             @click="commit"
           >
@@ -1502,7 +1574,7 @@ const importLabel = computed(() =>
             type="button"
             variant="outline"
             data-testid="import-clear-skipped"
-            :disabled="importing || readingFiles"
+            :disabled="listLocked"
             @click="clearSkipped"
           >
             {{ t('action.clearSkipped') }}
@@ -1511,7 +1583,7 @@ const importLabel = computed(() =>
             type="button"
             variant="outline"
             data-testid="import-clear-all"
-            :disabled="importing || readingFiles"
+            :disabled="listLocked"
             @click="clearAll"
           >
             {{ t('action.clearList') }}
@@ -1519,5 +1591,14 @@ const importLabel = computed(() =>
         </div>
       </div>
     </LibraryGate>
+    <ConfirmDialog
+      v-model:open="leaveOpen"
+      :title="t('confirm.leave.title')"
+      :body="t('import.review.leave')"
+      :confirm="t('action.leave')"
+      :cancel="t('action.keepEditing')"
+      destructive
+      @confirm="finishLeave(true)"
+    />
   </section>
 </template>

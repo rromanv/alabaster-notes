@@ -59,6 +59,10 @@ function buildSelectableChordPdf(): Buffer {
     '1 0 0 1 72 632 Tm (Amazing grace how sweet) Tj',
     'ET',
   ].join('\n')
+  return buildSelectablePdf(contentStream)
+}
+
+function buildSelectablePdf(contentStream: string): Buffer {
   const streamBytes = Buffer.from(contentStream, 'utf8')
 
   const objects: string[] = [
@@ -408,6 +412,67 @@ async function openImport(page: Page): Promise<void> {
   await page.getByRole('link', { name: tEn('action.importCharts') }).click()
   await expect(page.getByTestId('scan-import-panel')).toBeVisible()
 }
+
+test('@webkit #46 keeps pending text and previews until retry, discard or confirmed leave', async () => {
+  session = await launch(profile)
+  const { page } = session
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+  const paste = page.getByTestId('import-paste')
+  const library = page.getByRole('link', { name: tEn('nav.library'), exact: true }).first()
+  const confirm = page.getByTestId('confirm-dialog')
+  await paste.fill('sample to keep')
+  await library.click()
+  await expect(confirm).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(confirm).toBeHidden()
+  await expect(paste).toHaveValue('sample to keep')
+  await paste.clear()
+
+  await page.getByTestId('import-scan-files').setInputFiles({
+    name: 'sample.pdf',
+    mimeType: 'application/pdf',
+    buffer: buildSelectablePdf('BT /F1 14 Tf 72 720 Td (Temporary test document) Tj ET'),
+  })
+  await page.getByTestId('scan-item-review-btn').click()
+  const dialog = page.getByTestId('scan-review-dialog')
+  const editor = page.getByTestId('scan-review-textarea')
+  const oversized = 'x'.repeat(60001)
+  await editor.fill(['first sample', oversized, 'last sample'].join('\n{ns}\n'))
+  await page.getByTestId('scan-review-accept').click()
+  await expect(dialog).toContainText(tEn('import.review.tooLarge'))
+  await expect(editor).toHaveValue(oversized)
+  const preview = page.getByTestId('scan-review-image')
+  await expect(preview).toHaveAttribute('src', /^blob:/)
+  const url = await preview.getAttribute('src')
+  if (!url) throw new Error('Missing temporary preview')
+  await editor.fill('corrected sample')
+  await dialog
+    .getByRole('button', { name: tEn('import.scan.review.close'), exact: true })
+    .first()
+    .click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByTestId('import-card')).toHaveCount(2)
+  await library.click()
+  await confirm.getByRole('button', { name: tEn('action.keepEditing') }).click()
+  await page.getByTestId('scan-item-review-btn').click()
+  await expect(editor).toHaveValue('corrected sample')
+  await expect(preview).toHaveAttribute('src', url)
+  await page.getByTestId('scan-review-accept').click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByTestId('import-card').locator('h2')).toHaveText([
+    'sample.pdf (#1)',
+    'sample.pdf (#3)',
+    'sample.pdf (#2)',
+  ])
+  await expect(page.getByTestId('scan-import-panel')).toHaveAttribute('data-temp-url-count', '0')
+  await library.click()
+  await confirm.getByRole('button', { name: tEn('action.leave') }).click()
+  await expect(page.getByTestId('song-count')).toContainText(String(ALICE_SONGS))
+  await openImport(page)
+  await expect(page.getByTestId('import-card')).toHaveCount(0)
+  await expect(paste).toHaveValue('')
+})
 
 test('@webkit zero initial OCR fetch & selectable PDF extracts locally without downloading OCR packs', async () => {
   session = await launch(profile)

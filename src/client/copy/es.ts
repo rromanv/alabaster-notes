@@ -341,6 +341,24 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.readyCount.other': '{count} cifrados listos para revisar.',
   'import.pasteLabel': 'Pega un cifrado',
   'import.pastedName': 'Texto pegado',
+  'import.review.summary': 'Agregados a la lista de importación: {added}. Aún aquí: {remaining}.',
+  'import.review.position': 'Parte n.º {position}',
+  'import.review.pasteLimit':
+    'Este texto es demasiado grande. Cópialo en un lugar seguro y pega menos a la vez.',
+  'import.review.tooLarge':
+    'Esta parte es demasiado grande. Acórtala o divídela en partes más pequeñas e intenta de nuevo.',
+  'import.review.tooMany':
+    'La lista de importación estaba llena. Importa o quita algunos cifrados e intenta de nuevo.',
+  'import.review.empty': 'Agrega texto a esta parte o descártala.',
+  'import.review.unreadable':
+    'Quita el carácter ilegible en la posición {position} e intenta de nuevo.',
+  'import.review.readFailed': 'No se pudo comparar esta parte con tu cancionero. Intenta de nuevo.',
+  'import.review.retry': 'Reintentar con las partes restantes',
+  'import.review.discard': 'Descartar esta parte',
+  'import.review.previous': 'Parte anterior',
+  'import.review.next': 'Parte siguiente',
+  'import.review.leave':
+    'Los cifrados que ya importaste seguirán en tu cancionero. Al salir, se borrarán el texto sin importar, la lista de importación y los escaneos temporales.',
   'import.format': 'Formato',
   'import.format.chordpro': 'ChordPro',
   'import.format.onsong': 'OnSong',
@@ -1634,10 +1652,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.error.performing': 'Sal del Modo escenario antes de descargar archivos de escaneo.',
   'import.scan.error.failed':
     'No se pudieron descargar los archivos de escaneo en este momento. Revisa tu conexión e intenta de nuevo.',
-  'import.scan.error.acceptOverflow':
-    'Tu lista de importación está llena ({max} cifrados). Importa o quita algunos cifrados primero; tu escaneo revisado sigue aquí.',
   'import.scan.review.description':
-    'Compara el original temporal con el cifrado editable. Los archivos temporales se eliminan al aceptar o descartar.',
+    'Compara el original temporal con el texto editable. Puedes corregir las partes que no se agregaron a la lista de importación.',
   'import.scan.review.batchPosition': '{current} de {total}',
   'import.scan.review.prevItem': 'Anterior',
   'import.scan.review.nextItem': 'Siguiente',
@@ -1652,7 +1668,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.review.fitView': 'Ajustar a la vista',
   'import.scan.review.showHighlights': 'Mostrar marcas',
   'import.scan.review.tempNote':
-    'Vista previa temporal: se elimina automáticamente al aceptar o descartar.',
+    'Esta vista previa temporal se elimina cuando agregas todas las partes a la lista de importación, descartas el escaneo o sales.',
   'import.scan.review.noPreview': 'La vista previa original no está disponible para este archivo.',
   'import.scan.review.editText': 'Editar texto',
   'import.scan.review.previewChart': 'Vista previa',

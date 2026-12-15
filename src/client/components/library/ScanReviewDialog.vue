@@ -11,6 +11,7 @@ import {
 } from '@lucide/vue'
 import { computed, ref, shallowRef, watch } from 'vue'
 
+import SegmentRecovery from '@/components/library/SegmentRecovery.vue'
 import ChartView from '@/components/music/ChartView.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -35,11 +36,14 @@ const props = defineProps<{
   batchIndex: number
   batchTotal: number
   busy: boolean
+  accepting: boolean
 }>()
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
   'update-text': [id: string, text: string]
+  'select-part': [index: number]
+  'discard-part': []
   accept: [id: string]
   discard: [id: string]
   navigate: [delta: -1 | 1]
@@ -64,7 +68,8 @@ const REASON_KEYS: Record<UncertaintyReason, CopyKey> = {
 
 const activeText = computed(() => {
   if (props.item === null) return ''
-  return props.item.editedSource ?? props.item.source
+  const review = props.item.review
+  return review.remaining[review.current]?.text ?? ''
 })
 
 const totalPages = computed(() => Math.max(1, props.item?.previewPages.length ?? 1))
@@ -98,6 +103,16 @@ watch(
     currentPage.value = 1
     zoomed.value = false
     chartPreview.value = false
+  },
+)
+
+watch(
+  () => props.item?.review,
+  (review) => {
+    if (review && review.added !== null) {
+      chartPreview.value = false
+      if (mobilePane.value === 'original') mobilePane.value = 'chart'
+    }
   },
 )
 
@@ -170,7 +185,7 @@ function rectH(token: UncertainToken): number {
               variant="outline"
               size="icon"
               class="min-h-11"
-              :disabled="batchIndex <= 0"
+              :disabled="busy || batchIndex <= 0"
               :aria-label="t('import.scan.review.prevItem')"
               @click="emit('navigate', -1)"
             >
@@ -189,7 +204,7 @@ function rectH(token: UncertainToken): number {
               variant="outline"
               size="icon"
               class="min-h-11"
-              :disabled="batchIndex >= batchTotal - 1"
+              :disabled="busy || batchIndex >= batchTotal - 1"
               :aria-label="t('import.scan.review.nextItem')"
               @click="emit('navigate', 1)"
             >
@@ -353,7 +368,7 @@ function rectH(token: UncertainToken): number {
         <!-- Right pane: Editable ChordPro text, live chart preview, and Lines to check -->
         <div
           :class="[
-            'min-h-0 flex-col gap-3 overflow-hidden',
+            'min-h-0 flex-col gap-3 overflow-y-auto',
             mobilePane === 'original' ? 'hidden md:flex' : 'flex',
           ]"
           data-testid="scan-review-chart-pane"
@@ -377,12 +392,21 @@ function rectH(token: UncertainToken): number {
             </Button>
           </div>
 
+          <SegmentRecovery
+            :review="item.review"
+            :retrying="accepting"
+            :disabled="busy"
+            data-testid="scan-recovery"
+            @select="emit('select-part', $event)"
+            @discard="emit('discard-part')"
+          />
           <Textarea
             :model-value="activeText"
+            :readonly="busy"
             rows="12"
             :aria-label="t('import.chartText')"
             :class="[
-              'min-h-56 flex-1 resize-none font-mono text-sm md:min-h-0',
+              'min-h-56 flex-1 resize-none font-mono text-sm md:min-h-32',
               chartPreview ? 'hidden' : 'block',
             ]"
             data-testid="scan-review-textarea"
@@ -438,11 +462,15 @@ function rectH(token: UncertainToken): number {
             v-if="item !== null"
             type="button"
             class="min-h-11"
-            :disabled="busy || activeText.trim() === ''"
+            :disabled="busy || (item.review.remaining.length === 1 && activeText.trim() === '')"
             data-testid="scan-review-accept"
             @click="emit('accept', item.id)"
           >
-            {{ t('import.scan.review.acceptToList') }}
+            {{
+              item.review.remaining.length > 1
+                ? t('import.review.retry')
+                : t('import.scan.review.acceptToList')
+            }}
           </Button>
         </div>
       </DialogFooter>
