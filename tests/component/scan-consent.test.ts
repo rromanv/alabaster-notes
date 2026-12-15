@@ -7,13 +7,13 @@ import type { runScanBatch } from '@/import/ocr/pipeline'
 import * as assets from '@/pwa/ocr-assets'
 
 // Exercise the panel's real lazy admission callbacks, without decoding images in jsdom.
-const admitted = vi.fn()
+const admitted = vi.fn<(id: string, lang: string, signal?: AbortSignal) => Promise<void>>()
 vi.mock('@/import/ocr/pipeline', () => ({
   classifyScanFile: () => Promise.resolve({ ok: true, kind: 'image' }),
   runScanBatch: async (...[items, options]: Parameters<typeof runScanBatch>) => {
     const allowed = (await options.ensureOcrReady()) && (await options.canScan())
     for (const { id } of items) {
-      if (allowed) admitted(id, options.lang)
+      if (allowed) await admitted(id, options.lang, options.signal)
       else options.onItemWaitingAssets?.(id, false)
     }
   },
@@ -45,7 +45,7 @@ async function pick() {
 }
 
 beforeEach(() => {
-  admitted.mockClear()
+  admitted.mockReset().mockResolvedValue(undefined)
   vi.spyOn(assets, 'getOcrAssetsStatus').mockResolvedValue(missing)
   vi.spyOn(assets, 'downloadOcrPacks')
 })
@@ -72,12 +72,47 @@ it('only permits explicit development use for the waiting files and selected lan
   expect(admitted).not.toHaveBeenCalled()
   await element('scan-download-confirm').trigger('click')
   await flushPromises()
-  expect(admitted).toHaveBeenCalledExactlyOnceWith('scan-1', 'spa')
+  expect(admitted).toHaveBeenCalledExactlyOnceWith('scan-1', 'spa', expect.any(AbortSignal))
   await pick()
   expect(element('scan-download-prompt').text()).toContain('5 MB')
   expect(admitted).toHaveBeenCalledOnce()
   expect(assets.downloadOcrPacks).not.toHaveBeenCalled()
   expect(wrapper.text()).not.toContain(t('import.scan.pack.available'))
+})
+
+it('warns before and during online reader startup, and cancels without reusing consent', async () => {
+  vi.stubEnv('MODE', 'development')
+  vi.stubEnv('DEV', true)
+  vi.mocked(assets.getOcrAssetsStatus).mockResolvedValue({
+    ...assets.emptyState('development'),
+    packBytes: bytes,
+  })
+  let finish!: () => void
+  admitted.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve
+    }),
+  )
+  wrapper = mountPanel()
+  await pick()
+  const warning = t('import.scan.pack.continues')
+  await vi.waitFor(() => {
+    expect(element('scan-download-prompt').text()).toContain(warning)
+  })
+  await element('scan-download-confirm').trigger('click')
+  await vi.waitFor(() => {
+    expect(admitted).toHaveBeenCalledOnce()
+  })
+  expect(wrapper.find('[data-testid="scan-download-prompt"]').exists()).toBe(false)
+  expect(wrapper.text()).toContain(warning)
+  await element('scan-cancel-btn').trigger('click')
+  expect(admitted.mock.calls[0]?.[2]?.aborted).toBe(true)
+  finish()
+  await flushPromises()
+  expect(wrapper.find('[data-testid="scan-queue"]').exists()).toBe(false)
+  await pick()
+  expect(element('scan-download-prompt').text()).toContain(warning)
+  expect(admitted).toHaveBeenCalledOnce()
 })
 
 it('requires a new click when the recheck expands the missing pack set', async () => {

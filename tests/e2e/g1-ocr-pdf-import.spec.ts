@@ -544,10 +544,35 @@ test('@webkit #49 cancelling conversion leaves the approved transfer running; ca
     await expect(page.getByTestId('scan-queue')).toBeHidden()
     await expect(page.getByTestId('scan-download-progress')).toBeVisible()
     await expect(page.getByTestId('scan-pack-eng-ready')).toBeHidden()
+    await expect(page.getByTestId('import-scan-files-btn')).toBeEnabled()
+    await expect(files).toBeEnabled()
+    const authorized = proxy.requests(readerPath)
+    await files.setInputFiles([
+      { ...photo, name: 'new-sample.png' },
+      {
+        name: 'shipping.pdf',
+        mimeType: 'application/pdf',
+        buffer: buildSelectablePdf('BT /F1 18 Tf 72 690 Td (Warehouse shipping labels) Tj ET'),
+      },
+    ])
+    await expect(page.getByTestId('scan-item-ready')).toContainText('shipping.pdf')
+    await expect(page.getByTestId('scan-item-ready')).toContainText(
+      tEn('import.scan.source.pdfText'),
+    )
+    await expect(page.getByTestId('scan-item-waiting-assets')).toContainText('new-sample.png')
+    await expect(page.getByTestId('scan-queue')).not.toContainText('office.png')
+    await expect(page.getByTestId('scan-download-progress')).toBeVisible()
+    await expect(page.getByTestId('scan-pack-spa-download')).toBeDisabled()
+    expect(proxy.requests(readerPath)).toEqual(authorized)
+    await page.getByTestId('scan-item-ready').getByTestId('scan-item-discard-btn').click()
   } finally {
     proxy.release()
   }
   await expect(page.getByTestId('scan-pack-eng-ready')).toBeVisible()
+  await expect(page.getByTestId('scan-retry')).toBeEnabled()
+  await expect(page.getByTestId('scan-queue').locator('li')).toHaveCount(1)
+  await expect(page.getByTestId('scan-item-waiting-assets')).toContainText('new-sample.png')
+  await page.getByTestId('scan-retry-cancel').click()
   await expect(page.getByTestId('scan-queue')).toBeHidden()
   await expect(page.getByTestId('scan-import-panel')).toHaveAttribute('data-temp-url-count', '0')
   expect(proxy.requests((path) => path.endsWith('/eng.traineddata.gz'))).toHaveLength(1)

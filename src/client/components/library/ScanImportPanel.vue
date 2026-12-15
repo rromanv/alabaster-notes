@@ -74,8 +74,9 @@ const queue = reactive<ScanQueueItem[]>([])
 const intakeErrors = ref<string[]>([])
 const bannerError = ref<string | null>(null)
 const selectedLang = ref<ScanLanguageChoice>(currentLocale.value === 'es' ? 'spa' : 'eng')
-const processing = ref(false)
-const classifying = ref(false)
+const batch = shallowRef<{ controller: AbortController; developmentOptIn: boolean } | null>(null)
+const processing = computed(() => batch.value !== null)
+const classification = shallowRef<readonly File[] | null>(null)
 let resumeQueued = false
 const downloading = ref(false)
 const downloadProgress = ref<OcrDownloadProgress | null>(null)
@@ -84,14 +85,14 @@ const changingPacks = ref(false)
 const acceptance = ref<AbortController | null>(null)
 const accepting = computed(() => acceptance.value !== null)
 const reviewLocked = computed(() => props.disabled || accepting.value)
-const busy = computed(
+const intakeLocked = computed(
   () =>
     reviewLocked.value ||
-    classifying.value ||
+    classification.value !== null ||
     processing.value ||
-    changingPacks.value ||
-    downloading.value,
+    (changingPacks.value && !downloading.value),
 )
+const busy = computed(() => intakeLocked.value || downloading.value)
 const lastAttempt = ref<{ added: number; remaining: number } | null>(null)
 let generation = 0
 const reviewId = ref<string | null>(null)
@@ -100,7 +101,6 @@ const assetsStatus = shallowRef<OcrAssetsState>(emptyState('checking'))
 let statusVersion = 0
 
 let nextScanId = 0
-let batchAbort: AbortController | null = null
 let downloadAbort: AbortController | null = null
 let mounted = true
 
@@ -136,7 +136,7 @@ const selectedMissingBytes = computed(() => {
 
 const readyItems = computed(() => queue.filter((item) => item.status === 'ready'))
 const hasPending = computed(
-  () => classifying.value || queue.some((item) => item.status !== 'failed'),
+  () => classification.value !== null || queue.some((item) => item.status !== 'failed'),
 )
 const waitingItems = computed(() => queue.filter((item) => item.status === 'waiting-assets'))
 const statusMessage = computed(() => {
@@ -265,18 +265,17 @@ function releaseItem(id: string): void {
 
 function cancelAndReleaseAll(): void {
   generation += 1
-  classifying.value = false
+  classification.value = null
   resumeQueued = false
   acceptance.value?.abort()
   acceptance.value = null
   lastAttempt.value = null
   statusVersion++
   assetsStatus.value = emptyState('checking')
-  batchAbort?.abort()
-  batchAbort = null
+  batch.value?.controller.abort()
+  batch.value = null
   downloadAbort?.abort()
   downloadAbort = null
-  processing.value = false
   downloading.value = false
   downloadProgress.value = null
   changingPacks.value = false
@@ -393,7 +392,7 @@ async function downloadLanguage(choice: ScanLanguageChoice, forWaiting = false):
   }
   if (
     generation === started &&
-    ids.length &&
+    waitingItems.value.some((item) => ids.includes(item.id)) &&
     isLanguageAvailableOffline(selectedLang.value, assetsStatus.value)
   ) {
     await processPending(ids)
@@ -418,7 +417,7 @@ async function removeLanguage(lang: 'eng' | 'spa'): Promise<void> {
 
 // An explicit request may finish classification or pack setup during another admission.
 // Only resume queued inputs, never scans still waiting for download consent.
-watch(busy, (locked) => {
+watch(intakeLocked, (locked) => {
   if (!locked && resumeQueued) void processPending()
 })
 
@@ -429,23 +428,23 @@ async function processPending(
   for (const item of queue) {
     if (item.status === 'waiting-assets' && ids.includes(item.id)) item.status = 'queued'
   }
-  resumeQueued = busy.value
+  resumeQueued = intakeLocked.value
   if (resumeQueued) return
   const targets = queue.filter((item) => item.file !== null && item.status === 'queued')
   if (targets.length === 0) return
 
   const lang = selectedLang.value
-  processing.value = true
   bannerError.value = null
   const controller = new AbortController()
-  batchAbort = controller
+  const activeBatch = { controller, developmentOptIn }
+  batch.value = activeBatch
 
   try {
     const { runScanBatch } = await import('@/import/ocr/pipeline')
     if (!mounted || controller.signal.aborted) return
     let admission: OcrAssetsState | null = null
     const current = (): boolean =>
-      batchAbort === controller && !controller.signal.aborted && selectedLang.value === lang
+      batch.value === activeBatch && !controller.signal.aborted && selectedLang.value === lang
     await runScanBatch(
       targets.flatMap((item) =>
         item.file === null ? [] : [{ id: item.id, kind: item.kind, file: item.file }],
@@ -455,6 +454,8 @@ async function processPending(
         registry,
         signal: controller.signal,
         ensureOcrReady: async () => {
+          // New scans wait for retry without superseding the transfer's status or consent.
+          if (downloading.value) return false
           scanBlock.value = null
           admission = await refreshAssetsStatus()
           if (!current() || !admission) return false
@@ -531,10 +532,7 @@ async function processPending(
       },
     )
   } finally {
-    if (batchAbort === controller) {
-      batchAbort = null
-      processing.value = false
-    }
+    if (batch.value === activeBatch) batch.value = null
     syncTempCount()
   }
 }
@@ -543,21 +541,20 @@ async function onFilesPicked(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const picked = [...(input.files ?? [])]
   input.value = ''
-  if (picked.length === 0 || busy.value) return
+  if (picked.length === 0 || intakeLocked.value) return
 
-  const started = generation
-  classifying.value = true
+  classification.value = picked
   try {
-    await classifyFiles(picked, started)
+    await classifyFiles(picked)
   } finally {
-    if (started === generation) {
-      classifying.value = false
+    if (classification.value === picked) {
+      classification.value = null
       await processPending()
     }
   }
 }
 
-async function classifyFiles(picked: File[], started: number): Promise<void> {
+async function classifyFiles(picked: readonly File[]): Promise<void> {
   lastAttempt.value = null
   bannerError.value = null
   const errors: string[] = []
@@ -568,7 +565,7 @@ async function classifyFiles(picked: File[], started: number): Promise<void> {
   }
 
   const { classifyScanFile } = await import('@/import/ocr/pipeline')
-  if (started !== generation) return
+  if (classification.value !== picked) return
 
   let added = 0
   let overflowed = false
@@ -579,7 +576,7 @@ async function classifyFiles(picked: File[], started: number): Promise<void> {
       continue
     }
     const check = await classifyScanFile(file)
-    if (started !== generation) return
+    if (classification.value !== picked) return
     if (!check.ok) {
       errors.push(
         format(
@@ -635,9 +632,9 @@ function onConfirmDownloadAndConvert(): void {
 }
 
 function cancelConversion(): void {
-  batchAbort?.abort()
-  batchAbort = null
-  processing.value = false
+  classification.value = null
+  batch.value?.controller.abort()
+  batch.value = null
   resumeQueued = false
   for (const item of [...queue]) {
     if (item.status !== 'ready' && item.status !== 'failed') releaseItem(item.id)
@@ -775,7 +772,7 @@ defineExpose({
         tabindex="-1"
         :aria-label="t('import.scan.takePhoto')"
         class="sr-only"
-        :disabled="busy"
+        :disabled="intakeLocked"
         data-testid="import-scan-camera"
         @change="onFilesPicked"
       />
@@ -787,14 +784,14 @@ defineExpose({
         tabindex="-1"
         :aria-label="t('import.scan.chooseFiles')"
         class="sr-only"
-        :disabled="busy"
+        :disabled="intakeLocked"
         data-testid="import-scan-files"
         @change="onFilesPicked"
       />
       <Button
         type="button"
         class="min-h-11"
-        :disabled="busy"
+        :disabled="intakeLocked"
         data-testid="import-scan-camera-btn"
         @click="cameraInput?.click()"
       >
@@ -805,7 +802,7 @@ defineExpose({
         type="button"
         variant="outline"
         class="min-h-11"
-        :disabled="busy"
+        :disabled="intakeLocked"
         data-testid="import-scan-files-btn"
         @click="filesInput?.click()"
       >
@@ -1017,6 +1014,9 @@ defineExpose({
                 : t('import.scan.prompt.body')
             }}
           </p>
+          <p v-if="assetsStatus.kind === 'development'" class="text-sm text-muted-foreground">
+            {{ t('import.scan.pack.continues') }}
+          </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <Button
@@ -1042,6 +1042,10 @@ defineExpose({
         </div>
       </div>
     </Alert>
+
+    <p v-if="batch?.developmentOptIn" class="text-sm text-muted-foreground">
+      {{ t('import.scan.pack.continues') }}
+    </p>
 
     <!-- Download progress indicator (announced via LiveRegion below) -->
     <div
