@@ -40,7 +40,8 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
   function acceptStored(saved = false): void {
     clearTimeout(timer)
     base = state.stored
-    if (!saved) state.text = base.notes ?? ''
+    // A revert or cancelled composition may still have a separator at the caret.
+    if ((state.text.trim() || null) !== base.notes) state.text = base.notes ?? ''
     state.dirty = false
     state.conflict = false
     state.failure = null
@@ -71,9 +72,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
   function schedule(): void {
     if (state.saving || state.composing) return
     if ((state.text.trim() || null) === state.stored.notes) {
-      state.dirty = false
-      state.conflict = false
-      state.failure = null
+      acceptStored()
     } else if (base.notes !== state.stored.notes) {
       state.conflict = true
     } else if (!state.conflict && !state.failure) {

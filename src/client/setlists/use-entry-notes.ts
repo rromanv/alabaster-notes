@@ -49,6 +49,8 @@ export function useEntryNotes(
   let movement = 0
   let lastPop: { path: string; delta: number } | null = null
   let restoreAfterPop = 0
+  let restoring: Promise<void> | null = null
+  let restored: (() => void) | null = null
   onScopeDispose(
     history.listen((path, _from, info) => {
       movement += info.delta
@@ -56,11 +58,28 @@ export function useEntryNotes(
     }),
   )
   useEventListener(window, 'popstate', () => {
+    restored?.()
+    restored = null
+    restoring = null
     if (restoreAfterPop) {
       history.go(restoreAfterPop, false)
       restoreAfterPop = 0
     }
   })
+
+  // A cancelled Back has already moved the browser. A superseding link must
+  // push/replace from the original detail slot, not from the Back destination.
+  function restoreForLink(): Promise<void> | null {
+    if (!movement || restoring) return restoring
+    history.go(-movement, false)
+    movement = 0
+    // Memory history moves synchronously and does not dispatch popstate.
+    if (typeof history.state.position !== 'number') return null
+    restoring = new Promise((resolve) => {
+      restored = resolve
+    })
+    return restoring
+  }
 
   function reset(): void {
     for (const cue of notes.values()) cue.dispose()
@@ -102,13 +121,23 @@ export function useEntryNotes(
     { immediate: true, flush: 'sync' },
   )
 
-  async function flush(retry = false): Promise<boolean> {
+  async function flush(reason: 'action' | 'retry' | 'hidden' = 'action'): Promise<boolean> {
+    // Blur finalizes native IME input before the hold makes the field readonly.
+    // A background flush must never commit a candidate still being composed.
+    if (reason === 'action') {
+      for (const [id, cue] of notes) {
+        if (!cue.state.composing) continue
+        document.getElementById(`entry-notes-${id}`)?.blur()
+        cue.endComposition()
+      }
+    }
     const current = [...notes.values()]
-    await Promise.all(current.map((cue) => (retry ? cue.retry() : cue.flush())))
+    await Promise.all(current.map((cue) => (reason === 'retry' ? cue.retry() : cue.flush())))
     return !disposed && !dirty.value
   }
 
   function focusUnresolved(): void {
+    if (disposed) return
     const row = rows.value.find(({ cue }) => cue.state.dirty)
     if (row) {
       row.cue.focus()
@@ -126,23 +155,27 @@ export function useEntryNotes(
   }
 
   async function retryLeave(): Promise<void> {
-    if (!canRetry.value || retrying.value) return
+    if (!decide || !canRetry.value || retrying.value) return
+    const decision = decide
     retryFailed.value = false
     retrying.value = true
-    const saved = await flush(true)
+    const saved = await flush('retry')
+    if (decision !== decide) return
     retrying.value = false
     if (saved) answer(true)
     else retryFailed.value = true
   }
 
-  async function mayLeave(): Promise<boolean> {
-    if (await flush()) return true
-    if (disposed) return false
-    retryFailed.value = false
-    asking.value = true
-    return new Promise((resolve) => {
-      decide = resolve
+  function mayLeave(): Promise<boolean> {
+    const pending: Promise<boolean> = flush().then((saved) => {
+      if (saved || disposed || departure !== pending) return saved
+      retryFailed.value = false
+      asking.value = true
+      return new Promise<boolean>((resolve) => {
+        decide = resolve
+      })
     })
+    return pending
   }
 
   // Vue Router supersedes earlier destinations before entering this guard. Share
@@ -151,18 +184,21 @@ export function useEntryNotes(
     heldFor = to
     leaving.value = true
     staying.value = false
-    const pop = lastPop
+    const pop = lastPop?.path === to.fullPath ? lastPop : null
     lastPop = null
     departure ??= mayLeave()
     const leave = await departure
     // Superseded guards must cancel, not abort: aborting each one schedules
     // concurrent history.go calls, which WebKit can coalesce into a single step.
-    if (heldFor !== to || leave) return true
+    if (heldFor !== to) return true
+    if (!pop) {
+      await restoreForLink()
+      return heldFor !== to || leave
+    }
+    if (leave) return true
     // Router undoes only the last aborted pop. Restore any preceding cancelled
     // movements after its popstate, without prompting for the same notes again.
-    const undo = pop?.path === to.fullPath ? pop.delta : 0
-    if (undo) restoreAfterPop = undo - movement
-    else if (movement) history.go(-movement, false)
+    if (pop.delta) restoreAfterPop = pop.delta - movement
     return false
   }
   function release(to: RouteLocationNormalized): void {
@@ -173,10 +209,19 @@ export function useEntryNotes(
     leaving.value = false
   }
   onBeforeRouteLeave(guard)
-  onBeforeRouteUpdate((to) => {
+  onBeforeRouteUpdate(async (to) => {
     if (to.params.setlistId !== setlistId.value) return guard(to)
-    movement = 0
+    // Forward can return to this editor while Back is still flushing or asking.
+    // Supersede that guard before settling it so the router cancels its pop.
+    heldFor = to
+    departure = null
+    retrying.value = false
+    answer(false)
+    restoreAfterPop = 0
+    const fromHistory = lastPop?.path === to.fullPath
     lastPop = null
+    if (!fromHistory) await restoreForLink()
+    movement = 0
     return true
   })
   onScopeDispose(router.afterEach(release))
@@ -190,7 +235,7 @@ export function useEntryNotes(
     if (dirty.value) event.preventDefault()
   })
   useEventListener(document, 'visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && dirty.value && !leaving.value) void flush()
+    if (document.visibilityState === 'hidden' && dirty.value && !leaving.value) void flush('hidden')
   })
   watch(
     () => readiness.resuming || readiness.libraryStorage !== null,
@@ -202,7 +247,9 @@ export function useEntryNotes(
   )
   onScopeDispose(() => {
     disposed = true
+    restored?.()
     decide?.(false)
+    decide = null
     reset()
   })
 

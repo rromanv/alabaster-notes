@@ -411,7 +411,9 @@ async function onToggleArchived(): Promise<void> {
 }
 
 async function prepareSnapshot(): Promise<boolean> {
-  if (await flush()) return true
+  const saved = await flush()
+  if (disposed) return false
+  if (saved) return true
   snapshotBlocked.value = true
   exportPanel.value?.reset()
   focusUnresolved()

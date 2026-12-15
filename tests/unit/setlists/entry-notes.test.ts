@@ -23,22 +23,36 @@ describe('entry notes', () => {
     expect(cue.state.dirty).toBe(false)
   })
 
-  it('does not flag an unsaved edit after a failed write when the user already reverted', async () => {
+  it.each(['Original', 'Original '])('keeps %j after a failed write', async (text) => {
     const delay = deferred<{ kind: 'failed' }>()
     const cue = createEntryNotes(initial, () => delay.promise)
     cue.edit('Temporary')
     const pending = cue.flush()
     await Promise.resolve()
     expect(cue.state.saving).toBe(true)
-    cue.edit(initial.notes)
+    cue.edit(text)
     delay.resolve({ kind: 'failed' })
     await pending
     expect(cue.state).toMatchObject({
       dirty: false,
       failure: null,
       saved: false,
-      text: initial.notes,
+      text,
     })
+  })
+
+  it('keeps separators on cancelled composition unless the saved notes changed', () => {
+    const cue = createEntryNotes(initial, () => Promise.resolve({ kind: 'failed' }))
+    cue.edit('Original ')
+    cue.beginComposition()
+    cue.edit('Original candidate')
+    cue.observe({ rev: 2, notes: 'Original' })
+    cue.endComposition('Original ')
+    expect(cue.state).toMatchObject({ dirty: false, saved: false, text: 'Original ' })
+    cue.beginComposition()
+    cue.observe({ rev: 3, notes: 'Updated elsewhere' })
+    cue.endComposition('Original ')
+    expect(cue.state).toMatchObject({ dirty: false, saved: false, text: 'Updated elsewhere' })
   })
 
   it.each(['More typing', 'Original'])(
