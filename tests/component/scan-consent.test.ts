@@ -3,16 +3,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import ScanImportPanel from '@/components/library/ScanImportPanel.vue'
 import { t } from '@/copy/en'
-import type { runScanBatch } from '@/import/ocr/pipeline'
+import type { classifyScanFile, runScanBatch } from '@/import/ocr/pipeline'
 import * as assets from '@/pwa/ocr-assets'
+
+import { deferred } from '../support/idb'
 
 // Exercise the panel's real lazy admission callbacks, without decoding images in jsdom.
 const admitted = vi.fn<(id: string, lang: string, signal?: AbortSignal) => Promise<void>>()
-const classify = vi.hoisted(() =>
-  vi.fn<
-    () => Promise<{ ok: true; kind: 'image' } | { ok: false; reason: 'dimensions' | 'header' }>
-  >(),
-)
+const classify = vi.hoisted(() => vi.fn<typeof classifyScanFile>())
 vi.mock('@/import/ocr/pipeline', () => ({
   classifyScanFile: classify,
   runScanBatch: async (...[items, options]: Parameters<typeof runScanBatch>) => {
@@ -58,20 +56,71 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   wrapper.unmount()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
 })
 
-it.each(['dimensions', 'header'] as const)(
+it.each(['cancel', 'switch', 'pagehide', 'unmount'])(
+  'aborts classification before the first row on %s without admitting stale picks',
+  async (action) => {
+    const held = deferred<{ ok: true; kind: 'image' }>()
+    classify.mockReturnValueOnce(held.promise)
+    wrapper = mountPanel()
+    await pick()
+    const signal = classify.mock.calls[0]?.[1]
+    expect(element('import-scan-files').element.matches(':disabled')).toBe(true)
+    expect(wrapper.find('[data-testid="scan-queue"]').exists()).toBe(false)
+    if (action === 'cancel') await element('scan-cancel-btn').trigger('click')
+    if (action === 'switch') await wrapper.setProps({ sessionKey: 'different' })
+    if (action === 'pagehide') {
+      window.dispatchEvent(new Event('pagehide'))
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+      await flushPromises()
+    }
+    if (action === 'unmount') wrapper.unmount()
+    expect(signal?.aborted).toBe(true)
+    if (action !== 'unmount') {
+      expect(element('import-scan-files').element.matches(':disabled')).toBe(false)
+      await pick()
+    }
+    held.resolve({ ok: true, kind: 'image' })
+    await flushPromises()
+    if (action !== 'unmount') {
+      expect(wrapper.findAll('[data-testid="scan-item-waiting-assets"]')).toHaveLength(1)
+      expect(element('scan-failure-status').text()).toBe('')
+    }
+    expect(admitted).not.toHaveBeenCalled()
+    expect(assets.downloadOcrPacks).not.toHaveBeenCalled()
+  },
+)
+
+it('only promises selectable PDFs when a native worker is available', async () => {
+  vi.mocked(assets.getOcrAssetsStatus).mockResolvedValue(assets.emptyState('unsupported'))
+  vi.stubGlobal('Worker', undefined)
+  wrapper = mountPanel()
+  await flushPromises()
+  expect(wrapper.text()).not.toContain(t('import.scan.pack.unsupported'))
+  expect(wrapper.text()).toContain(t('import.scan.pack.noWorker'))
+  vi.stubGlobal('Worker', vi.fn())
+  await wrapper.setProps({ sessionKey: 'other' })
+  await flushPromises()
+  expect(wrapper.text()).toContain(t('import.scan.pack.unsupported'))
+})
+
+it.each([
+  ['dimensions', 'import.scan.error.dimensions'],
+  ['header', 'import.scan.error.header'],
+  ['unreadable', 'import.scan.error.fileAccess'],
+  ['timeout', 'import.scan.error.timeout'],
+] as const)(
   'announces repeated %s rejections without crossing session changes',
-  async (reason) => {
+  async (reason, key) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     classify.mockResolvedValue({ ok: false, reason })
     wrapper = mountPanel()
     const live = element('scan-failure-status')
-    const message = t(
-      reason === 'dimensions' ? 'import.scan.error.dimensions' : 'import.scan.error.header',
-    )
+    const message = t(key)
     expect(live.attributes('role')).toBe('status')
     expect(live.classes()).toContain('sr-only')
     for (let index = 0; index < 2; index++) {

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
 import { t as tEn } from '../../src/client/copy/en.ts'
+import { t as tEs } from '../../src/client/copy/es.ts'
 
 import { AccessProxy, signedIn } from './support/access-proxy.ts'
 import {
@@ -8,6 +9,7 @@ import {
   enrollAlice,
   launch,
   newProfile,
+  openSettings,
   removeProfile,
   type AppSession,
 } from './support/app.ts'
@@ -535,6 +537,126 @@ test('@webkit #50 releases only the failed PDF resources on crash, cancel and re
   await page.getByTestId('scan-clear-all-btn').click()
   await expect(panel).toHaveAttribute('data-temp-url-count', '0')
   expect(proxy.requests(readerPath)).toHaveLength(0)
+})
+
+test('@webkit #50 cancels either stalled header read before a row and safely retries', async () => {
+  session = await launch(profile)
+  const { page } = session
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.name))
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+  const picker = page.getByTestId('import-scan-files')
+  const queue = page.getByTestId('scan-queue')
+  const panel = page.getByTestId('scan-import-panel')
+  for (const read of [1, 2]) {
+    await picker.evaluate((input: HTMLInputElement, hold) => {
+      const marker = document.documentElement.dataset
+      const picked = new DataTransfer()
+      const photo = new File(
+        [new Uint8Array([255, 216, 255, 192, 0, 11, 8, 0, 8, 0, 8, 1, 1, 17, 0])],
+        'pending.jpg',
+      )
+      let count = 0
+      const slice = photo.slice.bind(photo)
+      photo.slice = (...args) => {
+        const bytes = slice(...args)
+        marker.reads = String(++count)
+        if (count === hold) {
+          const load = bytes.arrayBuffer.bind(bytes)
+          bytes.arrayBuffer = async () => {
+            marker.held = String(hold)
+            await new Promise<void>((resolve) => {
+              window.addEventListener(
+                'finish-header',
+                () => {
+                  resolve()
+                },
+                { once: true },
+              )
+            })
+            const result = await load()
+            marker.released = String(hold)
+            return result
+          }
+        }
+        return bytes
+      }
+      picked.items.add(photo)
+      picked.items.add(new File(['%PDF-'], 'stale.pdf'))
+      input.files = picked.files
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    }, read)
+    await expect(page.locator('html')).toHaveAttribute('data-held', String(read))
+    await expect(queue).toHaveCount(0)
+    await expect(picker).toBeDisabled()
+    await page.getByTestId('scan-cancel-btn').click()
+    await expect(picker).toBeEnabled()
+    await picker.setInputFiles({
+      name: 'healthy.pdf',
+      mimeType: 'application/pdf',
+      buffer: buildSelectablePdf('BT /F1 12 Tf 72 730 Td (Office order 42) Tj ET'),
+    })
+    await expect(page.getByTestId('scan-item-ready')).toContainText('healthy.pdf')
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('finish-header'))
+    })
+    await expect(page.locator('html')).toHaveAttribute('data-released', String(read))
+    await page.getByTestId('scan-item-review-btn').click()
+    await expect(page.getByTestId('scan-review-textarea')).toHaveValue(/Office order 42/)
+    await page.keyboard.press('Escape')
+    await expect(page.locator('html')).toHaveAttribute('data-reads', String(read))
+    await expect(queue.locator('li')).toHaveCount(1)
+    await expect(panel).toHaveAttribute('data-temp-url-count', '1')
+    await expect(page.getByTestId('scan-failure-status')).toBeEmpty()
+    await page.getByTestId('scan-clear-all-btn').click()
+    await expect(panel).toHaveAttribute('data-temp-url-count', '0')
+  }
+  expect(errors).toEqual([])
+})
+
+test('@webkit #50 keeps both PDF review panes operable in short landscape windows', async () => {
+  session = await launch(profile)
+  const { page } = session
+  await enrollAlice(page, proxy.origin)
+  await openSettings(page)
+  await page.getByTestId('settings-language-es').click()
+  await expect(page.locator('html')).toHaveAttribute('lang', 'es')
+  await page.goto(`${proxy.origin}/import`)
+  await page.setViewportSize({ width: 667, height: 375 })
+  await page.getByTestId('import-scan-files').setInputFiles(
+    [1, 2].map((number) => ({
+      name: `Office inventory and supplies for warehouse number ${number} December 2026 monthly labels.pdf`,
+      mimeType: 'application/pdf',
+      buffer: buildSelectablePdf('BT /F1 12 Tf 72 730 Td (Office order 42) Tj ET'),
+    })),
+  )
+  const reviews = page.getByTestId('scan-item-review-btn')
+  await expect(reviews).toHaveCount(2)
+  await reviews.first().click()
+  const dialog = page.getByTestId('scan-review-dialog')
+  await expect(dialog.getByText(tEs('import.scan.pdfWarning'))).toBeInViewport()
+  await expect(page.getByTestId('scan-review-batch-nav')).toBeVisible()
+  const image = page.getByTestId('scan-review-image')
+  const editor = page.getByTestId('scan-review-textarea')
+  const modes = page.getByTestId('scan-review-mobile-pane')
+  await image.scrollIntoViewIfNeeded()
+  await expect(image).toBeInViewport({ ratio: 0.1 })
+  await modes.getByText(tEs('import.scan.review.pane.original'), { exact: true }).click()
+  await dialog.getByRole('button', { name: tEs('import.scan.review.zoomIn') }).click()
+  await expect(
+    dialog.getByRole('button', { name: tEs('import.scan.review.fitView') }),
+  ).toBeVisible()
+  await modes.getByText(tEs('import.scan.review.pane.chart')).click()
+  await editor.click()
+  await expect(editor).toBeInViewport({ ratio: 0.5 })
+  await editor.fill('Office order 43')
+  await dialog.getByRole('button', { name: tEs('import.scan.review.nextItem') }).click()
+  await expect(editor).toHaveValue(/Office order 42/)
+  await dialog.getByRole('button', { name: tEs('import.scan.review.prevItem') }).click()
+  await expect(editor).toHaveValue('Office order 43')
+  await page.getByTestId('scan-review-accept').click()
+  await expect(reviews).toHaveCount(1)
 })
 
 test('@webkit #50 rejects unsafe dimensions, repeats feedback and preserves review at the limit', async () => {

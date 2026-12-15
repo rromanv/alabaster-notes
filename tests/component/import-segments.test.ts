@@ -1,4 +1,4 @@
-import { DOMWrapper } from '@vue/test-utils'
+import { DOMWrapper, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { format, t } from '@/copy/en'
@@ -364,6 +364,41 @@ it('processes a scan classified during a slow paste check without another file p
   expect(cards()).toHaveLength(2)
   expect(revoke).toHaveBeenCalledOnce()
 })
+
+it.each(['close', 'switch'])(
+  'defers a later failure while reviewing and handles %s without stale speech',
+  async (action) => {
+    const later = deferred()
+    holdSecond = later.promise
+    await pick('office inventory', 'exhausted')
+    await vi.waitFor(() => {
+      expect(element('scan-item-processing').exists()).toBe(true)
+    })
+    await click('scan-item-review-btn')
+    expect(element('scan-review-dialog').exists()).toBe(true)
+    // The account switch also waits on zero-delay timers between database reads.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    try {
+      later.release()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(150)
+      expect(element('scan-item-failed').text()).toContain(t('import.scan.error.previewFull'))
+      expect(element('scan-failure-status').text()).toBe('')
+      if (action === 'close') {
+        app.wrapper.getComponent({ name: 'ScanReviewDialog' }).vm.$emit('update:open', false)
+        await vi.advanceTimersByTimeAsync(150)
+        expect(element('scan-failure-status').text()).toContain(t('import.scan.error.previewFull'))
+      } else {
+        await app.switchTo(BOB)
+        await vi.advanceTimersByTimeAsync(150)
+        expect(element('scan-failure-status').text()).toBe('')
+        expect(app.wrapper.text()).not.toContain('sample-2.pdf')
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
 
 it('keeps early scans editable and individually actionable while a later scan is processing', async () => {
   const later = deferred()

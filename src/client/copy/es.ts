@@ -1634,6 +1634,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'No se pudieron confirmar los idiomas de escaneo en este dispositivo. Intenta de nuevo.',
   'import.scan.pack.unsupported':
     'Este navegador no puede leer imágenes ni PDF escaneados. Aún puedes importar PDF con texto seleccionable.',
+  'import.scan.pack.noWorker':
+    'Este navegador no puede leer imágenes ni archivos PDF. Importa texto sin formato.',
   'import.scan.pack.detached':
     'Esta ventana aún no está conectada al escaneo sin conexión. Termina cualquier revisión primero y luego recarga: recargar borra los escaneos temporales.',
   'import.scan.pack.outdated':
@@ -1684,6 +1686,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.error.type': '{name}: elige un archivo PNG, JPEG, WebP, BMP, GIF o PDF.',
   'import.scan.error.tooLarge': '{name}: este archivo supera los 20 MB.',
   'import.scan.error.named': '{name}: {reason}',
+  'import.scan.error.fileAccess':
+    'No se pudo abrir este archivo. Comprueba que esté disponible en este dispositivo y vuelve a elegirlo.',
   'import.scan.error.dimensions':
     'Esta imagen supera los 8192 píxeles en un lado o los 36 MP en total. Elige una foto más pequeña o una captura de pantalla.',
   'import.scan.error.header':

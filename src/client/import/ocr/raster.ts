@@ -242,7 +242,7 @@ async function drawPhoto(
 }
 
 export async function prepareImage(file: Blob, options: RasterOptions) {
-  const expected = await imageSize(file)
+  const expected = await imageSize(file, options.signal)
   const size = scaled(expected, MAX_OCR_IMAGE_DIM)
   const budget = options.registry.remainingBytes()
   previewSize(size, budget)

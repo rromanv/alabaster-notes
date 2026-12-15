@@ -1605,6 +1605,7 @@ export const proposed = {
   'import.scan.pack.unavailable': 'Couldn’t confirm scan languages on this device. Try again.',
   'import.scan.pack.unsupported':
     'This browser can’t read images or scanned PDFs. You can still import PDFs with selectable text.',
+  'import.scan.pack.noWorker': 'This browser can’t read images or PDFs. Import plain text instead.',
   'import.scan.pack.detached':
     'This window isn’t connected to offline scan support yet. Finish any review first, then reload — reloading clears temporary scans.',
   'import.scan.pack.outdated':
@@ -1655,6 +1656,8 @@ export const proposed = {
   'import.scan.error.type': '{name}: choose a PNG, JPEG, WebP, BMP, GIF, or PDF file.',
   'import.scan.error.tooLarge': '{name}: this file is larger than 20 MB.',
   'import.scan.error.named': '{name}: {reason}',
+  'import.scan.error.fileAccess':
+    'Couldn’t open this file. Make sure it’s available on this device, then choose it again.',
   'import.scan.error.dimensions':
     'This image exceeds 8192 pixels on one side or 36 MP in total. Choose a smaller photo or screenshot.',
   'import.scan.error.header':

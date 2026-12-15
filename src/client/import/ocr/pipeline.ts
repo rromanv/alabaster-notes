@@ -2,7 +2,7 @@ import type { ScanLanguageChoice } from '@/pwa/ocr-assets'
 
 import { alignPagesToChordPro } from './align'
 import { checkAbort } from './guard'
-import { imageSize } from './image-header'
+import { imageSize, readHeaderSlice } from './image-header'
 import { createLocalOcrSession, type LocalOcrSession, type OcrProgressEvent } from './ocr-worker'
 import { extractPdfFile } from './pdf-extract'
 import { prepareImage } from './raster'
@@ -64,40 +64,42 @@ function hasImageMagic(head: Uint8Array): boolean {
 
 export type ClassifiedScanFile =
   | { readonly ok: true; readonly kind: ScanInputKind }
-  | { readonly ok: false; readonly reason: 'type' | 'tooLarge' | 'dimensions' | 'header' }
+  | {
+      readonly ok: false
+      readonly reason:
+        'type' | 'tooLarge' | 'dimensions' | 'header' | 'unreadable' | 'timeout' | 'cancelled'
+    }
 
 /** Validates file size, extension, and header magic bytes before admitting into the scan queue. */
-export async function classifyScanFile(file: File): Promise<ClassifiedScanFile> {
+export async function classifyScanFile(
+  file: File,
+  signal?: AbortSignal,
+): Promise<ClassifiedScanFile> {
   if (file.size <= 0) return { ok: false, reason: 'type' }
   if (file.size > MAX_SCAN_FILE_BYTES) return { ok: false, reason: 'tooLarge' }
   const ext = extensionOf(file.name)
-  const head = new Uint8Array(
-    await file
-      .slice(0, 16)
-      .arrayBuffer()
-      .catch(() => new ArrayBuffer(0)),
-  )
-  if (!head.length) return { ok: false, reason: 'header' }
-
-  if (ext === '.pdf' || file.type === 'application/pdf') {
-    return hasPdfMagic(head) ? { ok: true, kind: 'pdf' } : { ok: false, reason: 'type' }
-  }
-  if (IMAGE_EXTENSIONS.has(ext) || file.type.startsWith('image/')) {
-    if (!hasImageMagic(head)) return { ok: false, reason: 'type' }
-    try {
-      await imageSize(file)
-      return { ok: true, kind: 'image' }
-    } catch (error) {
-      return {
-        ok: false,
-        reason:
-          error instanceof ScanExtractionError && error.reason === 'dimensions'
-            ? 'dimensions'
-            : 'header',
-      }
+  const started = performance.now()
+  try {
+    const head = new Uint8Array(await readHeaderSlice(file, 0, 16, started, signal))
+    if (ext === '.pdf' || file.type === 'application/pdf') {
+      return hasPdfMagic(head) ? { ok: true, kind: 'pdf' } : { ok: false, reason: 'type' }
     }
+    if ((IMAGE_EXTENSIONS.has(ext) || file.type.startsWith('image/')) && hasImageMagic(head)) {
+      await imageSize(file, signal, started)
+      return { ok: true, kind: 'image' }
+    }
+    return { ok: false, reason: 'type' }
+  } catch (error) {
+    const reason = error instanceof ScanExtractionError ? error.reason : 'unreadable'
+    if (
+      reason === 'dimensions' ||
+      reason === 'header' ||
+      reason === 'timeout' ||
+      reason === 'cancelled'
+    )
+      return { ok: false, reason }
+    return { ok: false, reason: 'unreadable' }
   }
-  return { ok: false, reason: 'type' }
 }
 
 export interface ProcessScanInput {

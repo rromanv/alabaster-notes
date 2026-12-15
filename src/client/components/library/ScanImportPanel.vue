@@ -23,10 +23,12 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { currentLocale, format, formatNumber, t, type CopyKey } from '@/copy'
 import type { Flag } from '@/import/convert'
 import { ocrFlagsFromTokens } from '@/import/ocr/align'
+import { bounded, checkAbort } from '@/import/ocr/guard'
 import { TempAssetRegistry } from '@/import/ocr/temp-registry'
 import {
   MAX_PDF_PAGES,
   MAX_SCAN_BATCH_FILES,
+  ScanExtractionError,
   type ScanErrorReason,
   type ScanQueueItem,
 } from '@/import/ocr/types'
@@ -76,7 +78,7 @@ const bannerError = ref<string | null>(null)
 const selectedLang = ref<ScanLanguageChoice>(currentLocale.value === 'es' ? 'spa' : 'eng')
 const batch = shallowRef<{ controller: AbortController; developmentOptIn: boolean } | null>(null)
 const processing = computed(() => batch.value !== null)
-const classification = shallowRef<readonly File[] | null>(null)
+const classification = shallowRef<AbortController | null>(null)
 let resumeQueued = false
 const downloading = ref(false)
 const downloadProgress = ref<OcrDownloadProgress | null>(null)
@@ -144,7 +146,9 @@ const statusMessage = computed(() => {
     case 'checking':
       return t('import.scan.pack.checking')
     case 'unsupported':
-      return t('import.scan.pack.unsupported')
+      return typeof Worker === 'function'
+        ? t('import.scan.pack.unsupported')
+        : t('import.scan.pack.noWorker')
     case 'detached':
       return t('import.scan.pack.detached')
     case 'outdated':
@@ -241,7 +245,10 @@ function errorCopyForReason(reason: ScanErrorReason, pages: number | null): stri
   if (reason === 'header') return t('import.scan.error.header')
   if (reason === 'previewFull') return t('import.scan.error.previewFull')
   if (reason === 'pdfLoad') return t('import.scan.error.pdfLoad')
-  if (reason === 'pdfSupport') return t('import.scan.error.pdfSupport')
+  if (reason === 'pdfSupport')
+    return typeof Worker === 'function'
+      ? t('import.scan.error.pdfSupport')
+      : t('import.scan.pack.noWorker')
   if (reason === 'pdfDimensions') return t('import.scan.error.pdfDimensions')
   if (reason === 'pdfEmpty') return t('import.scan.error.pdfEmpty')
   if (reason === 'timeout') return t('import.scan.error.timeout')
@@ -299,6 +306,7 @@ function releaseItem(id: string): void {
 function cancelAndReleaseAll(): void {
   generation += 1
   clearFeedback()
+  classification.value?.abort()
   classification.value = null
   resumeQueued = false
   acceptance.value?.abort()
@@ -578,19 +586,20 @@ async function onFilesPicked(event: Event): Promise<void> {
   input.value = ''
   if (picked.length === 0 || intakeLocked.value) return
 
-  classification.value = picked
+  const controller = new AbortController()
+  classification.value = controller
   try {
-    await classifyFiles(picked)
+    await classifyFiles(picked, controller.signal)
   } finally {
-    if (classification.value === picked) {
+    picked.length = 0
+    if (classification.value === controller) {
       classification.value = null
-      picked.length = 0
       await processPending()
     }
   }
 }
 
-async function classifyFiles(picked: readonly File[]): Promise<void> {
+async function classifyFiles(picked: readonly File[], signal: AbortSignal): Promise<void> {
   clearFeedback()
   intakeErrors.value = []
   lastAttempt.value = null
@@ -603,8 +612,19 @@ async function classifyFiles(picked: readonly File[]): Promise<void> {
     return
   }
 
-  const { classifyScanFile } = await import('@/import/ocr/pipeline')
-  if (classification.value !== picked) return
+  let pipeline: typeof import('@/import/ocr/pipeline')
+  try {
+    pipeline = await bounded(import('@/import/ocr/pipeline'), 60_000, signal)
+    checkAbort(signal)
+  } catch (error) {
+    if (!signal.aborted) {
+      bannerError.value =
+        error instanceof ScanExtractionError && error.reason === 'timeout'
+          ? t('import.scan.error.timeout')
+          : t('import.scan.error.startup')
+    }
+    return
+  }
 
   let added = 0
   let overflowed = false
@@ -612,21 +632,25 @@ async function classifyFiles(picked: readonly File[]): Promise<void> {
   for (const file of picked) {
     if (added >= remaining) {
       overflowed = true
-      continue
+      break
     }
-    const check = await classifyScanFile(file)
-    if (classification.value !== picked) return
+    const check = await pipeline.classifyScanFile(file, signal)
+    if (signal.aborted) return
     if (!check.ok) {
+      if (check.reason === 'cancelled') return
       errors.push(
-        check.reason === 'dimensions' || check.reason === 'header'
-          ? format('import.scan.error.named', {
-              name: file.name,
-              reason: errorCopyForReason(check.reason, null),
-            })
-          : format(
+        check.reason === 'tooLarge' || check.reason === 'type'
+          ? format(
               check.reason === 'tooLarge' ? 'import.scan.error.tooLarge' : 'import.scan.error.type',
               { name: file.name },
-            ),
+            )
+          : format('import.scan.error.named', {
+              name: file.name,
+              reason:
+                check.reason === 'unreadable'
+                  ? t('import.scan.error.fileAccess')
+                  : errorCopyForReason(check.reason, null),
+            }),
       )
       continue
     }
@@ -677,6 +701,7 @@ function onConfirmDownloadAndConvert(): void {
 }
 
 function cancelConversion(): void {
+  classification.value?.abort()
   classification.value = null
   batch.value?.controller.abort()
   batch.value = null
@@ -854,6 +879,17 @@ defineExpose({
       >
         <FileImage class="size-4" aria-hidden="true" />
         <span>{{ t('import.scan.chooseFiles') }}</span>
+      </Button>
+      <Button
+        v-if="classification"
+        type="button"
+        variant="outline"
+        class="min-h-11"
+        data-testid="scan-cancel-btn"
+        @click="cancelConversion"
+      >
+        <X class="size-4" aria-hidden="true" />
+        <span>{{ t('import.scan.action.cancel') }}</span>
       </Button>
     </div>
 
@@ -1234,7 +1270,10 @@ defineExpose({
           {{ t('import.scan.action.acceptAll') }}
         </Button>
         <Button
-          v-if="processing || ((changingPacks || downloading) && waitingItems.length)"
+          v-if="
+            !classification &&
+            (processing || ((changingPacks || downloading) && waitingItems.length))
+          "
           type="button"
           variant="outline"
           class="min-h-11"

@@ -1,3 +1,4 @@
+import { bounded, checkAbort } from './guard'
 import {
   MAX_SCAN_FILE_BYTES,
   MAX_SOURCE_DIM,
@@ -26,18 +27,43 @@ function ascii(view: DataView, offset: number, length: number): string {
   return String.fromCharCode(...new Uint8Array(view.buffer, view.byteOffset + offset, length))
 }
 
+// A cloud-backed file can stall on any slice. Share one deadline across the entire
+// file and race the individual reads so a late result cannot resume the parser.
+export async function readHeaderSlice(
+  file: Blob,
+  offset: number,
+  length: number,
+  started: number,
+  signal?: AbortSignal,
+): Promise<ArrayBuffer> {
+  checkAbort(signal)
+  const remaining = 60_000 - (performance.now() - started)
+  if (remaining <= 0) throw new ScanExtractionError('timeout')
+  try {
+    const slice = file.slice(offset, offset + length)
+    const bytes = await bounded(slice.arrayBuffer(), remaining, signal)
+    checkAbort(signal)
+    if (!bytes.byteLength || bytes.byteLength !== slice.size)
+      throw new ScanExtractionError('unreadable')
+    return bytes
+  } catch (error) {
+    if (error instanceof ScanExtractionError) throw error
+    throw new ScanExtractionError('unreadable')
+  }
+}
+
 // Metadata can be larger than the prefix. Skip it by length, not by scanning for a
 // signature (an EXIF thumbnail, for example, has its own unrelated dimensions).
-async function inspect(file: Blob): Promise<Size> {
+async function inspect(file: Blob, started: number, signal?: AbortSignal): Promise<Size> {
   requireHeader(file.size > 0 && file.size <= MAX_SCAN_FILE_BYTES)
   let start = 0
-  let buffer = await file.slice(0, 4096).arrayBuffer()
+  let buffer = await readHeaderSlice(file, 0, 4096, started, signal)
   let reads = 0
   async function at(offset: number, length: number): Promise<DataView> {
     requireHeader(offset >= 0 && offset + length <= file.size && ++reads <= 512)
     if (offset < start || offset + length > start + buffer.byteLength) {
       start = offset
-      buffer = await file.slice(offset, offset + Math.max(length, 64)).arrayBuffer()
+      buffer = await readHeaderSlice(file, offset, Math.max(length, 64), started, signal)
     }
     return new DataView(buffer, offset - start, length)
   }
@@ -150,7 +176,7 @@ async function inspect(file: Blob): Promise<Size> {
       requireHeader(++blocks <= 100_000 && offset < file.size)
       if (offset >= start + buffer.byteLength) {
         start = offset
-        buffer = await file.slice(start, start + 256 * 1024).arrayBuffer()
+        buffer = await readHeaderSlice(file, start, 256 * 1024, started, signal)
       }
       if (window.buffer !== buffer) window = new DataView(buffer)
       const length = window.getUint8(offset - start)
@@ -162,11 +188,17 @@ async function inspect(file: Blob): Promise<Size> {
 }
 
 const checked = new WeakMap<Blob, Size>()
-export async function imageSize(file: Blob): Promise<Size> {
+export async function imageSize(
+  file: Blob,
+  signal?: AbortSignal,
+  started = performance.now(),
+): Promise<Size> {
+  checkAbort(signal)
   const cached = checked.get(file)
   if (cached) return cached
   try {
-    const size = await inspect(file)
+    const size = await inspect(file, started, signal)
+    checkAbort(signal)
     checked.set(file, size)
     return size
   } catch (error) {

@@ -6,6 +6,8 @@ import { previewSize, scaled } from '@/import/ocr/raster'
 import { TempAssetRegistry } from '@/import/ocr/temp-registry'
 import { MAX_PREVIEW_BYTES, PREVIEW_SHARE } from '@/import/ocr/types'
 
+import { deferred } from '../../support/idb'
+
 function jpeg(width: number, height: number, metadata: BlobPart[] = []) {
   return new File(
     [
@@ -65,6 +67,61 @@ it.each([
 ])('rejects unsafe %ix%i during admission', async (width, height) => {
   expect(await classifyScanFile(jpeg(width, height))).toEqual({ ok: false, reason: 'dimensions' })
 })
+
+it('reports inaccessible PDF bytes separately from a malformed image header', async () => {
+  const file = new File(['%PDF-'], 'orders.pdf')
+  const head = file.slice()
+  vi.spyOn(head, 'arrayBuffer').mockRejectedValue(
+    new DOMException('Not readable', 'NotReadableError'),
+  )
+  vi.spyOn(file, 'slice').mockReturnValueOnce(head)
+  expect(await classifyScanFile(file)).toEqual({ ok: false, reason: 'unreadable' })
+  expect(await classifyScanFile(file)).toEqual({ ok: true, kind: 'pdf' })
+})
+
+it.each([
+  [1, 'cancelled'],
+  [1, 'timeout'],
+  [2, 'cancelled'],
+  [2, 'timeout'],
+] as const)(
+  'stops stalled header read %i (%s), allows restart and ignores late metadata',
+  async (read, reason) => {
+    vi.useFakeTimers()
+    const metadata = new Uint8Array(65537)
+    metadata.set([255, 225, 255, 255])
+    const file = jpeg(10, 20, [metadata])
+    const first = file.slice(0, 16)
+    const second = file.slice(0, 4096)
+    const stalled = read === 1 ? first : second
+    const bytes = await stalled.arrayBuffer()
+    const delayed = deferred<ArrayBuffer>()
+    vi.spyOn(stalled, 'arrayBuffer').mockReturnValueOnce(delayed.promise)
+    const slices = vi.spyOn(file, 'slice').mockReturnValueOnce(first)
+    if (read === 2) slices.mockReturnValueOnce(second)
+    const controller = new AbortController()
+    try {
+      const finished = vi.fn()
+      const result = classifyScanFile(file, controller.signal).then(finished)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(slices).toHaveBeenCalledTimes(read)
+      if (reason === 'cancelled') controller.abort()
+      await vi.advanceTimersByTimeAsync(reason === 'timeout' ? 60_000 : 0)
+      expect(finished).toHaveBeenCalledExactlyOnceWith({ ok: false, reason })
+      await result
+      expect(vi.getTimerCount()).toBe(0)
+      expect(await classifyScanFile(jpeg(3, 4))).toEqual({ ok: true, kind: 'image' })
+      delayed.resolve(bytes)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(slices).toHaveBeenCalledTimes(read)
+      expect(await classifyScanFile(file)).toEqual({ ok: true, kind: 'image' })
+      expect(slices.mock.calls.length).toBeGreaterThan(read + 2)
+    } finally {
+      delayed.resolve(bytes)
+      vi.useRealTimers()
+    }
+  },
+)
 
 it('rejects zero, non-integer, unknown and inconsistent header sizes', async () => {
   for (const bad of [0, -1, 0.5, Infinity, NaN])
