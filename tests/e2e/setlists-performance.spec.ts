@@ -242,7 +242,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     const copy = language === 'en' ? t : tEs
     const translate = language === 'en' ? format : formatEs
 
-    async function openRows(page: Page) {
+    async function openRows(page: Page, count = 2) {
       if (language === 'es') {
         await page
           .getByRole('link', { name: t('nav.settings') })
@@ -253,7 +253,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       await page.goto(`${proxy.origin}${checkUrl}`)
       await expect(page.locator('html')).toHaveAttribute('lang', language)
       const rows = page.getByTestId('setlist-entry-row')
-      await expect(rows).toHaveCount(2)
+      await expect(rows).toHaveCount(count)
       return rows
     }
 
@@ -324,6 +324,28 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       await expect(first.getByTestId('entry-notes-preview')).toHaveText('Station 2')
     })
 
+    test(`#65 ${language} failed moves show recovery guidance by the affected row @webkit`, async () => {
+      const page = await offlineChecklist(Array<Slot>(20).fill('untimed'))
+      const rows = await openRows(page, 20)
+      const target = rows.nth(18)
+      await target.getByTestId('entry-actions').tap()
+      const down = target.getByTestId('entry-move-down')
+      await failNextNoteWrite(page)
+      await down.tap()
+      const guidance = copy('song.storageFull')
+      await expect(page.getByTestId('entry-change-error')).toHaveText(guidance)
+      await expect(page.getByTestId('entry-change-status')).toBeEmpty()
+      await expect(target).toBeFocused()
+      await expect(target).toHaveAccessibleDescription(guidance)
+      await expect(target.getByText(guidance)).toBeInViewport({ ratio: 0.99 })
+      await expect(target.getByTestId('entry-notes-preview')).toHaveText('Station 19')
+      await down.tap()
+      await expect(rows.last().getByTestId('entry-notes-preview')).toHaveText('Station 19')
+      await expect(rows.last()).toBeFocused()
+      await expect(rows.last()).not.toHaveAttribute('aria-describedby')
+      await expect(page.getByTestId('entry-change-error')).toBeEmpty()
+    })
+
     test(`#65 ${language} narrow offline touch handles long text, failed removal and retry @webkit`, async () => {
       const title = 'Inspection'.repeat(30)
       const cue = 'Location'.repeat(250)
@@ -371,6 +393,10 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       await expect(rows).toHaveCount(2)
       await expect(remove).toBeFocused()
       await expect(rows.first().getByText(copy('song.storageFull'))).toBeInViewport({ ratio: 0.99 })
+      await expect(remove).toHaveAccessibleDescription(copy('song.storageFull'))
+      await expect(rows.first().getByText(copy('song.storageFull'))).not.toHaveAttribute(
+        'aria-hidden',
+      )
       await remove.tap()
       await page.getByTestId('entry-confirm-remove').tap()
       await expect(rows).toHaveCount(1)
@@ -471,6 +497,154 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(page.getByTestId('entry-change-error')).toHaveText(t('setlist.entry.changed'))
   })
 
+  // Delay only Dexie's cross-tab invalidation, not the winning write or the stale transaction.
+  async function holdPeerChanges(other: Page) {
+    await other.evaluate(() => {
+      const send = Reflect.get(BroadcastChannel.prototype, 'postMessage')
+      const delayed: (() => void)[] = []
+      BroadcastChannel.prototype.postMessage = function (message: unknown) {
+        const deliver = () => {
+          send.call(this, message)
+        }
+        if (this.name === 'x-storagemutated-1') delayed.push(deliver)
+        else deliver()
+      }
+      window.addEventListener(
+        'release-change',
+        () => {
+          BroadcastChannel.prototype.postMessage = send
+          for (const deliver of delayed) deliver()
+        },
+        { once: true },
+      )
+    })
+    return () => other.evaluate(() => window.dispatchEvent(new Event('release-change')))
+  }
+
+  async function holdWriteReceipt(page: Page): Promise<void> {
+    // Preserve both the real result and the real rejection, pausing only delivery to the view.
+    await page.evaluate(() => {
+      const locks = navigator.locks
+      const original = locks.request.bind(locks)
+      locks.request = new Proxy(original, {
+        apply(request, manager: LockManager, args: Parameters<LockManager['request']>) {
+          const receipt = request.apply(manager, args)
+          if (args[0] !== 'alabaster-account' || args[1].mode !== 'shared') return receipt
+          locks.request = original
+          return receipt.finally(
+            () =>
+              new Promise<void>((resolve) => {
+                window.addEventListener(
+                  'release-receipt',
+                  () => {
+                    resolve()
+                  },
+                  { once: true },
+                )
+                document.documentElement.dataset.receipt = 'held'
+              }),
+          )
+        },
+      })
+    })
+  }
+
+  async function deleteInOtherTab(other: Page, index: number | 'parent'): Promise<void> {
+    if (index === 'parent') {
+      await other.getByTestId('setlist-more').click()
+      await other.getByRole('menuitem', { name: t('setlist.delete') }).click()
+      await other
+        .getByTestId('confirm-dialog')
+        .getByText(t('setlist.delete'), { exact: true })
+        .click()
+      await expect(other).toHaveURL(`${proxy.origin}/setlists`)
+      return
+    }
+    const peer = other.getByTestId('setlist-entry-row').nth(index)
+    await peer.getByTestId('entry-actions').click()
+    await peer.getByTestId('entry-remove').click()
+    await other.getByTestId('entry-confirm-remove').click()
+    await expect(other.getByTestId('entry-change-status')).not.toBeEmpty()
+  }
+
+  for (const timing of ['receipt first', 'deletion first', 'new focus', 'parent'] as const) {
+    test(`#65 concurrent deletion during a rejected move: ${timing} @webkit`, async () => {
+      const page = await offlineChecklist(['untimed', 'untimed', 'untimed'], { touch: false })
+      await page.goto(`${proxy.origin}${checkUrl}`)
+      const other = await page.context().newPage()
+      await other.goto(page.url())
+      const rows = page.getByTestId('setlist-entry-row')
+      const index = timing === 'deletion first' ? 2 : 1
+      const target = rows.nth(index)
+      await target.getByTestId('entry-actions').click()
+      const move = target.getByTestId(index === 2 ? 'entry-move-up' : 'entry-move-down')
+      await move.focus()
+      const release = await holdPeerChanges(other)
+      await deleteInOtherTab(other, timing === 'parent' ? 'parent' : index)
+      await expect(rows).toHaveCount(3)
+      const error = page.getByTestId('entry-change-error')
+      const add = page.getByTestId('add-song-to-setlist')
+      if (timing === 'deletion first') {
+        await holdWriteReceipt(page)
+        await move.press('Enter')
+        await expect(page.locator('html')).toHaveAttribute('data-receipt', 'held')
+        await release()
+        await expect(rows).toHaveCount(2)
+        await expect(error).toBeEmpty()
+        await page.evaluate(() => window.dispatchEvent(new Event('release-receipt')))
+      } else {
+        await move.press('Enter')
+        await expect(error).toHaveText(t('setlist.entry.changed'))
+        await expect(target).toBeFocused()
+        if (timing === 'new focus') await add.focus()
+        await release()
+      }
+      await expect(rows).toHaveCount(timing === 'parent' ? 0 : 2)
+      await expect(error).toHaveText(t('setlist.entry.changed'))
+      await expect(page.getByTestId('entry-change-status')).toBeEmpty()
+      if (timing === 'parent') {
+        await expect(page.getByRole('heading', { name: t('setlists.notFound') })).toBeFocused()
+      } else if (timing === 'new focus') {
+        await expect(add).toBeFocused()
+      } else {
+        await expect(rows.last().getByTestId('entry-notes-preview')).toHaveText(
+          index === 2 ? 'Station 2' : 'Station 3',
+        )
+        await expect(rows.last()).toBeFocused()
+      }
+    })
+  }
+
+  test('#65 move announces the committed title after a same-ID replacement @webkit', async () => {
+    const page = await offlineChecklist(['missing', 'untimed'], { touch: false })
+    await page.goto(`${proxy.origin}${checkUrl}`)
+    const rows = page.getByTestId('setlist-entry-row')
+    const id = await rows.first().getAttribute('data-entry-id')
+    await rows.first().getByTestId('entry-actions').click()
+    const other = await page.context().newPage()
+    await other.goto(page.url())
+    const peer = other.getByTestId('setlist-entry-row').first()
+    const release = await holdPeerChanges(other)
+    await peer.getByTestId('entry-pick-another').click()
+    await other
+      .getByTestId('song-picker-row')
+      .filter({ hasText: 'untimed' })
+      .getByTestId('song-picker-select')
+      .click()
+    await expect(peer.getByTestId('entry-title')).toHaveText('untimed')
+    await expect(peer).toHaveAttribute('data-entry-id', id ?? '')
+    await expect(rows.first().getByTestId('entry-title')).toHaveText('missing')
+    await rows.first().getByTestId('entry-move-down').press('Enter')
+    await expect(page.getByTestId('entry-change-status')).toHaveText(
+      format('setlist.entry.moved', { title: 'untimed', from: 1, to: 2 }),
+    )
+    await release()
+    await expect(rows.last()).toHaveAttribute('data-entry-id', id ?? '')
+    await expect(rows.last().getByTestId('entry-title')).toHaveText('untimed')
+    await expect(rows.last().getByTestId('entry-notes-preview')).toHaveText('Station 1')
+    await expect(rows.last()).toBeFocused()
+  })
+
   for (const scenario of ['neighbor', 'empty', 'parent', 'new focus'] as const) {
     test(`#65 rejected removal before the winning tab's update: ${scenario} @webkit`, async () => {
       const page = await offlineChecklist(
@@ -484,48 +658,15 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       await rows.first().getByTestId('entry-actions').click()
       const remove = rows.first().getByTestId('entry-remove')
       await remove.click()
-      // Delay only Dexie's cross-tab invalidation, not the winning write or the stale transaction.
-      await other.evaluate(() => {
-        const send = Reflect.get(BroadcastChannel.prototype, 'postMessage')
-        const delayed: (() => void)[] = []
-        BroadcastChannel.prototype.postMessage = function (message: unknown) {
-          const deliver = () => {
-            send.call(this, message)
-          }
-          if (this.name === 'x-storagemutated-1') delayed.push(deliver)
-          else deliver()
-        }
-        window.addEventListener(
-          'release-change',
-          () => {
-            BroadcastChannel.prototype.postMessage = send
-            for (const deliver of delayed) deliver()
-          },
-          { once: true },
-        )
-      })
-      if (scenario === 'parent') {
-        await other.getByTestId('setlist-more').click()
-        await other.getByRole('menuitem', { name: t('setlist.delete') }).click()
-        await other
-          .getByTestId('confirm-dialog')
-          .getByText(t('setlist.delete'), { exact: true })
-          .click()
-        await expect(other).toHaveURL(`${proxy.origin}/setlists`)
-      } else {
-        const target = other.getByTestId('setlist-entry-row').first()
-        await target.getByTestId('entry-actions').click()
-        await target.getByTestId('entry-remove').click()
-        await other.getByTestId('entry-confirm-remove').click()
-        await expect(other.getByTestId('entry-change-status')).not.toBeEmpty()
-      }
+      const release = await holdPeerChanges(other)
+      await deleteInOtherTab(other, scenario === 'parent' ? 'parent' : 0)
       await page.getByTestId('entry-confirm-remove').click()
       await expect(page.getByTestId('entry-change-error')).toHaveText(t('setlist.entry.changed'))
       await expect(remove).toBeFocused()
       await expect(rows.first().getByTestId('entry-notes-preview')).toHaveText('Station 1')
       const add = page.getByTestId('add-song-to-setlist')
       if (scenario === 'new focus') await add.focus()
-      await other.evaluate(() => window.dispatchEvent(new Event('release-change')))
+      await release()
       await expect(rows).toHaveCount(scenario === 'parent' || scenario === 'empty' ? 0 : 1)
       await expect(page.getByTestId('entry-change-status')).toBeEmpty()
       if (scenario === 'parent') {
@@ -545,30 +686,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     const rows = page.getByTestId('setlist-entry-row')
     await rows.first().getByTestId('entry-actions').tap()
     await rows.first().getByTestId('entry-remove').tap()
-    // Delay only delivery of the real account-lock result, after the IndexedDB commit.
-    await page.evaluate(() => {
-      const locks = navigator.locks
-      const original = locks.request.bind(locks)
-      locks.request = new Proxy(original, {
-        async apply(request, manager: LockManager, args: Parameters<LockManager['request']>) {
-          const receipt = request.apply(manager, args)
-          if (args[0] !== 'alabaster-account' || args[1].mode !== 'shared') return receipt
-          locks.request = original
-          const result = await receipt
-          await new Promise<void>((resolve) => {
-            window.addEventListener(
-              'release-receipt',
-              () => {
-                resolve()
-              },
-              { once: true },
-            )
-            document.documentElement.dataset.receipt = 'held'
-          })
-          return result
-        },
-      })
-    })
+    await holdWriteReceipt(page)
     await page.getByTestId('entry-confirm-remove').tap()
     await expect(page.locator('html')).toHaveAttribute('data-receipt', 'held')
     await expect(rows).toHaveCount(1)

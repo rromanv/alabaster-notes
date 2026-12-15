@@ -34,7 +34,7 @@ const props = defineProps<{
   showCapo: boolean
   notation?: NotationSystem
   cue: EntryNotes
-  removalError?: string | null
+  actionError?: string | null
   held?: boolean
   offline?: boolean
   resetSelects?: number
@@ -89,6 +89,7 @@ watch(
 
 const displayTitle = computed(() => entryTitle(props.item) ?? t('setlist.unnamedArrangement'))
 const rowId = computed(() => `setlist-${props.setlistId}-${props.item.entry.id}`)
+const errorId = computed(() => (props.actionError ? `${rowId.value}-error` : undefined))
 
 function label(key: CopyKey): string {
   return format('setlist.entry.control', {
@@ -184,6 +185,7 @@ function onCapoChange(value: unknown): void {
 <template>
   <li
     :id="rowId"
+    :aria-describedby="errorId"
     tabindex="-1"
     class="flex min-w-0 scroll-mb-20 flex-col gap-2 rounded-lg border bg-card p-3 focus:outline-2 focus:outline-offset-2 focus:outline-ring sm:p-4"
     data-testid="setlist-entry-row"
@@ -342,9 +344,10 @@ function onCapoChange(value: unknown): void {
         type="button"
         variant="ghost"
         class="ms-auto max-w-full whitespace-normal text-destructive hover:text-destructive"
-        :class="{ 'scroll-mb-20': props.removalError }"
+        :class="{ 'scroll-mb-20': props.actionError }"
         :disabled="removeDisabled"
         :aria-label="label('setlist.entry.remove')"
+        :aria-describedby="errorId"
         data-testid="entry-remove"
         @click="emit('remove', $event)"
       >
@@ -353,8 +356,8 @@ function onCapoChange(value: unknown): void {
     </div>
 
     <!-- The persistent alert in the detail view announces this even if the row disappears. -->
-    <p v-if="props.removalError" aria-hidden="true" class="text-sm text-destructive">
-      {{ props.removalError }}
+    <p v-if="props.actionError" :id="errorId" class="scroll-mb-20 text-sm text-destructive">
+      {{ props.actionError }}
     </p>
 
     <!-- SET-04: Explicit missing arrangement resolution -->

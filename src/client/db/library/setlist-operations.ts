@@ -540,18 +540,22 @@ export function sameRemovalTarget(
   )
 }
 
+// Renames and replacements can change the displayed title without changing the order.
+async function resolveEntryTarget(context: WriteContext, entry: SetlistEntryRecord) {
+  const arrangement = (await context.get('arrangement', entry.arrangementId)) ?? null
+  if (arrangement && arrangement.libraryId !== context.libraryId) context.changed()
+  const song = arrangement ? ((await context.get('song', arrangement.songId)) ?? null) : null
+  if (song && song.libraryId !== context.libraryId) context.changed()
+  return { entry, arrangement, song }
+}
+
 export function removeSetlistEntry(deps: WriteDeps, reviewed: Removal): Promise<WriteResult<void>> {
   return run(deps, async (context) => {
     const { setlistId, id } = reviewed.entry
     const live = await reviewedOrder(context, setlistId, reviewed.expectedOrder)
     const entry = live.find((candidate) => candidate.id === id)
     if (!entry) return context.changed()
-    // A rename doesn't bump the entry revision. Match the row's fallback even for missing items.
-    const arrangement = (await context.get('arrangement', entry.arrangementId)) ?? null
-    if (arrangement && arrangement.libraryId !== context.libraryId) context.changed()
-    const song = arrangement ? ((await context.get('song', arrangement.songId)) ?? null) : null
-    if (song && song.libraryId !== context.libraryId) context.changed()
-    if (!sameRemovalTarget(reviewed, { entry, arrangement, song })) context.changed()
+    if (!sameRemovalTarget(reviewed, await resolveEntryTarget(context, entry))) context.changed()
     context.remove('setlistEntry', entry)
     const remaining = live.filter((item) => item.id !== id)
     for (const [position, item] of remaining.entries()) {
@@ -564,6 +568,7 @@ export function removeSetlistEntry(deps: WriteDeps, reviewed: Removal): Promise<
 
 export interface ReorderSetlistEntriesInput {
   readonly setlistId: string
+  readonly movedEntryId: string
   readonly expectedOrder: readonly string[]
   readonly orderedIds: readonly string[]
 }
@@ -571,7 +576,7 @@ export interface ReorderSetlistEntriesInput {
 export function reorderSetlistEntries(
   deps: WriteDeps,
   input: ReorderSetlistEntriesInput,
-): Promise<WriteResult<void>> {
+): Promise<WriteResult<{ title: string | null }>> {
   return run(deps, async (context) => {
     const live = await reviewedOrder(context, input.setlistId, input.expectedOrder)
     if (input.orderedIds.length !== live.length) context.invalid()
@@ -581,12 +586,16 @@ export function reorderSetlistEntries(
       if (!byId.has(id) || seen.has(id)) context.invalid()
       seen.add(id)
     }
+    const moved = byId.get(input.movedEntryId)
+    if (!moved) return context.invalid()
+    const title = entryTitle(await resolveEntryTarget(context, moved))
     for (const [position, id] of input.orderedIds.entries()) {
       const entry = byId.get(id)
       if (entry !== undefined && entry.position !== position) {
         context.put('setlistEntry', patchEntry(entry, { position }))
       }
     }
+    return { title }
   })
 }
 

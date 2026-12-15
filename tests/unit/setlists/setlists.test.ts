@@ -229,6 +229,7 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
     expect(
       await reorderSetlistEntries(deps, {
         setlistId: first.setlistId,
+        movedEntryId: third.id,
         expectedOrder: reviewed.expectedOrder,
         orderedIds: [first.id, third.id, second.id],
       }),
@@ -272,6 +273,49 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
     expect(committed.find((op) => op.entityId === first.id)?.mutation).toEqual({ op: 'delete' })
     expect(await removeSetlistEntry(deps, consent)).toEqual({ kind: 'changed' })
     expect(await outbox.toArray()).toEqual(committed)
+  })
+
+  it('#65 reports the current move title, preserves sibling edits and rejects foreign references', async () => {
+    const { deps, db } = await setup(sampleItems(0))
+    const { setlistEntries, songs, arrangements, outbox } = libraryTables(db)
+    const entry = must(await setlistEntries.toCollection().first())
+    const sibling = { ...entry, id: nextId(), position: 1 }
+    await setlistEntries.add(sibling)
+    const move = {
+      setlistId: entry.setlistId,
+      movedEntryId: entry.id,
+      expectedOrder: [entry.id, sibling.id],
+      orderedIds: [sibling.id, entry.id],
+    }
+    const songId = nextId()
+    const arrangementId = nextId()
+    const envelope = { libraryId: entry.libraryId, revision: 1, deletedAt: null, updatedAt: 1 }
+    await songs.add({
+      ...envelope,
+      id: songId,
+      title: 'New location',
+      titleSort: 'new location',
+      language: null,
+      isFavorite: 0,
+      isDraft: 0,
+      isArchived: 0,
+    })
+    await arrangements.add({ ...envelope, id: arrangementId, songId, name: 'Desk', source: '' })
+    await setlistEntries.update(entry.id, { arrangementId, songTitle: 'Old location' })
+    await setlistEntries.update(sibling.id, { notes: 'Keep this note' })
+    await songs.update(songId, { libraryId: nextId() })
+    expect(await reorderSetlistEntries(deps, move)).toEqual({ kind: 'changed' })
+    expect(await outbox.count()).toBe(0)
+    await songs.update(songId, { libraryId: entry.libraryId })
+    expect(await reorderSetlistEntries(deps, move)).toEqual({
+      kind: 'ok',
+      value: { title: 'New location' },
+    })
+    expect(await setlistEntries.get(entry.id)).toMatchObject({ position: 1, arrangementId })
+    expect(await setlistEntries.get(sibling.id)).toMatchObject({
+      position: 0,
+      notes: 'Keep this note',
+    })
   })
 
   it('#65 checks the displayed song title and rolls back a failed outbox write', async () => {
@@ -486,6 +530,7 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
     // Reorder checks expectedOrder to prevent silently undoing another tab's reorder
     const staleReorder = await reorderSetlistEntries(deps, {
       setlistId,
+      movedEntryId: e1.value,
       expectedOrder: [e2.value, e1.value],
       orderedIds: [e1.value, e2.value],
     })
@@ -493,6 +538,7 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
 
     const okReorder = await reorderSetlistEntries(deps, {
       setlistId,
+      movedEntryId: e1.value,
       expectedOrder: [e1.value, e2.value],
       orderedIds: [e2.value, e1.value],
     })

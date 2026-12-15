@@ -56,7 +56,7 @@ import {
   updateSetlistEntry,
   type UpdateSetlistEntryInput,
 } from '@/db/library/setlist-operations'
-import { checkIdentity, type WriteResult } from '@/db/library/writes'
+import { checkIdentity, type WriteFailure, type WriteResult } from '@/db/library/writes'
 import { libraryTables } from '@/db/records'
 import type { PreparedFile } from '@/export/download'
 import { failureKey } from '@/library/messages'
@@ -415,7 +415,7 @@ async function onUpdateEntry(
 
 const rowStatus = ref<string | null>(null)
 const rowError = ref<string | null>(null)
-const failedRemovalId = ref<string | null>(null)
+const failedEntryId = ref<string | null>(null)
 const order = computed(() => entries.value.map(({ entry }) => entry.id))
 const removal = shallowRef<{
   reviewed: ReturnType<typeof reviewRemoval>
@@ -437,6 +437,17 @@ function rowElement(id: string): HTMLElement | null {
 function focusRow(id?: string): void {
   const row = id && rowElement(id)
   focusCheck(row || missingHeading.value || addSong.value?.$el || headingEl.value)
+  if (row && failedEntryId.value === id) {
+    // A long cue can make the row taller than the viewport.
+    document
+      .getElementById(`${row.id}-error`)
+      ?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+  }
+}
+
+function reportRowFailure(id: string, kind: WriteFailure): void {
+  failedEntryId.value = order.value.includes(id) ? id : null
+  rowError.value = t(kind === 'changed' ? 'setlist.entry.changed' : failureKey(kind))
 }
 
 function beginAction(): number {
@@ -444,7 +455,7 @@ function beginAction(): number {
   pendingStart.value = null
   rowStatus.value = null
   rowError.value = null
-  failedRemovalId.value = null
+  failedEntryId.value = null
   message.value = null
   return ++interaction
 }
@@ -457,7 +468,7 @@ watch(
     removal.value = null
     dragState.value = null
     rowError.value = null
-    failedRemovalId.value = null
+    failedEntryId.value = null
     rowStatus.value = null
   },
   { flush: 'sync' },
@@ -514,9 +525,9 @@ const removalCurrent = computed(() => {
 // A rejected write can return focus before the other tab's deletion renders. Check ownership
 // of focus before Vue detaches that row, then recover only if the browser lost focus.
 watch(order, (ids, previous) => {
-  const id = failedRemovalId.value
+  const id = failedEntryId.value
   if (!id || ids.includes(id)) return
-  failedRemovalId.value = null
+  failedEntryId.value = null
   if (!rowElement(id)?.contains(document.activeElement)) return
   const token = interaction
   const index = previous.indexOf(id)
@@ -536,9 +547,6 @@ function finishRemoval(removed: boolean): void {
   const pending = removal.value
   if (!pending) return
   const token = interaction
-  if (rowError.value && order.value.includes(pending.reviewed.entry.id)) {
-    failedRemovalId.value = pending.reviewed.entry.id
-  }
   removal.value = null
   void nextTick(() => {
     if (disposed || interaction !== token || readiness.resuming) return
@@ -559,7 +567,8 @@ function closeRemoval(): void {
 }
 
 function staleRemoval(): void {
-  rowError.value = t('setlist.entry.changed')
+  if (!removal.value) return
+  reportRowFailure(removal.value.reviewed.entry.id, 'changed')
   finishRemoval(false)
 }
 
@@ -585,9 +594,7 @@ async function confirmRemoval(): Promise<void> {
     if (result.kind === 'ok') {
       rowStatus.value = format('setlist.entry.removed', { title: pending.title, n: pending.number })
     } else {
-      rowError.value = t(
-        result.kind === 'changed' ? 'setlist.entry.changed' : failureKey(result.kind),
-      )
+      reportRowFailure(pending.reviewed.entry.id, result.kind)
     }
     finishRemoval(result.kind === 'ok')
   } finally {
@@ -601,13 +608,17 @@ const movedFocus = shallowRef<{
   id: string
   previous: readonly string[]
   trigger: Element | null
+  failed: boolean
 } | null>(null)
 watch(
   [movedFocus, order],
   ([move, ids]) => {
+    if (!move) return
+    // Failed moves need focus as soon as the error renders, even if the order never changes.
     if (
-      !move ||
-      (ids.every((id, index) => id === move.previous[index]) && ids.length === move.previous.length)
+      !move.failed &&
+      ids.length === move.previous.length &&
+      ids.every((id, index) => id === move.previous[index])
     )
       return
     movedFocus.value = null
@@ -615,8 +626,10 @@ watch(
       interaction === move.token &&
       !readiness.resuming &&
       (document.activeElement === document.body || document.activeElement === move.trigger)
-    )
-      focusRow(move.id)
+    ) {
+      const from = move.previous.indexOf(move.id)
+      focusRow(ids.includes(move.id) ? move.id : ids[Math.min(from, ids.length - 1)])
+    }
   },
   { flush: 'post' },
 )
@@ -641,37 +654,37 @@ async function moveEntry(
     return
   const token = beginAction()
   const deps = owner.deps()
-  const item = entries.value.find(({ entry }) => entry.id === entryId)
-  if (!deps || !item) {
-    rowError.value = t('setlist.entry.changed')
-    focusRow(entryId)
-    return
-  }
   const trigger = document.activeElement
   const orderedIds = [...expectedOrder]
   orderedIds.splice(from, 1)
   orderedIds.splice(to, 0, entryId)
   busy.value = true
   try {
-    const result = await reorderSetlistEntries(deps, {
-      setlistId: setlist.value.id,
-      expectedOrder,
-      orderedIds,
-    })
+    const result =
+      deps && order.value.includes(entryId)
+        ? await reorderSetlistEntries(deps, {
+            setlistId: setlist.value.id,
+            movedEntryId: entryId,
+            expectedOrder,
+            orderedIds,
+          })
+        : ({ kind: 'changed' } as const)
     if (disposed || token !== interaction) return
     if (result.kind === 'ok') {
       rowStatus.value = format('setlist.entry.moved', {
-        title: entryTitle(item) ?? t('setlist.unnamedArrangement'),
+        title: result.value.title ?? t('setlist.unnamedArrangement'),
         from: from + 1,
         to: to + 1,
       })
-      movedFocus.value = { token, id: entryId, previous: expectedOrder, trigger }
     } else {
-      rowError.value = t(
-        result.kind === 'changed' ? 'setlist.entry.changed' : failureKey(result.kind),
-      )
-      if (document.activeElement === trigger || document.activeElement === document.body)
-        focusRow(entryId)
+      reportRowFailure(entryId, result.kind)
+    }
+    movedFocus.value = {
+      token,
+      id: entryId,
+      previous: expectedOrder,
+      trigger,
+      failed: result.kind !== 'ok',
     }
   } finally {
     busy.value = false
@@ -880,7 +893,7 @@ function onExportDismiss(): void {
       <LiveRegion class="sr-only" :text="rowStatus" data-testid="entry-change-status" />
       <LiveRegion
         role="alert"
-        :class="failedRemovalId ? 'sr-only' : 'text-destructive'"
+        :class="failedEntryId ? 'sr-only' : 'text-destructive'"
         :text="rowError"
         data-testid="entry-change-error"
       />
@@ -1186,7 +1199,7 @@ function onExportDismiss(): void {
             :key="item.entry.id"
             :item="item"
             :cue="cue"
-            :removal-error="failedRemovalId === item.entry.id ? rowError : null"
+            :action-error="failedEntryId === item.entry.id ? rowError : null"
             :offline="!readiness.online"
             :reset-selects="resetSelects"
             :held="held || removing"
