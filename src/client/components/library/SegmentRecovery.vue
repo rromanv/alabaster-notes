@@ -12,6 +12,7 @@ const props = defineProps<{
   disabled: boolean
   name?: string
   compact?: boolean
+  retrying?: boolean
 }>()
 defineEmits<{ select: [index: number]; discard: [] }>()
 
@@ -34,7 +35,9 @@ const message = computed(() => {
   if (part.problem === null) return label
   const reason =
     part.problem === 'unreadable'
-      ? format('import.review.unreadable', { position: unreadableAt(part.text) + 1 })
+      ? format('import.review.unreadable', {
+          position: Array.from(part.text.slice(0, unreadableAt(part.text))).length + 1,
+        })
       : t(problemKeys[part.problem])
   return `${label}: ${reason}`
 })
@@ -46,7 +49,7 @@ const message = computed(() => {
     <template v-else>
       <LiveRegion
         :text="
-          review.added === null
+          retrying || review.added === null
             ? null
             : format('import.review.summary', {
                 added: review.added,
@@ -54,7 +57,7 @@ const message = computed(() => {
               })
         "
       />
-      <LiveRegion :text="message" />
+      <LiveRegion :text="retrying ? null : message" />
       <div v-if="message !== null" class="flex flex-wrap items-center gap-2">
         <template v-if="review.remaining.length > 1">
           <Button

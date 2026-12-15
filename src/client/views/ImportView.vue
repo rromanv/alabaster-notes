@@ -11,7 +11,7 @@ import {
   useTemplateRef,
   watch,
 } from 'vue'
-import { onBeforeRouteLeave, RouterLink } from 'vue-router'
+import { onBeforeRouteLeave, RouterLink, useRouter, type RouteLocationNormalized } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
@@ -103,6 +103,7 @@ const ARCHIVE_MORE_KEYS: Partial<Record<RejectReason, CopyKey>> = {
 const candidates = reactive<Candidate[]>([])
 const rejected = ref<RejectedResult[]>([])
 const paste = ref(startReview())
+const pasteComplete = ref<number | null>(null)
 const pasted = computed(() => paste.value.remaining[paste.value.current]?.text ?? '')
 const reviewingPaste = ref(false)
 const scanPanel = useTemplateRef<InstanceType<typeof ScanImportPanel>>('scanPanel')
@@ -154,7 +155,12 @@ const outcome = ref<Outcome>({ kind: 'idle' })
  * adds its card and resets the outcome, but never unlocks the cards being imported (MR F11).
  */
 const importing = ref(false)
-const admissionBusy = computed(() => reviewingPaste.value || scanPanel.value?.accepting === true)
+const router = useRouter()
+const heldFor = shallowRef<RouteLocationNormalized | null>(null)
+const leaving = computed(() => heldFor.value !== null)
+const admissionBusy = computed(
+  () => leaving.value || reviewingPaste.value || scanPanel.value?.accepting === true,
+)
 const listLocked = computed(() => importing.value || readingFiles.value || admissionBusy.value)
 /** True when reading the songbook to check new charts failed (other than storage closing). */
 const readFailed = ref(false)
@@ -180,15 +186,29 @@ watch(leaveOpen, (open) => {
   if (!open) finishLeave(false)
 })
 
-onBeforeRouteLeave(() => {
-  if (!dirty.value) return true
-  // Resolve the original navigation, including Back. A canceled navigation never releases assets.
+onBeforeRouteLeave(async (to) => {
   resolveLeave?.(false)
-  return new Promise<boolean>((resolve) => {
-    resolveLeave = resolve
-    leaveOpen.value = true
-  })
+  if (dirty.value) {
+    const allowed = await new Promise<boolean>((resolve) => {
+      resolveLeave = resolve
+      leaveOpen.value = true
+    })
+    if (!allowed) return false
+  }
+  // Even a clean departure can wait on a lazy route. Don't take new edits after approval.
+  heldFor.value = to
+  return true
 })
+onScopeDispose(
+  router.afterEach((to, _from, failure) => {
+    if (failure && heldFor.value === to) heldFor.value = null
+  }),
+)
+onScopeDispose(
+  router.onError((_error, to) => {
+    if (heldFor.value === to) heldFor.value = null
+  }),
+)
 onScopeDispose(() => {
   finishLeave(false)
 })
@@ -745,9 +765,16 @@ async function onFiles(event: Event): Promise<void> {
   }
 }
 
+function updatePaste(text: string): void {
+  if (admissionBusy.value || importing.value) return
+  pasteComplete.value = null
+  editSegment(paste.value, text)
+}
+
 async function onPaste(): Promise<void> {
   if (listLocked.value) return
   const gen = sessionGeneration
+  pasteComplete.value = null
   reviewingPaste.value = true
   try {
     const result = await queueSegments(
@@ -760,6 +787,7 @@ async function onPaste(): Promise<void> {
     )
     if (!isSessionCurrent(gen)) return
     paste.value = result.remaining.length > 0 ? result : startReview()
+    if (result.remaining.length === 0) pasteComplete.value = result.added
   } finally {
     if (isSessionCurrent(gen)) reviewingPaste.value = false
   }
@@ -826,6 +854,7 @@ async function clearSkipped(): Promise<void> {
     }
   }
   if (removed === 0) return
+  pasteComplete.value = null
   pruneRemovedGroupEvidence()
   // Re-evaluate unchosen group-mates: promotes survivors of a removed skipped in-batch parent (AM4)
   // while keeping songbook-matched siblings attached via preserved match evidence (Sol B1 / Opus B1).
@@ -844,6 +873,7 @@ async function clearSkipped(): Promise<void> {
 }
 
 function resetList(): void {
+  pasteComplete.value = null
   candidates.splice(0)
   checkedAt.clear()
   chosen.clear()
@@ -1238,6 +1268,7 @@ async function runImport(): Promise<boolean> {
     pruneRemovedGroupEvidence()
     if (!isSessionCurrent(gen)) return false
     invalidations++
+    pasteComplete.value = null
     outcome.value = { kind: 'done', ids: result.value }
     if (hadFocus) {
       await nextTick()
@@ -1369,7 +1400,7 @@ const importLabel = computed(() =>
       {{ t('import.title') }}
     </h1>
     <LibraryGate class="mt-6">
-      <div class="flex flex-col gap-8" data-testid="import-view">
+      <div class="flex flex-col gap-8" data-testid="import-view" :inert="leaving">
         <p>{{ t('import.intro') }}</p>
         <!-- Frozen while an import runs, so nothing added or edited meanwhile is lost (F11). -->
         <FieldSet :disabled="importing || admissionBusy" class="min-w-0 gap-8">
@@ -1402,8 +1433,17 @@ const importLabel = computed(() =>
           </Field>
           <Field>
             <FieldLabel for="import-paste">{{ t('import.pasteLabel') }}</FieldLabel>
+            <LiveRegion
+              data-testid="paste-complete"
+              :text="
+                pasteComplete === null
+                  ? null
+                  : format('import.review.summary', { added: pasteComplete, remaining: 0 })
+              "
+            />
             <SegmentRecovery
               :review="paste"
+              :retrying="reviewingPaste"
               :disabled="listLocked"
               :name="t('import.pastedName')"
               data-testid="paste-recovery"
@@ -1416,7 +1456,7 @@ const importLabel = computed(() =>
               rows="6"
               data-testid="import-paste"
               class="max-h-72 font-mono text-sm"
-              @update:model-value="editSegment(paste, $event)"
+              @update:model-value="updatePaste"
             />
             <div>
               <Button
@@ -1435,7 +1475,7 @@ const importLabel = computed(() =>
 
         <ScanImportPanel
           ref="scanPanel"
-          :disabled="importing || readingFiles || reviewingPaste"
+          :disabled="leaving || importing || readingFiles || reviewingPaste"
           :session-key="sessionKey"
           :accept-scans="onAcceptScans"
         />
@@ -1485,7 +1525,11 @@ const importLabel = computed(() =>
           </div>
         </div>
 
-        <FieldSet v-if="candidates.length > 0" :disabled="importing" class="min-w-0 gap-8">
+        <FieldSet
+          v-if="candidates.length > 0"
+          :disabled="leaving || importing"
+          class="min-w-0 gap-8"
+        >
           <ImportCard
             v-for="(candidate, position) in candidates"
             :key="candidate.key"

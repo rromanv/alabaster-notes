@@ -36,6 +36,7 @@ const props = defineProps<{
   batchIndex: number
   batchTotal: number
   busy: boolean
+  accepting: boolean
 }>()
 
 const emit = defineEmits<{
@@ -393,6 +394,7 @@ function rectH(token: UncertainToken): number {
 
           <SegmentRecovery
             :review="item.review"
+            :retrying="accepting"
             :disabled="busy"
             data-testid="scan-recovery"
             @select="emit('select-part', $event)"

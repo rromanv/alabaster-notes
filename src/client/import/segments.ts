@@ -57,7 +57,7 @@ export async function queueSegments(
   review: SegmentReview,
   source: { kind: 'scan' | 'paste'; name: string },
   enqueue: (entries: readonly ReviewEntry[], split: boolean) => Promise<number>,
-): Promise<SegmentReview> {
+): Promise<SegmentReview & { added: number; split: boolean }> {
   const parts: ReviewSegment[] = []
   const entries: ReviewEntry[] = []
   let split = false
@@ -100,5 +100,5 @@ export async function queueSegments(
     part.problem = added < 0 ? 'readFailed' : 'tooMany'
     return true
   })
-  return { remaining, current: 0, added: Math.max(0, added) }
+  return { remaining, current: 0, added: Math.max(0, added), split }
 }

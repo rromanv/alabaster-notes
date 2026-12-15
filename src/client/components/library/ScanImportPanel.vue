@@ -65,13 +65,16 @@ const intakeErrors = ref<string[]>([])
 const bannerError = ref<string | null>(null)
 const selectedLang = ref<ScanLanguageChoice>(currentLocale.value === 'es' ? 'spa' : 'eng')
 const processing = ref(false)
+const classifying = ref(false)
+let resumeQueued = false
 const downloading = ref(false)
 const downloadProgress = ref<OcrDownloadProgress | null>(null)
 const promptDownload = ref(false)
 const acceptance = ref<AbortController | null>(null)
 const accepting = computed(() => acceptance.value !== null)
+const reviewLocked = computed(() => props.disabled || accepting.value)
 const busy = computed(
-  () => props.disabled || accepting.value || processing.value || downloading.value,
+  () => reviewLocked.value || classifying.value || processing.value || downloading.value,
 )
 const lastAttempt = ref<{ added: number; remaining: number } | null>(null)
 let generation = 0
@@ -121,7 +124,9 @@ const selectedMissingBytes = computed(() =>
 )
 
 const readyItems = computed(() => queue.filter((item) => item.status === 'ready'))
-const hasPending = computed(() => queue.some((item) => item.status !== 'failed'))
+const hasPending = computed(
+  () => classifying.value || queue.some((item) => item.status !== 'failed'),
+)
 const waitingItems = computed(() => queue.filter((item) => item.status === 'waiting-assets'))
 const hasUncertainReady = computed(() =>
   readyItems.value.some((item) => item.uncertainTokens.length > 0),
@@ -196,6 +201,8 @@ function releaseItem(id: string): void {
 
 function cancelAndReleaseAll(): void {
   generation += 1
+  classifying.value = false
+  resumeQueued = false
   acceptance.value?.abort()
   acceptance.value = null
   lastAttempt.value = null
@@ -317,15 +324,19 @@ async function removeLanguage(lang: 'eng' | 'spa'): Promise<void> {
   if (mounted) assetsStatus.value = updated
 }
 
-async function processPending(ids?: readonly string[]): Promise<void> {
-  if (processing.value || props.disabled) return
-  const targets = queue.filter(
-    (item) =>
-      item.file !== null &&
-      (ids === undefined
-        ? item.status === 'queued' || item.status === 'waiting-assets'
-        : ids.includes(item.id)),
-  )
+// An explicit request may finish classification or pack setup during another admission.
+// Only resume queued inputs, never scans still waiting for download consent.
+watch(busy, (locked) => {
+  if (!locked && resumeQueued) void processPending()
+})
+
+async function processPending(ids: readonly string[] = []): Promise<void> {
+  for (const item of queue) {
+    if (item.status === 'waiting-assets' && ids.includes(item.id)) item.status = 'queued'
+  }
+  resumeQueued = busy.value
+  if (resumeQueued) return
+  const targets = queue.filter((item) => item.file !== null && item.status === 'queued')
   if (targets.length === 0) return
 
   processing.value = true
@@ -418,6 +429,18 @@ async function onFilesPicked(event: Event): Promise<void> {
   if (picked.length === 0 || busy.value) return
 
   const started = generation
+  classifying.value = true
+  try {
+    await classifyFiles(picked, started)
+  } finally {
+    if (started === generation) {
+      classifying.value = false
+      await processPending()
+    }
+  }
+}
+
+async function classifyFiles(picked: File[], started: number): Promise<void> {
   lastAttempt.value = null
   bannerError.value = null
   const errors: string[] = []
@@ -430,11 +453,11 @@ async function onFilesPicked(event: Event): Promise<void> {
   const { classifyScanFile } = await import('@/import/ocr/pipeline')
   if (started !== generation) return
 
-  const addedIds: string[] = []
+  let added = 0
   let overflowed = false
 
   for (const file of picked) {
-    if (addedIds.length >= remaining) {
+    if (added >= remaining) {
       overflowed = true
       continue
     }
@@ -466,17 +489,13 @@ async function onFilesPicked(event: Event): Promise<void> {
       errorReason: null,
       errorPages: null,
     })
-    addedIds.push(id)
+    added++
   }
 
   if (overflowed) {
     errors.push(format('import.scan.error.tooMany', { max: MAX_SCAN_BATCH_FILES }))
   }
   intakeErrors.value = errors
-
-  if (addedIds.length > 0) {
-    await processPending(addedIds)
-  }
 }
 
 async function onConfirmDownloadAndConvert(): Promise<void> {
@@ -499,7 +518,7 @@ function onCancelPrompt(): void {
 
 function onUpdateReviewText(id: string, text: string): void {
   const item = queue.find((entry) => entry.id === id)
-  if (item === undefined || accepting.value) return
+  if (item === undefined || reviewLocked.value) return
   editSegment(item.review, text)
   item.editedByUser = true
 }
@@ -517,7 +536,7 @@ function onNavigateReview(delta: -1 | 1): void {
 }
 
 async function acceptReady(id?: string): Promise<void> {
-  if (busy.value) return
+  if (reviewLocked.value || (id === undefined && busy.value)) return
   const targets = readyItems.value.filter((item) => id === undefined || item.id === id)
   const controller = new AbortController()
   acceptance.value = controller
@@ -529,21 +548,20 @@ async function acceptReady(id?: string): Promise<void> {
     for (const item of targets) {
       const name = stemOf(item.name) || item.name
       const result = await queueSegments(item.review, { kind: 'scan', name }, (entries, split) => {
-        if (split) item.uncertainTokens = []
-        const flags = !item.editedByUser ? ocrFlagsFromTokens(item.uncertainTokens) : []
+        const flags = !split && !item.editedByUser ? ocrFlagsFromTokens(item.uncertainTokens) : []
         return props.acceptScans(
           flags.length ? entries.map((entry) => ({ ...entry, ocrFlags: flags })) : entries,
           controller.signal,
         )
       })
       if (controller.signal.aborted) return
-      added += result.added ?? 0
+      added += result.added
       remaining += result.remaining.length
       if (result.remaining.length === 0) {
         releaseItem(item.id)
       } else {
         item.review = result
-        if (item.editedByUser || result.remaining[0]?.position !== null) item.uncertainTokens = []
+        if (item.editedByUser || result.split) item.uncertainTokens = []
       }
     }
     lastAttempt.value = { added, remaining }
@@ -937,7 +955,7 @@ defineExpose({
               v-if="item.status === 'ready'"
               type="button"
               class="min-h-11"
-              :disabled="busy"
+              :disabled="reviewLocked"
               data-testid="scan-item-accept-btn"
               @click="acceptReady(item.id)"
             >
@@ -1000,7 +1018,8 @@ defineExpose({
       :item="reviewItem"
       :batch-index="reviewIndex"
       :batch-total="readyItems.length"
-      :busy="busy"
+      :busy="reviewLocked"
+      :accepting="accepting"
       @update-text="onUpdateReviewText"
       @accept="acceptReady"
       @select-part="reviewItem && (reviewItem.review.current = $event)"
