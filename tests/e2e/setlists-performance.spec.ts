@@ -349,15 +349,19 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       await rows.last().getByTestId('entry-move-up').tap()
       await expect(rows.first().getByTestId('entry-notes-preview')).toHaveText('Station 2')
       const remove = rows.first().getByTestId('entry-remove')
+      await page.setViewportSize({ width: 568, height: 320 })
       await remove.tap()
       const dialog = page.getByTestId('remove-entry-dialog')
       await expect(dialog).toBeVisible()
-      await page.setViewportSize({ width: 568, height: 320 })
       await expect(dialog).toBeInViewport({ ratio: 0.99 })
       expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
         true,
       )
-      await dialog.getByRole('button', { name: copy('action.cancel') }).tap()
+      const cancel = dialog.getByRole('button', { name: copy('action.cancel') })
+      await expect(cancel).toBeFocused()
+      await expect(cancel).toBeInViewport({ ratio: 0.99 })
+      await expect(page.getByTestId('entry-confirm-remove')).toBeInViewport({ ratio: 0.99 })
+      await cancel.tap()
       await expect(remove).toBeFocused()
       await remove.tap()
       await failNextNoteWrite(page)
@@ -378,6 +382,26 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       await expect(page.getByTestId('add-song-to-setlist')).toBeFocused()
     })
   }
+
+  test('#65 moving a row supersedes an older start confirmation without losing focus @webkit', async () => {
+    const page = await offlineChecklist(['untimed', 'missing'], { touch: false })
+    await page.goto(`${proxy.origin}${checkUrl}`)
+    const rows = page.getByTestId('setlist-entry-row')
+    const confirmation = page.getByTestId('confirm-start')
+    await rows.first().getByTestId('entry-perform').click()
+    await expect(confirmation).toBeFocused()
+    await rows.first().getByTestId('entry-actions').click()
+    await rows.first().getByTestId('entry-move-down').press('Enter')
+    await expect(rows.last().getByTestId('entry-notes-preview')).toHaveText('Station 1')
+    await expect(page.getByTestId('entry-change-status')).toHaveText(
+      format('setlist.entry.moved', { title: 'untimed', from: 1, to: 2 }),
+    )
+    await expect(confirmation).toHaveCount(0)
+    await expect(rows.last()).toBeFocused()
+    await rows.last().getByTestId('entry-perform').click()
+    await expect(confirmation).toHaveAccessibleName(format('setlist.check.start', { n: 2 }))
+    await expect(confirmation).toBeFocused()
+  })
 
   test('#65 a second tab reorders via grip, invalidating consent, then deletes the list @webkit', async () => {
     const page = await offlineChecklist(['untimed', 'untimed'], { touch: false })

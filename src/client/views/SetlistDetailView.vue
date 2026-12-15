@@ -435,6 +435,8 @@ function focusRow(id?: string): void {
 }
 
 function beginAction(): number {
+  // A new row action supersedes the launch request before its live update can take focus.
+  pendingStart.value = null
   rowStatus.value = null
   rowError.value = null
   message.value = null
@@ -1207,16 +1209,16 @@ function onExportDismiss(): void {
       <AlertDialog v-if="removal" :open="true" @update:open="closeRemoval">
         <AlertDialogContent
           data-testid="remove-entry-dialog"
-          class="max-h-[90dvh] overflow-y-auto wrap-anywhere"
+          class="flex max-h-[90dvh] flex-col overflow-y-auto wrap-anywhere"
           @close-auto-focus.prevent
         >
-          <AlertDialogHeader>
+          <AlertDialogHeader class="min-h-0 overflow-y-auto" tabindex="0">
             <AlertDialogTitle>{{
               format('setlist.entry.confirmTitle', { n: removal.number, title: removal.title })
             }}</AlertDialogTitle>
             <AlertDialogDescription>{{ t('setlist.entry.confirmBody') }}</AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter class="flex-wrap">
+          <AlertDialogFooter class="shrink-0 flex-wrap">
             <AlertDialogCancel :disabled="removing">{{ t('action.cancel') }}</AlertDialogCancel>
             <Button
               type="button"
