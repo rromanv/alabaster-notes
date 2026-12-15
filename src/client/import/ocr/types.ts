@@ -1,3 +1,5 @@
+import type { SegmentReview } from '../segments'
+
 export const MAX_SCAN_FILE_BYTES = 20 * 1024 * 1024
 export const MAX_SCAN_BATCH_FILES = 15
 export const MAX_PDF_PAGES = 20
@@ -82,8 +84,7 @@ export interface ScanQueueItem {
   sourceKind: ScanSourceKind | null
   pageCount: number
   currentPage: number
-  source: string
-  editedSource: string | null
+  review: SegmentReview
   editedByUser: boolean
   uncertainTokens: readonly UncertainToken[]
   previewPages: ScanPreviewPage[]

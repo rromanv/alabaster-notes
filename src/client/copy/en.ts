@@ -346,6 +346,23 @@ export const proposed = {
   'import.readyCount.other': '{count} charts ready to review.',
   'import.pasteLabel': 'Paste a chart',
   'import.pastedName': 'Pasted text',
+  'import.review.summary': 'Added to the import list: {added}. Still here: {remaining}.',
+  'import.review.position': 'Part #{position}',
+  'import.review.pasteLimit':
+    'This text is too large. Copy it somewhere safe and paste less at a time.',
+  'import.review.tooLarge':
+    'This part is too large. Shorten it or split it into smaller parts, then try again.',
+  'import.review.tooMany': 'The import list was full. Import or clear some charts, then try again.',
+  'import.review.empty': 'Add text to this part or discard it.',
+  'import.review.unreadable':
+    'Remove the unreadable character at position {position}, then try again.',
+  'import.review.readFailed': 'Couldn’t check this part against your songbook. Try again.',
+  'import.review.retry': 'Retry remaining parts',
+  'import.review.discard': 'Discard this part',
+  'import.review.previous': 'Previous part',
+  'import.review.next': 'Next part',
+  'import.review.leave':
+    'Charts you’ve already imported stay in your songbook. Leaving clears unimported text, the import list, and temporary scans.',
   'import.format': 'Format',
   'import.format.chordpro': 'ChordPro',
   'import.format.onsong': 'OnSong',
@@ -1608,10 +1625,8 @@ export const proposed = {
   'import.scan.error.performing': 'Finish Performance Mode before downloading scan files.',
   'import.scan.error.failed':
     'Couldn’t download the scan files right now. Check your connection and try again.',
-  'import.scan.error.acceptOverflow':
-    'Your import list is full ({max} charts). Import or clear some charts first — your reviewed scan is still here.',
   'import.scan.review.description':
-    'Compare the temporary original against the editable chart. Temporary files are removed when you accept or discard.',
+    'Compare the temporary original with the editable text. You can correct any parts that weren’t added to the import list.',
   'import.scan.review.batchPosition': '{current} of {total}',
   'import.scan.review.prevItem': 'Previous',
   'import.scan.review.nextItem': 'Next',
@@ -1626,7 +1641,7 @@ export const proposed = {
   'import.scan.review.fitView': 'Fit to view',
   'import.scan.review.showHighlights': 'Show highlights',
   'import.scan.review.tempNote':
-    'Temporary preview — removed automatically when you accept or discard.',
+    'This temporary preview is removed when you add all parts to the import list, discard the scan, or leave.',
   'import.scan.review.noPreview': 'Original preview unavailable for this item.',
   'import.scan.review.editText': 'Edit text',
   'import.scan.review.previewChart': 'Preview chart',

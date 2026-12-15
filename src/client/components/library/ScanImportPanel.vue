@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, useTemplateRef, wa
 
 import LiveRegion from '@/components/LiveRegion.vue'
 import ScanReviewDialog from '@/components/library/ScanReviewDialog.vue'
+import SegmentRecovery from '@/components/library/SegmentRecovery.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -20,8 +21,14 @@ import {
   type ScanErrorReason,
   type ScanQueueItem,
 } from '@/import/ocr/types'
-import { fitsLimits, isEmptyChart, MAX_IMPORT_FILES, stemOf } from '@/import/read-files'
-import { splitMultiSong } from '@/import/split'
+import { stemOf } from '@/import/read-files'
+import {
+  discardSegment,
+  editSegment,
+  queueSegments,
+  startReview,
+  type ReviewEntry,
+} from '@/import/segments'
 import {
   downloadOcrPacks,
   getOcrAssetsStatus,
@@ -37,22 +44,15 @@ import {
   type ScanLanguageChoice,
 } from '@/pwa/ocr-assets'
 
-export interface AcceptedScanEntry {
-  readonly name: string
-  readonly text: string
+export interface AcceptedScanEntry extends ReviewEntry {
   readonly ocrFlags?: readonly Flag[]
-}
-
-export interface AcceptScansResult {
-  readonly added: number
-  readonly overflowCount: number
 }
 
 const props = defineProps<{
   disabled: boolean
   sessionKey: string | null
-  /** Async handoff callback owned by ImportView so ScanImportPanel awaits persistence into candidates (AM7). */
-  acceptScans: (entries: readonly AcceptedScanEntry[]) => Promise<AcceptScansResult>
+  /** Number added to review (not saved), or -1 if the library could not be checked. */
+  acceptScans: (entries: readonly AcceptedScanEntry[], signal: AbortSignal) => Promise<number>
 }>()
 
 const cameraInput = useTemplateRef<HTMLInputElement>('cameraInput')
@@ -65,10 +65,19 @@ const intakeErrors = ref<string[]>([])
 const bannerError = ref<string | null>(null)
 const selectedLang = ref<ScanLanguageChoice>(currentLocale.value === 'es' ? 'spa' : 'eng')
 const processing = ref(false)
+const classifying = ref(false)
+let resumeQueued = false
 const downloading = ref(false)
 const downloadProgress = ref<OcrDownloadProgress | null>(null)
 const promptDownload = ref(false)
-const accepting = ref(false)
+const acceptance = ref<AbortController | null>(null)
+const accepting = computed(() => acceptance.value !== null)
+const reviewLocked = computed(() => props.disabled || accepting.value)
+const busy = computed(
+  () => reviewLocked.value || classifying.value || processing.value || downloading.value,
+)
+const lastAttempt = ref<{ added: number; remaining: number } | null>(null)
+let generation = 0
 const reviewId = ref<string | null>(null)
 
 const assetsStatus = ref<OcrAssetsState>({
@@ -115,6 +124,9 @@ const selectedMissingBytes = computed(() =>
 )
 
 const readyItems = computed(() => queue.filter((item) => item.status === 'ready'))
+const hasPending = computed(
+  () => classifying.value || queue.some((item) => item.status !== 'failed'),
+)
 const waitingItems = computed(() => queue.filter((item) => item.status === 'waiting-assets'))
 const hasUncertainReady = computed(() =>
   readyItems.value.some((item) => item.uncertainTokens.length > 0),
@@ -141,7 +153,7 @@ const liveAnnouncement = computed(() => {
       total: Math.max(1, downloadProgress.value.total),
     })
   }
-  return null
+  return lastAttempt.value === null ? null : format('import.review.summary', lastAttempt.value)
 })
 
 function errorCopyForReason(reason: ScanErrorReason, pages: number | null): string {
@@ -169,6 +181,7 @@ onMounted(() => {
 })
 
 function releaseItem(id: string): void {
+  lastAttempt.value = null
   const idx = queue.findIndex((item) => item.id === id)
   if (idx !== -1) {
     const item = queue[idx]
@@ -187,6 +200,12 @@ function releaseItem(id: string): void {
 }
 
 function cancelAndReleaseAll(): void {
+  generation += 1
+  classifying.value = false
+  resumeQueued = false
+  acceptance.value?.abort()
+  acceptance.value = null
+  lastAttempt.value = null
   const hadDownload = downloadAbort !== null
   batchAbort?.abort()
   batchAbort = null
@@ -305,15 +324,19 @@ async function removeLanguage(lang: 'eng' | 'spa'): Promise<void> {
   if (mounted) assetsStatus.value = updated
 }
 
-async function processPending(ids?: readonly string[]): Promise<void> {
-  if (processing.value || props.disabled) return
-  const targets = queue.filter(
-    (item) =>
-      item.file !== null &&
-      (ids === undefined
-        ? item.status === 'queued' || item.status === 'waiting-assets'
-        : ids.includes(item.id)),
-  )
+// An explicit request may finish classification or pack setup during another admission.
+// Only resume queued inputs, never scans still waiting for download consent.
+watch(busy, (locked) => {
+  if (!locked && resumeQueued) void processPending()
+})
+
+async function processPending(ids: readonly string[] = []): Promise<void> {
+  for (const item of queue) {
+    if (item.status === 'waiting-assets' && ids.includes(item.id)) item.status = 'queued'
+  }
+  resumeQueued = busy.value
+  if (resumeQueued) return
+  const targets = queue.filter((item) => item.file !== null && item.status === 'queued')
   if (targets.length === 0) return
 
   processing.value = true
@@ -355,7 +378,8 @@ async function processPending(ids?: readonly string[]): Promise<void> {
         },
         onItemWaitingAssets: (id) => {
           const item = queue.find((entry) => entry.id === id)
-          if (item !== undefined) item.status = 'waiting-assets'
+          if (item === undefined) return
+          item.status = 'waiting-assets'
           promptDownload.value = true
         },
         onItemDone: (id, outcome) => {
@@ -370,8 +394,7 @@ async function processPending(ids?: readonly string[]): Promise<void> {
           item.status = 'ready'
           item.sourceKind = outcome.sourceKind
           item.pageCount = outcome.pageCount
-          item.source = outcome.source
-          item.editedSource = null
+          item.review = startReview(outcome.source)
           item.editedByUser = false
           item.uncertainTokens = outcome.uncertainTokens
           item.previewPages = [...outcome.previewPages]
@@ -391,8 +414,10 @@ async function processPending(ids?: readonly string[]): Promise<void> {
     )
     await refreshAssetsStatus()
   } finally {
-    if (batchAbort === controller) batchAbort = null
-    if (mounted) processing.value = false
+    if (batchAbort === controller) {
+      batchAbort = null
+      processing.value = false
+    }
     syncTempCount()
   }
 }
@@ -401,8 +426,22 @@ async function onFilesPicked(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const picked = [...(input.files ?? [])]
   input.value = ''
-  if (picked.length === 0 || props.disabled || processing.value || downloading.value) return
+  if (picked.length === 0 || busy.value) return
 
+  const started = generation
+  classifying.value = true
+  try {
+    await classifyFiles(picked, started)
+  } finally {
+    if (started === generation) {
+      classifying.value = false
+      await processPending()
+    }
+  }
+}
+
+async function classifyFiles(picked: File[], started: number): Promise<void> {
+  lastAttempt.value = null
   bannerError.value = null
   const errors: string[] = []
   const remaining = Math.max(0, MAX_SCAN_BATCH_FILES - queue.length)
@@ -412,17 +451,18 @@ async function onFilesPicked(event: Event): Promise<void> {
   }
 
   const { classifyScanFile } = await import('@/import/ocr/pipeline')
-  if (!mounted) return
+  if (started !== generation) return
 
-  const addedIds: string[] = []
+  let added = 0
   let overflowed = false
 
   for (const file of picked) {
-    if (addedIds.length >= remaining) {
+    if (added >= remaining) {
       overflowed = true
       continue
     }
     const check = await classifyScanFile(file)
+    if (started !== generation) return
     if (!check.ok) {
       errors.push(
         format(
@@ -442,25 +482,20 @@ async function onFilesPicked(event: Event): Promise<void> {
       sourceKind: null,
       pageCount: 0,
       currentPage: 0,
-      source: '',
-      editedSource: null,
+      review: startReview(),
       editedByUser: false,
       uncertainTokens: [],
       previewPages: [],
       errorReason: null,
       errorPages: null,
     })
-    addedIds.push(id)
+    added++
   }
 
   if (overflowed) {
     errors.push(format('import.scan.error.tooMany', { max: MAX_SCAN_BATCH_FILES }))
   }
   intakeErrors.value = errors
-
-  if (addedIds.length > 0) {
-    await processPending(addedIds)
-  }
 }
 
 async function onConfirmDownloadAndConvert(): Promise<void> {
@@ -483,9 +518,16 @@ function onCancelPrompt(): void {
 
 function onUpdateReviewText(id: string, text: string): void {
   const item = queue.find((entry) => entry.id === id)
-  if (item === undefined) return
-  item.editedSource = text
+  if (item === undefined || reviewLocked.value) return
+  editSegment(item.review, text)
   item.editedByUser = true
+}
+
+function discardPart(): void {
+  const item = reviewItem.value
+  if (!item || accepting.value || item.review.remaining.length < 2) return
+  discardSegment(item.review)
+  lastAttempt.value = null
 }
 
 function onNavigateReview(delta: -1 | 1): void {
@@ -493,79 +535,38 @@ function onNavigateReview(delta: -1 | 1): void {
   if (next !== undefined) reviewId.value = next.id
 }
 
-async function acceptItem(id: string): Promise<boolean> {
-  const item = queue.find((entry) => entry.id === id)
-  if (item === undefined || item.status !== 'ready' || accepting.value || props.disabled) {
-    return false
-  }
-  const text = (item.editedSource ?? item.source).trim()
-  if (isEmptyChart(text)) {
-    item.status = 'failed'
-    item.errorReason = 'empty'
-    item.previewPages = []
-    registry.revokeItem(item.id)
-    syncTempCount()
-    return false
-  }
-
-  // Split `{new_song}` / `{ns}` multi-song scans cleanly, matching Paste (AM6).
-  const { split, segments } = splitMultiSong(text)
-  const validSegments = segments.filter((segment) => !isEmptyChart(segment) && fitsLimits(segment))
-  if (validSegments.length === 0) {
-    item.status = 'failed'
-    item.errorReason = 'unreadable'
-    item.previewPages = []
-    registry.revokeItem(item.id)
-    syncTempCount()
-    return false
-  }
-
-  const baseName = stemOf(item.name) || item.name
-  const entries: AcceptedScanEntry[] = validSegments.map((segment, idx) => {
-    const label = split && validSegments.length > 1 ? `${baseName} (#${idx + 1})` : baseName
-    // Omit stale whole-document ocrFlags when edited in dialog or split into multiple songs (AM6).
-    const ocrFlags =
-      !item.editedByUser && validSegments.length === 1
-        ? ocrFlagsFromTokens(item.uncertainTokens)
-        : undefined
-    return {
-      name: label,
-      text: segment,
-      ...(ocrFlags === undefined || ocrFlags.length === 0 ? {} : { ocrFlags }),
-    }
-  })
-
-  accepting.value = true
+async function acceptReady(id?: string): Promise<void> {
+  if (reviewLocked.value || (id === undefined && busy.value)) return
+  const targets = readyItems.value.filter((item) => id === undefined || item.id === id)
+  const controller = new AbortController()
+  acceptance.value = controller
   bannerError.value = null
+  lastAttempt.value = null
+  let added = 0
+  let remaining = 0
   try {
-    const result = await props.acceptScans(entries)
-    if (!mounted) return false
-    if (result.added === entries.length) {
-      releaseItem(item.id)
-      return true
+    for (const item of targets) {
+      const name = stemOf(item.name) || item.name
+      const result = await queueSegments(item.review, { kind: 'scan', name }, (entries, split) => {
+        const flags = !split && !item.editedByUser ? ocrFlagsFromTokens(item.uncertainTokens) : []
+        return props.acceptScans(
+          flags.length ? entries.map((entry) => ({ ...entry, ocrFlags: flags })) : entries,
+          controller.signal,
+        )
+      })
+      if (controller.signal.aborted) return
+      added += result.added
+      remaining += result.remaining.length
+      if (result.remaining.length === 0) {
+        releaseItem(item.id)
+      } else {
+        item.review = result
+        if (item.editedByUser || result.split) item.uncertainTokens = []
+      }
     }
-    if (result.added > 0 && result.added < validSegments.length) {
-      // Partial cap overflow: keep only the remaining unadded segments on the item (AM6).
-      item.editedSource = validSegments.slice(result.added).join('\n{new_song}\n')
-      item.editedByUser = true
-      item.uncertainTokens = []
-      bannerError.value = format('import.scan.error.acceptOverflow', { max: MAX_IMPORT_FILES })
-      return false
-    }
-    if (result.overflowCount > 0) {
-      bannerError.value = format('import.scan.error.acceptOverflow', { max: MAX_IMPORT_FILES })
-    }
-    return false
+    lastAttempt.value = { added, remaining }
   } finally {
-    if (mounted) accepting.value = false
-  }
-}
-
-async function acceptAllReady(): Promise<void> {
-  if (accepting.value || processing.value || props.disabled) return
-  for (const item of [...readyItems.value]) {
-    const ok = await acceptItem(item.id)
-    if (!ok) break
+    if (acceptance.value === controller) acceptance.value = null
   }
 }
 
@@ -582,6 +583,12 @@ function itemStatusLine(item: ScanQueueItem): string {
     return t('import.scan.status.converting')
   }
   if (item.status === 'ready') {
+    if (item.review.added !== null) {
+      return format('import.review.summary', {
+        added: item.review.added,
+        remaining: item.review.remaining.length,
+      })
+    }
     const count = item.uncertainTokens.length
     if (count === 0) return t('import.scan.status.ready')
     return count === 1
@@ -599,6 +606,8 @@ function itemSourceBadgeKey(item: ScanQueueItem): CopyKey | null {
 }
 
 defineExpose({
+  accepting,
+  hasPending,
   cancelAndReleaseAll,
   activeTempUrlCount: () => activeTempUrls.value,
 })
@@ -627,7 +636,7 @@ defineExpose({
         tabindex="-1"
         :aria-label="t('import.scan.takePhoto')"
         class="sr-only"
-        :disabled="disabled || processing || downloading"
+        :disabled="busy"
         data-testid="import-scan-camera"
         @change="onFilesPicked"
       />
@@ -639,14 +648,14 @@ defineExpose({
         tabindex="-1"
         :aria-label="t('import.scan.chooseFiles')"
         class="sr-only"
-        :disabled="disabled || processing || downloading"
+        :disabled="busy"
         data-testid="import-scan-files"
         @change="onFilesPicked"
       />
       <Button
         type="button"
         class="min-h-11"
-        :disabled="disabled || processing || downloading"
+        :disabled="busy"
         data-testid="import-scan-camera-btn"
         @click="cameraInput?.click()"
       >
@@ -657,7 +666,7 @@ defineExpose({
         type="button"
         variant="outline"
         class="min-h-11"
-        :disabled="disabled || processing || downloading"
+        :disabled="busy"
         data-testid="import-scan-files-btn"
         @click="filesInput?.click()"
       >
@@ -676,7 +685,7 @@ defineExpose({
           type="single"
           variant="filter"
           :spacing="1"
-          :disabled="disabled || processing || downloading"
+          :disabled="busy"
           :model-value="selectedLang"
           aria-labelledby="scan-language-label"
           class="flex-wrap"
@@ -731,7 +740,7 @@ defineExpose({
                 type="button"
                 variant="outline"
                 class="min-h-11"
-                :disabled="disabled || processing || downloading"
+                :disabled="busy"
                 data-testid="scan-pack-eng-download"
                 @click="onDownloadPackRow('eng')"
               >
@@ -745,7 +754,7 @@ defineExpose({
                 type="button"
                 variant="ghost"
                 class="min-h-11 text-muted-foreground"
-                :disabled="disabled || processing || downloading"
+                :disabled="busy"
                 data-testid="scan-pack-eng-remove"
                 @click="removeLanguage('eng')"
               >
@@ -782,7 +791,7 @@ defineExpose({
                 type="button"
                 variant="outline"
                 class="min-h-11"
-                :disabled="disabled || processing || downloading"
+                :disabled="busy"
                 data-testid="scan-pack-spa-download"
                 @click="onDownloadPackRow('spa')"
               >
@@ -796,7 +805,7 @@ defineExpose({
                 type="button"
                 variant="ghost"
                 class="min-h-11 text-muted-foreground"
-                :disabled="disabled || processing || downloading"
+                :disabled="busy"
                 data-testid="scan-pack-spa-remove"
                 @click="removeLanguage('spa')"
               >
@@ -835,7 +844,7 @@ defineExpose({
           <Button
             type="button"
             class="min-h-11"
-            :disabled="disabled || processing || downloading"
+            :disabled="busy"
             data-testid="scan-download-confirm"
             @click="onConfirmDownloadAndConvert"
           >
@@ -922,6 +931,12 @@ defineExpose({
                 {{ itemStatusLine(item) }}
               </span>
             </div>
+            <SegmentRecovery
+              v-if="item.review.added !== null"
+              :review="item.review"
+              compact
+              disabled
+            />
           </div>
 
           <div class="flex shrink-0 flex-wrap items-center gap-2">
@@ -940,9 +955,9 @@ defineExpose({
               v-if="item.status === 'ready'"
               type="button"
               class="min-h-11"
-              :disabled="disabled || accepting"
+              :disabled="reviewLocked"
               data-testid="scan-item-accept-btn"
-              @click="acceptItem(item.id)"
+              @click="acceptReady(item.id)"
             >
               {{ t('import.scan.action.accept') }}
             </Button>
@@ -967,9 +982,9 @@ defineExpose({
           v-if="readyItems.length > 1"
           type="button"
           class="min-h-11"
-          :disabled="disabled || processing || accepting"
+          :disabled="busy"
           data-testid="scan-accept-all-btn"
-          @click="acceptAllReady"
+          @click="acceptReady()"
         >
           {{ t('import.scan.action.acceptAll') }}
         </Button>
@@ -1003,9 +1018,12 @@ defineExpose({
       :item="reviewItem"
       :batch-index="reviewIndex"
       :batch-total="readyItems.length"
-      :busy="disabled || accepting"
+      :busy="reviewLocked"
+      :accepting="accepting"
       @update-text="onUpdateReviewText"
-      @accept="acceptItem"
+      @accept="acceptReady"
+      @select-part="reviewItem && (reviewItem.review.current = $event)"
+      @discard-part="discardPart"
       @discard="releaseItem"
       @navigate="onNavigateReview"
     />
