@@ -153,14 +153,14 @@ jobs:
           pnpm exec playwright install-deps webkit
 
       - run: node scripts/build-e2e.ts --only-a
-      # B3 PLAN.md §18 AM14, Milestone D AM6, E0 & E3: mobile/accessibility editor, performance, backup,
-      # E0 swipe/bulk-bar, and E3 @media print specs on WebKit, the engine Safari uses. Adds evidence; never replaces Human Gates.
-      - run: pnpm exec playwright test tests/e2e/editor.spec.ts tests/e2e/milestone-d-webkit.spec.ts tests/e2e/e0-visual-revamp.spec.ts tests/e2e/g1-ocr-pdf-import.spec.ts --grep @webkit
+      - name: Run every @webkit test and verify coverage
         env:
           E2E_BROWSER: webkit
-      - run: pnpm exec playwright test tests/e2e/setlists-performance.spec.ts --grep "Slice E3.*@webkit"
-        env:
-          E2E_BROWSER: webkit
+        run: |
+          reports=$(mktemp -d)
+          PLAYWRIGHT_JSON_OUTPUT_NAME="$reports/discovery.json" pnpm exec playwright test --list --reporter=json
+          PLAYWRIGHT_JSON_OUTPUT_NAME="$reports/run.json" pnpm exec playwright test --grep '/(^|\s)@webkit(\s|$)/' --add-reporter=json
+          node scripts/check-webkit.ts "$reports"
 
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
