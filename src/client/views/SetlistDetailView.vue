@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowLeft, Ellipsis, Play, Plus } from '@lucide/vue'
 import { useTitle } from '@vueuse/core'
-import { computed, nextTick, onScopeDispose, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LibraryGate from '@/components/LibraryGate.vue'
@@ -31,7 +31,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { documentTitle, documentTitleFor, format, formatCalendarDate, t } from '@/copy'
+import {
+  documentTitle,
+  documentTitleFor,
+  format,
+  formatCalendarDate,
+  formatDateTime,
+  t,
+} from '@/copy'
 import { readSetlistDetail, type ResolvedSetlistEntry } from '@/db/library/live'
 import { setFlag } from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
@@ -53,12 +60,13 @@ import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
 import { useRouteHeading } from '@/library/use-route-heading'
-import { cn } from '@/lib/utils'
 import { formatDuration, instrumentSupportsCapo } from '@/music/light'
 import { exportSetlistBundle, SetlistBundleError } from '@/setlists/bundle'
-import { summarizeSetlistDuration } from '@/setlists/duration'
+import { sameSelection, summarizeReadiness } from '@/setlists/readiness'
+import { prepareStartCheck } from '@/setlists/start-check'
 import { useEntryNotes } from '@/setlists/use-entry-notes'
 import { useSetlistDetail } from '@/setlists/use-setlists'
+import { useAccountStore } from '@/stores/account'
 import { useReadinessStore } from '@/stores/readiness'
 
 import { fitUtf16, LIMITS } from '../../shared/limits'
@@ -67,6 +75,7 @@ const route = useRoute()
 const router = useRouter()
 const owner = useOwnerSession()
 const readiness = useReadinessStore()
+const account = useAccountStore()
 
 const setlistId = computed(() => String(route.params.setlistId ?? ''))
 const detail = useSetlistDetail(setlistId)
@@ -87,7 +96,7 @@ const {
   focusUnresolved,
   answer,
   retryLeave,
-} = useEntryNotes(setlistId, detail, owner.deps)
+} = useEntryNotes(setlistId, detail, owner.deps, prepareStart)
 const snapshotting = ref(false)
 const held = computed(() => leaving.value || snapshotting.value)
 const resetSelects = ref(0)
@@ -142,6 +151,11 @@ watch(
 )
 
 function onLeaveClose(event: Event): void {
+  if (launchError.value && !staying.value && !disposed) {
+    event.preventDefault()
+    focusCheck(launchNotice.value)
+    return
+  }
   if (!staying.value || !dirty.value || disposed) return
   event.preventDefault()
   focusUnresolved()
@@ -161,20 +175,126 @@ function updateOverrides(
   })
 }
 
-const missingCount = computed(
-  () => entries.value.filter((item) => item.status === 'missing').length,
-)
+const summary = computed(() => summarizeReadiness(entries.value))
+const missingCount = computed(() => summary.value.missing)
+const launchNotice = useTemplateRef<HTMLElement>('launchNotice')
+const confirmation = useTemplateRef<HTMLElement>('confirmation')
+const launchError = ref<'setlist.check.changed' | 'setlist.check.unavailable' | null>(null)
+const pendingStart = shallowRef<{
+  target: string | null
+  number: number
+  trigger: HTMLElement
+  reviewed: readonly ResolvedSetlistEntry[]
+} | null>(null)
+
+function focusCheck(element: HTMLElement | null): void {
+  element?.focus({ preventScroll: true })
+  element?.scrollIntoView({ block: 'center', behavior: 'instant' })
+}
+
+function reviewEntry(id: string): void {
+  pendingStart.value = null
+  void nextTick(() => {
+    if (!disposed) focusCheck(document.getElementById(`setlist-${setlistId.value}-${id}`))
+  })
+}
+
+function issueLabel({
+  item,
+  number,
+  untimed,
+}: ReturnType<typeof summarizeReadiness>['issues'][number]): string {
+  const parts = [format('setlist.entry.songNumber', { n: number })]
+  if (item.status === 'missing') parts.push(t('setlist.check.missingRow'))
+  if (item.status === 'archived') parts.push(t('setlist.archivedBadge'))
+  if (untimed) parts.push(t('setlist.check.untimed'))
+  return parts.join(' · ')
+}
+
+function cancelStart(): void {
+  const trigger = pendingStart.value?.trigger
+  pendingStart.value = null
+  void nextTick(() => {
+    focusCheck(trigger?.isConnected ? trigger : headingEl.value)
+  })
+}
+
+function perform(target: string | null): void {
+  const params = { setlistId: setlistId.value }
+  pendingStart.value = null
+  if (target === null) void router.replace({ name: 'perform-setlist', params })
+  else void router.push({ name: 'perform-setlist', params, query: { entry: target } })
+}
+
+function requestStart(event: MouseEvent, target: string | null = null): void {
+  if (!(event.currentTarget instanceof HTMLElement) || !summary.value.usable) return
+  launchError.value = null
+  if (!summary.value.missing && !summary.value.archived) {
+    perform(target)
+    return
+  }
+  const number =
+    target === null ? 1 : entries.value.findIndex(({ entry }) => entry.id === target) + 1
+  pendingStart.value = { target, number, trigger: event.currentTarget, reviewed: entries.value }
+  void nextTick(() => {
+    focusCheck(confirmation.value)
+  })
+}
+
+function blockStart(reason: 'setlist.check.changed' | 'setlist.check.unavailable'): void {
+  pendingStart.value = null
+  launchError.value = reason
+  void nextTick(() => {
+    if (!disposed && launchError.value && !asking.value) focusCheck(launchNotice.value)
+  })
+}
+
+watch(setlistId, () => {
+  pendingStart.value = null
+  launchError.value = null
+})
+watch(entries, (next) => {
+  const pending = pendingStart.value
+  if (pending && !sameSelection(pending.reviewed, next, pending.target)) {
+    blockStart('setlist.check.changed')
+  }
+})
+
+// A sibling selection can be queued behind an in-flight note save. Accept only that exact change.
+let selecting: { id: string; arrangementId: string; write: Promise<WriteResult<void>> } | null =
+  null
+
+function prepareStart(target: string | null) {
+  const selection = selecting
+  const reviewed = entries.value.map((item) =>
+    selection?.id === item.entry.id
+      ? { ...item, entry: { ...item.entry, arrangementId: selection.arrangementId } }
+      : item,
+  )
+  const read = prepareStartCheck(owner.deps, setlistId.value)
+  launchError.value = null
+  return async (current: () => boolean): Promise<boolean> => {
+    const selected = !selection || (await selection.write).kind === 'ok'
+    const fresh = await read()
+    if (!current()) return false
+    if (!fresh || readiness.resuming) blockStart('setlist.check.unavailable')
+    else if (!selected || !fresh.setlist || !sameSelection(reviewed, fresh.entries, target))
+      blockStart('setlist.check.changed')
+    else return true
+    return false
+  }
+}
 
 const runtimeLabel = computed(() => {
-  const summary = summarizeSetlistDuration(entries.value)
-  if (summary.timedCount === 0) return null
-  const duration = formatDuration(summary.totalSeconds)
-  return summary.timedCount === summary.totalCount
+  const { timedCount, totalCount, totalSeconds } = summary.value
+  if (timedCount === 0) return null
+  const duration = formatDuration(totalSeconds)
+  return timedCount === totalCount
     ? format('setlist.runtime.full', { duration })
     : format('setlist.runtime.partial', {
         duration,
-        timed: summary.timedCount,
-        total: summary.totalCount,
+        timed: timedCount,
+        total: totalCount,
       })
 })
 
@@ -273,7 +393,11 @@ async function onUpdateEntry(
   busy.value = true
   message.value = null
   try {
-    const result = await updateOverrides(item, patch)
+    const write = updateOverrides(item, patch)
+    if (patch.arrangementId)
+      selecting = { id: item.entry.id, arrangementId: patch.arrangementId, write }
+    const result = await write
+    if (selecting?.write === write) selecting = null
     if (result.kind !== 'ok') {
       resetSelects.value++
       message.value = t(failureKey(result.kind))
@@ -532,6 +656,18 @@ function onExportDismiss(): void {
     </div>
 
     <LibraryGate>
+      <div
+        ref="launchNotice"
+        tabindex="-1"
+        class="rounded-md focus:outline-2 focus:outline-ring"
+        data-testid="launch-notice"
+      >
+        <LiveRegion
+          role="alert"
+          :text="launchError ? t(launchError) : null"
+          class="text-sm font-medium"
+        />
+      </div>
       <LiveRegion class="sr-only" role="alert" :text="orphanAlert" />
       <div
         v-for="[id, cue] in orphans"
@@ -583,22 +719,14 @@ function onExportDismiss(): void {
                   {{ t('setlist.archivedBadge') }}
                 </Badge>
               </div>
-              <div
-                v-if="setlist.date || runtimeLabel !== null"
-                class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-muted-foreground"
+              <time
+                v-if="setlist.date"
+                :datetime="setlist.date"
+                data-testid="setlist-date"
+                class="text-sm text-muted-foreground"
               >
-                <time v-if="setlist.date" :datetime="setlist.date" data-testid="setlist-date">
-                  {{ formatCalendarDate(setlist.date) }}
-                </time>
-                <span v-if="setlist.date && runtimeLabel !== null" aria-hidden="true">·</span>
-                <span
-                  v-if="runtimeLabel !== null"
-                  class="tabular-nums"
-                  data-testid="setlist-runtime"
-                >
-                  {{ runtimeLabel }}
-                </span>
-              </div>
+                {{ formatCalendarDate(setlist.date) }}
+              </time>
             </div>
 
             <div
@@ -606,22 +734,12 @@ function onExportDismiss(): void {
               role="group"
               :aria-label="t('setlist.actions')"
             >
-              <RouterLink
-                v-if="entries.length > 0"
-                :to="{ name: 'perform-setlist', params: { setlistId: setlist.id } }"
-                replace
-                :class="cn(buttonVariants(), 'min-h-11 px-3')"
-                data-testid="start-performance"
-              >
-                <Play class="size-4" aria-hidden="true" />
-                {{ t('setlist.startPerformance') }}
-              </RouterLink>
               <Button
-                v-else
                 type="button"
                 class="min-h-11 px-3"
-                disabled
+                :disabled="summary.usable === 0"
                 data-testid="start-performance"
+                @click="requestStart($event)"
               >
                 <Play aria-hidden="true" />
                 {{ t('setlist.startPerformance') }}
@@ -721,6 +839,84 @@ function onExportDismiss(): void {
             </div>
           </div>
 
+          <div
+            v-if="entries.length"
+            class="flex flex-col gap-1 rounded-lg border bg-card px-3 py-2 text-sm"
+            data-testid="setlist-check"
+          >
+            <div
+              id="setlist-availability"
+              class="flex flex-wrap items-baseline gap-x-4 gap-y-1 tabular-nums"
+            >
+              <strong class="font-semibold">{{
+                format('setlist.check.local', { usable: summary.usable, total: summary.totalCount })
+              }}</strong>
+              <span v-if="summary.missing">{{
+                format('setlist.check.missing', { count: summary.missing })
+              }}</span>
+              <span v-if="summary.archived">{{
+                format('setlist.check.archived', { count: summary.archived })
+              }}</span>
+              <span v-if="runtimeLabel !== null" data-testid="setlist-runtime">{{
+                runtimeLabel
+              }}</span>
+              <span v-if="summary.unknown">{{
+                format('setlist.check.unknown', { count: summary.unknown })
+              }}</span>
+            </div>
+            <p class="text-xs text-muted-foreground" data-testid="setlist-last-sync">
+              {{
+                account.lastSyncedAt === null
+                  ? t('setlist.check.noSync')
+                  : format('setlist.check.synced', { date: formatDateTime(account.lastSyncedAt) })
+              }}
+            </p>
+            <p v-if="!summary.usable">{{ t('setlist.check.none') }}</p>
+            <p v-else-if="summary.missing" id="missing-guidance">
+              {{
+                t(entries[0]?.status === 'missing' ? 'setlist.check.opener' : 'setlist.check.order')
+              }}
+            </p>
+            <div
+              v-if="pendingStart"
+              ref="confirmation"
+              tabindex="-1"
+              role="group"
+              :aria-label="format('setlist.check.start', { n: pendingStart.number })"
+              :aria-describedby="
+                summary.missing ? 'setlist-availability missing-guidance' : 'setlist-availability'
+              "
+              class="flex flex-wrap gap-2 rounded-md py-1 focus:outline-2 focus:outline-ring"
+              data-testid="confirm-start"
+              @keydown.esc="cancelStart"
+            >
+              <Button type="button" @click="perform(pendingStart.target)">{{
+                format('setlist.check.start', { n: pendingStart.number })
+              }}</Button>
+              <Button type="button" variant="outline" @click="cancelStart">{{
+                t('action.cancel')
+              }}</Button>
+            </div>
+            <details v-if="summary.issues.length">
+              <summary class="min-h-11 cursor-pointer py-3 font-medium text-primary">
+                {{ t('setlist.check.review') }}
+              </summary>
+              <div class="flex flex-wrap gap-2">
+                <!-- Chromium can suspend theme transitions indefinitely inside closed details. -->
+                <Button
+                  v-for="issue in summary.issues"
+                  :key="issue.item.entry.id"
+                  type="button"
+                  variant="outline"
+                  class="max-w-full flex-wrap justify-start text-left whitespace-normal transition-none"
+                  @click="reviewEntry(issue.item.entry.id)"
+                >
+                  {{ issueLabel(issue) }}
+                </Button>
+              </div>
+            </details>
+          </div>
+
           <p
             v-if="setlist.notes"
             class="rounded-lg border bg-card p-3 text-sm whitespace-pre-wrap"
@@ -773,6 +969,7 @@ function onExportDismiss(): void {
             :setlist-id="setlist.id"
             :show-capo="showCapo"
             :busy="busy || held"
+            @perform="requestStart($event, item.entry.id)"
             @move="(dir) => onMoveEntry(index, dir)"
             @remove="onRemoveEntry(item)"
             @pick-another="openReplacePicker(item)"

@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { ArrowDown, ArrowUp, ChevronDown, Play, Trash2 } from '@lucide/vue'
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
 
 import LiveRegion from '@/components/LiveRegion.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
@@ -35,6 +34,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  perform: [event: MouseEvent]
   move: [direction: 'up' | 'down']
   remove: []
   pickAnother: []
@@ -148,7 +148,9 @@ function onCapoChange(value: unknown): void {
 
 <template>
   <li
-    class="flex flex-col gap-3 rounded-lg border bg-card p-3 sm:p-4"
+    :id="`setlist-${props.setlistId}-${props.item.entry.id}`"
+    tabindex="-1"
+    class="flex scroll-mb-20 flex-col gap-3 rounded-lg border bg-card p-3 focus:outline-2 focus:outline-offset-2 focus:outline-ring sm:p-4"
     :draggable="!expanded && !props.busy"
     data-testid="setlist-entry-row"
     :data-entry-id="props.item.entry.id"
@@ -226,19 +228,17 @@ function onCapoChange(value: unknown): void {
       </div>
 
       <div class="flex shrink-0 items-center gap-1">
-        <RouterLink
+        <Button
           v-if="props.item.status !== 'missing'"
-          :to="{
-            name: 'perform-setlist',
-            params: { setlistId: props.setlistId },
-            query: { entry: props.item.entry.id },
-          }"
-          :class="cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'size-11')"
+          type="button"
+          variant="ghost"
+          size="icon"
           :aria-label="format('setlist.entry.performFromHere', { title: displayTitle })"
           data-testid="entry-perform"
+          @click="emit('perform', $event)"
         >
           <Play aria-hidden="true" />
-        </RouterLink>
+        </Button>
         <Button
           type="button"
           variant="ghost"
