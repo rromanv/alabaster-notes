@@ -567,6 +567,51 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(other.getByTestId('entry-change-status')).not.toBeEmpty()
   }
 
+  for (const action of ['move', 'remove', 'same index', 'new focus'] as const) {
+    test(`#65 delayed peer reorder preserves focus after rejection: ${action} @webkit`, async () => {
+      const page = await offlineChecklist(['untimed', 'untimed', 'untimed'], { touch: false })
+      await page.goto(`${proxy.origin}${checkUrl}`)
+      const other = await page.context().newPage()
+      await other.goto(page.url())
+      const rows = page.getByTestId('setlist-entry-row')
+      const peer = other.getByTestId('setlist-entry-row')
+      const middle = rows.nth(1)
+      const id = await middle.getAttribute('data-entry-id')
+      if (!id) throw new Error('Missing target occurrence')
+      const target = page.locator(`[data-entry-id="${id}"]`)
+      await target.getByTestId('entry-actions').click()
+      const remove = target.getByTestId('entry-remove')
+      if (action === 'remove') await remove.press('Enter')
+
+      const release = await holdPeerChanges(other)
+      await peer.nth(1).getByTestId('entry-actions').click()
+      await peer.nth(1).getByTestId('entry-move-up').press('Enter')
+      await expect(peer.first()).toHaveAttribute('data-entry-id', id)
+      if (action === 'same index') {
+        // ABC -> BAC -> CBA: Vue can reinsert B even though it ends up in the middle.
+        await peer.last().getByTestId('entry-actions').dragTo(peer.first())
+        await expect(peer.nth(1)).toHaveAttribute('data-entry-id', id)
+      }
+      await expect(middle).toHaveAttribute('data-entry-id', id)
+      if (action === 'remove') await page.getByTestId('entry-confirm-remove').press('Enter')
+      else await target.getByTestId('entry-move-down').press('Enter')
+      await expect(page.getByTestId('entry-change-error')).toHaveText(t('setlist.entry.changed'))
+      const restored = action === 'remove' ? remove : target
+      await expect(restored).toBeFocused()
+      const add = page.getByTestId('add-song-to-setlist')
+      if (action === 'new focus') await add.focus()
+      await release()
+
+      await expect(rows.getByTestId('entry-notes-preview')).toHaveText(
+        action === 'same index'
+          ? ['Station 3', 'Station 2', 'Station 1']
+          : ['Station 2', 'Station 1', 'Station 3'],
+      )
+      await expect(page.getByTestId('entry-change-status')).toBeEmpty()
+      await expect(action === 'new focus' ? add : restored).toBeFocused()
+    })
+  }
+
   for (const timing of ['receipt first', 'deletion first', 'new focus', 'parent'] as const) {
     test(`#65 concurrent deletion during a rejected move: ${timing} @webkit`, async () => {
       const page = await offlineChecklist(['untimed', 'untimed', 'untimed'], { touch: false })

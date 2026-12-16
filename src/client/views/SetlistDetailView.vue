@@ -522,13 +522,15 @@ const removalCurrent = computed(() => {
   )
 })
 
-// A rejected write can return focus before the other tab's deletion renders. Check ownership
-// of focus before Vue detaches that row, then recover only if the browser lost focus.
+// A peer update can render after rejection. Vue may detach and reinsert a keyed row even
+// at the same final index, so capture its focused control before patching the list.
 watch(order, (ids, previous) => {
   const id = failedEntryId.value
-  if (!id || ids.includes(id)) return
-  failedEntryId.value = null
-  if (!rowElement(id)?.contains(document.activeElement)) return
+  if (!id) return
+  if (!ids.includes(id)) failedEntryId.value = null
+  const row = rowElement(id)
+  const focused = document.activeElement
+  if (!(focused instanceof HTMLElement) || !row?.contains(focused)) return
   const token = interaction
   const index = previous.indexOf(id)
   void nextTick(() => {
@@ -539,7 +541,12 @@ watch(order, (ids, previous) => {
       document.activeElement !== document.body
     )
       return
-    focusRow(order.value[Math.min(index, order.value.length - 1)])
+    if (focused !== row && focused.isConnected && !focused.matches(':disabled')) {
+      focusCheck(focused)
+      return
+    }
+    const current = order.value
+    focusRow(current.includes(id) ? id : current[Math.min(index, current.length - 1)])
   })
 })
 
