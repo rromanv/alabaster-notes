@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 
 import { readCatalogAuditSnapshot } from '@/db/library/live'
 import {
@@ -8,7 +8,7 @@ import {
   unifyTagSpelling,
   type WriteDeps,
 } from '@/db/library/operations'
-import { localRevOf, touchRevOf } from '@/db/library/records'
+import { localRevOf, recordOf, touchRevOf } from '@/db/library/records'
 import { applyPullPage, claimPushBatch } from '@/db/library/sync-operations'
 import { libraryTables } from '@/db/records'
 import { auditCatalog, spellingAuditKey } from '@/library/catalog-audit'
@@ -226,6 +226,68 @@ describe('catalog-audit & atomic unifier (E7)', () => {
       })
     }
     expect(await tables.outbox.count()).toBe(outboxAfterFirst)
+  })
+
+  async function ordinaryTagSelection() {
+    const { deps, tables, db, library } = await setup()
+    onTestFinished(() => {
+      library.close()
+    })
+    const { libraryId } = library.session
+    const tag = (label: string, id = nextId()) =>
+      recordOf('tag', { label }, { id, libraryId, revision: 1, updatedAt: 1, deletedAt: null })
+    const slash = tag('Project/Notes')
+    const outside = tag('Folder')
+    await tables.tags.bulkPut([tag('Project-Notes'), slash, outside])
+    const snapshot = () => readCatalogAuditSnapshot(db, libraryId)
+    const group = auditCatalog(await snapshot()).tagGroups[0]
+    if (!group || group.duplicate) throw new Error('Expected an ordinary spelling group')
+    return { deps, tables, tag, slash, outside, snapshot, group }
+  }
+
+  it.each(['renamed', 'deleted', 'duplicate source', 'duplicate target'])(
+    'refuses a stale ordinary tag selection before writes (%s)',
+    async (change) => {
+      const { deps, tables, tag, slash, group } = await ordinaryTagSelection()
+      if (change === 'renamed') await tables.tags.put(tag('Project/NOTES', slash.id))
+      if (change === 'deleted') await tables.tags.update(slash.id, { deletedAt: 2 })
+      if (change === 'duplicate source') await tables.tags.put(tag('PRÓJECT/NOTES'))
+      if (change === 'duplicate target') await tables.tags.put(tag('FÓLDER'))
+      const before = await tables.tags.toArray()
+      expect((await unifyTagSpelling(deps, group, '  fólder  ')).kind).toBe('changed')
+      expect(await tables.tags.toArray()).toEqual(before)
+      expect(await tables.outbox.count()).toBe(0)
+    },
+  )
+
+  it('allows a single live outside target for an ordinary tag group, ignoring tombstones', async () => {
+    const { deps, tables, tag, outside, snapshot, group } = await ordinaryTagSelection()
+    const removed = { ...tag('FÓLDER'), deletedAt: 2 }
+    await tables.tags.put(removed)
+    expect(await unifyTagSpelling(deps, group, '  fólder  ')).toMatchObject({
+      kind: 'ok',
+      value: { keeperTagId: outside.id, mergedTagCount: 2 },
+    })
+    expect(await tables.tags.get(removed.id)).toEqual(removed)
+    expect((await snapshot()).tags).toMatchObject([{ id: outside.id, label: 'fólder' }])
+  })
+
+  it('keeps ID-only cleanup scoped to the complete duplicate pair and its stable keeper', async () => {
+    const { deps, tables, tag, outside, group } = await ordinaryTagSelection()
+    const duplicate = tag('FÓLDER')
+    await tables.tags.put(duplicate)
+    const before = await tables.tags.toArray()
+    for (const ids of [group.tagIds, [...group.tagIds, outside.id], [outside.id]]) {
+      expect((await unifyTagSpelling(deps, ids, duplicate.label)).kind).toBe('changed')
+    }
+    expect(await tables.tags.toArray()).toEqual(before)
+    expect(await tables.outbox.count()).toBe(0)
+    expect(await unifyTagSpelling(deps, [duplicate.id, outside.id], duplicate.label)).toMatchObject(
+      {
+        kind: 'ok',
+        value: { keeperTagId: outside.id, mergedTagCount: 1 },
+      },
+    )
   })
 
   it('unifyTagSpelling merges outside colliding foldKey tags, keeps localRev/unknown fields, stages safe sync order, and refreshes MiniSearch on pulled tag renames', async () => {

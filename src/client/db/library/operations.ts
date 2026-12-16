@@ -958,8 +958,8 @@ export interface UnifyTagResult {
 }
 
 /**
- * A custom spelling normally includes any existing tag with that name. When cleaning up
- * backup duplicates, never extend the group beyond the names and IDs the owner reviewed.
+ * Ordinary spellings can include one existing target. A folded duplicate set must be
+ * cleaned up on its own, with the same keeper on every device.
  */
 export function unifyTagSpelling(
   deps: WriteDeps,
@@ -967,44 +967,48 @@ export function unifyTagSpelling(
   canonicalRaw: string,
 ): Promise<WriteResult<UnifyTagResult>> {
   return run(deps, async (context, newId) => {
-    const mergeMap = new Map<string, TagRecord>()
-    const duplicates = 'variants' in selection && selection.duplicate
-    if (duplicates) {
-      // Recheck the original group even when the owner typed a different, unused name.
-      const first = selection.variants[0]
-      if (!first) return context.invalid()
-      const current = await context.liveBy('tag', 'normalizedLabel', foldKey(first.label))
-      if (current.length !== selection.variants.length) context.changed()
-      for (const tag of current) mergeMap.set(tag.id, tag)
-      for (const { tagId, label } of selection.variants) {
-        if (mergeMap.get(tagId)?.label !== label) context.changed()
+    const expected = new Map<string, string>()
+    if ('variants' in selection) {
+      for (const { tagId, label } of selection.variants) expected.set(tagId, label)
+      const ids = new Set(selection.tagIds)
+      if (ids.size !== expected.size || selection.variants.some(({ tagId }) => !ids.has(tagId))) {
+        context.changed()
       }
     } else {
-      const tagIds = 'tagIds' in selection ? selection.tagIds : selection
-      for (const id of new Set(tagIds)) {
-        const tag = await context.get('tag', id)
-        if (tag !== undefined && tag.deletedAt === null && tag.libraryId === context.libraryId) {
-          mergeMap.set(tag.id, tag)
-        }
+      for (const id of new Set(selection)) expected.set(id, (await context.live('tag', id)).label)
+    }
+    if (expected.size === 0) return context.invalid()
+
+    // A selected spelling can itself become a duplicate while the form is open, even
+    // if the new target is unused. Check each reviewed fold before queuing any writes.
+    const sourceFolds = new Set(Array.from(expected.values(), foldKey))
+    const duplicates = sourceFolds.size === 1 && expected.size > 1
+    if ('variants' in selection && selection.duplicate !== duplicates) context.changed()
+    const mergeMap = new Map<string, TagRecord>()
+    for (const key of sourceFolds) {
+      const current = await context.liveBy('tag', 'normalizedLabel', key)
+      if (!duplicates && current.length !== 1) context.changed()
+      for (const tag of current) {
+        if (expected.get(tag.id) !== tag.label) context.changed()
+        mergeMap.set(tag.id, tag)
       }
     }
+    if (mergeMap.size !== expected.size) context.changed()
+
     // Fitting a sync copy to the tag limit can leave a trailing space. That space is
     // significant to foldKey: trimming an existing choice can pull in a different tag.
     const existing = [...mergeMap.values()].some((tag) => tag.label === canonicalRaw)
     const canonical = existing ? canonicalRaw : canonicalRaw.trim()
     if (canonical.length === 0 || canonical.length > LIMITS.tag) context.invalid()
     const canonicalFold = foldKey(canonical)
-    const foldMatches = await context.liveBy('tag', 'normalizedLabel', canonicalFold)
-    for (const tag of foldMatches) {
-      if (duplicates && !mergeMap.has(tag.id)) context.changed()
-      if (tag.libraryId === context.libraryId) mergeMap.set(tag.id, tag)
+    if (!sourceFolds.has(canonicalFold)) {
+      const matches = await context.liveBy('tag', 'normalizedLabel', canonicalFold)
+      if (matches.length > 1 || (duplicates && matches.length > 0)) context.changed()
+      const outside = matches[0]
+      if (outside) mergeMap.set(outside.id, outside)
     }
 
     const mergeList = [...mergeMap.values()]
-    if (mergeList.length === 0) {
-      return { updatedSongCount: 0, mergedTagCount: 0, keeperTagId: null }
-    }
-
     const linksByTag = new Map<string, Awaited<ReturnType<typeof context.liveBy<'songTag'>>>>()
     for (const tag of mergeList) {
       linksByTag.set(tag.id, await context.liveBy('songTag', 'tagId', tag.id))

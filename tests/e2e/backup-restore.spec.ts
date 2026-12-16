@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import JSZip from 'jszip'
 
-import { t } from '../../src/client/copy/en.ts'
+import { format, t } from '../../src/client/copy/en.ts'
+import { format as formatEs, t as tEs } from '../../src/client/copy/es.ts'
 
 import { AccessProxy, signedIn } from './support/access-proxy.ts'
 import {
@@ -132,6 +133,119 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
       .click()
     await expect(page.getByRole('link', { name: 'Offline Backup Anthem' })).toBeVisible()
   })
+
+  for (const locale of ['en', 'es']) {
+    const localized = locale === 'es' ? tEs : t
+    const localizedFormat = locale === 'es' ? formatEs : format
+    for (const width of [320, 390, 1280]) {
+      test(`backup tag cleanup reflows at ${width}px with empty, visible and cleared alerts (${locale}) @webkit`, async () => {
+        session = await launch(profile, { viewport: { width, height: 800 }, touch: width < 768 })
+        const { page, context } = session
+        await enrollAlice(page, proxy.origin)
+        await context.setOffline(true)
+        // Model two synced duplicates and a separate punctuation-only spelling suggestion.
+        await page.evaluate(async () => {
+          const libraryId = '20000000-0000-4000-8000-000000000001'
+          const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const request = indexedDB.open(`alabaster-library-${libraryId}`)
+            request.onsuccess = () => {
+              resolve(request.result)
+            }
+            request.onerror = () => {
+              reject(request.error ?? new Error('open'))
+            }
+          })
+          try {
+            const tx = db.transaction('tags', 'readwrite')
+            for (const label of [
+              'Project Notes',
+              'project notes',
+              'Project-Notes',
+              'Project/Notes',
+            ]) {
+              tx.objectStore('tags').add({
+                id: crypto.randomUUID(),
+                libraryId,
+                label,
+                normalizedLabel: label.toLowerCase(),
+                revision: 1,
+                updatedAt: 1,
+                deletedAt: null,
+              })
+            }
+            await new Promise<void>((resolve, reject) => {
+              tx.oncomplete = () => {
+                resolve()
+              }
+              tx.onabort = () => {
+                reject(tx.error ?? new Error('seed tags'))
+              }
+            })
+          } finally {
+            db.close()
+          }
+        })
+        await page
+          .getByRole('link', { name: t('nav.settings'), exact: true })
+          .first()
+          .click()
+        if (locale === 'es') await page.getByTestId('settings-language-es').click()
+        await expect(page.locator('html')).toHaveAttribute('lang', locale)
+        await page.getByTestId('settings-open-catalog-audit').click()
+        const marker = page.getByTestId('audit-duplicate-tags')
+        await expect(marker).toHaveText(localized('audit.duplicateTags'))
+        const groups = page.getByTestId('audit-tag-group')
+        const group = groups.filter({ hasText: 'Project-Notes', hasNot: marker })
+        const input = group.getByTestId('audit-tag-input')
+        const submit = group.getByTestId('audit-tag-unify')
+        const alert = group.getByRole('alert')
+        await expect(input).toBeVisible()
+        const alertId = await alert.getAttribute('id')
+        expect(alertId).toBeTruthy()
+        async function checkLayout(state: string) {
+          // Mobile innerWidth can grow to include overflow and hide this regression.
+          const size = await page.evaluate(() => ({
+            scroll: document.documentElement.scrollWidth,
+            client: document.documentElement.clientWidth,
+          }))
+          expect.soft(size.scroll, state).toBeLessThanOrEqual(size.client + 1)
+          expect(await alert.getAttribute('id')).toBe(alertId)
+          expect(await input.getAttribute('aria-describedby')).toBe(alertId)
+        }
+        await expect(alert).toBeEmpty()
+        await expect(submit).toBeEnabled()
+        await checkLayout('initial')
+        await input.fill('project notes')
+        await expect.soft(input).toHaveAttribute('aria-invalid', 'true', { timeout: 2000 })
+        expect.soft(await submit.isDisabled()).toBe(true)
+        const guidance = localized('audit.ambiguousTagName')
+        expect(guidance).toContain(localized('audit.duplicateTags'))
+        await expect(alert).toBeVisible()
+        await expect(alert).toHaveText(guidance)
+        await expect(input).toHaveAccessibleName(localized('audit.customSpellingLabel'))
+        await expect(input).toHaveAccessibleDescription(guidance)
+        await checkLayout('error')
+        await input.fill('')
+        await expect(alert).toBeEmpty()
+        await expect(input).not.toHaveAttribute('aria-invalid', 'true')
+        await expect(submit).toBeDisabled()
+        await checkLayout('cleared')
+        await input.fill('Project/Notes')
+        await expect(submit).toBeEnabled()
+        await expect(alert).toBeEmpty()
+        await expect(input).not.toHaveAttribute('aria-invalid', 'true')
+        await checkLayout('corrected')
+
+        const marked = groups.filter({ has: marker })
+        await marked.getByTestId('audit-tag-input').fill('Project-Notes')
+        await expect(marked.getByTestId('audit-tag-unify')).toBeDisabled()
+        await expect(marked.getByRole('alert')).toHaveText(
+          localizedFormat('audit.tagNameTaken', { name: 'Project-Notes' }),
+        )
+        await checkLayout('single outside tag')
+      })
+    }
+  }
 
   test('Sign Out ends online session via /cdn-cgi/access/logout while leaving local songbook usable offline', async () => {
     session = await launch(profile)

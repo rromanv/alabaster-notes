@@ -819,6 +819,176 @@ describe('archived conflict recovery', () => {
     },
   )
 
+  it.each([false, true])(
+    'refuses a mixed-path cleanup into a duplicate pair (reverse sync: %s)',
+    async (reverse) => {
+      const origin = await setup()
+      const first = await setup(BOB)
+      const second = await setup(BOB)
+      const devices = [first, second]
+      const songId = uuid()
+      const linked = [
+        { id: higherTagId, label: 'Alpha', linkId: uuid() },
+        { id: uuid(), label: 'Project-Notes', linkId: uuid() },
+        { id: uuid(), label: 'Project/Notes', linkId: uuid() },
+      ]
+      for (const device of devices) {
+        await device.tables.songs.put(recordOf('song', metadata('Folder'), device.envelope(songId)))
+        for (const { id, label, linkId } of linked) {
+          await device.tables.tags.put(recordOf('tag', { label }, device.envelope(id)))
+          await device.tables.songTags.put(
+            recordOf('songTag', { songId, tagId: id }, device.envelope(linkId)),
+          )
+        }
+      }
+      const parsed = await origin.backup([
+        {
+          ...identity(),
+          entityId: higherTagId,
+          entityType: 'tag',
+          local: { label: 'Alpha' },
+          remote: { label: 'Project Notes' },
+        },
+      ])
+      const plan = buildBackupRestorePlan(
+        parsed,
+        await readBackupRestoreSnapshot(first.db, parsed.manifest),
+        options,
+        () => lowerTagId,
+      )
+      expect((await restoreBackup(first.deps, plan)).kind).toBe('ok')
+      expect(await addTagToSongs(first.deps, [songId], 'Project Notes')).toMatchObject({
+        kind: 'ok',
+        value: { taggedCount: 1 },
+      })
+
+      // Deliver the real outbox operations as validated receipts and incremental changes.
+      let seq = 1
+      const changes: ChangeItem[] = []
+      async function push(device: typeof first) {
+        for (let step = 0; step < 2; step++) {
+          const batch = await claimPushBatch(device.db, 100 + seq)
+          expect(batch).toHaveLength(1)
+          const operation = batch[0]?.operation
+          if (!operation) throw new Error('Expected parent and child in separate batches')
+          const { entityType, entityId, opId, mutation, baseRevision } = operation
+          const deleted = mutation.op === 'delete'
+          expect(entityType).toBe(deleted === (step === 0) ? 'songTag' : 'tag')
+          expect(baseRevision).toBe(deleted ? (entityId === higherTagId ? 2 : 1) : null)
+          const row =
+            entityType === 'tag'
+              ? await device.tables.tags.get(entityId)
+              : await device.tables.songTags.get(entityId)
+          if (!row) throw new Error('Missing sync record')
+          const data =
+            'label' in row ? { label: row.label } : { songId: row.songId, tagId: row.tagId }
+          if (mutation.op === 'put') expect(mutation.body).toEqual(data)
+          const updatedAt = ++seq
+          const version = {
+            seq: String(seq),
+            revision: (baseRevision ?? 0) + 1,
+            updatedAt,
+            deletedAt: deleted ? updatedAt : null,
+          }
+          changes.push({
+            ...version,
+            type: entityType,
+            id: entityId,
+            changeType: deleted ? 'delete' : 'upsert',
+            lastOpId: opId,
+            data: JSON.stringify(data),
+          })
+          const receipt = PushReceiptSchema.parse({
+            ...version,
+            status: 'accepted',
+            opId,
+            entityId,
+            entityType,
+          })
+          expect(
+            await applyPushReceipts(device.db, BOB.library, [receipt], 200 + seq, uuid, batch),
+          ).toMatchObject({
+            acceptedCount: 1,
+            conflictCount: 0,
+            rejectedCount: 0,
+            invalidBatch: false,
+          })
+        }
+        expect(await device.tables.outbox.count()).toBe(0)
+      }
+      async function pull() {
+        const page = ChangesResponseSchema.parse({
+          libraryId: BOB.library,
+          head: String(seq),
+          cursor: String(seq),
+          hasMore: false,
+          items: changes,
+        })
+        for (const device of devices) {
+          expect(await applyPullPage(device.db, BOB.library, page, 300 + seq)).toMatchObject({
+            kind: 'ok',
+            appliedCount: changes.length,
+            conflictCount: 0,
+          })
+        }
+        changes.length = 0
+      }
+      await push(first)
+      const recoveredLink = changes.find((row) => row.type === 'songTag')
+      if (!recoveredLink) throw new Error('Missing recovered association')
+      changes.push({
+        type: 'tag',
+        id: higherTagId,
+        seq: String(++seq),
+        revision: 2,
+        updatedAt: seq,
+        deletedAt: null,
+        changeType: 'upsert',
+        lastOpId: uuid(),
+        data: JSON.stringify({ label: 'project notes' }),
+      })
+      await pull()
+      const snapshot = (device: typeof first) => readCatalogAuditSnapshot(device.db, BOB.library)
+      const duplicates = auditCatalog(await snapshot(first)).tagGroups.find(
+        (group) => group.duplicate,
+      )
+      const before = await snapshot(second)
+      const ordinary = auditCatalog(before).tagGroups.find((group) => !group.duplicate)
+      if (!duplicates || !ordinary) throw new Error('Expected both cleanup paths')
+      expect(before.songTags).toHaveLength(4)
+      expect((await unifyTagSpelling(first.deps, duplicates, 'Project Notes')).kind).toBe('ok')
+      for (const name of ['project notes', '  PRÓJECT NOTES  ']) {
+        expect((await unifyTagSpelling(second.deps, ordinary, name)).kind).toBe('changed')
+        expect(await snapshot(second)).toEqual(before)
+        expect(await second.tables.outbox.count()).toBe(0)
+      }
+      // The owner can still choose a spelling within the ordinary group while offline.
+      expect((await unifyTagSpelling(second.deps, ordinary, 'Project-Notes')).kind).toBe('ok')
+      for (const device of reverse ? [second, first] : devices) await push(device)
+      expect(new Set(changes.map((change) => change.id)).size).toBe(4)
+      await pull()
+      const dash = linked.find((tag) => tag.label === 'Project-Notes')
+      if (!dash) throw new Error('Missing ordinary tag')
+      for (const device of devices) {
+        const { manifest } = await device.backup([])
+        expect(manifest.tags).toHaveLength(2)
+        expect(manifest.tags.map((tag) => tag.label).sort()).toEqual([
+          'Project Notes',
+          'Project-Notes',
+        ])
+        expect(manifest.songTags).toHaveLength(2)
+        expect(manifest.songTags).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: recoveredLink.id, songId, tagId: lowerTagId }),
+            expect.objectContaining({ id: dash.linkId, songId, tagId: dash.id }),
+          ]),
+        )
+        expect(await device.tables.conflicts.count()).toBe(0)
+        expect(await device.tables.outbox.count()).toBe(0)
+      }
+    },
+  )
+
   it('blocks duplicate tag links after independent offline cleanup on two devices', async () => {
     const origin = await setup()
     const first = await setup(BOB)

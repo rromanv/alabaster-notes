@@ -1608,6 +1608,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'audit.keepOneLink': 'Conservar un vínculo',
   'audit.tagLinkFixed': 'Se conservó un solo vínculo para esta canción y etiqueta.',
   'audit.tagNameTaken': '“{name}” ya pertenece a otra etiqueta. Elige una escritura diferente.',
+  'audit.ambiguousTagName':
+    'Esa escritura coincide con más de una etiqueta, así que no se puede usar para unificar este grupo. Elige una escritura diferente o unifica primero el grupo marcado como “Duplicado — bloquea el respaldo completo”.',
   'audit.tagsEmpty': 'Todos los nombres de etiquetas están unificados.',
   'audit.missingKeyHeading': 'Canciones sin tonalidad',
   'audit.missingArtistHeading': 'Canciones sin artista',

@@ -1577,6 +1577,8 @@ export const proposed = {
   'audit.keepOneLink': 'Keep one link',
   'audit.tagLinkFixed': 'Kept one link for this song and tag.',
   'audit.tagNameTaken': '“{name}” already belongs to another tag. Choose a different spelling.',
+  'audit.ambiguousTagName':
+    'That spelling matches more than one tag, so it can’t be used to unify this group. Choose a different spelling, or unify the group marked “Duplicate — blocks full backup” first.',
   'audit.tagsEmpty': 'All tag spellings are consistent.',
   'audit.missingKeyHeading': 'Songs missing a key',
   'audit.missingArtistHeading': 'Songs missing an artist',

@@ -142,21 +142,28 @@ function tagNameToKeep(group: TagSpellingGroup): string {
   return group.variants.some((variant) => variant.label === raw) ? raw : raw.trim()
 }
 
-const tagNames = computed(
-  () => new Map(snapshot.value?.tags.map((tag) => [foldKey(tag.label), tag.label])),
-)
+const tagNames = computed(() => {
+  const names = new Map<string, { label: string; duplicate: boolean }>()
+  for (const { label } of snapshot.value?.tags ?? []) {
+    const key = foldKey(label)
+    names.set(key, { label, duplicate: names.has(key) })
+  }
+  return names
+})
 
 function outsideTag(group: TagSpellingGroup): string | undefined {
-  if (!group.duplicate) return undefined
   const target = tagNameToKeep(group)
   if (target === '') return undefined
   const key = foldKey(target)
-  return key === foldKey(group.suggested) ? undefined : tagNames.value.get(key)
+  const match = tagNames.value.get(key)
+  if (group.duplicate) return key === foldKey(group.suggested) ? undefined : match?.label
+  return match?.duplicate ? match.label : undefined
 }
 
 function tagNameError(group: TagSpellingGroup): string | null {
   const name = outsideTag(group)
-  return name === undefined ? null : format('audit.tagNameTaken', { name })
+  if (name === undefined) return null
+  return group.duplicate ? format('audit.tagNameTaken', { name }) : t('audit.ambiguousTagName')
 }
 
 function setTagTarget(key: string, value: string): void {
@@ -591,7 +598,11 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
                   :id="`audit-tag-error-${index}`"
                   role="alert"
                   :text="tagNameError(group)"
-                  class="w-full text-sm wrap-anywhere text-destructive"
+                  :class="
+                    tagNameError(group)
+                      ? 'w-full text-sm wrap-anywhere text-destructive'
+                      : undefined
+                  "
                 />
               </form>
             </li>
