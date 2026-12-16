@@ -345,8 +345,21 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'action.useSuggestion': 'Usar “{value}” como {field}',
   'import.title': 'Importar cifrados',
   'import.intro':
-    'Elige archivos de cifrado o archivos ZIP, o pega un cifrado. Revisarás cada uno antes de guardar nada.',
-  'import.filesLabel': 'Archivos de cifrado o ZIP',
+    'Elige archivos, toma una foto o pega texto. Revisa cada cifrado antes de guardarlo.',
+  'import.filesLabel': 'Archivos: texto, ChordPro, OnSong, ZIP, imágenes o PDF',
+  'import.fileHint':
+    'Puede que necesites conexión para cargar el lector de PDF la primera vez. Los archivos de escaneo para imágenes y PDF escaneados solo se descargan si lo confirmas.',
+  'import.pasteAction': 'Pegar texto',
+  'import.cameraFallback':
+    'No se agregó ninguna foto. Puedes elegir una imagen, un PDF o un archivo de cifrado.',
+  'import.route.scans':
+    'Las imágenes y los PDF pasan a la sección de escaneo de abajo. Revisa su estado ahí.',
+  'import.route.charts':
+    'En la lista de importación de abajo verás los cifrados para revisar o cualquier aviso.',
+  'import.route.mixed':
+    'Las imágenes y los PDF pasan a la sección de escaneo. Revisa más abajo los demás archivos.',
+  'import.route.busy':
+    'El escaneo está ocupado, así que no se agregaron imágenes ni PDF. Vuelve a elegirlos cuando termine. Si elegiste otros archivos, revísalos abajo.',
   'import.reading': 'Leyendo archivos…',
   'import.readyCount.one': '1 cifrado listo para revisar.',
   'import.readyCount.other': '{count} cifrados listos para revisar.',
@@ -424,7 +437,10 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.flag.tooLarge':
     'Este cifrado es demasiado grande para guardarlo así. Acorta el texto del cifrado o el nombre del arreglo.',
   'import.rejected': 'No importados',
-  'import.reject.type': '{name}: este tipo de archivo aún no se puede importar.',
+  'import.reject.type':
+    '{name}: este tipo de archivo no se puede importar aquí. Usa ChordPro, OnSong o texto sin formato, o elige una imagen o un PDF directamente.',
+  'import.reject.setlistHelper':
+    '{name}: los archivos CSV y HTML no se importan como cifrados. Si es una exportación de Setlist Helper, usa Listas → Importar lista.',
   'import.reject.unreadable':
     '{name}: este archivo no se pudo leer como texto. Guárdalo como texto UTF-8 e intenta de nuevo.',
   'import.reject.tooLarge': '{name}: este cifrado es demasiado grande para importarlo.',

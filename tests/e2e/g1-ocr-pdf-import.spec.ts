@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { t as tEn } from '../../src/client/copy/en.ts'
 import { t as tEs } from '../../src/client/copy/es.ts'
 
-import { AccessProxy, signedIn } from './support/access-proxy.ts'
+import { AccessProxy, OUTAGE, signedIn } from './support/access-proxy.ts'
 import {
   ALICE_SONGS,
   enrollAlice,
@@ -420,6 +420,132 @@ async function openImport(page: Page): Promise<void> {
 }
 
 const readerPath = (path: string): boolean => /^\/ocr\/(?:core|lang)-/.test(path)
+
+for (const locale of ['en', 'es'] as const) {
+  test(`@webkit #66 ${locale}: keyboard, denied capture, mixed picks and offline PDF retry`, async () => {
+    session = await launch(profile)
+    const { page, context } = session
+    const copy = locale === 'es' ? tEs : tEn
+    await enrollAlice(page, proxy.origin)
+    if (locale === 'es') {
+      await openSettings(page)
+      await page.getByTestId('settings-language-es').click()
+      await expect(page.locator('html')).toHaveAttribute('lang', 'es')
+    }
+    await page.goto(`${proxy.origin}/import`)
+    await page.setViewportSize({ width: 390, height: 844 })
+    const files = page.getByTestId('import-files')
+    const camera = page.getByTestId('import-scan-camera')
+    const capture = page.getByTestId('import-scan-camera-btn')
+    const paste = page.getByTestId('import-paste')
+    const scans = page.getByTestId('import-scan-files')
+    const notice = page.getByTestId('import-scan-notice')
+    await expect(files).toHaveAccessibleName(copy('import.filesLabel'))
+    await expect(files).not.toHaveAttribute('accept')
+    await expect(files).toHaveAttribute('multiple')
+    await expect(camera).toHaveAttribute('capture', 'environment')
+    await expect(camera).toHaveAttribute('accept', 'image/*')
+    await expect(capture).toHaveAccessibleName(copy('import.scan.takePhoto'))
+    await expect(scans).toHaveAttribute('accept', 'image/*,.pdf')
+    await page.getByRole('button', { name: copy('import.pasteAction'), exact: true }).press('Enter')
+    await expect(paste).toBeFocused()
+    await paste.fill('Retain inventory label')
+
+    // Native pickers can fail synchronously, emit cancel, or return nothing. No device access.
+    await camera.evaluate((input) => {
+      Object.defineProperty(input, 'click', {
+        configurable: true,
+        value: () => {
+          throw new DOMException('Denied', 'NotAllowedError')
+        },
+      })
+    })
+    await capture.press('Enter')
+    await expect(files).toBeFocused()
+    await expect(page.locator('#camera-fallback')).toHaveText(copy('import.cameraFallback'))
+    await camera.evaluate((input) => Reflect.deleteProperty(input, 'click'))
+    await capture.focus()
+    await camera.dispatchEvent('cancel')
+    await expect(files).toBeFocused()
+    await expect(paste).toHaveValue('Retain inventory label')
+
+    const documentFile = {
+      name: 'inventory.PDF',
+      mimeType: 'application/pdf',
+      buffer: buildSelectablePdf('BT /F1 18 Tf 72 690 Td (Warehouse inventory labels) Tj ET'),
+    }
+    const ready = page.getByTestId('scan-item-ready')
+    const cards = page.getByTestId('import-card')
+    const worker = (path: string) => path.endsWith('/pdf.worker.min.mjs')
+    const readerRequests: string[] = []
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname
+      if (readerPath(path)) readerRequests.push(path)
+    })
+    // Also deny the worker at the proxy: a service worker may have its own network context.
+    proxy.overrides = [{ match: worker, mode: OUTAGE }]
+    try {
+      await context.setOffline(true)
+      await files.setInputFiles([
+        documentFile,
+        { name: 'labels.txt', mimeType: 'text/plain', buffer: Buffer.from('Order number 12') },
+        {
+          name: 'unknown.bin',
+          mimeType: 'application/octet-stream',
+          buffer: Buffer.from('sample'),
+        },
+      ])
+      await expect(notice).toHaveText(copy('import.route.mixed'))
+      await expect(notice).toBeFocused()
+      await expect(page.locator('#camera-fallback')).toBeEmpty()
+      await expect(cards).toHaveCount(1)
+      await expect(page.getByTestId('import-rejected').locator('li')).toHaveText([/unknown\.bin/])
+      await expect(page.getByTestId('scan-item-failed')).toContainText(
+        copy('import.scan.error.pdfLoad'),
+      )
+      await page.getByTestId('scan-item-discard-btn').click()
+    } finally {
+      proxy.overrides = []
+      await context.setOffline(false)
+    }
+    // Prime only the PDF reader online, then repeat the same pick offline.
+    await files.setInputFiles(documentFile)
+    await expect(notice).toHaveText(copy('import.route.scans'))
+    await expect(ready).toContainText(copy('import.scan.source.pdfText'))
+    await expect(ready).toContainText(documentFile.name)
+    await ready.getByTestId('scan-item-discard-btn').click()
+    await context.setOffline(true)
+    await files.setInputFiles(documentFile)
+    await expect(ready).toContainText(copy('import.scan.source.pdfText'))
+    await expect(scans).toBeEnabled()
+    await scans.setInputFiles({
+      name: 'box.onsong',
+      mimeType: '',
+      buffer: Buffer.from('Title: Box 24\n\nLabel 24'),
+    })
+    const charts = page.getByTestId('import-chart-notice')
+    await expect(charts).toHaveText(copy('import.route.charts'))
+    await expect(charts).toBeFocused()
+    await expect(cards).toHaveCount(2)
+    await expect(ready).toHaveCount(1)
+    await expect(paste).toHaveValue('Retain inventory label')
+    const photo = await renderChartFixture(page, ['Inventory 23', 'Box 42'])
+    await camera.setInputFiles({ name: 'box.png', mimeType: 'image/png', buffer: photo.png })
+    await expect(notice).toBeFocused()
+    await expect(page.getByTestId('scan-item-waiting-assets')).toContainText('box.png')
+    await expect(page.getByTestId('scan-download-confirm')).toBeEnabled()
+    await page.getByTestId('scan-download-cancel').click()
+    await expect(ready).toHaveCount(1)
+    await expect(page.getByTestId('scan-import-panel')).toHaveAttribute('data-temp-url-count', '1')
+    await expect(cards).toHaveCount(2)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(readerRequests).toEqual([])
+    expect(proxy.requests(readerPath)).toEqual([])
+    expect(
+      proxy.log.filter(({ path, method }) => path.startsWith('/ocr/') && method !== 'GET'),
+    ).toEqual([])
+  })
+}
 
 function officePdf(): Buffer {
   const content =

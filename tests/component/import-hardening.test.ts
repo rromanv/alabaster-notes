@@ -1259,20 +1259,73 @@ describe('file picker selection without accept attribute', () => {
     expect(current.wrapper.find('[data-testid="import-rejected"]').exists()).toBe(false)
   })
 
-  it('rejects unsupported file picks cleanly with import.reject.type via readFiles', async () => {
+  it('routes PDF and image hints to scan validation without losing named file rejections', async () => {
     app = await libraryApp([], '/import')
     const current = app
-    const pdf = new File(['%PDF-1.4'], 'notes.pdf', { type: 'application/pdf' })
+    const pdf = new File(['wrong header'], 'notes.PDF')
+    const image = new File(['wrong header'], 'image', { type: 'image/png' })
     const archive = new File(['archive'], 'song.onsongarchive', { type: '' })
+    const helper = new File(['header'], 'orders.CSV')
 
     const input = current.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
-    Object.defineProperty(input.element, 'files', { value: [pdf, archive], configurable: true })
+    Object.defineProperty(input.element, 'files', {
+      value: [pdf, archive, image, helper],
+      configurable: true,
+    })
     await input.trigger('change')
     await waitForFilesRead(current)
 
+    const notice = current.wrapper.get('[data-testid="import-scan-notice"]')
+    expect(notice.text()).toBe(t('import.route.mixed'))
+    expect(document.activeElement).toBe(notice.element)
+    await vi.waitFor(() => {
+      expect(
+        current.wrapper.findAll('[data-testid="scan-intake-errors"] li').map((row) => row.text()),
+      ).toEqual([pdf, image].map(({ name }) => format('import.scan.error.type', { name })))
+    })
     expect(current.wrapper.findAll('[data-testid="import-card"]')).toHaveLength(0)
     const rejectedText = current.wrapper.get('[data-testid="import-rejected"]').text()
-    expect(rejectedText).toContain(format('import.reject.type', { name: 'notes.pdf' }))
+    expect(rejectedText).not.toContain(pdf.name)
+    expect(rejectedText).toContain(format('import.reject.setlistHelper', { name: helper.name }))
     expect(rejectedText).toContain(format('import.reject.type', { name: 'song.onsongarchive' }))
+  })
+
+  it('keeps ZIP validation, manifest guidance and duplicate defaults from the scan picker', async () => {
+    const label = 'Inventory labels 42'
+    app = await libraryApp([song(1), chart(1, 1, label)], '/import')
+    const current = app
+    const picker = current.wrapper.get('[data-testid="import-scan-files"]')
+    const files = await Promise.all(
+      ['backup', 'setlist'].map(async (kind) => {
+        const zip = await zipFile(`${kind}.ZIP`, [
+          { name: `${kind}.json`, text: '{}' },
+          { name: 'labels.txt', text: label },
+        ])
+        return new File([await zip.blob.arrayBuffer()], `${kind}.ZIP`, { type: 'application/pdf' })
+      }),
+    )
+    Object.defineProperty(picker.element, 'files', {
+      value: [...files, new File(['broken'], 'broken.zip')],
+      configurable: true,
+    })
+    await picker.trigger('change')
+    await waitForFilesRead(current)
+    const notice = current.wrapper.get('[data-testid="import-chart-notice"]')
+    expect(notice.text()).toBe(t('import.route.charts'))
+    expect(document.activeElement).toBe(notice.element)
+    expect(current.wrapper.find('[data-testid="scan-queue"]').exists()).toBe(false)
+    const rejected = current.wrapper.get('[data-testid="import-rejected"]').text()
+    expect(rejected).toContain(
+      format('import.reject.backupManifest', { name: 'backup.ZIP / backup.json' }),
+    )
+    expect(rejected).toContain(
+      format('import.reject.setlistManifest', { name: 'setlist.ZIP / setlist.json' }),
+    )
+    expect(rejected).toContain(format('import.reject.zipCorrupted', { name: 'broken.zip' }))
+    expect(
+      current.wrapper
+        .findAll('[data-testid="import-card"]')
+        .map((card) => card.attributes('data-choice')),
+    ).toEqual(['skip', 'skip'])
   })
 })

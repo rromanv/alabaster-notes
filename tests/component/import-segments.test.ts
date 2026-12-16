@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { format, t } from '@/copy/en'
 import { hasDirtyForms } from '@/editor/unsaved'
 import type { runScanBatch } from '@/import/ocr/pipeline'
-import type { UncertainToken } from '@/import/ocr/types'
+import { MAX_SCAN_BATCH_FILES, type UncertainToken } from '@/import/ocr/types'
 import { MAX_CHART_CHARS, MAX_SOURCE_BYTES } from '@/import/read-files'
 
 import { BOB } from '../support/fake-api'
@@ -74,11 +74,15 @@ async function click(id: string) {
   await app.settle()
 }
 
-async function pick(...texts: string[]) {
-  const files = texts.map((text, index) => new File([text], `sample-${index + 1}.pdf`))
-  const picker = element('import-scan-files')
+async function selectFiles(id: string, files: File[]) {
+  const picker = element(id)
   Object.defineProperty(picker.element, 'files', { value: files, configurable: true })
   await picker.trigger('change')
+}
+
+async function pick(...texts: string[]) {
+  const files = texts.map((text, index) => new File([text], `sample-${index + 1}.pdf`))
+  await selectFiles('import-scan-files', files)
 }
 
 async function scans(...texts: string[]) {
@@ -289,6 +293,102 @@ function deferred() {
   })
   return { promise, release }
 }
+
+it.each(['import-files', 'import-scan-files'])(
+  'can discard a queued scan during a slow mixed read from %s without losing corrections',
+  async (picker) => {
+    await paste().setValue(mixed)
+    await click('review-paste')
+    await scans('previous inventory')
+    const read = deferred()
+    const text = new File(['order 41'], 'order.TXT')
+    const original = text.arrayBuffer.bind(text)
+    vi.spyOn(text, 'arrayBuffer').mockImplementationOnce(async () => {
+      await read.promise
+      return original()
+    })
+    await selectFiles(picker, [
+      new File(['photo'], 'label.JPG'),
+      text,
+      new File(['order 42'], 'order.PDF'),
+    ])
+    try {
+      await vi.waitFor(() =>
+        expect(app.wrapper.findAll('[data-testid="scan-item-queued"]')).toHaveLength(2),
+      )
+      expect(element('import-scan-notice').text()).toBe(t('import.route.mixed'))
+      expect(element('import-scan-camera-btn').element.matches(':disabled')).toBe(true)
+      await element('scan-item-queued')
+        .get('[data-testid="scan-item-discard-btn"]')
+        .trigger('click')
+      expect(element('scan-item-queued').text()).toContain('order.PDF')
+      expect(element('scan-item-ready').text()).toContain('sample-1.pdf')
+    } finally {
+      read.release()
+    }
+    await vi.waitFor(() =>
+      expect(app.wrapper.findAll('[data-testid="scan-item-ready"]')).toHaveLength(2),
+    )
+    expect(element('scan-queue').text()).not.toContain('label.JPG')
+    expect(element('scan-queue').text()).toContain('order.PDF')
+    expect(element('scan-import-panel').attributes('data-temp-url-count')).toBe('2')
+    expect(cards()).toEqual([
+      `${t('import.pastedName')} (#1)`,
+      `${t('import.pastedName')} (#3)`,
+      'order.TXT',
+    ])
+    expect(paste().element.value).toBe(large)
+    expect(revoke).not.toHaveBeenCalled()
+  },
+)
+
+it('reports a busy scan path while still admitting text and permits a deliberate retry', async () => {
+  const held = deferred()
+  classify.mockImplementationOnce(async () => {
+    await held.promise
+    return { ok: true, kind: 'pdf' }
+  })
+  await pick('first label')
+  const other = new File(['label'], 'next', { type: 'application/pdf' })
+  try {
+    await vi.waitFor(() => expect(classify).toHaveBeenCalledOnce())
+    expect(element('import-scan-camera-btn').element.matches(':disabled')).toBe(true)
+    await selectFiles('import-files', [other, new File(['packet 23'], 'packet.txt')])
+    await app.settle()
+    expect(element('import-scan-notice').text()).toBe(t('import.route.busy'))
+    expect(cards()).toEqual(['packet.txt'])
+    expect(classify).toHaveBeenCalledOnce()
+    await click('scan-cancel-btn')
+  } finally {
+    held.release()
+  }
+  await selectFiles('import-files', [other])
+  await vi.waitFor(() => expect(element('scan-item-ready').text()).toContain('next'))
+  expect(element('import-scan-notice').text()).toBe(t('import.route.scans'))
+  expect(classify).toHaveBeenCalledTimes(2)
+  expect(element('scan-queue').text()).not.toContain('sample-1.pdf')
+})
+
+it('keeps the full scan queue and its edited item when adding a mixed selection', async () => {
+  await scans(...Array.from({ length: MAX_SCAN_BATCH_FILES }, (_, index) => `label ${index}`))
+  await click('scan-item-review-btn')
+  await element('scan-review-dialog').get('textarea').setValue('corrected label')
+  app.wrapper.getComponent({ name: 'ScanReviewDialog' }).vm.$emit('update:open', false)
+  await app.settle()
+  await selectFiles('import-files', [
+    new File(['overflow'], 'extra.pdf'),
+    new File(['record'], 'record.txt'),
+  ])
+  await app.settle()
+  expect(element('scan-intake-errors').text()).toContain(
+    format('import.scan.error.tooMany', { max: MAX_SCAN_BATCH_FILES }),
+  )
+  expect(cards()).toEqual(['record.txt'])
+  expect(classify).toHaveBeenCalledTimes(MAX_SCAN_BATCH_FILES)
+  expect(revoke).not.toHaveBeenCalled()
+  await click('scan-item-review-btn')
+  expect(element('scan-review-dialog').get('textarea').element.value).toBe('corrected label')
+})
 
 it.each([false, true])(
   'holds inputs during delayed navigation and restores on abort (dirty=%s)',

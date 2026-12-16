@@ -1,3 +1,4 @@
+import { scanHint } from '@/import/file-types'
 import type { ScanLanguageChoice } from '@/pwa/ocr-assets'
 
 import { alignPagesToChordPro } from './align'
@@ -16,13 +17,6 @@ import {
   type ScanSourceKind,
   type UncertainToken,
 } from './types'
-
-const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif'])
-
-function extensionOf(name: string): string {
-  const dot = name.lastIndexOf('.')
-  return dot <= 0 ? '' : name.slice(dot).toLowerCase()
-}
 
 function hasPdfMagic(head: Uint8Array): boolean {
   return (
@@ -77,14 +71,14 @@ export async function classifyScanFile(
 ): Promise<ClassifiedScanFile> {
   if (file.size <= 0) return { ok: false, reason: 'type' }
   if (file.size > MAX_SCAN_FILE_BYTES) return { ok: false, reason: 'tooLarge' }
-  const ext = extensionOf(file.name)
+  const hint = scanHint(file)
   const started = performance.now()
   try {
     const head = new Uint8Array(await readHeaderSlice(file, 0, 16, started, signal))
-    if (ext === '.pdf' || file.type === 'application/pdf') {
+    if (hint === 'pdf') {
       return hasPdfMagic(head) ? { ok: true, kind: 'pdf' } : { ok: false, reason: 'type' }
     }
-    if ((IMAGE_EXTENSIONS.has(ext) || file.type.startsWith('image/')) && hasImageMagic(head)) {
+    if (hint === 'image' && hasImageMagic(head)) {
       await imageSize(file, signal, started)
       return { ok: true, kind: 'image' }
     }

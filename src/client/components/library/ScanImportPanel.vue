@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Camera, Check, Download, FileImage, FileText, Trash2, X } from '@lucide/vue'
+import { Check, Download, FileImage, FileText, Trash2, X } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import {
   computed,
@@ -31,7 +31,7 @@ import {
   type ScanErrorReason,
   type ScanQueueItem,
 } from '@/import/ocr/types'
-import { stemOf } from '@/import/read-files'
+import { splitPicks, stemOf } from '@/import/read-files'
 import {
   discardSegment,
   editSegment,
@@ -71,7 +71,7 @@ const props = defineProps<{
   acceptScans: (entries: readonly AcceptedScanEntry[], signal: AbortSignal) => Promise<number>
 }>()
 
-const cameraInput = useTemplateRef<HTMLInputElement>('cameraInput')
+const emit = defineEmits<{ picked: [charts: File[], hasScans: boolean] }>()
 const filesInput = useTemplateRef<HTMLInputElement>('filesInput')
 
 const registry = new TempAssetRegistry()
@@ -594,12 +594,17 @@ async function processPending(
   }
 }
 
-async function onFilesPicked(event: Event): Promise<void> {
+function onFilesPicked(event: Event): void {
   const input = event.target as HTMLInputElement
-  const picked = [...(input.files ?? [])]
+  const { charts, scans } = splitPicks(input.files, 'scan')
   input.value = ''
-  if (picked.length === 0 || intakeLocked.value) return
+  if (intakeLocked.value || (!scans.length && !charts.length)) return
+  if (scans.length) void receiveScans(scans)
+  emit('picked', charts, scans.length > 0)
+}
 
+async function receiveScans(picked: File[]): Promise<void> {
+  if (picked.length === 0 || intakeLocked.value) return
   const selection: FileSelection = { controller: new AbortController(), added: [] }
   classification.value = selection
   try {
@@ -832,6 +837,8 @@ function itemSourceBadgeKey(item: ScanQueueItem): CopyKey | null {
 
 defineExpose({
   accepting,
+  intakeLocked,
+  receiveScans,
   hasPending,
   cancelAndReleaseAll,
   activeTempUrlCount: () => activeTempUrls.value,
@@ -854,18 +861,6 @@ defineExpose({
 
     <div class="flex flex-wrap items-center gap-3">
       <input
-        ref="cameraInput"
-        type="file"
-        accept="image/*"
-        capture="environment"
-        tabindex="-1"
-        :aria-label="t('import.scan.takePhoto')"
-        class="sr-only"
-        :disabled="intakeLocked"
-        data-testid="import-scan-camera"
-        @change="onFilesPicked"
-      />
-      <input
         ref="filesInput"
         type="file"
         multiple
@@ -879,18 +874,8 @@ defineExpose({
       />
       <Button
         type="button"
-        class="min-h-11"
-        :disabled="intakeLocked"
-        data-testid="import-scan-camera-btn"
-        @click="cameraInput?.click()"
-      >
-        <Camera class="size-4" aria-hidden="true" />
-        <span>{{ t('import.scan.takePhoto') }}</span>
-      </Button>
-      <Button
-        type="button"
         variant="outline"
-        class="min-h-11"
+        class="min-h-11 max-w-full whitespace-normal"
         :disabled="intakeLocked"
         data-testid="import-scan-files-btn"
         @click="filesInput?.click()"
@@ -1264,13 +1249,15 @@ defineExpose({
             >
               {{ t('import.scan.action.accept') }}
             </Button>
+            <!-- A mixed selection can finish classification before the text read unlocks review.
+                 Allow discarding just that queued file, without clearing older waiting scans. -->
             <Button
               type="button"
               variant="ghost"
               size="icon"
               class="min-h-11 text-muted-foreground hover:text-destructive"
               :disabled="
-                disabled ||
+                (disabled && (item.status !== 'queued' || classification !== null)) ||
                 accepting ||
                 (processing && item.status !== 'ready' && item.status !== 'failed')
               "

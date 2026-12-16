@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Camera, ClipboardPaste } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import {
   computed,
@@ -35,6 +36,7 @@ import {
   MAX_IMPORT_ZIPS,
   MAX_REJECTION_ITEMS,
   readFiles,
+  splitPicks,
   stemOf,
   type RejectedResult,
   type RejectReason,
@@ -72,6 +74,7 @@ const owner = useOwnerSession()
 
 const REJECT_KEYS: Record<RejectReason, CopyKey> = {
   type: 'import.reject.type',
+  setlistHelper: 'import.reject.setlistHelper',
   unreadable: 'import.reject.unreadable',
   tooLarge: 'import.reject.tooLarge',
   empty: 'import.reject.empty',
@@ -114,6 +117,18 @@ let counter = 0
 const readingFiles = ref(false)
 const readingStatus = ref<string | null>(null)
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
+const cameraInput = useTemplateRef<HTMLInputElement>('cameraInput')
+const SCAN_NOTICE_KEYS = {
+  scans: 'import.route.scans',
+  mixed: 'import.route.mixed',
+  busy: 'import.route.busy',
+} as const satisfies Record<string, CopyKey>
+type RouteNotice = 'charts' | keyof typeof SCAN_NOTICE_KEYS
+const notice = ref<RouteNotice | 'camera' | null>(null)
+const scanNotice = computed(() => {
+  const key = notice.value
+  return key && key !== 'charts' && key !== 'camera' ? t(SCAN_NOTICE_KEYS[key]) : null
+})
 let viewMounted = true
 let sessionGeneration = 0
 
@@ -162,6 +177,7 @@ const admissionBusy = computed(
   () => leaving.value || reviewingPaste.value || scanPanel.value?.accepting === true,
 )
 const listLocked = computed(() => importing.value || readingFiles.value || admissionBusy.value)
+const cameraLocked = computed(() => listLocked.value || scanPanel.value?.intakeLocked !== false)
 /** True when reading the songbook to check new charts failed (other than storage closing). */
 const readFailed = ref(false)
 
@@ -713,11 +729,76 @@ function mergeRejections(
   return [...base, ...head, { kind: 'rejected', name: '', reason: 'tooMany', count: omitted }]
 }
 
-async function onFiles(event: Event): Promise<void> {
+// Native capture may return no event at all on denial. The regular picker stays visible.
+function takePhoto(): void {
+  if (cameraLocked.value) return
+  try {
+    cameraInput.value?.click()
+  } catch {
+    cameraFallback()
+  }
+}
+
+function cameraFallback(): void {
+  if (listLocked.value) return
+  notice.value = 'camera'
+  fileInput.value?.focus()
+}
+
+function focusPaste(): void {
+  document.getElementById('import-paste')?.focus()
+}
+
+useEventListener(window, 'pagehide', () => {
+  notice.value = null
+})
+
+function showRoute(key: RouteNotice): void {
+  const gen = sessionGeneration
+  const previous = document.activeElement
+  notice.value = key
+  void nextTick(() => {
+    if (!isSessionCurrent(gen) || notice.value !== key || leaving.value || leaveOpen.value) return
+    if (document.activeElement !== previous && document.activeElement !== document.body) return
+    document.getElementById(key === 'charts' ? 'chart-notice' : 'scan-notice')?.focus()
+  })
+}
+
+function onFiles(event: Event): void {
   const input = event.target as HTMLInputElement
-  const files = [...(input.files ?? [])]
+  const camera = input === cameraInput.value
+  const { charts, scans } = splitPicks(input.files, camera ? 'scan' : 'files')
   input.value = ''
-  if (files.length === 0 || listLocked.value) return
+  if (listLocked.value) return
+  if (!charts.length && !scans.length) {
+    if (camera) cameraFallback()
+    return
+  }
+
+  // Hand scans to their cancellable owner before any asynchronous text/ZIP read locks review.
+  notice.value = null
+  if (scans.length) {
+    if (scanPanel.value && !scanPanel.value.intakeLocked) {
+      void scanPanel.value.receiveScans(scans)
+      showRoute(charts.length ? 'mixed' : 'scans')
+    } else {
+      showRoute('busy')
+    }
+  }
+  if (charts.length) {
+    if (camera && !scans.length) showRoute('charts')
+    void readCharts(charts)
+  }
+}
+
+function onScanPicks(charts: File[], hasScans: boolean): void {
+  notice.value = null
+  if (!charts.length || listLocked.value) return
+  showRoute(hasScans ? 'mixed' : 'charts')
+  void readCharts(charts)
+}
+
+async function readCharts(files: File[]): Promise<void> {
   const gen = sessionGeneration
   const remaining = Math.max(0, MAX_IMPORT_FILES - candidates.length)
   readingFiles.value = true
@@ -873,6 +954,7 @@ async function clearSkipped(): Promise<void> {
 }
 
 function resetList(): void {
+  notice.value = null
   pasteComplete.value = null
   candidates.splice(0)
   checkedAt.clear()
@@ -1407,17 +1489,58 @@ const importLabel = computed(() =>
           <Field>
             <FieldLabel for="import-files">{{ t('import.filesLabel') }}</FieldLabel>
             <!-- Native on purpose: a file input can't take a v-model value (MR F18). -->
-            <!-- Omit accept so WebKit/Android keep .onsong selectable; readFiles validates picks. -->
+            <!-- Omit accept so WebKit/Android keep .onsong selectable. -->
             <input
               id="import-files"
               ref="fileInput"
               type="file"
               multiple
               :disabled="readingFiles || importing"
+              :aria-describedby="notice === 'camera' ? 'file-hint camera-fallback' : 'file-hint'"
               :aria-busy="readingFiles ? 'true' : undefined"
               data-testid="import-files"
               class="min-h-11 w-full rounded-md border border-input bg-background text-base disabled:opacity-50 file:mr-3 file:min-h-11 file:border-0 file:border-r file:border-input file:bg-secondary file:px-4 file:font-medium file:text-secondary-foreground"
               @change="onFiles"
+            />
+            <p id="file-hint" class="text-sm text-muted-foreground">{{ t('import.fileHint') }}</p>
+            <input
+              ref="cameraInput"
+              type="file"
+              accept="image/*"
+              capture="environment"
+              tabindex="-1"
+              :aria-label="t('import.scan.takePhoto')"
+              class="sr-only"
+              :disabled="cameraLocked"
+              data-testid="import-scan-camera"
+              @change="onFiles"
+              @cancel="cameraFallback"
+            />
+            <div class="flex flex-wrap gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                class="max-w-full whitespace-normal"
+                :disabled="cameraLocked"
+                data-testid="import-scan-camera-btn"
+                @click="takePhoto"
+              >
+                <Camera aria-hidden="true" />{{ t('import.scan.takePhoto') }}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                class="max-w-full whitespace-normal"
+                data-testid="import-paste-btn"
+                @click="focusPaste"
+              >
+                <ClipboardPaste aria-hidden="true" />{{ t('import.pasteAction') }}
+              </Button>
+            </div>
+            <LiveRegion
+              id="camera-fallback"
+              :text="notice === 'camera' ? t('import.cameraFallback') : null"
+              class="text-sm"
             />
             <div
               role="status"
@@ -1473,13 +1596,28 @@ const importLabel = computed(() =>
           </Field>
         </FieldSet>
 
+        <LiveRegion
+          id="scan-notice"
+          :text="scanNotice"
+          tabindex="-1"
+          data-testid="import-scan-notice"
+          class="font-medium"
+        />
         <ScanImportPanel
           ref="scanPanel"
           :disabled="leaving || importing || readingFiles || reviewingPaste"
           :session-key="sessionKey"
           :accept-scans="onAcceptScans"
+          @picked="onScanPicks"
         />
 
+        <LiveRegion
+          id="chart-notice"
+          :text="notice === 'charts' ? t('import.route.charts') : null"
+          tabindex="-1"
+          data-testid="import-chart-notice"
+          class="font-medium"
+        />
         <LiveRegion role="alert" :text="failureLine" data-testid="import-failure" />
 
         <section
