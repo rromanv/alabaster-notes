@@ -101,7 +101,7 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
     siblings: [],
   }
 
-  it('renders COPY.md missing-arrangement notice with explicit resolution actions', () => {
+  it('renders COPY.md missing-arrangement notice with explicit resolution actions', async () => {
     const wrapper = mount(SetlistEntryRow, {
       props: {
         item: baseEntry,
@@ -117,7 +117,101 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
       format('setlist.missingArrangement', { name: 'Acoustic' }),
     )
     expect(wrapper.find('[data-testid="entry-pick-another"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="entry-perform"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="entry-remove"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="entry-actions"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="entry-remove"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="entry-move-up"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="entry-move-down"]').attributes('disabled')).toBeDefined()
     wrapper.unmount()
+  })
+
+  it('#65 retains an imported override in Edit but shows only the effective key', async () => {
+    const item: ResolvedSetlistEntry = {
+      ...baseEntry,
+      status: 'archived',
+      entry: { ...baseEntry.entry, songTitle: 'Inspection', keyOverride: 'Em', notes: null },
+      arrangement: {
+        id: 'a1',
+        songId: 's1',
+        libraryId: 'l1',
+        name: 'Copy',
+        revision: 1,
+        updatedAt: 1,
+        deletedAt: null,
+        source: '{key: G}',
+      },
+    }
+    const cue = createEntryNotes({ rev: 0, notes: null }, () => Promise.resolve({ kind: 'failed' }))
+    const wrapper = mount(SetlistEntryRow, {
+      props: { item, cue, index: 0, total: 2, setlistId: 'sl1', showCapo: false },
+    })
+    try {
+      expect(wrapper.get('[data-testid="entry-key-badge"]').text()).toBe('E')
+      await wrapper.get('[data-testid="entry-expand"]').trigger('click')
+      const select = wrapper.get<HTMLSelectElement>('[data-testid="entry-key-select"]')
+      expect(select.element.value).toBe('Em')
+      if (!item.arrangement) throw new Error('missing test arrangement')
+      await wrapper.setProps({
+        item: {
+          ...item,
+          entry: { ...item.entry, keyOverride: 'C#' },
+          arrangement: { ...item.arrangement, source: 'Inspection' },
+        },
+      })
+      expect(wrapper.find('[data-testid="entry-key-badge"]').exists()).toBe(false)
+      expect(select.element.value).toBe('C#')
+      expect(wrapper.find('[data-testid="entry-archived-notice"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="entry-remove"]').exists()).toBe(false)
+      expect(wrapper.emitted('updateEntry')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+      cue.dispose()
+    }
+  })
+
+  it('#65 waits for the rendered version even after the cue save completes', async () => {
+    const entry = { ...baseEntry.entry, localRev: 1, notes: null, songTitle: 'Inspection' }
+    const cue = createEntryNotes({ rev: 1, notes: null }, (_base, text) =>
+      Promise.resolve({ kind: 'ok', value: { version: { rev: 2, notes: text }, writtenFrom: 1 } }),
+    )
+    const wrapper = mount(SetlistEntryRow, {
+      props: {
+        item: { ...baseEntry, entry },
+        cue,
+        index: 0,
+        total: 2,
+        setlistId: 'sl1',
+        showCapo: false,
+      },
+    })
+    try {
+      await wrapper.get('[data-testid="entry-actions"]').trigger('click')
+      const remove = wrapper.get<HTMLButtonElement>('[data-testid="entry-remove"]')
+      expect(remove.element.disabled).toBe(false)
+      cue.edit('New location')
+      await cue.flush()
+      await flushPromises()
+      expect(cue.state.dirty).toBe(false)
+      expect(remove.element.disabled).toBe(true)
+      await wrapper.setProps({ item: { ...baseEntry, entry: { ...entry, localRev: 2 } } })
+      expect(remove.element.disabled).toBe(true)
+      await wrapper.setProps({
+        index: 1,
+        item: { ...baseEntry, entry: { ...entry, localRev: 2, notes: 'New location' } },
+      })
+      expect(remove.element.disabled).toBe(false)
+      expect(remove.attributes('aria-label')).toBe(
+        format('setlist.entry.control', {
+          action: t('setlist.entry.remove'),
+          title: 'Inspection',
+          n: 2,
+        }),
+      )
+    } finally {
+      wrapper.unmount()
+      cue.dispose()
+    }
   })
 
   it('protects the composition-start version against updates before the IME commits input', async () => {
@@ -205,6 +299,7 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
     expect(guitarRow.get('[data-testid="entry-notes-status"]').text()).toBe(
       t('setlist.notes.failed'),
     )
+    await guitarRow.get('[data-testid="entry-actions"]').trigger('click')
     expect(guitarRow.get('[data-testid="entry-remove"]').attributes('disabled')).toBeDefined()
     await guitarRow.get('[data-testid="entry-expand"]').trigger('click')
     expect(

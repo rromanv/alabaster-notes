@@ -258,6 +258,14 @@ export interface SetlistDetail {
   readonly entries: readonly ResolvedSetlistEntry[]
 }
 
+export function entryTitle({
+  entry,
+  arrangement,
+  song,
+}: Pick<ResolvedSetlistEntry, 'entry' | 'arrangement' | 'song'>): string | null {
+  return song?.title ?? entry.songTitle ?? arrangement?.name ?? entry.arrangementName ?? null
+}
+
 export function readSetlistDetail(setlistId: string): (db: Dexie) => Promise<SetlistDetail> {
   return async (db) => {
     const tables = libraryTables(db)

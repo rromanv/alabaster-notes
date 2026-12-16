@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDown, ArrowUp, ChevronDown, Play, Trash2 } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ChevronDown, GripVertical, Pencil, Play, Trash2 } from '@lucide/vue'
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 
 import LiveRegion from '@/components/LiveRegion.vue'
@@ -9,13 +9,19 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
-import { format, t } from '@/copy'
-import type { ResolvedSetlistEntry } from '@/db/library/live'
+import { format, t, type CopyKey } from '@/copy'
+import { entryTitle, type ResolvedSetlistEntry } from '@/db/library/live'
 import { registerDirtyForm } from '@/editor/unsaved'
 import { KEYS } from '@/library/key-options'
-import { cn } from '@/lib/utils'
-import { formatDuration, parseDurationSeconds, readHeader } from '@/music/light'
-import type { EntryNotes } from '@/setlists/entry-notes'
+import {
+  formatDuration,
+  formatKeyLabelInNotation,
+  parseDurationSeconds,
+  readHeader,
+  type NotationSystem,
+} from '@/music/light'
+import { resolveNextUpKey } from '@/performance/next-up'
+import { canRemoveEntry, type EntryNotes } from '@/setlists/entry-notes'
 import { missingArrangementName } from '@/setlists/use-setlists'
 
 import { LIMITS } from '../../../shared/limits'
@@ -26,7 +32,9 @@ const props = defineProps<{
   total: number
   setlistId: string
   showCapo: boolean
+  notation?: NotationSystem
   cue: EntryNotes
+  actionError?: string | null
   held?: boolean
   offline?: boolean
   resetSelects?: number
@@ -36,7 +44,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   perform: [event: MouseEvent]
   move: [direction: 'up' | 'down']
-  remove: []
+  remove: [event: MouseEvent]
   pickAnother: []
   restoreSong: [songId: string]
   updateEntry: [
@@ -46,14 +54,18 @@ const emit = defineEmits<{
       readonly capoOverride?: number | null
     },
   ]
-  dragStart: [entryId: string]
+  dragStart: [entryId: string, event: DragEvent]
   dragEnd: []
-  dropOn: [entryId: string]
+  dropOn: [entryId: string, event: DragEvent]
 }>()
 
 const expanded = ref(false)
+const actionsOpen = ref(false)
 const notes = computed(() => props.cue.state)
-const removeDisabled = computed(() => props.busy || notes.value.dirty)
+const removeDisabled = computed(
+  () => props.busy || props.held || !canRemoveEntry(props.item.entry, props.cue),
+)
+const canEdit = computed(() => props.item.status !== 'missing' || notes.value.dirty)
 const status = computed(() => {
   const state = notes.value
   if (state.saving) return t('save.saving')
@@ -75,12 +87,28 @@ watch(
   },
 )
 
-const displayTitle = computed(
-  () =>
-    props.item.song?.title ??
-    props.item.entry.songTitle ??
-    missingArrangementName(props.item, t('setlist.unnamedArrangement')),
-)
+const displayTitle = computed(() => entryTitle(props.item) ?? t('setlist.unnamedArrangement'))
+const rowId = computed(() => `setlist-${props.setlistId}-${props.item.entry.id}`)
+const errorId = computed(() => (props.actionError ? `${rowId.value}-error` : undefined))
+
+function label(key: CopyKey): string {
+  return format('setlist.entry.control', {
+    action: t(key),
+    title: displayTitle.value,
+    n: props.index + 1,
+  })
+}
+
+function closeActions(): void {
+  actionsOpen.value = false
+  document.getElementById(`${rowId.value}-grip`)?.focus()
+}
+
+function closeEditor(event: KeyboardEvent): void {
+  if (event.isComposing || notes.value.composing) return
+  expanded.value = false
+  document.getElementById(`${rowId.value}-edit`)?.focus()
+}
 
 const missingName = computed(() =>
   missingArrangementName(props.item, t('setlist.unnamedArrangement')),
@@ -93,6 +121,14 @@ const entryHeader = computed(() =>
 )
 
 const originalKey = computed(() => entryHeader.value?.key ?? null)
+const effectiveKey = computed(() => {
+  const key = resolveNextUpKey(originalKey.value, props.item.entry.keyOverride)
+  return key === null ? null : formatKeyLabelInNotation(key, props.notation ?? 'english')
+})
+const keyOptions = computed(() => {
+  const current = props.item.entry.keyOverride
+  return current && !KEYS.some((key) => key === current) ? [current, ...KEYS] : KEYS
+})
 
 const formattedDuration = computed(() => {
   const seconds = parseDurationSeconds(entryHeader.value?.duration)
@@ -148,19 +184,17 @@ function onCapoChange(value: unknown): void {
 
 <template>
   <li
-    :id="`setlist-${props.setlistId}-${props.item.entry.id}`"
+    :id="rowId"
+    :aria-describedby="errorId"
     tabindex="-1"
-    class="flex scroll-mb-20 flex-col gap-3 rounded-lg border bg-card p-3 focus:outline-2 focus:outline-offset-2 focus:outline-ring sm:p-4"
-    :draggable="!expanded && !props.busy"
+    class="flex min-w-0 scroll-mb-20 flex-col gap-2 rounded-lg border bg-card p-3 focus:outline-2 focus:outline-offset-2 focus:outline-ring sm:p-4"
     data-testid="setlist-entry-row"
     :data-entry-id="props.item.entry.id"
     :data-entry-status="props.item.status"
-    @dragstart="emit('dragStart', props.item.entry.id)"
-    @dragend="emit('dragEnd')"
     @dragover.prevent
-    @drop.prevent="emit('dropOn', props.item.entry.id)"
+    @drop.prevent="emit('dropOn', props.item.entry.id, $event)"
   >
-    <div class="flex flex-wrap items-start justify-between gap-2">
+    <div class="flex flex-col gap-2 sm:flex-row sm:items-start">
       <div class="flex min-w-0 flex-1 items-start gap-3">
         <span
           class="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-sm font-medium tabular-nums text-secondary-foreground"
@@ -171,24 +205,32 @@ function onCapoChange(value: unknown): void {
 
         <div class="flex min-w-0 flex-1 flex-col gap-1">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="font-medium wrap-anywhere" data-testid="entry-title">
+            <span class="min-w-0 font-semibold wrap-anywhere" data-testid="entry-title">
               {{ displayTitle }}
             </span>
             <Badge
-              v-if="props.item.arrangement && props.item.status !== 'missing'"
-              variant="outline"
-            >
-              {{ props.item.arrangement.name }}
-            </Badge>
-            <Badge
-              v-if="props.item.entry.keyOverride"
+              v-if="effectiveKey"
               variant="secondary"
+              class="text-sm"
               data-testid="entry-key-badge"
             >
-              {{ props.item.entry.keyOverride }}
+              {{ effectiveKey }}
             </Badge>
-            <Badge v-else-if="originalKey" variant="outline">
-              {{ originalKey }}
+          </div>
+          <p
+            v-if="notes.stored.notes"
+            class="text-sm whitespace-pre-wrap wrap-anywhere"
+            data-testid="entry-notes-preview"
+          >
+            {{ notes.stored.notes }}
+          </p>
+          <div class="flex flex-wrap items-center gap-1.5 text-muted-foreground empty:hidden">
+            <Badge
+              v-if="props.item.arrangement && props.item.status !== 'missing'"
+              variant="outline"
+              class="max-w-full whitespace-normal wrap-anywhere"
+            >
+              {{ props.item.arrangement.name }}
             </Badge>
             <Badge
               v-if="props.showCapo && props.item.entry.capoOverride"
@@ -209,13 +251,6 @@ function onCapoChange(value: unknown): void {
               {{ t('setlist.archivedBadge') }}
             </Badge>
           </div>
-          <p
-            v-if="notes.stored.notes"
-            class="text-sm text-muted-foreground whitespace-pre-wrap wrap-anywhere"
-            data-testid="entry-notes-preview"
-          >
-            {{ notes.stored.notes }}
-          </p>
           <LiveRegion
             :text="status"
             class="text-sm wrap-anywhere"
@@ -227,78 +262,103 @@ function onCapoChange(value: unknown): void {
         </div>
       </div>
 
-      <div class="flex shrink-0 items-center gap-1">
+      <div class="flex flex-wrap items-center gap-1 sm:max-w-[50%] sm:justify-end">
         <Button
           v-if="props.item.status !== 'missing'"
           type="button"
-          variant="ghost"
-          size="icon"
-          :aria-label="format('setlist.entry.performFromHere', { title: displayTitle })"
+          variant="secondary"
+          class="max-w-full gap-1 whitespace-normal has-[>svg]:px-2"
+          :aria-label="label('setlist.entry.performFromHere')"
           data-testid="entry-perform"
           @click="emit('perform', $event)"
         >
           <Play aria-hidden="true" />
+          {{ t('setlist.entry.performFromHere') }}
         </Button>
         <Button
+          v-if="canEdit"
+          :id="`${rowId}-edit`"
           type="button"
           variant="ghost"
-          size="icon"
-          class="size-11"
-          :disabled="props.busy || props.index === 0"
-          :aria-label="format('action.moveUp', { name: displayTitle })"
-          data-testid="entry-move-up"
-          @click="emit('move', 'up')"
-        >
-          <ArrowUp aria-hidden="true" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          class="size-11"
-          :disabled="props.busy || props.index === props.total - 1"
-          :aria-label="format('action.moveDown', { name: displayTitle })"
-          data-testid="entry-move-down"
-          @click="emit('move', 'down')"
-        >
-          <ArrowDown aria-hidden="true" />
-        </Button>
-        <Button
-          v-if="props.item.status !== 'missing' || notes.dirty"
-          type="button"
-          variant="ghost"
-          size="icon"
-          class="size-11"
-          :aria-expanded="expanded ? 'true' : 'false'"
-          :aria-label="
-            t(
-              props.item.status === 'missing'
-                ? 'setlist.entry.notes'
-                : 'setlist.entry.editOverrides',
-            )
-          "
+          class="gap-1 has-[>svg]:px-2"
+          :aria-expanded="expanded"
+          :aria-controls="expanded ? `${rowId}-editor` : undefined"
+          :aria-label="label('setlist.entry.editOverrides')"
           data-testid="entry-expand"
           @click="toggleExpanded"
+          @keydown.esc="closeEditor"
         >
-          <ChevronDown
-            :class="cn('transition-transform', expanded && 'rotate-180')"
-            aria-hidden="true"
-          />
+          <Pencil aria-hidden="true" />
+          {{ t('setlist.entry.editOverrides') }}
         </Button>
         <Button
+          :id="`${rowId}-grip`"
           type="button"
           variant="ghost"
-          size="icon"
-          class="size-11 text-destructive hover:text-destructive"
-          :disabled="removeDisabled"
-          :aria-label="t('setlist.entry.remove')"
-          data-testid="entry-remove"
-          @click="emit('remove')"
+          class="gap-0 has-[>svg]:px-1.5"
+          :class="{ 'cursor-grab active:cursor-grabbing': props.total > 1 }"
+          :draggable="!props.busy && props.total > 1"
+          :title="t(props.total > 1 ? 'setlist.entry.drag' : 'setlist.entry.actions')"
+          :aria-label="label('setlist.entry.actions')"
+          :aria-expanded="actionsOpen"
+          :aria-controls="actionsOpen ? `${rowId}-actions` : undefined"
+          data-testid="entry-actions"
+          @click="actionsOpen = !actionsOpen"
+          @keydown.esc="closeActions"
+          @dragstart="emit('dragStart', props.item.entry.id, $event)"
+          @dragend="emit('dragEnd')"
         >
-          <Trash2 aria-hidden="true" />
+          <GripVertical class="size-5" aria-hidden="true" />
+          <ChevronDown :class="{ 'rotate-180': actionsOpen }" aria-hidden="true" />
         </Button>
       </div>
     </div>
+
+    <div
+      v-if="actionsOpen"
+      :id="`${rowId}-actions`"
+      class="flex flex-wrap items-center gap-2 border-t pt-2"
+      @keydown.esc="closeActions"
+    >
+      <Button
+        type="button"
+        variant="outline"
+        :disabled="props.busy || props.index === 0"
+        :aria-label="label('setlist.entry.up')"
+        data-testid="entry-move-up"
+        @click="emit('move', 'up')"
+      >
+        <ArrowUp aria-hidden="true" /> {{ t('setlist.entry.up') }}
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        :disabled="props.busy || props.index === props.total - 1"
+        :aria-label="label('setlist.entry.down')"
+        data-testid="entry-move-down"
+        @click="emit('move', 'down')"
+      >
+        <ArrowDown aria-hidden="true" /> {{ t('setlist.entry.down') }}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        class="ms-auto max-w-full whitespace-normal text-destructive hover:text-destructive"
+        :class="{ 'scroll-mb-20': props.actionError }"
+        :disabled="removeDisabled"
+        :aria-label="label('setlist.entry.remove')"
+        :aria-describedby="errorId"
+        data-testid="entry-remove"
+        @click="emit('remove', $event)"
+      >
+        <Trash2 aria-hidden="true" /> {{ t('setlist.entry.remove') }}
+      </Button>
+    </div>
+
+    <!-- The persistent alert in the detail view announces this even if the row disappears. -->
+    <p v-if="props.actionError" :id="errorId" class="scroll-mb-20 text-sm text-destructive">
+      {{ props.actionError }}
+    </p>
 
     <!-- SET-04: Explicit missing arrangement resolution -->
     <Alert
@@ -307,18 +367,17 @@ function onCapoChange(value: unknown): void {
       class="flex flex-col gap-3"
       data-testid="entry-missing-notice"
     >
-      <p>{{ format('setlist.missingArrangement', { name: missingName }) }}</p>
+      <p class="wrap-anywhere">{{ format('setlist.missingArrangement', { name: missingName }) }}</p>
       <div class="flex flex-wrap gap-2">
         <Button
           type="button"
           :disabled="props.busy"
+          class="max-w-full whitespace-normal"
+          :aria-label="label('setlist.entry.pickAnother')"
           data-testid="entry-pick-another"
           @click="emit('pickAnother')"
         >
           {{ t('setlist.entry.pickAnother') }}
-        </Button>
-        <Button type="button" variant="outline" :disabled="removeDisabled" @click="emit('remove')">
-          {{ t('setlist.entry.remove') }}
         </Button>
       </div>
     </Alert>
@@ -336,25 +395,32 @@ function onCapoChange(value: unknown): void {
           v-if="props.item.song"
           type="button"
           :disabled="props.busy"
+          :aria-label="label('setlist.entry.restoreSong')"
           data-testid="entry-restore-song"
           @click="emit('restoreSong', props.item.song.id)"
         >
           {{ t('setlist.entry.restoreSong') }}
         </Button>
-        <Button type="button" variant="outline" :disabled="props.busy" @click="emit('pickAnother')">
+        <Button
+          type="button"
+          variant="outline"
+          class="max-w-full whitespace-normal"
+          :aria-label="label('setlist.entry.pickAnother')"
+          :disabled="props.busy"
+          @click="emit('pickAnother')"
+        >
           {{ t('setlist.entry.pickAnother') }}
-        </Button>
-        <Button type="button" variant="ghost" :disabled="removeDisabled" @click="emit('remove')">
-          {{ t('setlist.entry.remove') }}
         </Button>
       </div>
     </Alert>
 
     <!-- SET-03: Independent per-entry arrangement, key, capo, and performance notes -->
     <div
-      v-if="expanded && (props.item.status !== 'missing' || notes.dirty)"
+      v-if="expanded && canEdit"
+      :id="`${rowId}-editor`"
       class="flex flex-col gap-3 border-t pt-3"
       data-testid="entry-controls"
+      @keydown.esc="closeEditor"
     >
       <FieldGroup
         v-if="props.item.status !== 'missing'"
@@ -367,6 +433,7 @@ function onCapoChange(value: unknown): void {
           </FieldLabel>
           <NativeSelect
             :id="`entry-arr-${props.item.entry.id}`"
+            :aria-label="label('setlist.entry.arrangement')"
             :model-value="props.item.entry.arrangementId"
             :disabled="props.busy"
             data-testid="entry-arrangement-select"
@@ -384,6 +451,7 @@ function onCapoChange(value: unknown): void {
           </FieldLabel>
           <NativeSelect
             :id="`entry-key-${props.item.entry.id}`"
+            :aria-label="label('setlist.entry.key')"
             :model-value="props.item.entry.keyOverride ?? ''"
             :disabled="props.busy"
             data-testid="entry-key-select"
@@ -396,7 +464,7 @@ function onCapoChange(value: unknown): void {
                   : t('setlist.entry.keyOriginalUnset')
               }}
             </option>
-            <option v-for="k in KEYS" :key="k" :value="k">{{ k }}</option>
+            <option v-for="key in keyOptions" :key="key" :value="key">{{ key }}</option>
           </NativeSelect>
         </Field>
 
@@ -406,6 +474,7 @@ function onCapoChange(value: unknown): void {
           </FieldLabel>
           <NativeSelect
             :id="`entry-capo-${props.item.entry.id}`"
+            :aria-label="label('setlist.entry.capo')"
             :model-value="String(props.item.entry.capoOverride ?? 0)"
             :disabled="props.busy"
             data-testid="entry-capo-select"
@@ -436,6 +505,7 @@ function onCapoChange(value: unknown): void {
         </FieldLabel>
         <Textarea
           :id="`entry-notes-${props.item.entry.id}`"
+          :aria-label="label(notes.conflict ? 'setlist.notes.draft' : 'setlist.entry.notes')"
           :model-value="notes.text"
           :readonly="props.held"
           rows="2"
@@ -464,11 +534,19 @@ function onCapoChange(value: unknown): void {
             type="button"
             variant="outline"
             :disabled="props.held"
+            :aria-label="label('setlist.notes.keepStored')"
+            class="max-w-full whitespace-normal"
             @click="props.cue.discard()"
           >
             {{ t('setlist.notes.keepStored') }}
           </Button>
-          <Button type="button" :disabled="props.held" @click="props.cue.replace(notes.stored)">
+          <Button
+            type="button"
+            :disabled="props.held"
+            class="max-w-full whitespace-normal"
+            :aria-label="label('setlist.notes.replace')"
+            @click="props.cue.replace(notes.stored)"
+          >
             {{ t('setlist.notes.replace') }}
           </Button>
         </div>
@@ -478,6 +556,7 @@ function onCapoChange(value: unknown): void {
           v-if="notes.failure"
           type="button"
           variant="outline"
+          :aria-label="label('action.discard')"
           :disabled="props.held"
           @click="props.cue.discard()"
         >
@@ -487,6 +566,7 @@ function onCapoChange(value: unknown): void {
           v-if="(notes.dirty || notes.saved) && (!notes.failure || props.cue.retryable())"
           type="button"
           :disabled="props.held || notes.saving"
+          :aria-label="label(notes.failure ? 'action.tryAgain' : 'setlist.entry.saveNotes')"
           data-testid="entry-save-notes"
           @click="props.cue.retry()"
         >

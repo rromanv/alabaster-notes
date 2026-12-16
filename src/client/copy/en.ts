@@ -778,14 +778,26 @@ export const proposed = {
   'setlist.entry.capoFret': 'Capo {fret}',
   'setlist.entry.notes': 'Performance notes',
   'setlist.entry.notesPlaceholder': 'Intro, transitions, or cues for this setlist',
-  'setlist.entry.performFromHere': 'Perform “{title}”',
+  'setlist.entry.performFromHere': 'Start from Here',
+  'setlist.entry.control': '{action}: “{title}”, position {n}',
+  'setlist.entry.actions': 'Move or remove',
+  'setlist.entry.drag': 'Drag to reorder, or press to move or remove',
+  'setlist.entry.up': 'Move Up',
+  'setlist.entry.down': 'Move Down',
+  'setlist.entry.moved': 'Moved “{title}” from position {from} to {to}.',
+  'setlist.entry.removed': 'Removed “{title}” from position {n}.',
+  'setlist.entry.changed':
+    'This setlist changed, so that action was canceled. Review the setlist and try again.',
+  'setlist.entry.confirmTitle': 'Remove “{title}” (position {n}) from this setlist?',
+  'setlist.entry.confirmBody':
+    'No songs or arrangements will be deleted from your library. This removes only this entry, including its settings and performance notes. This can’t be undone.',
   'setlist.entry.remove': 'Remove from Setlist',
   'setlist.entry.pickAnother': 'Pick Another Arrangement',
   'setlist.entry.restoreSong': 'Restore Song',
   'setlist.entry.archivedNotice':
     'This song is archived in your library. Restore it, pick another arrangement, or keep it as is.',
   'setlist.entry.saveNotes': 'Save Notes',
-  'setlist.entry.editOverrides': 'Key, Capo & Notes',
+  'setlist.entry.editOverrides': 'Edit',
   'setlist.notes.removeHold':
     'Removing this entry and deleting this setlist are unavailable while these notes are unsaved.',
   'setlist.notes.conflict':

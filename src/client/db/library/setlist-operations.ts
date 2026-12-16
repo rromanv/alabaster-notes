@@ -5,7 +5,7 @@ import type { EntityBody } from '../../../shared/entities'
 import { LIMITS, MAX_SETLIST_ENTRIES } from '../../../shared/limits'
 import type { ArrangementRecord, SetlistEntryRecord, SetlistRecord, SongRecord } from '../records'
 
-import { byCreation, byEntryOrder } from './live'
+import { byCreation, byEntryOrder, entryTitle, type ResolvedSetlistEntry } from './live'
 import type { WriteDeps } from './operations'
 import { bodyOf, localRevOf, recordOf } from './records'
 import { runWrite, type WriteContext, type WriteResult } from './writes'
@@ -496,19 +496,68 @@ export function updateSetlistEntry(
   })
 }
 
-export function removeSetlistEntry(
-  deps: WriteDeps,
-  setlistId: string,
-  entryId: string,
-): Promise<WriteResult<void>> {
+export function sameEntryOrder(
+  entries: readonly SetlistEntryRecord[],
+  order: readonly string[],
+): boolean {
+  return (
+    entries.length === order.length && entries.every((entry, index) => entry.id === order[index])
+  )
+}
+
+async function reviewedOrder(context: WriteContext, setlistId: string, order: readonly string[]) {
+  await context.live('setlist', setlistId)
+  const live = (await context.liveBy('setlistEntry', 'setlistId', setlistId)).sort(byEntryOrder)
+  if (!sameEntryOrder(live, order)) context.changed()
+  return live
+}
+
+export function reviewRemoval(
+  item: ResolvedSetlistEntry,
+  entries: readonly ResolvedSetlistEntry[],
+) {
+  return {
+    entry: { ...item.entry },
+    title: entryTitle(item),
+    expectedOrder: entries.map(({ entry }) => entry.id),
+  }
+}
+
+type Removal = ReturnType<typeof reviewRemoval>
+
+export function sameRemovalTarget(
+  reviewed: Removal,
+  item: Pick<ResolvedSetlistEntry, 'entry' | 'arrangement' | 'song'>,
+): boolean {
+  const { entry } = item
+  return (
+    entry.id === reviewed.entry.id &&
+    entry.libraryId === reviewed.entry.libraryId &&
+    localRevOf(entry) === localRevOf(reviewed.entry) &&
+    JSON.stringify(bodyOf('setlistEntry', entry)) ===
+      JSON.stringify(bodyOf('setlistEntry', reviewed.entry)) &&
+    entryTitle(item) === reviewed.title
+  )
+}
+
+// Renames and replacements can change the displayed title without changing the order.
+async function resolveEntryTarget(context: WriteContext, entry: SetlistEntryRecord) {
+  const arrangement = (await context.get('arrangement', entry.arrangementId)) ?? null
+  if (arrangement && arrangement.libraryId !== context.libraryId) context.changed()
+  const song = arrangement ? ((await context.get('song', arrangement.songId)) ?? null) : null
+  if (song && song.libraryId !== context.libraryId) context.changed()
+  return { entry, arrangement, song }
+}
+
+export function removeSetlistEntry(deps: WriteDeps, reviewed: Removal): Promise<WriteResult<void>> {
   return run(deps, async (context) => {
-    await context.live('setlist', setlistId)
-    const entry = await context.live('setlistEntry', entryId)
-    if (entry.setlistId !== setlistId) context.changed()
+    const { setlistId, id } = reviewed.entry
+    const live = await reviewedOrder(context, setlistId, reviewed.expectedOrder)
+    const entry = live.find((candidate) => candidate.id === id)
+    if (!entry) return context.changed()
+    if (!sameRemovalTarget(reviewed, await resolveEntryTarget(context, entry))) context.changed()
     context.remove('setlistEntry', entry)
-    const remaining = (await context.liveBy('setlistEntry', 'setlistId', setlistId))
-      .filter((item) => item.id !== entryId)
-      .sort(byEntryOrder)
+    const remaining = live.filter((item) => item.id !== id)
     for (const [position, item] of remaining.entries()) {
       if (item.position !== position) {
         context.put('setlistEntry', patchEntry(item, { position }))
@@ -519,6 +568,7 @@ export function removeSetlistEntry(
 
 export interface ReorderSetlistEntriesInput {
   readonly setlistId: string
+  readonly movedEntryId: string
   readonly expectedOrder: readonly string[]
   readonly orderedIds: readonly string[]
 }
@@ -526,32 +576,26 @@ export interface ReorderSetlistEntriesInput {
 export function reorderSetlistEntries(
   deps: WriteDeps,
   input: ReorderSetlistEntriesInput,
-): Promise<WriteResult<void>> {
+): Promise<WriteResult<{ title: string | null }>> {
   return run(deps, async (context) => {
-    await context.live('setlist', input.setlistId)
-    const live = (await context.liveBy('setlistEntry', 'setlistId', input.setlistId)).sort(
-      byEntryOrder,
-    )
-    const currentOrder = live.map((entry) => entry.id)
-    if (
-      currentOrder.length !== input.expectedOrder.length ||
-      currentOrder.some((id, index) => id !== input.expectedOrder[index])
-    ) {
-      context.changed()
-    }
-    if (input.orderedIds.length !== currentOrder.length) context.invalid()
+    const live = await reviewedOrder(context, input.setlistId, input.expectedOrder)
+    if (input.orderedIds.length !== live.length) context.invalid()
     const byId = new Map(live.map((entry) => [entry.id, entry]))
     const seen = new Set<string>()
     for (const id of input.orderedIds) {
       if (!byId.has(id) || seen.has(id)) context.invalid()
       seen.add(id)
     }
+    const moved = byId.get(input.movedEntryId)
+    if (!moved) return context.invalid()
+    const title = entryTitle(await resolveEntryTarget(context, moved))
     for (const [position, id] of input.orderedIds.entries()) {
       const entry = byId.get(id)
       if (entry !== undefined && entry.position !== position) {
         context.put('setlistEntry', patchEntry(entry, { position }))
       }
     }
+    return { title }
   })
 }
 

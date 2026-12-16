@@ -796,14 +796,26 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'setlist.entry.capoFret': 'Capo {fret}',
   'setlist.entry.notes': 'Notas para tocar',
   'setlist.entry.notesPlaceholder': 'Intro, transiciones o indicaciones para esta lista',
-  'setlist.entry.performFromHere': 'Tocar “{title}”',
+  'setlist.entry.performFromHere': 'Empezar aquí',
+  'setlist.entry.control': '{action}: “{title}”, posición {n}',
+  'setlist.entry.actions': 'Mover o quitar',
+  'setlist.entry.drag': 'Arrastra para cambiar el orden o pulsa para mover o quitar',
+  'setlist.entry.up': 'Subir',
+  'setlist.entry.down': 'Bajar',
+  'setlist.entry.moved': 'Se movió “{title}” de la posición {from} a la {to}.',
+  'setlist.entry.removed': 'Se quitó “{title}” de la posición {n}.',
+  'setlist.entry.changed':
+    'Esta lista cambió y se canceló esa acción. Revisa la lista y vuelve a intentarlo.',
+  'setlist.entry.confirmTitle': '¿Quitar “{title}” (posición {n}) de esta lista?',
+  'setlist.entry.confirmBody':
+    'No se borrarán canciones ni arreglos de tu biblioteca. Solo se quitará esta entrada de la lista, incluidos sus ajustes y notas para tocar. No se puede deshacer.',
   'setlist.entry.remove': 'Quitar de la lista',
   'setlist.entry.pickAnother': 'Elegir otro arreglo',
   'setlist.entry.restoreSong': 'Restaurar canción',
   'setlist.entry.archivedNotice':
     'Esta canción está archivada en tu biblioteca. Restáurala, elige otro arreglo o déjala así.',
   'setlist.entry.saveNotes': 'Guardar notas',
-  'setlist.entry.editOverrides': 'Tono, capo y notas',
+  'setlist.entry.editOverrides': 'Editar',
   'setlist.notes.removeHold':
     'No puedes quitar esta entrada ni eliminar la lista mientras estas notas estén sin guardar.',
   'setlist.notes.conflict':
