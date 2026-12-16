@@ -520,15 +520,20 @@ describe('a real storage close and reopen (AM8)', () => {
 })
 
 describe('Library search focus and a switch mid-build', () => {
-  it('keeps focus in the search box while the query reaches the URL', async () => {
-    app = await libraryApp(LIBRARY, '/library', { shell: true })
+  it('keeps focus in the search box without changing the URL', async () => {
+    app = await libraryApp(
+      [song(1, { title: 'Red Box' }), song(2, { title: 'Paper' })],
+      '/library',
+      { shell: true },
+    )
     const input = app.wrapper.get('[data-testid="library-search"]')
     ;(input.element as HTMLInputElement).focus()
-    await input.setValue('luz')
+    await input.setValue('box')
     await vi.waitFor(() => {
-      expect(app?.router.currentRoute.value.query.q).toBe('luz')
+      expect(app?.wrapper.findAll('[data-song]')).toHaveLength(1)
     })
     await app.settle()
+    expect(app.router.currentRoute.value.fullPath).toBe('/library')
     expect(document.activeElement).toBe(input.element)
   })
 
@@ -838,8 +843,9 @@ describe('changes made while an earlier one is pending', () => {
     await new Promise((resolve) => setTimeout(resolve, 160))
     await app.settle()
     expect(value('[data-testid="library-search"]')).toBe('Morning')
-    expect(app.router.currentRoute.value.query.q).toBe('Morning')
-    expect(app.router.currentRoute.value.query.sort).toBe('recent')
+    expect(app.router.currentRoute.value.query).toEqual({})
+    expect(sortSelect.value).toBe('recent')
+    expect(app.wrapper.get('[data-testid="song-sort-label"]').text()).toBe(t('library.sort.recent'))
     expect(app.wrapper.findAll('[data-testid="song-row"]').map((r) => r.text())).toEqual([
       expect.stringContaining('Morning Song'),
     ])

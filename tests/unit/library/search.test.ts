@@ -181,32 +181,31 @@ describe('filters', () => {
       song('d', 'Desk', { isArchived: true }),
       song('e', 'Envelope'),
     ]
-    const ids = (sort: string) =>
-      applyQuery(rows, readQuery({ q: 'test', sort }), tagsOf, ['c', 'd', 'b', 'a']).map(
-        (row) => row.id,
-      )
+    const ids = (sort: 'relevance' | 'title' | 'recent') =>
+      applyQuery(rows, DEFAULT_QUERY, tagsOf, ['c', 'd', 'b', 'a'], sort).map((row) => row.id)
     expect(ids('relevance')).toEqual(['c', 'b', 'a'])
     expect(ids('title')).toEqual(['a', 'c', 'b'])
     expect(ids('recent')).toEqual(['b', 'a', 'c'])
   })
 
-  it('round-trips explicit overrides separately from browse order only for active searches', () => {
+  it('keeps only public filters and the underlying browse order from legacy searches', () => {
     for (const sort of ['title', 'recent'] as const) {
       const raw = { q: 'box ', sort, browse: 'recent', tag: ['one', 'two'] }
       const query = readQuery(raw)
-      expect(query.searchSort).toBe(sort)
-      expect(writeQuery(query)).toEqual(raw)
-      expect(writeQuery({ ...query, q: '' })).toEqual({ sort: 'recent', tag: raw.tag })
+      expect(query).toEqual({ ...DEFAULT_QUERY, sort: 'recent', tags: raw.tag })
+      const publicQuery = { sort: 'recent', tag: raw.tag }
+      expect(writeQuery(query)).toEqual(publicQuery)
+      expect(readQuery(publicQuery)).toEqual(query)
+      const extra = { ...query, q: 'box', searchSort: sort }
+      expect(writeQuery(extra)).toEqual(publicQuery)
     }
     expect(readQuery({ sort: 'recent', q: '  ', browse: 'invalid' })).toEqual({
       ...DEFAULT_QUERY,
       sort: 'recent',
-      q: '  ',
     })
     expect(writeQuery(readQuery({ sort: 'relevance', browse: 'recent' }))).toEqual({})
-    expect(writeQuery(readQuery({ q: 'box', sort: 'unknown', browse: 'bad' }))).toEqual({
-      q: 'box',
-    })
+    expect(writeQuery(readQuery({ q: 'box', sort: 'unknown', browse: 'bad' }))).toEqual({})
+    expect(writeQuery(readQuery({ q: 'box', sort: 'recent' }))).toEqual({})
   })
 
   it('reads a URL query, dropping what is invalid, and writes only what differs', () => {
@@ -219,12 +218,11 @@ describe('filters', () => {
     })
     expect(query).toEqual({
       ...DEFAULT_QUERY,
-      q: 'luz',
       favorites: true,
       tags: ['a'],
       status: 'archived',
     })
-    expect(writeQuery(query)).toEqual({ q: 'luz', fav: '1', tag: ['a'], status: 'archived' })
+    expect(writeQuery(query)).toEqual({ fav: '1', tag: ['a'], status: 'archived' })
     expect(readQuery({ status: 'drafts' }).status).toBe('drafts')
     expect(writeQuery(DEFAULT_QUERY)).toEqual({})
   })

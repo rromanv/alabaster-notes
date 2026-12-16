@@ -551,7 +551,8 @@ export const useLibraryStore = defineStore('library', () => {
     tagIdsBySong,
     connect,
     stop,
-    search,
+    // A getter returning the lookup function keeps private terms out of Pinia action traces.
+    search: computed(() => search),
     summaryOf,
     labelsOf,
     writeDeps,
