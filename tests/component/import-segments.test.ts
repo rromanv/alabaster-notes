@@ -313,9 +313,9 @@ it.each(['import-files', 'import-scan-files'])(
       new File(['order 42'], 'order.PDF'),
     ])
     try {
-      await vi.waitFor(() =>
-        expect(app.wrapper.findAll('[data-testid="scan-item-queued"]')).toHaveLength(2),
-      )
+      await vi.waitFor(() => {
+        expect(app.wrapper.findAll('[data-testid="scan-item-queued"]')).toHaveLength(2)
+      })
       expect(element('import-scan-notice').text()).toBe(t('import.route.mixed'))
       expect(element('import-scan-camera-btn').element.matches(':disabled')).toBe(true)
       await element('scan-item-queued')
@@ -326,9 +326,9 @@ it.each(['import-files', 'import-scan-files'])(
     } finally {
       read.release()
     }
-    await vi.waitFor(() =>
-      expect(app.wrapper.findAll('[data-testid="scan-item-ready"]')).toHaveLength(2),
-    )
+    await vi.waitFor(() => {
+      expect(app.wrapper.findAll('[data-testid="scan-item-ready"]')).toHaveLength(2)
+    })
     expect(element('scan-queue').text()).not.toContain('label.JPG')
     expect(element('scan-queue').text()).toContain('order.PDF')
     expect(element('scan-import-panel').attributes('data-temp-url-count')).toBe('2')
@@ -351,7 +351,9 @@ it('reports a busy scan path while still admitting text and permits a deliberate
   await pick('first label')
   const other = new File(['label'], 'next', { type: 'application/pdf' })
   try {
-    await vi.waitFor(() => expect(classify).toHaveBeenCalledOnce())
+    await vi.waitFor(() => {
+      expect(classify).toHaveBeenCalledOnce()
+    })
     expect(element('import-scan-camera-btn').element.matches(':disabled')).toBe(true)
     await selectFiles('import-files', [other, new File(['packet 23'], 'packet.txt')])
     await app.settle()
@@ -363,7 +365,9 @@ it('reports a busy scan path while still admitting text and permits a deliberate
     held.release()
   }
   await selectFiles('import-files', [other])
-  await vi.waitFor(() => expect(element('scan-item-ready').text()).toContain('next'))
+  await vi.waitFor(() => {
+    expect(element('scan-item-ready').text()).toContain('next')
+  })
   expect(element('import-scan-notice').text()).toBe(t('import.route.scans'))
   expect(classify).toHaveBeenCalledTimes(2)
   expect(element('scan-queue').text()).not.toContain('sample-1.pdf')

@@ -7,7 +7,7 @@ export function scanHint(file: File): ScanInputKind | null {
   const dot = file.name.lastIndexOf('.')
   const extension = dot <= 0 ? '' : file.name.slice(dot).toLowerCase()
   if (extension === '.pdf' || file.type === 'application/pdf') return 'pdf'
-  if (IMAGE_EXTENSIONS.has(extension) || file.type?.startsWith('image/')) return 'image'
+  if (IMAGE_EXTENSIONS.has(extension) || file.type.startsWith('image/')) return 'image'
   return null
 }
 
