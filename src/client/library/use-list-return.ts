@@ -5,7 +5,7 @@ import { captureListRow, takeListReturn } from '@/router'
 import { useLibraryStore } from '@/stores/library'
 
 import type { ListSong } from './filters'
-import { searchReset } from './private-search'
+import { currentSearch, forgetSearch, searchReset } from './private-search'
 
 const PAGE = 100
 const HIGHLIGHT_MS = 1400
@@ -68,10 +68,13 @@ export function useListReturn(options: {
       })
   })
   watch(options.query, () => {
-    limit.value = PAGE
+    // User query changes cancel synchronously. Clearing a missing result keeps its range.
+    if (!restoring.value) limit.value = PAGE
   })
 
   if (anchor) {
+    let top = anchor.top
+    let clearingMissing = false
     let frame: number | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let focused: HTMLElement | null = null
@@ -82,6 +85,17 @@ export function useListReturn(options: {
       events.abort()
       if (frame !== undefined) cancelAnimationFrame(frame)
       clearTimeout(timer)
+    }
+
+    function focusSummary(): void {
+      highlight.value = null
+      focused = options.fallbackFocusTarget()
+      if (!focused) return
+      focused.focus({ preventScroll: true })
+      const rect = focused.getBoundingClientRect()
+      if (rect.height && (rect.top < 0 || rect.bottom > visibleBottom(rect))) {
+        window.scrollBy({ top: rect.top - 16, behavior: 'instant' })
+      }
     }
 
     const restore = () => {
@@ -105,29 +119,20 @@ export function useListReturn(options: {
         return
 
       const index =
-        anchor.top === null
-          ? -1
-          : options.results.value.findIndex((row) => row.id === anchor.songId)
+        top === null ? -1 : options.results.value.findIndex((row) => row.id === anchor.songId)
       if (index >= limit.value) {
         limit.value = (Math.floor(index / PAGE) + 1) * PAGE
         schedule()
         return
       }
       const link = index < 0 ? null : options.rowLinkTarget(anchor.songId)
-      focused = link ?? options.fallbackFocusTarget()
-      if (link && anchor.top !== null) {
-        align(link, anchor.top)
+      if (link && top !== null) {
+        focused = link
+        align(link, top)
         link.focus({ preventScroll: true })
         highlight.value = anchor.songId
       } else {
-        highlight.value = null
-        if (focused) {
-          focused.focus({ preventScroll: true })
-          const rect = focused.getBoundingClientRect()
-          if (rect.height && (rect.top < 0 || rect.bottom > visibleBottom(rect))) {
-            window.scrollBy({ top: rect.top - 16, behavior: 'instant' })
-          }
-        }
+        focusSummary()
       }
       // A short correction window covers native history scrolling, live writes and rotation.
       if (timer === undefined) {
@@ -159,12 +164,45 @@ export function useListReturn(options: {
       window.addEventListener('resize', schedule, listen)
       schedule()
     })
-    watch([searchReset, options.query, () => library.session, router.currentRoute], cancel, {
-      flush: 'sync',
-    })
-    watch([options.results, () => library.listsCurrent, () => library.indexState], schedule, {
-      flush: 'post',
-    })
+    watch([() => library.session, router.currentRoute], cancel, { flush: 'sync' })
+    watch(
+      [searchReset, options.query],
+      () => {
+        if (!clearingMissing) cancel()
+      },
+      { flush: 'sync' },
+    )
+    // The detail observer may unmount before delivery. Only a current, unfiltered
+    // snapshot can distinguish a deletion from a filter miss or an incomplete index.
+    watch(
+      () =>
+        restoring.value &&
+        top !== null &&
+        library.listsCurrent &&
+        library.lists &&
+        !library.songsById.has(anchor.songId),
+      (missing) => {
+        if (!missing || library.session !== anchor.owner || router.currentRoute.value !== entry)
+          return
+        top = null
+        if (!currentSearch(anchor.owner)) return
+        clearingMissing = true
+        forgetSearch()
+        clearingMissing = false
+      },
+      { immediate: true, flush: 'sync' },
+    )
+    watch(
+      [options.results, () => library.listsCurrent, () => library.indexState],
+      () => {
+        if (!restoring.value) return
+        // Reindexing can outlast the highlight. Don't leave a detached link's focus on body.
+        if (focused && !focused.isConnected && document.activeElement === document.body)
+          focusSummary()
+        schedule()
+      },
+      { flush: 'post' },
+    )
     onBeforeUnmount(cancel)
   }
   return { limit, showMore, highlight, restoring }

@@ -326,14 +326,114 @@ describe('Library result returns', () => {
     },
   )
 
-  it('clears private search before the deleted detail read can finish and focuses the empty Library', async () => {
+  it('keeps focus on the summary when a favorite disappears and indexing outlasts the highlight', async () => {
+    app = await libraryApp(samples, '/library?fav=1', { history: createListSafeHistory() })
+    await searchFor('box')
+    await open(1)
+    await back()
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(link(1).element)
+      expect(highlight()).toBe(true)
+    })
+    const update = holdUpdate()
+    try {
+      await tables().songs.update(songId(1), { isFavorite: 0, touchRev: 1 })
+      await vi.waitFor(() => {
+        expect(app.library.indexState).toBe('updating')
+        expect(rows()).not.toContain(songId(1))
+        expect(document.activeElement).toBe(get('song-count').element)
+      })
+      // Keep the read pending past the 1.4 s correction window.
+      await new Promise((resolve) => setTimeout(resolve, 1550))
+      expect(app.library.indexState).toBe('updating')
+      expect(document.activeElement).toBe(get('song-count').element)
+    } finally {
+      update.resolve(undefined)
+    }
+    await vi.waitFor(() => {
+      expect(app.library.indexReady).toBe(true)
+    })
+    await app.settle()
+    expect(document.activeElement).toBe(get('song-count').element)
+    expect(highlight()).toBe(false)
+    expect(currentSearch(app.library.session)?.text).toBe('box')
+  })
+
+  function holdMissingDetail() {
     const detail = live.readSongDetail
     const release = deferred<undefined>()
+    const missing = deferred<undefined>()
     vi.spyOn(live, 'readSongDetail').mockImplementation((id) => async (db) => {
       const row = await detail(id)(db)
-      if (!row.song) await release.promise
+      if (!row.song) {
+        missing.resolve(undefined)
+        await release.promise
+      }
       return row
     })
+    return { release, missing: missing.promise }
+  }
+
+  it.each(['before', 'after'])(
+    'clears private search on peer deletion confirmed %s Back without waiting for detail',
+    async (timing) => {
+      const files = Array.from({ length: 102 }, (_, index) =>
+        song(index + 1, { title: `Folder ${index}`, isFavorite: true }),
+      )
+      files.push(song(103, { title: 'Envelope', isFavorite: true }))
+      const origin = '/library?sort=recent&fav=1'
+      const detail = holdMissingDetail()
+      app = await libraryApp(files, origin, { history: createListSafeHistory() })
+      await searchFor('folder')
+      await get('show-more-songs').trigger('click')
+      await open(1)
+      const lists = deferred<undefined>()
+      const read = live.readListSnapshot
+      vi.spyOn(live, 'readListSnapshot').mockImplementationOnce(async (...args) => {
+        await lists.promise
+        return read(...args)
+      })
+      try {
+        await tables().songs.update(songId(1), { deletedAt: 9000, touchRev: 1 })
+        await detail.missing
+        await vi.waitFor(() => {
+          expect(app.library.listsCurrent).toBe(false)
+        })
+        if (timing === 'before') {
+          lists.resolve(undefined)
+          await vi.waitFor(() => {
+            expect(app.library.listsCurrent).toBe(true)
+            expect(app.library.songsById.has(songId(1))).toBe(false)
+          })
+        }
+        app.router.back()
+        await vi.waitFor(() => {
+          expect(app.router.currentRoute.value.fullPath).toBe(origin)
+          expect(app.wrapper.find('#library-search').exists()).toBe(true)
+        })
+        if (timing === 'after') {
+          expect(currentSearch(app.library.session)?.text).toBe('folder')
+          lists.resolve(undefined)
+        }
+        await vi.waitFor(() => {
+          expect(currentSearch(app.library.session)).toBeNull()
+          expect(document.activeElement).toBe(get('song-count').element)
+        })
+      } finally {
+        lists.resolve(undefined)
+        detail.release.resolve(undefined)
+      }
+      await app.settle()
+      expect((get('library-search').element as HTMLInputElement).value).toBe('')
+      expect(get('song-sort-label').text()).toBe(t('library.sort.recent'))
+      expect(rows()).toHaveLength(102)
+      expect(rows()).toContain(songId(103))
+      expect(highlight()).toBe(false)
+    },
+  )
+
+  it('clears private search before the deleted detail read can finish and focuses the empty Library', async () => {
+    const { release } = holdMissingDetail()
     app = await libraryApp([song(1, { title: 'Envelope', isFavorite: true })], '/library?fav=1')
     await searchFor('envelope')
     await open(1)

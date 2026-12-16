@@ -282,9 +282,13 @@ export function createAppRouter(
     ],
   })
 
-  let intent: 'list' | 'back' | 'traverse' | 'legacy' | null = null
+  type EditIntent = 'list' | 'past-origin'
+  let intent: EditIntent | 'back' | 'traverse' | 'legacy' | null = null
   let position = history.state.position
-  const editReturns = new WeakMap<object, NonNullable<typeof result>>()
+  const editReturns = new WeakMap<
+    object,
+    { result: NonNullable<typeof result>; intent: EditIntent }
+  >()
   // The public APIs resolve raw strings before guards run. Clean old links before that step,
   // and distinguish a fresh Library visit from a return to the very same public URL.
   const push = router.push.bind(router)
@@ -300,7 +304,8 @@ export function createAppRouter(
     if (typeof to === 'object' && clean === to) {
       const replay = editReturns.get(to)
       editReturns.delete(to)
-      if (listActions.delete(to) || (move === replace && replay === result)) intent = 'list'
+      if (listActions.delete(to)) intent = 'list'
+      else if (move === replace && replay?.result === result) intent = replay.intent
     }
     return move(clean)
   }
@@ -319,16 +324,22 @@ export function createAppRouter(
       result !== null &&
       result.position === history.state.position &&
       to.fullPath === songListOrigin?.fullPath
+    const pastOrigin =
+      action === 'past-origin' ||
+      (action === 'back' &&
+        typeof result?.position === 'number' &&
+        typeof history.state.position === 'number' &&
+        history.state.position <= result.position)
     if (failure !== undefined) {
-      // Edit Details aborts Back, then replaces with the same target object on confirmation.
-      // Only that object and the still-active result can resume the verified return.
+      // Dirty Edit Details replays the same object with replace, losing the traversal position.
+      // Keep Editing must neither consume the result nor invalidate it.
       if (
-        backToResults &&
+        (backToResults || pastOrigin) &&
         result !== null &&
         from.name === 'song-edit' &&
         isNavigationFailure(failure, NavigationFailureType.aborted)
       ) {
-        editReturns.set(to, result)
+        editReturns.set(to, { result, intent: backToResults ? 'list' : 'past-origin' })
       }
       if (
         action !== 'list' &&
@@ -374,10 +385,7 @@ export function createAppRouter(
     } else if (
       result === null ||
       result.songId !== to.params.songId ||
-      (action === 'back' &&
-        typeof result.position === 'number' &&
-        typeof history.state.position === 'number' &&
-        history.state.position <= result.position) ||
+      pastOrigin ||
       !['song', 'song-chart', 'song-edit', 'song-print', 'perform-song'].includes(String(to.name))
     ) {
       forgetResult()
