@@ -615,6 +615,117 @@ test('@webkit #50 cancels either stalled header read before a row and safely ret
   expect(errors).toEqual([])
 })
 
+test('@webkit #50 waits for a cancelled photo before opening a PDF with an embedded image', async () => {
+  session = await launch(profile)
+  const { page } = session
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.name))
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+  const picker = page.getByTestId('import-scan-files')
+  const panel = page.getByTestId('scan-import-panel')
+  const root = page.locator('html')
+  const ready = page.getByTestId('scan-item-ready')
+  const previous = ready.filter({ hasText: 'prior.pdf' })
+  const editor = page.getByTestId('scan-review-textarea')
+  const preview = page.getByTestId('scan-review-image')
+  await picker.setInputFiles({
+    name: 'prior.pdf',
+    mimeType: 'application/pdf',
+    buffer: buildSelectablePdf('BT /F1 12 Tf 72 730 Td (Office order 42) Tj ET'),
+  })
+  await previous.getByTestId('scan-item-review-btn').click()
+  await expect(editor).toHaveValue(/Office order 42/)
+  const original = await preview.getAttribute('src')
+  if (!original) throw new Error('Missing initial preview')
+  await editor.fill('Corrected office order 43')
+  await page.keyboard.press('Escape')
+  expect(proxy.requests(readerPath)).toHaveLength(0)
+  await page.getByTestId('scan-pack-eng-download').click()
+  await expect(page.getByTestId('scan-pack-eng-ready')).toBeVisible({ timeout: 60_000 })
+  const downloads = proxy.requests(readerPath).length
+  const png = await page.evaluate(() => {
+    const marker = document.documentElement.dataset
+    const paper = document.createElement('canvas')
+    paper.getContext('2d')?.fillRect(5, 5, 100, 100)
+    const bitmap = window.createImageBitmap.bind(window)
+    window.createImageBitmap = async (source: ImageBitmapSource) => {
+      window.createImageBitmap = bitmap
+      const photo = await bitmap(source)
+      marker.photo = 'held'
+      await new Promise<void>((resolve) => {
+        window.addEventListener(
+          'release-photo',
+          () => {
+            resolve()
+          },
+          { once: true },
+        )
+      })
+      const close = photo.close.bind(photo)
+      photo.close = () => {
+        close()
+        marker.photo = 'closed'
+        marker.closes = String(Number(marker.closes ?? 0) + 1)
+      }
+      return photo
+    }
+    window.Worker = class extends Worker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options)
+        if (String(url).endsWith('/pdf.worker.min.mjs')) {
+          marker.pdfStarted ??= marker.photo
+          marker.pdfCount = String(Number(marker.pdfCount ?? 0) + 1)
+        }
+        if (String(url).endsWith('/worker.min.js')) marker.ocrStarted = 'yes'
+      }
+    }
+    return paper.toDataURL().split(',')[1]
+  })
+  if (!png) throw new Error('Missing synthetic image')
+  await picker.setInputFiles({
+    name: 'box.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(png, 'base64'),
+  })
+  await expect(root).toHaveAttribute('data-photo', 'held')
+  await page.getByTestId('scan-cancel-btn').click()
+  const documentFile = { name: 'inventory.pdf', mimeType: 'application/pdf', buffer: officePdf() }
+  await picker.setInputFiles(documentFile)
+  const failed = page.getByTestId('scan-item-failed')
+  await expect(failed).toContainText(tEn('import.scan.error.previousImage'))
+  await expect(failed).toContainText(documentFile.name)
+  await expect(root).not.toHaveAttribute('data-pdf-started', /.+/)
+  await expect(previous).toBeVisible()
+  await expect(panel).toHaveAttribute('data-temp-url-count', '1')
+  await failed.getByTestId('scan-item-discard-btn').click()
+  // Retry with a language that has not been downloaded. Selectable text needs no OCR.
+  await page.getByTestId('scan-lang-spa').click()
+  await picker.setInputFiles(documentFile)
+  await expect(page.getByTestId('scan-item-processing')).toContainText(documentFile.name)
+  await page.evaluate(() => window.dispatchEvent(new Event('release-photo')))
+  const retried = ready.filter({ hasText: documentFile.name })
+  await expect(retried).toContainText(tEn('import.scan.source.pdfText'))
+  await expect(root).toHaveAttribute('data-pdf-started', 'closed')
+  await expect(root).toHaveAttribute('data-pdf-count', '1')
+  await expect(root).toHaveAttribute('data-closes', '1')
+  await expect(root).not.toHaveAttribute('data-ocr-started', /.+/)
+  await expect(page.getByTestId('scan-queue').locator('li')).toHaveCount(2)
+  await expect(panel).not.toContainText('box.png')
+  await expect(panel).toHaveAttribute('data-temp-url-count', '3')
+  await retried.getByTestId('scan-item-review-btn').click()
+  await expect(editor).toHaveValue(/Office inventory 42/)
+  await page.getByRole('button', { name: tEn('import.scan.review.prevItem'), exact: true }).click()
+  await expect(editor).toHaveValue('Corrected office order 43')
+  await expect(preview).toHaveAttribute('src', original)
+  await preview.evaluate((image: HTMLImageElement) => image.decode())
+  await page.keyboard.press('Escape')
+  expect(proxy.requests(readerPath)).toHaveLength(downloads)
+  await page.getByTestId('scan-clear-all-btn').click()
+  await expect(panel).toHaveAttribute('data-temp-url-count', '0')
+  expect(errors).toEqual([])
+})
+
 test('@webkit #50 keeps both PDF review panes operable in short landscape windows', async () => {
   session = await launch(profile)
   const { page } = session

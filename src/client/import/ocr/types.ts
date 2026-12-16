@@ -72,6 +72,8 @@ export type ScanErrorReason =
   | 'pdfDimensions'
   | 'pdfEmpty'
   | 'timeout'
+  | 'previousImage'
+  | 'fileAccess'
   | 'unreadable'
   | 'empty'
   | 'cancelled'

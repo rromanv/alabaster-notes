@@ -59,6 +59,11 @@ export interface AcceptedScanEntry extends ReviewEntry {
   readonly ocrFlags?: readonly Flag[]
 }
 
+interface FileSelection {
+  readonly controller: AbortController
+  readonly added: string[]
+}
+
 const props = defineProps<{
   disabled: boolean
   sessionKey: string | null
@@ -77,7 +82,7 @@ const bannerError = ref<string | null>(null)
 const selectedLang = ref<ScanLanguageChoice>(currentLocale.value === 'es' ? 'spa' : 'eng')
 const batch = shallowRef<{ controller: AbortController; developmentOptIn: boolean } | null>(null)
 const processing = computed(() => batch.value !== null)
-const classification = shallowRef<AbortController | null>(null)
+const classification = shallowRef<FileSelection | null>(null)
 let resumeQueued = false
 const downloading = ref(false)
 const downloadProgress = ref<OcrDownloadProgress | null>(null)
@@ -186,6 +191,14 @@ const waitingMessage = computed(() => {
   if (statusMessage.value) return statusMessage.value
   return canRetry.value ? t('import.scan.status.retry') : t('import.scan.status.waitingAssets')
 })
+const retryMessage = computed(() =>
+  canRetry.value &&
+  !busy.value &&
+  waitingItems.value.length &&
+  (scanBlock.value || !statusMessage.value)
+    ? waitingMessage.value
+    : null,
+)
 const hasUncertainReady = computed(() =>
   readyItems.value.some((item) => item.uncertainTokens.length > 0),
 )
@@ -251,6 +264,8 @@ function errorCopyForReason(reason: ScanErrorReason, pages: number | null): stri
   if (reason === 'pdfDimensions') return t('import.scan.error.pdfDimensions')
   if (reason === 'pdfEmpty') return t('import.scan.error.pdfEmpty')
   if (reason === 'timeout') return t('import.scan.error.timeout')
+  if (reason === 'previousImage') return t('import.scan.error.previousImage')
+  if (reason === 'fileAccess') return t('import.scan.error.fileAccess')
   if (reason === 'tooManyPages') {
     return format('import.scan.error.tooManyPages', {
       pages: pages ?? MAX_PDF_PAGES + 1,
@@ -305,7 +320,7 @@ function releaseItem(id: string): void {
 function cancelAndReleaseAll(): void {
   generation += 1
   clearFeedback()
-  classification.value?.abort()
+  classification.value?.controller.abort()
   classification.value = null
   resumeQueued = false
   acceptance.value?.abort()
@@ -585,20 +600,24 @@ async function onFilesPicked(event: Event): Promise<void> {
   input.value = ''
   if (picked.length === 0 || intakeLocked.value) return
 
-  const controller = new AbortController()
-  classification.value = controller
+  const selection: FileSelection = { controller: new AbortController(), added: [] }
+  classification.value = selection
   try {
-    await classifyFiles(picked, controller.signal)
+    await classifyFiles(picked, selection)
   } finally {
     picked.length = 0
-    if (classification.value === controller) {
+    if (classification.value === selection) {
       classification.value = null
       await processPending()
     }
   }
 }
 
-async function classifyFiles(picked: readonly File[], signal: AbortSignal): Promise<void> {
+async function classifyFiles(
+  picked: readonly File[],
+  { controller, added }: FileSelection,
+): Promise<void> {
+  const { signal } = controller
   clearFeedback()
   intakeErrors.value = []
   lastAttempt.value = null
@@ -620,11 +639,10 @@ async function classifyFiles(picked: readonly File[], signal: AbortSignal): Prom
     return
   }
 
-  let added = 0
   let overflowed = false
 
   for (const file of picked) {
-    if (added >= remaining) {
+    if (added.length >= remaining) {
       overflowed = true
       break
     }
@@ -665,7 +683,7 @@ async function classifyFiles(picked: readonly File[], signal: AbortSignal): Prom
       errorReason: null,
       errorPages: null,
     })
-    added++
+    added.push(id)
   }
 
   if (overflowed) {
@@ -694,9 +712,15 @@ function onConfirmDownloadAndConvert(): void {
   }
 }
 
-function cancelConversion(): void {
-  classification.value?.abort()
+function cancelSelection(): void {
+  const selection = classification.value
+  if (!selection) return
+  selection.controller.abort()
+  for (const id of selection.added) releaseItem(id)
   classification.value = null
+}
+
+function cancelConversion(): void {
   batch.value?.controller.abort()
   batch.value = null
   resumeQueued = false
@@ -880,10 +904,10 @@ defineExpose({
         variant="outline"
         class="min-h-11"
         data-testid="scan-cancel-btn"
-        @click="cancelConversion"
+        @click="cancelSelection"
       >
         <X class="size-4" aria-hidden="true" />
-        <span>{{ t('import.scan.action.cancel') }}</span>
+        <span>{{ t('import.scan.action.cancelSelection') }}</span>
       </Button>
     </div>
 
@@ -1044,8 +1068,8 @@ defineExpose({
 
     <Alert v-if="canRetry && !busy" data-testid="scan-retry-prompt">
       <div class="col-start-2 flex flex-wrap items-center gap-2">
-        <p v-if="waitingItems.length && (scanBlock || !statusMessage)" class="w-full text-sm">
-          {{ waitingMessage }}
+        <p v-if="retryMessage" class="w-full text-sm">
+          {{ retryMessage }}
         </p>
         <Button type="button" class="min-h-11" data-testid="scan-retry" @click="retryScan">{{
           t('action.tryAgain')
@@ -1139,7 +1163,11 @@ defineExpose({
       <span class="w-full">{{ t('import.scan.pack.continues') }}</span>
     </div>
 
-    <LiveRegion role="status" :text="liveAnnouncement" />
+    <LiveRegion
+      role="status"
+      :class="{ 'sr-only': bannerError !== null || (downloading && downloadProgress !== null) }"
+      :text="liveAnnouncement"
+    />
     <LiveRegion
       role="status"
       class="sr-only"
@@ -1147,7 +1175,11 @@ defineExpose({
       :text="failureAnnouncement"
     />
 
-    <Alert v-if="bannerError !== null" variant="destructive" data-testid="scan-banner-error">
+    <Alert
+      v-if="bannerError !== null && bannerError !== retryMessage"
+      variant="destructive"
+      data-testid="scan-banner-error"
+    >
       <p class="col-start-2">{{ bannerError }}</p>
     </Alert>
 

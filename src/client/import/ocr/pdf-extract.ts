@@ -5,6 +5,7 @@ import {
   previewSize,
   registerPreview,
   scaled,
+  waitForBitmapCleanup,
   withCanvas,
   type RasterOptions,
 } from './raster'
@@ -52,6 +53,7 @@ export async function extractPdfFile(
   options: PdfExtractOptions,
 ): Promise<PdfExtractionResult> {
   try {
+    await waitForBitmapCleanup(options.signal)
     return await withPdf(file, options.signal, async ({ doc, run, check }) => {
       const total = doc.numPages
       if (total <= 0) throw new ScanExtractionError('pdfEmpty')
@@ -109,7 +111,7 @@ export async function extractPdfFile(
               throw error
             }
             check()
-            previewPages.push(await registerPreview(canvas, number, options, budget))
+            previewPages.push(await registerPreview(canvas, number, options, budget, preview))
             check()
             if (hasText) return null
             return normalizeCanvas(ctx, canvas, options)

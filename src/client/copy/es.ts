@@ -1680,6 +1680,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.action.discard': 'Descartar',
   'import.scan.action.acceptAll': 'Agregar todo a la lista de importación',
   'import.scan.action.cancel': 'Cancelar conversión',
+  'import.scan.action.cancelSelection': 'Cancelar esta selección',
   'import.scan.action.clearAll': 'Limpiar todos los escaneos',
   'import.scan.reviewWarning':
     'Al escanear pueden leerse mal algunos acordes o palabras. Revisa cada cifrado antes de guardarlo.',
@@ -1704,6 +1705,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'No se encontró texto legible. Puede que se hayan omitido imágenes grandes. Prueba con un PDF de menor resolución o importa las páginas como imágenes.',
   'import.scan.error.timeout':
     'Este archivo tardó demasiado en leerse. Vuelve a elegirlo o prueba con una copia más pequeña.',
+  'import.scan.error.previousImage':
+    'No se pudo abrir este archivo porque aún se estaba cargando una imagen anterior. Espera un momento y vuelve a elegir este archivo.',
   'import.scan.pdfWarning':
     'Pueden faltar imágenes grandes en la vista previa y en el texto. Revisa el PDF original antes de guardar.',
   'import.scan.error.tooMany': 'Solo se pueden poner en espera {max} imágenes o PDF a la vez.',

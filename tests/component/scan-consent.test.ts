@@ -39,11 +39,11 @@ function mountPanel() {
   })
 }
 const element = (id: string) => wrapper.get(`[data-testid="${id}"]`)
-async function pick() {
+async function pick(...names: string[]) {
   const picker = element('import-scan-files')
   Object.defineProperty(picker.element, 'files', {
     configurable: true,
-    value: [new File(['test'], 'labels.png')],
+    value: (names.length ? names : ['labels.png']).map((name) => new File(['test'], name)),
   })
   await picker.trigger('change')
   await flushPromises()
@@ -97,12 +97,37 @@ it.each(['cancel', 'switch', 'pagehide', 'unmount'])(
   },
 )
 
+it('cancels only the current selection while a previous pick awaits consent', async () => {
+  wrapper = mountPanel()
+  await pick('previous.png')
+  expect(element('scan-item-waiting-assets').text()).toContain('previous.png')
+  const held = deferred<{ ok: true; kind: 'image' }>()
+  classify.mockResolvedValueOnce({ ok: true, kind: 'image' }).mockReturnValueOnce(held.promise)
+  await pick('first.png', 'delayed.png')
+  expect(element('scan-item-queued').text()).toContain('first.png')
+  expect(element('scan-cancel-btn').text()).toBe(t('import.scan.action.cancelSelection'))
+  await element('scan-cancel-btn').trigger('click')
+  expect(classify.mock.calls[2]?.[1]?.aborted).toBe(true)
+  held.resolve({ ok: true, kind: 'image' })
+  await flushPromises()
+  expect(element('scan-item-waiting-assets').text()).toContain('previous.png')
+  expect(wrapper.findAll('[data-testid="scan-queue"] li')).toHaveLength(1)
+  expect(element('scan-download-confirm').element.matches(':disabled')).toBe(false)
+  expect(assets.downloadOcrPacks).not.toHaveBeenCalled()
+  await element('scan-download-cancel').trigger('click')
+  expect(wrapper.find('[data-testid="scan-queue"]').exists()).toBe(false)
+})
+
 it('reports a reader startup timeout before inspecting a file and allows a new pick', async () => {
   wrapper = mountPanel()
   vi.spyOn(guard, 'bounded').mockRejectedValueOnce(new ScanExtractionError('timeout'))
   await pick()
   expect(classify).not.toHaveBeenCalled()
   expect(element('scan-banner-error').text()).toBe(t('import.scan.error.startup'))
+  const announcement = wrapper
+    .findAll('[role="status"]')
+    .find((region) => region.text() === t('import.scan.error.startup'))
+  expect(announcement?.classes()).toContain('sr-only')
   expect(element('import-scan-files').element.matches(':disabled')).toBe(false)
   await pick()
   expect(classify).toHaveBeenCalledOnce()
@@ -212,6 +237,30 @@ it('warns before and during online reader startup, and cancels without reusing c
   await pick()
   expect(element('scan-download-prompt').text()).toContain(warning)
   expect(admitted).toHaveBeenCalledOnce()
+})
+
+it('keeps a blocked download warning beside Retry without a second banner', async () => {
+  vi.mocked(assets.downloadOcrPacks).mockResolvedValueOnce({
+    ok: false,
+    status: missing,
+    reason: 'performing',
+  })
+  wrapper = mountPanel()
+  await pick()
+  await element('scan-download-confirm').trigger('click')
+  await flushPromises()
+  const warning = t('import.scan.error.performing')
+  expect(element('scan-retry-prompt').text()).toContain(warning)
+  expect(wrapper.find('[data-testid="scan-banner-error"]').exists()).toBe(false)
+  expect(wrapper.findAll('[role="status"].sr-only').map((region) => region.text())).toContain(
+    warning,
+  )
+  expect(admitted).not.toHaveBeenCalled()
+  await element('scan-retry').trigger('click')
+  await flushPromises()
+  expect(element('scan-download-confirm').text()).toBe(t('import.scan.prompt.confirm'))
+  expect(assets.downloadOcrPacks).toHaveBeenCalledOnce()
+  expect(wrapper.text()).not.toContain(warning)
 })
 
 it('requires a new click when the recheck expands the missing pack set', async () => {

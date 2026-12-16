@@ -79,10 +79,12 @@ export async function registerPreview(
   pageNumber: number,
   options: RasterOptions,
   budget: number,
+  planned?: Size,
 ): Promise<ScanPreviewPage> {
   const { registry, signal, itemId } = options
   const limit = Math.min(budget, registry.remainingBytes(), PREVIEW_SHARE)
-  const target = previewSize(source, limit)
+  // Scanned PDF pages can be rendered at a higher scale than their preview reservation.
+  const target = planned ?? previewSize(source, limit)
   for (const [size, quality] of [
     [target, 0.82],
     [scaled(target, 700), 0.6],
@@ -165,9 +167,22 @@ export async function normalizeCanvas(
   return encode(canvas, signal)
 }
 
-// createImageBitmap has no abort API. Bound the wait without stacking native
-// decodes when the user cancels and immediately picks another image.
-let decoding: Promise<void> | undefined
+// The batch can finish before an uncancellable createImageBitmap. PDFs can
+// decode embedded images too, so both input paths wait for the late close.
+let lateBitmapCleanup: Promise<void> | undefined
+
+export async function waitForBitmapCleanup(signal?: AbortSignal): Promise<void> {
+  if (!lateBitmapCleanup) return
+  try {
+    await bounded(lateBitmapCleanup, 5000, signal)
+  } catch (error) {
+    if (error instanceof ScanExtractionError && error.reason === 'timeout')
+      throw new ScanExtractionError('previousImage')
+    throw error
+  }
+  lateBitmapCleanup = undefined
+}
+
 async function drawPhoto(
   file: Blob,
   expected: Size,
@@ -197,10 +212,6 @@ async function drawPhoto(
   if (typeof createImageBitmap === 'function') {
     checkAbort(signal)
     const pending = createImageBitmap(file)
-    decoding = pending.then(
-      () => undefined,
-      () => undefined,
-    )
     let bitmap: ImageBitmap | undefined
     try {
       bitmap = await bounded(pending, 60_000, signal)
@@ -208,7 +219,7 @@ async function drawPhoto(
     } finally {
       if (bitmap) bitmap.close()
       else
-        void pending.then(
+        lateBitmapCleanup = pending.then(
           (late) => {
             late.close()
           },
@@ -246,7 +257,7 @@ export async function prepareImage(file: Blob, options: RasterOptions) {
   const size = scaled(expected, MAX_OCR_IMAGE_DIM)
   const budget = options.registry.remainingBytes()
   previewSize(size, budget)
-  if (decoding) await bounded(decoding, 5000, options.signal)
+  await waitForBitmapCleanup(options.signal)
   await options.beforeScan()
   return withCanvas(size, async (ctx, canvas) => {
     await drawPhoto(file, expected, ctx, size, options)

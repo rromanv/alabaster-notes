@@ -51,9 +51,18 @@ export async function withPdf<T>(
   read: (context: PdfContext) => Promise<T>,
 ): Promise<T> {
   checkAbort(signal)
-  const pdfjs = await bounded(import('pdfjs-dist'), 60_000, signal)
+  const pdfjs = await bounded(import('pdfjs-dist'), 60_000, signal).catch((error: unknown) => {
+    if (error instanceof ScanExtractionError) throw error
+    throw new ScanExtractionError('pdfLoad')
+  })
   requireSupport(pdfjs.version === PDF_VERSION && typeof Worker === 'function')
-  const data = new Uint8Array(await bounded(file.arrayBuffer(), 60_000, signal))
+  let data: Uint8Array
+  try {
+    data = new Uint8Array(await bounded(file.arrayBuffer(), 60_000, signal))
+  } catch (error) {
+    if (error instanceof ScanExtractionError) throw error
+    throw new ScanExtractionError('fileAccess')
+  }
   checkAbort(signal)
   const dir = __OCR_ASSET_MANIFEST__.pdfDir
   const fault = new AbortController()

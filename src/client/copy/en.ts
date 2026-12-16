@@ -1650,6 +1650,7 @@ export const proposed = {
   'import.scan.action.discard': 'Discard',
   'import.scan.action.acceptAll': 'Accept all to import list',
   'import.scan.action.cancel': 'Cancel conversion',
+  'import.scan.action.cancelSelection': 'Cancel this selection',
   'import.scan.action.clearAll': 'Clear all scans',
   'import.scan.reviewWarning':
     'Scanning can misread chords or words. Review each chart before saving.',
@@ -1674,6 +1675,8 @@ export const proposed = {
     'No readable text was found. Large images may have been skipped. Try a lower-resolution PDF or import the pages as images.',
   'import.scan.error.timeout':
     'This file took too long to read. Choose it again or try a smaller copy.',
+  'import.scan.error.previousImage':
+    'Couldn’t open this file while an earlier image was still loading. Wait a moment, then choose this file again.',
   'import.scan.pdfWarning':
     'Large images may be missing from the preview and text. Check the original PDF before saving.',
   'import.scan.error.tooMany': 'Only {max} images or PDFs can be queued at once.',

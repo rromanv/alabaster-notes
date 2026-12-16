@@ -4,7 +4,9 @@ import { createLocalOcrSession } from '@/import/ocr/ocr-worker'
 import { capturePdfCleanup, PDF_VERSION } from '@/import/ocr/pdf-lifetime'
 import { runScanBatch } from '@/import/ocr/pipeline'
 import { TempAssetRegistry } from '@/import/ocr/temp-registry'
-import { MAX_PREVIEW_BYTES } from '@/import/ocr/types'
+import { MAX_PREVIEW_BYTES, PREVIEW_SHARE } from '@/import/ocr/types'
+
+import { deferred } from '../../support/idb'
 
 const mocks = vi.hoisted(() => ({
   createWorker: vi.fn(),
@@ -70,6 +72,7 @@ class Port extends EventTarget {
 const release = vi.fn()
 const destroy = vi.fn(() => Promise.resolve())
 const readText = vi.fn(() => Promise.resolve())
+const pageSize = vi.fn(() => ({ width: 2, height: 2 }))
 
 function batch() {
   return {
@@ -95,7 +98,9 @@ beforeEach(() => {
           canvas,
           drawImage: vi.fn(),
           fillRect: vi.fn(),
-          getImageData: () => ({ data: new Uint8ClampedArray(16) }),
+          getImageData: (_left: number, _top: number, width: number, height: number) => ({
+            data: new Uint8ClampedArray(width * height * 4),
+          }),
           putImageData: vi.fn(),
         }),
         toBlob: (callback: (blob: Blob) => void) => {
@@ -128,7 +133,10 @@ beforeEach(() => {
         numPages: data[0] || 1,
         getPage: () =>
           Promise.resolve({
-            getViewport: () => ({ width: 2, height: 2 }),
+            getViewport: ({ scale }: { scale: number }) => {
+              const { width, height } = pageSize()
+              return { width: width * scale, height: height * scale }
+            },
             getTextContent: async () => {
               await readText()
               return {
@@ -211,6 +219,61 @@ it('checks before decoding another image with a reused session', async () => {
   expect(options.onItemWaitingAssets).toHaveBeenCalledWith('next', false)
   expect(options.registry.activeCount()).toBe(1)
   expect(terminate).toHaveBeenCalledOnce()
+  options.registry.revokeAll()
+})
+
+it('keeps a small scanned PDF within the planned preview size near capacity', async () => {
+  const options = batch()
+  const file = new File([new Uint8Array([1])], 'label.pdf')
+  const available = 700_000
+  const square = { width: 700, height: 700 }
+  const blob = new Blob([new Uint8Array(PREVIEW_SHARE - 4 * 700 * 700)])
+  for (let index = 0; index < 33; index++) {
+    options.registry.register(index < 20 ? 'first' : 'second', blob, square)
+  }
+  const extra = options.registry.remainingBytes() - available - 4 * 500 * 700
+  options.registry.register('second', new Blob([new Uint8Array(extra)]), {
+    width: 500,
+    height: 700,
+  })
+  const previous = options.registry.urlsFor('second')
+  expect(options.registry.remainingBytes()).toBe(available)
+  pageSize
+    .mockReturnValueOnce({ width: 200, height: 300 })
+    .mockReturnValueOnce({ width: 200, height: 300 })
+  try {
+    await runScanBatch([{ ...scan, file }], options)
+    expect(render).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ viewport: { width: 400, height: 600 } }),
+    )
+    expect(options.onItemDone).toHaveBeenCalledExactlyOnceWith(
+      'scan',
+      expect.objectContaining({
+        previewPages: [expect.objectContaining({ width: 300, height: 450 })],
+      }),
+    )
+    expect(options.onItemError).not.toHaveBeenCalled()
+    expect(options.registry.urlsFor('second')).toEqual(previous)
+    expect(options.registry.remainingBytes()).toBe(
+      available - 4 * 300 * 450 - new Blob(['sample']).size,
+    )
+  } finally {
+    options.registry.revokeAll()
+  }
+})
+
+it('distinguishes an inaccessible PDF after header admission and continues to the next file', async () => {
+  const options = batch()
+  const file = new File(['%PDF-1.4'], 'unavailable.pdf')
+  vi.spyOn(file, 'arrayBuffer').mockRejectedValueOnce(new Error('Unavailable'))
+  await runScanBatch([{ ...scan, file }, text], options)
+  expect(options.onItemError).toHaveBeenCalledExactlyOnceWith('scan', 'fileAccess', undefined)
+  expect(ports).toHaveLength(1)
+  expect(options.onItemDone).toHaveBeenCalledExactlyOnceWith(
+    'text',
+    expect.objectContaining({ sourceKind: 'pdf-text' }),
+  )
+  expect(options.ensureOcrReady).not.toHaveBeenCalled()
   options.registry.revokeAll()
 })
 
@@ -305,28 +368,125 @@ it('runs all remaining cleanups after a disposer throws, discarding only this re
   options.registry.revokeAll()
 })
 
-it('closes a late bitmap before another source decode and never publishes cancelled work', async () => {
-  const options = batch()
+async function cancelPhotoDuringDecode(options: ReturnType<typeof batch>) {
   const abort = new AbortController()
-  let finish!: (bitmap: Awaited<ReturnType<typeof decode>>) => void
-  decode.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve
-        queueMicrotask(() => {
-          abort.abort()
-        })
-      }),
-  )
+  const pending = deferred<Awaited<ReturnType<typeof decode>>>()
+  decode.mockImplementationOnce(() => {
+    queueMicrotask(() => {
+      abort.abort()
+    })
+    return pending.promise
+  })
   await runScanBatch([image], { ...options, signal: abort.signal })
+  expect(decode).toHaveBeenCalledOnce()
+  expect(options.onItemDone).not.toHaveBeenCalled()
+  expect(options.onItemError).not.toHaveBeenCalled()
+  expect(options.registry.activeCount()).toBe(0)
+  return pending
+}
+
+it('closes a late bitmap before another source decode and never publishes cancelled work', async () => {
+  vi.useFakeTimers()
+  const options = batch()
+  const pending = await cancelPhotoDuringDecode(options)
   const restarted = runScanBatch([image], options)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(decode).toHaveBeenCalledOnce()
   const close = vi.fn()
-  finish({ width: 2, height: 2, close })
+  pending.resolve({ width: 2, height: 2, close })
   await restarted
   expect(close).toHaveBeenCalledOnce()
   expect(close.mock.invocationCallOrder[0]).toBeLessThan(decode.mock.invocationCallOrder[1] ?? 0)
   expect(options.onItemDone).toHaveBeenCalledOnce()
   options.registry.revokeAll()
+})
+
+it.each([text, scan])('closes the cancelled bitmap before opening a $id PDF', async (pdf) => {
+  vi.useFakeTimers()
+  const options = batch()
+  const pending = await cancelPhotoDuringDecode(options)
+  options.ensureOcrReady.mockClear().mockResolvedValue(pdf === scan)
+  const onItemStart = vi.fn()
+  const restarted = runScanBatch([pdf], { ...options, onItemStart })
+  const close = vi.fn()
+  try {
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(onItemStart).toHaveBeenCalledWith(pdf.id)
+    expect(ports).toHaveLength(0)
+    expect(mocks.getDocument).not.toHaveBeenCalled()
+    expect(render).not.toHaveBeenCalled()
+    expect(options.onItemError).not.toHaveBeenCalled()
+    expect(options.onItemDone).not.toHaveBeenCalled()
+  } finally {
+    pending.resolve({ width: 2, height: 2, close })
+    await restarted
+    options.registry.revokeAll()
+  }
+  expect(close).toHaveBeenCalledOnce()
+  expect(close.mock.invocationCallOrder[0]).toBeLessThan(render.mock.invocationCallOrder[0] ?? 0)
+  expect(options.onItemDone).toHaveBeenCalledExactlyOnceWith(
+    pdf.id,
+    expect.objectContaining({ sourceKind: pdf === text ? 'pdf-text' : 'ocr' }),
+  )
+  expect(options.ensureOcrReady).toHaveBeenCalledTimes(pdf === text ? 0 : 1)
+  expect(recognize).toHaveBeenCalledTimes(pdf === text ? 0 : 2)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('cancels and times out PDF restarts without bypassing a held bitmap, then retries', async () => {
+  vi.useFakeTimers()
+  const options = batch()
+  const pending = await cancelPhotoDuringDecode(options)
+  options.ensureOcrReady.mockClear().mockResolvedValue(false)
+  const abort = new AbortController()
+  const cancelled = runScanBatch([text], { ...options, signal: abort.signal })
+  await vi.advanceTimersByTimeAsync(100)
+  abort.abort()
+  await cancelled
+  expect(vi.getTimerCount()).toBe(0)
+  const timedOut = runScanBatch([text], options)
+  await vi.advanceTimersByTimeAsync(5000)
+  await timedOut
+  const close = vi.fn()
+  pending.resolve({ width: 2, height: 2, close })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(close).toHaveBeenCalledOnce()
+  expect(options.onItemError).toHaveBeenCalledExactlyOnceWith('text', 'previousImage', undefined)
+  expect(options.onItemDone).not.toHaveBeenCalled()
+  expect(ports).toHaveLength(0)
+  expect(render).not.toHaveBeenCalled()
+  expect(options.registry.remainingBytes()).toBe(MAX_PREVIEW_BYTES)
+  await runScanBatch([text], options)
+  expect(render).toHaveBeenCalledOnce()
+  expect(options.onItemDone).toHaveBeenCalledExactlyOnceWith(
+    'text',
+    expect.objectContaining({ sourceKind: 'pdf-text' }),
+  )
+  expect(options.ensureOcrReady).not.toHaveBeenCalled()
+  expect(options.onItemWaitingAssets).not.toHaveBeenCalled()
+  expect(options.registry.revokeAll()).toBe(1)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('waits for a timed-out photo in the same batch and resumes after a late rejection', async () => {
+  vi.useFakeTimers()
+  const pending = deferred<Awaited<ReturnType<typeof decode>>>()
+  decode.mockReturnValueOnce(pending.promise)
+  const options = batch()
+  const job = runScanBatch([image, text], options)
+  await vi.advanceTimersByTimeAsync(61_000)
+  expect(options.onItemError).toHaveBeenCalledExactlyOnceWith('image', 'timeout', undefined)
+  expect(ports).toHaveLength(0)
+  pending.reject(new Error('Late decoder failure'))
+  await job
+  expect(options.onItemDone).toHaveBeenCalledExactlyOnceWith(
+    'text',
+    expect.objectContaining({ sourceKind: 'pdf-text' }),
+  )
+  expect(render).toHaveBeenCalledOnce()
+  expect(recognize).not.toHaveBeenCalled()
+  expect(options.registry.revokeAll()).toBe(1)
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 it('rejects mismatched decoded dimensions before OCR and closes the bitmap', async () => {
