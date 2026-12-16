@@ -394,6 +394,80 @@ it('keeps the full scan queue and its edited item when adding a mixed selection'
   expect(element('scan-review-dialog').get('textarea').element.value).toBe('corrected label')
 })
 
+it.each(['session switch', 'pagehide'])(
+  'ignores stale picker returns after %s, then accepts a fresh pick',
+  async (boundary) => {
+    const inputs = ['import-scan-files', 'import-files', 'import-scan-camera'].map(
+      (id) => element(id).element,
+    )
+    await click('import-scan-files-btn')
+    if (boundary === 'session switch') await app.switchTo(BOB)
+    else {
+      window.dispatchEvent(new Event('pagehide'))
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    }
+    await app.settle()
+    const files = [new File(['old label'], 'old.txt'), new File(['old image'], 'old.png')]
+    for (const old of inputs) {
+      Object.defineProperty(old, 'files', { value: files, configurable: true })
+      old.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await app.settle()
+    expect(cards()).toEqual([])
+    expect(classify).not.toHaveBeenCalled()
+    expect(element('import-scan-notice').text()).toBe('')
+    await selectFiles('import-scan-files', [new File(['new label'], 'new.txt')])
+    await app.settle()
+    expect(cards()).toEqual(['new.txt'])
+  },
+)
+
+it('reports scans-only retry and treats text-only returns independently while scanning', async () => {
+  const held = deferred()
+  holdSecond = held.promise
+  await pick('prior label', 'processing label')
+  try {
+    await vi.waitFor(() => {
+      expect(element('scan-item-processing').text()).toContain('sample-2.pdf')
+    })
+    const picker = element('import-scan-files').element
+    for (const file of [new File(['image'], 'retry.png'), new File(['label'], 'label.txt')]) {
+      Object.defineProperty(picker, 'files', { value: [file], configurable: true })
+      picker.dispatchEvent(new Event('change', { bubbles: true }))
+      await app.settle()
+      if (file.name === 'retry.png') {
+        expect(element('import-scan-notice').text()).toBe(t('import.route.busy'))
+        expect(document.activeElement).toBe(element('import-scan-notice').element)
+        expect(classify).toHaveBeenCalledTimes(2)
+      } else {
+        expect(element('import-chart-notice').text()).toBe(t('import.route.charts'))
+        expect(cards()).toEqual(['label.txt'])
+      }
+    }
+  } finally {
+    held.release()
+  }
+  await app.settle()
+  expect(app.wrapper.findAll('[data-testid="scan-item-ready"]')).toHaveLength(2)
+  expect(classify).toHaveBeenCalledTimes(2)
+})
+
+async function expectPickerLocked() {
+  const input = element('import-scan-files').element
+  expect(input.matches(':disabled')).toBe(true)
+  const before = cards()
+  const calls = classify.mock.calls.length
+  Object.defineProperty(input, 'files', {
+    configurable: true,
+    value: [new File(['late label'], 'late.txt'), new File(['late image'], 'late.jpg')],
+  })
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+  await app.settle()
+  expect(cards()).toEqual(before)
+  expect(classify).toHaveBeenCalledTimes(calls)
+  expect(element('import-scan-notice').text()).toBe('')
+}
+
 it.each([false, true])(
   'holds inputs during delayed navigation and restores on abort (dirty=%s)',
   async (dirty) => {
@@ -414,6 +488,7 @@ it.each([false, true])(
     try {
       if (dirty) {
         await app.settle()
+        await expectPickerLocked()
         const confirm = element('confirm-dialog')
           .findAll('button')
           .find((button) => button.text() === t('action.leave'))
@@ -422,7 +497,7 @@ it.each([false, true])(
       }
       await entered.promise
       expect(paste().element.matches(':disabled')).toBe(true)
-      expect(element('import-scan-files').element.matches(':disabled')).toBe(true)
+      await expectPickerLocked()
       if (dirty) {
         expect(element('import-title').element.matches(':disabled')).toBe(true)
         expect(element('scan-review-textarea').element.hasAttribute('readonly')).toBe(true)

@@ -357,7 +357,7 @@ export const proposed = {
   'import.route.mixed':
     'Images and PDFs go to the scan section here. Check below it for the other files.',
   'import.route.busy':
-    'Scanning is busy, so images and PDFs weren’t added. Choose them again when it finishes. Any other files are checked below.',
+    'Scanning is busy, so images and PDFs weren’t added. Choose them again when it finishes. If you chose other files, check below for them.',
   'import.reading': 'Reading files…',
   'import.readyCount.one': '1 chart ready to review.',
   'import.readyCount.other': '{count} charts ready to review.',
@@ -472,6 +472,8 @@ export const proposed = {
   'import.rejectMore.empty': '{name}: {count} more files are empty.',
   'import.rejectMore.other': '{name}: {count} more files weren’t imported.',
   'import.rejectMore.loose': '{count} more files weren’t imported.',
+  'import.rejectMore.setlistHelper':
+    '{count} more CSV or HTML files weren’t imported as charts. For Setlist Helper exports, use Setlists → Import Setlist.',
   'import.rejectMore.looseTooMany': '{count} more charts are over the {max}-chart limit.',
   'import.rejectMore.looseTooManyZips': '{count} more ZIP files are over the {max}-ZIP limit.',
   'import.rejectMore.looseZipLoadFailed':

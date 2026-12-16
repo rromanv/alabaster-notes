@@ -71,8 +71,10 @@ const props = defineProps<{
   acceptScans: (entries: readonly AcceptedScanEntry[], signal: AbortSignal) => Promise<number>
 }>()
 
-const emit = defineEmits<{ picked: [charts: File[], hasScans: boolean] }>()
+const emit = defineEmits<{ picked: [charts: File[], scans: 'none' | 'started' | 'busy'] }>()
 const filesInput = useTemplateRef<HTMLInputElement>('filesInput')
+const pickerOpen = ref(false)
+const pickerRevision = ref(0)
 
 const registry = new TempAssetRegistry()
 const activeTempUrls = ref(0)
@@ -319,6 +321,9 @@ function releaseItem(id: string): void {
 
 function cancelAndReleaseAll(): void {
   generation += 1
+  // Retire the native input too: a late chooser result belongs to the old page/session.
+  pickerRevision.value++
+  pickerOpen.value = false
   clearFeedback()
   classification.value?.controller.abort()
   classification.value = null
@@ -596,11 +601,21 @@ async function processPending(
 
 function onFilesPicked(event: Event): void {
   const input = event.target as HTMLInputElement
-  const { charts, scans } = splitPicks(input.files, 'scan')
+  if (input === filesInput.value) pickerOpen.value = false
+  if (!mounted || input !== filesInput.value || !props.sessionKey || reviewLocked.value) {
+    input.value = ''
+    return
+  }
+  // When scans cannot start, let the regular picker path report unknown overrides by name.
+  const { charts, scans } = splitPicks(input.files, intakeLocked.value ? 'files' : 'scan')
   input.value = ''
-  if (intakeLocked.value || (!scans.length && !charts.length)) return
-  if (scans.length) void receiveScans(scans)
-  emit('picked', charts, scans.length > 0)
+  if (!scans.length && !charts.length) return
+
+  // An approved transfer can start processing an earlier scan while the picker is open.
+  // That blocks new scans, not the text/ZIP reader. Never hold scans for a later retry.
+  const status = !scans.length ? 'none' : intakeLocked.value ? 'busy' : 'started'
+  if (status === 'started') void receiveScans(scans)
+  emit('picked', charts, status)
 }
 
 async function receiveScans(picked: File[]): Promise<void> {
@@ -861,6 +876,7 @@ defineExpose({
 
     <div class="flex flex-wrap items-center gap-3">
       <input
+        :key="pickerRevision"
         ref="filesInput"
         type="file"
         multiple
@@ -868,8 +884,10 @@ defineExpose({
         tabindex="-1"
         :aria-label="t('import.scan.chooseFiles')"
         class="sr-only"
-        :disabled="intakeLocked"
+        :disabled="reviewLocked || (!pickerOpen && intakeLocked)"
         data-testid="import-scan-files"
+        @click="pickerOpen = true"
+        @cancel="pickerOpen = false"
         @change="onFilesPicked"
       />
       <Button

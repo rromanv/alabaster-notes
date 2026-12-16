@@ -118,6 +118,7 @@ const readingFiles = ref(false)
 const readingStatus = ref<string | null>(null)
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
 const cameraInput = useTemplateRef<HTMLInputElement>('cameraInput')
+const pickerRevision = ref(0)
 const SCAN_NOTICE_KEYS = {
   scans: 'import.route.scans',
   mixed: 'import.route.mixed',
@@ -147,6 +148,7 @@ const sessionKey = computed(() =>
 
 watch(sessionKey, () => {
   sessionGeneration += 1
+  pickerRevision.value++
   finishLeave(false)
   paste.value = startReview()
   reviewingPaste.value = false
@@ -739,8 +741,9 @@ function takePhoto(): void {
   }
 }
 
-function cameraFallback(): void {
-  if (listLocked.value) return
+function cameraFallback(event?: Event): void {
+  if (event && event.target !== cameraInput.value) return
+  if (listLocked.value || leaveOpen.value) return
   notice.value = 'camera'
   fileInput.value?.focus()
 }
@@ -750,6 +753,7 @@ function focusPaste(): void {
 }
 
 useEventListener(window, 'pagehide', () => {
+  pickerRevision.value++
   notice.value = null
 })
 
@@ -767,9 +771,12 @@ function showRoute(key: RouteNotice): void {
 function onFiles(event: Event): void {
   const input = event.target as HTMLInputElement
   const camera = input === cameraInput.value
+  if ((!camera && input !== fileInput.value) || listLocked.value || leaveOpen.value) {
+    input.value = ''
+    return
+  }
   const { charts, scans } = splitPicks(input.files, camera ? 'scan' : 'files')
   input.value = ''
-  if (listLocked.value) return
   if (!charts.length && !scans.length) {
     if (camera) cameraFallback()
     return
@@ -791,11 +798,12 @@ function onFiles(event: Event): void {
   }
 }
 
-function onScanPicks(charts: File[], hasScans: boolean): void {
+function onScanPicks(charts: File[], scans: 'none' | 'started' | 'busy'): void {
+  if (listLocked.value || leaveOpen.value) return
   notice.value = null
-  if (!charts.length || listLocked.value) return
-  showRoute(hasScans ? 'mixed' : 'charts')
-  void readCharts(charts)
+  if (scans === 'busy') showRoute('busy')
+  else if (charts.length) showRoute(scans === 'started' ? 'mixed' : 'charts')
+  if (charts.length) void readCharts(charts)
 }
 
 async function readCharts(files: File[]): Promise<void> {
@@ -1409,6 +1417,10 @@ const rejectedLines = computed(() => {
           lines.push(format('import.rejectMore.looseZipLoadFailed', { count: entry.count }))
           continue
         }
+        if (entry.reason === 'setlistHelper') {
+          lines.push(format('import.rejectMore.setlistHelper', { count: entry.count }))
+          continue
+        }
         looseOtherCount += entry.count
         continue
       }
@@ -1486,7 +1498,7 @@ const importLabel = computed(() =>
         <p>{{ t('import.intro') }}</p>
         <!-- Frozen while an import runs, so nothing added or edited meanwhile is lost (F11). -->
         <FieldSet :disabled="importing || admissionBusy" class="min-w-0 gap-8">
-          <Field>
+          <Field :key="pickerRevision">
             <FieldLabel for="import-files">{{ t('import.filesLabel') }}</FieldLabel>
             <!-- Native on purpose: a file input can't take a v-model value (MR F18). -->
             <!-- Omit accept so WebKit/Android keep .onsong selectable. -->
@@ -1605,7 +1617,7 @@ const importLabel = computed(() =>
         />
         <ScanImportPanel
           ref="scanPanel"
-          :disabled="leaving || importing || readingFiles || reviewingPaste"
+          :disabled="leaveOpen || leaving || importing || readingFiles || reviewingPaste"
           :session-key="sessionKey"
           :accept-scans="onAcceptScans"
           @picked="onScanPicks"

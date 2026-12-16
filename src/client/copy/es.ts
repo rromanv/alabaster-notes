@@ -481,6 +481,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.rejectMore.empty': '{name}: {count} archivos más están vacíos.',
   'import.rejectMore.other': '{name}: {count} archivos más no se importaron.',
   'import.rejectMore.loose': '{count} archivos más no se importaron.',
+  'import.rejectMore.setlistHelper':
+    '{count} archivos CSV o HTML más no se importaron como cifrados. Si son exportaciones de Setlist Helper, usa Listas → Importar lista.',
   'import.rejectMore.looseTooMany': '{count} cifrados más superan el límite de {max} cifrados.',
   'import.rejectMore.looseTooManyZips':
     '{count} archivos ZIP más superan el límite de {max} archivos ZIP.',

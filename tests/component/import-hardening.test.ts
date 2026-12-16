@@ -6,6 +6,7 @@ import { format, t } from '@/copy/en'
 import { libraryTables } from '@/db/records'
 import { batchFiles, batchZipFiles } from '@/export/batch'
 import { zipFile } from '@/export/download'
+import { MAX_REJECTION_ITEMS } from '@/import/read-files'
 
 import { BOB } from '../support/fake-api'
 import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
@@ -1288,6 +1289,26 @@ describe('file picker selection without accept attribute', () => {
     expect(rejectedText).not.toContain(pdf.name)
     expect(rejectedText).toContain(format('import.reject.setlistHelper', { name: helper.name }))
     expect(rejectedText).toContain(format('import.reject.type', { name: 'song.onsongarchive' }))
+  })
+
+  it('keeps grouped Setlist Helper guidance separate from other omitted files', async () => {
+    app = await libraryApp([], '/import')
+    const input = app.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
+    const files = Array.from(
+      { length: MAX_REJECTION_ITEMS + 3 },
+      (_, index) => new File(['sample'], `label-${index}.bin`),
+    )
+    files.push(new File(['header'], 'orders.csv'), new File(['header'], 'boxes.HTM'))
+    Object.defineProperty(input.element, 'files', { value: files, configurable: true })
+    await input.trigger('change')
+    await waitForFilesRead(app)
+    const rows = app.wrapper.findAll('[data-testid="import-rejected"] li').map((row) => row.text())
+    expect(rows.slice(MAX_REJECTION_ITEMS)).toEqual([
+      format('import.rejectMore.setlistHelper', { count: 2 }),
+      format('import.rejectMore.loose', { count: 3 }),
+    ])
+    expect(rows[MAX_REJECTION_ITEMS]).toContain(t('setlists.import'))
+    expect(rows[MAX_REJECTION_ITEMS]).toContain(t('nav.setlists'))
   })
 
   it('keeps ZIP validation, manifest guidance and duplicate defaults from the scan picker', async () => {
