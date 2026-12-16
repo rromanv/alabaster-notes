@@ -227,7 +227,15 @@ for (const standalone of [false, true]) {
     await peer.goto(`${proxy.origin}/library`)
     await expect(peer.getByTestId('library-search')).toHaveValue('')
     await peer.goto(`${proxy.origin}/settings`)
+    // Settings can show the button before the peer finishes opening the enrolled library.
+    await waitForShell(peer, 'verified')
+    await expect(peer.getByTestId('app-shell')).toHaveAttribute('data-library', 'complete')
+    await expect(peer.getByTestId('account-owner')).toHaveText(
+      format('account.owner', { email: 'alice@example.test' }),
+    )
     await peer.getByTestId('account-sign-out').click()
+    await expect(peer.getByTestId('sign-out-dialog')).toBeVisible()
+    await expect(search).toHaveValue(marker)
     await peer.getByTestId('sign-out-confirm').click()
     await expect(peer).toHaveURL(/\/cdn-cgi\/access\/logout/)
     await expect(search).toHaveValue('')
