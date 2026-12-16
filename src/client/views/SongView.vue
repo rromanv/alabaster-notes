@@ -64,7 +64,7 @@ import {
   buildChordDiagramSelection,
   type ChordDiagramSelection,
 } from '@/performance/chord-selection'
-import { getSongListOrigin, navigateList } from '@/router'
+import { getSongListOrigin, navigateList, returnFromMissingSong } from '@/router'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
@@ -521,13 +521,21 @@ function onConfirm(): void {
   confirmOpen.value = false
   if (what === 'archive') toggle('isArchived', true)
   if (what === 'song') {
+    const deleting = router.currentRoute.value
+    const session = library.session
+    const id = songId.value
     void act(
       () => {
         const d = deps()
-        return d === null ? null : deleteSong(d, songId.value)
+        return d === null ? null : deleteSong(d, id)
       },
       () => {
-        void router.replace({ name: 'library' })
+        if (
+          router.currentRoute.value === deleting &&
+          library.session === session &&
+          songId.value === id
+        )
+          returnFromMissingSong(router)
       },
     )
   }
@@ -598,9 +606,9 @@ function prepareActive() {
           >
             {{ t('song.notFound') }}
           </h1>
-          <RouterLink :to="{ name: 'library' }" :class="buttonVariants({ variant: 'outline' })">
+          <Button variant="outline" @click="returnFromMissingSong(router)">
             {{ t('song.backToLibrary') }}
-          </RouterLink>
+          </Button>
         </div>
         <article v-else class="flex flex-col gap-3.5" data-testid="song-view">
           <Alert

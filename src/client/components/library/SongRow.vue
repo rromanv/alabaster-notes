@@ -25,6 +25,7 @@ import { cn } from '@/lib/utils'
 const props = withDefaults(
   defineProps<{
     song: ListSong
+    highlight?: boolean
     alternateTitle: string | null
     summary: RowSummary | undefined
     tags: readonly string[]
@@ -320,7 +321,11 @@ function onFullSwipeEnd(): void {
         </button>
       </template>
 
-      <div class="@container flex items-center gap-2 px-3 py-0.5">
+      <div
+        class="@container flex items-center gap-2 px-3 py-0.5"
+        :class="{ 'bg-bridge/10 inset-ring-2 inset-ring-bridge': highlight }"
+        :data-return-highlight="highlight || undefined"
+      >
         <label
           v-if="selecting"
           class="relative z-10 flex size-11 shrink-0 items-center justify-center"

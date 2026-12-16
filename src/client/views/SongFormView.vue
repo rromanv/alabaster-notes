@@ -43,6 +43,7 @@ import { useOwnerSession } from '@/library/use-owner'
 import { validateSongForm } from '@/library/song-form'
 import { KEYS } from '@/library/key-options'
 import { useRouteHeading } from '@/library/use-route-heading'
+import { returnFromMissingSong } from '@/router'
 import { useReadinessStore } from '@/stores/readiness'
 
 import { LIMITS } from '../../shared/limits'
@@ -624,9 +625,9 @@ const failureLine = computed(() => {
         >
           {{ t('song.notFound') }}
         </h1>
-        <RouterLink :to="{ name: 'library' }" :class="buttonVariants({ variant: 'outline' })">
+        <Button variant="outline" @click="returnFromMissingSong(router)">
           {{ t('song.backToLibrary') }}
-        </RouterLink>
+        </Button>
       </div>
       <form
         v-else-if="loaded"

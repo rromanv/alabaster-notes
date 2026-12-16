@@ -86,6 +86,7 @@ import { useRouteHeading } from '@/library/use-route-heading'
 import { useSongDetail } from '@/library/use-song'
 import { layoutChart, parseChart, parseKey, splitLines, type ParsedChart } from '@/music'
 import { updateDirectives } from '@/music/light'
+import { returnFromMissingSong } from '@/router'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
@@ -1256,9 +1257,9 @@ async function chooseArrangement(id: string): Promise<void> {
               </span>
             </div>
           </Alert>
-          <RouterLink :to="{ name: 'library' }" :class="buttonVariants({ variant: 'outline' })">
+          <Button variant="outline" @click="returnFromMissingSong(router)">
             {{ t('song.backToLibrary') }}
-          </RouterLink>
+          </Button>
         </div>
         <div v-else-if="binding !== null" class="flex flex-col gap-3" data-testid="chart-editor">
           <header ref="editorHeader" class="flex flex-col gap-2">

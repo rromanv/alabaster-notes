@@ -1,0 +1,171 @@
+import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
+
+import { captureListRow, takeListReturn } from '@/router'
+import { useLibraryStore } from '@/stores/library'
+
+import type { ListSong } from './filters'
+import { searchReset } from './private-search'
+
+const PAGE = 100
+const HIGHLIGHT_MS = 1400
+
+// Fixed and sticky bars can cover a row even when it intersects the viewport. Measure
+// their actual edges: the controls can wrap and the tab bar is hidden on wider screens.
+export function visibleBottom(rect: DOMRect): number {
+  let bottom = window.innerHeight
+  for (const bar of document.querySelectorAll(
+    '[data-testid="bulk-action-bar"], [data-testid="tab-bar"]',
+  )) {
+    const bounds = bar.getBoundingClientRect()
+    if (bounds.bottom > 0 && bounds.left < rect.right && bounds.right > rect.left) {
+      bottom = Math.min(bottom, bounds.top)
+    }
+  }
+  return bottom
+}
+
+function align(link: HTMLElement, top: number): void {
+  const rect = link.getBoundingClientRect()
+  if (!rect.height) return
+  const row = link.closest('[data-song]')?.getBoundingClientRect() ?? rect
+  const ring = 4
+  const desired = top + rect.top - row.top
+  const target = Math.max(ring, Math.min(desired, visibleBottom(rect) - rect.height - ring))
+  const delta = Math.round(rect.top - target)
+  if (delta) window.scrollBy({ top: delta, behavior: 'instant' })
+}
+
+export function useListReturn(options: {
+  results: Readonly<Ref<readonly ListSong[]>>
+  query: Readonly<Ref<object>>
+  searching: Readonly<Ref<boolean>>
+  fallbackFocusTarget: () => HTMLElement | null
+  rowLinkTarget: (id: string) => HTMLElement | null
+  clearTyping: () => void
+}) {
+  const library = useLibraryStore()
+  const router = useRouter()
+  const entry = router.currentRoute.value
+  const anchor = takeListReturn(library.session)
+  const limit = ref(anchor?.limit ?? PAGE)
+  const highlight = ref<string | null>(null)
+  const restoring = ref(anchor !== null)
+  const showMore = () => {
+    limit.value += PAGE
+  }
+
+  onBeforeRouteLeave((to) => {
+    options.clearTyping()
+    const id = to.params.songId
+    if (to.name !== 'song' || typeof id !== 'string' || !library.session) return
+    const row = options.rowLinkTarget(id)?.closest('[data-song]')
+    if (row)
+      captureListRow(to, {
+        owner: library.session,
+        limit: limit.value,
+        top: row.getBoundingClientRect().top,
+      })
+  })
+  watch(options.query, () => {
+    limit.value = PAGE
+  })
+
+  if (anchor) {
+    let frame: number | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let focused: HTMLElement | null = null
+    const events = new AbortController()
+    function cancel(): void {
+      restoring.value = false
+      highlight.value = null
+      events.abort()
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      clearTimeout(timer)
+    }
+
+    const restore = () => {
+      if (
+        !restoring.value ||
+        library.session !== anchor.owner ||
+        router.currentRoute.value !== entry
+      )
+        return
+      const active = document.activeElement
+      if (active !== document.body && active !== focused && active?.id !== 'library-heading') {
+        cancel()
+        return
+      }
+      // A committed write can leave the pre-edit list visible until the next live read.
+      if (
+        !library.lists ||
+        !library.listsCurrent ||
+        (options.searching.value && !library.indexReady && library.indexState !== 'degraded')
+      )
+        return
+
+      const index =
+        anchor.top === null
+          ? -1
+          : options.results.value.findIndex((row) => row.id === anchor.songId)
+      if (index >= limit.value) {
+        limit.value = (Math.floor(index / PAGE) + 1) * PAGE
+        schedule()
+        return
+      }
+      const link = index < 0 ? null : options.rowLinkTarget(anchor.songId)
+      focused = link ?? options.fallbackFocusTarget()
+      if (link && anchor.top !== null) {
+        align(link, anchor.top)
+        link.focus({ preventScroll: true })
+        highlight.value = anchor.songId
+      } else {
+        highlight.value = null
+        if (focused) {
+          focused.focus({ preventScroll: true })
+          const rect = focused.getBoundingClientRect()
+          if (rect.height && (rect.top < 0 || rect.bottom > visibleBottom(rect))) {
+            window.scrollBy({ top: rect.top - 16, behavior: 'instant' })
+          }
+        }
+      }
+      // A short correction window covers native history scrolling, live writes and rotation.
+      if (timer === undefined) {
+        timer = setTimeout(cancel, HIGHLIGHT_MS)
+        schedule()
+      }
+    }
+    function schedule(): void {
+      if (!restoring.value) return
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(restore)
+    }
+    onMounted(() => {
+      const listen = { capture: true, signal: events.signal }
+      for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'input']) {
+        window.addEventListener(type, cancel, listen)
+      }
+      window.addEventListener(
+        'focusin',
+        (event) => {
+          if (
+            event.target !== focused &&
+            event.target !== document.getElementById('library-heading')
+          )
+            cancel()
+        },
+        listen,
+      )
+      window.addEventListener('resize', schedule, listen)
+      schedule()
+    })
+    watch([searchReset, options.query, () => library.session, router.currentRoute], cancel, {
+      flush: 'sync',
+    })
+    watch([options.results, () => library.listsCurrent, () => library.indexState], schedule, {
+      flush: 'post',
+    })
+    onBeforeUnmount(cancel)
+  }
+  return { limit, showMore, highlight, restoring }
+}

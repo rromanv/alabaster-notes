@@ -540,6 +540,7 @@ export const useLibraryStore = defineStore('library', () => {
   return {
     session,
     lists,
+    listsCurrent: computed(() => listsCurrent.value),
     syncSummary,
     indexState,
     indexReady,

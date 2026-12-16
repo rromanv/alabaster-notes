@@ -140,6 +140,29 @@ describe('private searches', () => {
     expect(rows()).toHaveLength(2)
   })
 
+  it('does not restore a later result when jumping past its origin to an older entry for the same ID', async () => {
+    const detail = `/songs/${songId(1)}`
+    app = await libraryApp(boxes, detail, { history: createListSafeHistory(), shell: true })
+    await app.router.push('/library')
+    await app.settle()
+    await search()
+    await app.wrapper.get('[data-song] a').trigger('click')
+    await app.settle()
+    await app.router.replace(`${detail}/edit`)
+    await app.settle()
+    app.router.go(-2)
+    await vi.waitFor(() => {
+      expect(app.router.currentRoute.value.fullPath).toBe(detail)
+      expect(app.wrapper.find('[data-testid="song-back"]').exists()).toBe(true)
+    })
+    await app.wrapper.get('[data-testid="song-back"]').trigger('click')
+    await app.settle()
+    expect(input().element.value).toBe('')
+    expect(rows()).toHaveLength(2)
+    expect(document.activeElement).toBe(app.wrapper.get('#library-heading').element)
+    expect(app.wrapper.find('[data-return-highlight]').exists()).toBe(false)
+  })
+
   it.each(['/settings/catalog-audit', '/library?fav=1'])(
     'keeps the public origin but not a private search after Back and Forward from %s',
     async (origin) => {

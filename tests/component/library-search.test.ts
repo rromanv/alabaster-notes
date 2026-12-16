@@ -7,20 +7,26 @@ import { emptyRecords } from '@/bootstrap/project'
 import { format, setActiveLocale, t } from '@/copy'
 import { commitBootstrap } from '@/db/bootstrap-commit'
 import * as live from '@/db/library/live'
+import { BootstrapRecordSchema } from '@/db/library-status'
 import { libraryTables } from '@/db/records'
+import { currentSearch } from '@/library/private-search'
 import { SongIndex } from '@/library/song-index'
+import { createStandaloneWebHistory } from '@/router'
+import { createListSafeHistory } from '@/router/library-history'
 
-import { totalsOf } from '../support/fake-api'
+import { BOB, totalsOf } from '../support/fake-api'
 import { deferred, rawDelete, rawOpen } from '../support/idb'
 import { libraryApp, song, songId, type LibraryApp } from './library-harness'
 
 let app: LibraryApp
 afterEach(() => {
+  app.router.options.history.destroy()
   app.close()
   vi.restoreAllMocks()
   vi.useRealTimers()
   setActiveLocale('en')
   document.body.innerHTML = ''
+  window.history.replaceState(null, '', '/')
 })
 
 function holdBuild() {
@@ -198,6 +204,174 @@ describe.each(['en', 'es'] as const)('Library ordering and announcements (%s)', 
     await get('clear-search-button').trigger('click')
     await app.settle()
     expect(app.router.currentRoute.value.query).toEqual({ sort: 'recent', fav: '1' })
+  })
+})
+
+describe('Library result returns', () => {
+  const link = (id: number) => app.wrapper.get<HTMLAnchorElement>(`[data-song="${songId(id)}"] a`)
+  async function open(id: number) {
+    await link(id).trigger('click')
+    await vi.waitFor(() => {
+      expect(app.router.currentRoute.value.params.songId).toBe(songId(id))
+      expect(app.wrapper.find('[data-testid="song-back"]').exists()).toBe(true)
+    })
+  }
+  async function back() {
+    await get('song-back').trigger('click')
+    await app.settle()
+    expect(app.router.currentRoute.value.name).toBe('library')
+  }
+  const highlight = () => app.wrapper.find('[data-return-highlight]').exists()
+
+  it('renders the new page of a moved item without restoring a selection', async () => {
+    const files = Array.from({ length: 102 }, (_, index) =>
+      song(index + 1, {
+        title: `Folder ${String(index).padStart(3, '0')}`,
+        isDraft: true,
+        isFavorite: true,
+      }),
+    )
+    const origin = '/library?status=drafts&fav=1&lang=en'
+    app = await libraryApp(files, origin, { history: createStandaloneWebHistory() })
+    await selectFirst()
+    await open(1)
+    await tables().songs.update(songId(1), { title: 'Zipper', touchRev: 1 })
+    await back()
+    await vi.waitFor(() => {
+      expect(rows()).toHaveLength(102)
+      expect(document.activeElement).toBe(link(1).element)
+    })
+    expect(rows().at(-1)).toBe(songId(1))
+    expect(app.router.currentRoute.value.fullPath).toBe(origin)
+    expect(highlight()).toBe(true)
+    expect(app.wrapper.find('[role="checkbox"]').exists()).toBe(false)
+    expect(app.wrapper.find('[data-testid="bulk-action-bar"]').exists()).toBe(false)
+    await get('filter-favorites').trigger('click')
+    await app.settle()
+    expect(rows()).toHaveLength(100)
+    expect(highlight()).toBe(false)
+  })
+
+  it('waits for an in-flight browse snapshot before resolving a filtered-out row', async () => {
+    app = await libraryApp(samples, '/library?fav=1', { history: createListSafeHistory() })
+    await open(1)
+    const release = deferred<undefined>()
+    const read = live.readListSnapshot
+    const pending = vi.spyOn(live, 'readListSnapshot').mockImplementationOnce(async (...args) => {
+      await release.promise
+      return read(...args)
+    })
+    await tables().songs.update(songId(1), { isFavorite: 0, touchRev: 1 })
+    await vi.waitFor(() => {
+      expect(pending).toHaveBeenCalledOnce()
+    })
+    app.router.back()
+    await app.settle()
+    expect(rows()).toContain(songId(1))
+    expect(document.activeElement).not.toBe(link(1).element)
+    expect(highlight()).toBe(false)
+    release.resolve(undefined)
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(get('song-count').element)
+    })
+    expect(rows()).not.toContain(songId(1))
+    expect(highlight()).toBe(false)
+  })
+
+  it.each(['complete', 'focus elsewhere', 'degraded'])(
+    'waits for delayed non-title matches: %s',
+    async (outcome) => {
+      app = await libraryApp(
+        [song(1, { title: 'Envelope', language: 'es' })],
+        '/library?sort=recent',
+      )
+      await searchFor('spanish')
+      await open(1)
+      const build = holdBuild()
+      // Re-enrolling the same library invalidates the old index but not the session.
+      const meta = tables().meta
+      const record = BootstrapRecordSchema.parse(await meta.get('bootstrap'))
+      await meta.put({
+        ...record,
+        value: { ...record.value, completedAt: record.value.completedAt + 1 },
+      })
+      await vi.waitFor(() => {
+        expect(app.library.indexState).toBe('building')
+      })
+      await back()
+      expect(rows()).toEqual([])
+      expect(get('song-count').text()).toBe(t('library.search.preparing'))
+      if (outcome === 'focus elsewhere') (get('library-search').element as HTMLElement).focus()
+      if (outcome === 'degraded')
+        vi.spyOn(SongIndex.prototype, 'upsert').mockImplementationOnce(() => {
+          throw new Error('unavailable')
+        })
+      build.resolve(undefined)
+      if (outcome === 'degraded') {
+        await vi.waitFor(() => {
+          expect(document.activeElement).toBe(get('song-count').element)
+        })
+        expect(get('song-count').text()).toBe(t('library.search.titlesOnly'))
+        expect(highlight()).toBe(false)
+      } else {
+        await vi.waitFor(() => {
+          expect(rows()).toEqual([songId(1)])
+        })
+        await app.settle()
+        expect(document.activeElement).toBe(
+          outcome === 'complete' ? link(1).element : get('library-search').element,
+        )
+        expect(highlight()).toBe(outcome === 'complete')
+      }
+    },
+  )
+
+  it('clears private search before the deleted detail read can finish and focuses the empty Library', async () => {
+    const detail = live.readSongDetail
+    const release = deferred<undefined>()
+    vi.spyOn(live, 'readSongDetail').mockImplementation((id) => async (db) => {
+      const row = await detail(id)(db)
+      if (!row.song) await release.promise
+      return row
+    })
+    app = await libraryApp([song(1, { title: 'Envelope', isFavorite: true })], '/library?fav=1')
+    await searchFor('envelope')
+    await open(1)
+    await get('song-more').trigger('click')
+    await app.settle()
+    const clickDelete = (selector: string) => {
+      const button = [...document.querySelectorAll<HTMLElement>(selector)].find(
+        (item) => item.textContent.trim() === t('action.deleteSong'),
+      )
+      if (!button) throw new Error('Missing delete action')
+      button.click()
+    }
+    clickDelete('[role="menuitem"]')
+    await app.settle()
+    clickDelete('[data-testid="confirm-dialog"] button')
+    await vi.waitFor(() => {
+      expect(app.router.currentRoute.value.fullPath).toBe('/library?fav=1')
+      expect(app.library.listSongs).toHaveLength(0)
+      expect(document.activeElement).toBe(app.wrapper.get('#library-heading').element)
+    })
+    release.resolve(undefined)
+    expect(highlight()).toBe(false)
+    expect(currentSearch(app.library.session)).toBeNull()
+  })
+
+  it('never hands a position to the same ID in a different account', async () => {
+    app = await libraryApp(samples, '/library', {
+      shell: true,
+      history: createStandaloneWebHistory(),
+    })
+    await searchFor('box')
+    await open(1)
+    await app.switchTo(BOB, [song(1, { title: 'Packet' })])
+    await back()
+    expect(link(1).text()).toBe('Packet')
+    expect(document.activeElement).toBe(app.wrapper.get('#library-heading').element)
+    expect(highlight()).toBe(false)
+    expect((get('library-search').element as HTMLInputElement).value).toBe('')
   })
 })
 

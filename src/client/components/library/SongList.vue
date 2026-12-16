@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Check, LibraryBig, NotebookPen, Search, SlidersHorizontal, Star, X } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
@@ -26,6 +26,7 @@ import {
 } from '@/library/filters'
 import { failureKey, languageName } from '@/library/messages'
 import { applySearch, currentSearch, forgetSearch, searchReset } from '@/library/private-search'
+import { useListReturn, visibleBottom } from '@/library/use-list-return'
 import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
 import { cn } from '@/lib/utils'
@@ -45,7 +46,6 @@ import SongRow from './SongRow.vue'
  * Search, Favorites quick toggle, and portaled Filters Popover live on one compact row;
  * rows support touch swipe actions and multi-select atomic bulk management.
  */
-const PAGE = 100
 const LARGE_DELETE_THRESHOLD = 25
 const library = useLibraryStore()
 const readiness = useReadinessStore()
@@ -111,7 +111,6 @@ watch(
   },
   { flush: 'sync' },
 )
-onBeforeRouteLeave(clearTyping)
 onBeforeUnmount(clearTyping)
 
 const filtersOpen = ref(false)
@@ -226,11 +225,16 @@ function clearFilters(): void {
 
 const sortLabel = computed(() => t(`library.sort.${sort.value}`))
 
-const limit = ref(PAGE)
-watch(query, () => {
-  limit.value = PAGE
-  openSwipeId.value = null
+const songCountEl = ref<HTMLElement | null>(null)
+const { limit, showMore, highlight, restoring } = useListReturn({
+  results,
+  query,
+  searching,
+  fallbackFocusTarget,
+  rowLinkTarget,
+  clearTyping,
 })
+watch(query, () => (openSwipeId.value = null))
 const shown = computed(() => results.value.slice(0, limit.value))
 
 const countLine = computed(() => {
@@ -290,29 +294,14 @@ function retrySearch(): void {
 
 // Single-row favorite & status announcements ---------------------------------------------------
 
-const songCountEl = ref<HTMLElement | null>(null)
 const failure = ref<string | null>(null)
 const confirmationChanged = Symbol('confirmationChanged')
 const statusMessage = ref<string | typeof confirmationChanged | null>(null)
 const bulkBusy = ref(false)
 
-// Fixed and sticky bars can cover a row even when it intersects the viewport. Measure
-// their actual edges: the controls can wrap and the tab bar is hidden on wider screens.
-function visibleBottom(rect: DOMRect): number {
-  let bottom = window.innerHeight
-  for (const bar of document.querySelectorAll(
-    '[data-testid="bulk-action-bar"], [data-testid="tab-bar"]',
-  )) {
-    const bounds = bar.getBoundingClientRect()
-    if (bounds.bottom > 0 && bounds.left < rect.right && bounds.right > rect.left) {
-      bottom = Math.min(bottom, bounds.top)
-    }
-  }
-  return bottom
-}
-
 // Moving a keyed row can blur its control or leave it focused outside the viewport.
 watch(shown, async () => {
+  if (restoring.value) return
   const control = document.activeElement
   if (!searching.value || !(control instanceof HTMLElement) || !control.closest('[data-song]'))
     return
@@ -360,7 +349,7 @@ function fallbackFocusTarget(preferHeading = false): HTMLElement | null {
 
 function rowLinkTarget(songId: string | null): HTMLElement | null {
   if (songId === null) return null
-  return document.querySelector<HTMLElement>(`[data-song="${songId}"] a`)
+  return document.querySelector<HTMLElement>(`[data-song="${CSS.escape(songId)}"] a`)
 }
 
 let restoreToHeadingOnEmpty = false
@@ -1111,6 +1100,7 @@ function clearSearch(): void {
           v-for="song in shown"
           :key="song.id"
           :song="song"
+          :highlight="highlight === song.id"
           :alternate-title="library.songsById.get(song.id)?.alternateTitle ?? null"
           :summary="library.summaryOf(song.id)"
           :tags="library.labelsOf(song.id)"
@@ -1135,7 +1125,7 @@ function clearSearch(): void {
         variant="outline"
         class="self-center"
         data-testid="show-more-songs"
-        @click="limit += PAGE"
+        @click="showMore"
       >
         {{ t('library.showMore') }}
       </Button>
