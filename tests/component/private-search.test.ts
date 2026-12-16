@@ -37,6 +37,30 @@ async function search(): Promise<void> {
 
 describe('private searches', () => {
   it.each(histories)(
+    'scrubs legacy object links by destination even with an empty route name ($mode)',
+    async ({ createHistory }) => {
+      app = await libraryApp(boxes, '/library', { history: createHistory() })
+      const push = vi.spyOn(window.history, 'pushState')
+      const replace = vi.spyOn(window.history, 'replaceState')
+      const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const query = { q: 'private48', fav: '1' }
+      const relative = { name: '', query }
+      expect.soft(app.router.resolve(relative).href).toBe('/library?fav=1')
+      await app.router.push(relative)
+      expect.soft(getSongListOrigin()?.fullPath).toBe('/library?fav=1')
+      expect.soft(window.location.search).toBe('?fav=1')
+      const catchAll = { name: 'not-found', params: { pathMatch: ['library'] }, query }
+      expect.soft(app.router.resolve(catchAll).href).toBe('/library?fav=1')
+      const mixed = { name: 'library', path: '/library?q=private48%ZZ', query }
+      await app.router.replace(mixed)
+      expect(app.router.resolve({ name: 'settings', query }).query).toEqual(query)
+      expect.soft(JSON.stringify(warnings.mock.calls)).not.toContain('private48')
+      expect.soft(JSON.stringify([push.mock.calls, replace.mock.calls])).not.toContain('private48')
+      expect(JSON.stringify(window.history.state)).not.toContain('private48')
+    },
+  )
+
+  it.each(histories)(
     'cleans double-slash root and mixed legacy targets before diagnostics or history ($mode)',
     async ({ createHistory }) => {
       const old = '//?%71=private48%ZZ&fav=1'
@@ -114,6 +138,91 @@ describe('private searches', () => {
     await app.settle()
     expect(input().element.value).toBe('')
     expect(rows()).toHaveLength(2)
+  })
+
+  it.each(['/settings/catalog-audit', '/library?fav=1'])(
+    'keeps the public origin but not a private search after Back and Forward from %s',
+    async (origin) => {
+      app = await libraryApp(boxes, origin, { history: createListSafeHistory() })
+      const position = window.history.state.position as number
+      if (origin.startsWith('/library')) {
+        await input().setValue('folder48')
+        await vi.waitFor(() => {
+          expect(app.wrapper.get('[data-testid="song-sort-label"]').text()).toBe(
+            t('library.sort.relevance'),
+          )
+        })
+      }
+      await app.router.push(`/songs/${songId(1)}`)
+      await app.settle()
+      app.router.back()
+      await app.settle()
+      expect(app.router.currentRoute.value.fullPath).toBe(origin)
+      if (origin.startsWith('/library')) expect(input().element.value).toBe('folder48')
+      app.router.forward()
+      await app.settle()
+      await app.wrapper.get('[data-testid="song-back"]').trigger('click')
+      await app.settle()
+      expect(app.router.currentRoute.value.fullPath).toBe(origin)
+      expect(window.history.state.position).toBe(position)
+      if (origin.startsWith('/library')) expect(input().element.value).toBe('')
+    },
+  )
+
+  it('retains the search and order only for confirmed native Back from dirty details', async () => {
+    app = await libraryApp(boxes, '/library', { history: createListSafeHistory() })
+    await search()
+    await app.wrapper.get('[data-testid="filters-trigger"]').trigger('click')
+    await app.settle()
+    const control = document.querySelector<HTMLSelectElement>('#library-sort')
+    if (!control) throw new Error('Missing sort control')
+    control.value = 'recent'
+    control.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    await app.router.push(`/songs/${songId(1)}`)
+    await app.router.replace(`/songs/${songId(1)}/edit`)
+    await app.settle()
+    await app.wrapper.get('#field-title').setValue('Changed folder')
+    for (const action of ['action.keepEditing', 'action.leave'] as const) {
+      app.router.back()
+      await app.settle()
+      const buttons = document.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="confirm-dialog"] button',
+      )
+      const button = [...buttons].find((item) => item.textContent.trim() === t(action))
+      if (!button) throw new Error('Missing leave action')
+      button.click()
+      await app.settle()
+      if (action === 'action.keepEditing') {
+        expect(app.wrapper.get<HTMLInputElement>('#field-title').element.value).toBe(
+          'Changed folder',
+        )
+        expect(window.location.pathname).toBe(`/songs/${songId(1)}/edit`)
+      }
+    }
+    expect(app.router.currentRoute.value.fullPath).toBe('/library')
+    expect(input().element.value).toBe('folder48')
+    expect(app.wrapper.get('[data-testid="song-sort-label"]').text()).toBe(t('library.sort.recent'))
+    expect(rows()).toEqual([songId(1)])
+  })
+
+  it.each(['edit', 'print'])('forgets a result deleted on the %s detour', async (detour) => {
+    app = await libraryApp(boxes)
+    await search()
+    await app.router.push(`/songs/${songId(1)}`)
+    await app.router.replace(`/songs/${songId(1)}/${detour}`)
+    await app.settle()
+    const db = app.library.access()?.library()?.db
+    if (!db) throw new Error('Missing library')
+    await libraryTables(db).songs.update(songId(1), { deletedAt: 9000 })
+    const notice = detour === 'edit' ? 'deleted-elsewhere' : 'print-not-found'
+    await vi.waitFor(() => {
+      expect(app.wrapper.find(`[data-testid="${notice}"]`).exists()).toBe(true)
+    })
+    app.router.back()
+    await app.settle()
+    expect(input().element.value).toBe('')
+    expect(rows()).toEqual([songId(2)])
   })
 
   it('forgets a result when a live detail read confirms deletion before Back', async () => {

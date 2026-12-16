@@ -255,6 +255,48 @@ for (const standalone of [false, true]) {
   })
 }
 
+test('Private Library search: Forward and confirmed Back from offline details @webkit', async () => {
+  const page = await enrolledOffline()
+  await createTitles(page, ['Folder48'])
+  const search = page.getByTestId('library-search')
+  const row = page.getByTestId('song-row').getByRole('link', { name: 'Folder48' })
+  const label = page.getByTestId('song-sort-label')
+  await page.getByTestId('filters-trigger').click()
+  await page.locator('#library-sort').selectOption('recent')
+  await page.keyboard.press('Escape')
+  const origin = `${proxy.origin}/library?sort=recent`
+  await expect(page).toHaveURL(origin)
+  await search.fill('folder48')
+  await expect(label).toHaveText(t('library.sort.relevance'))
+  await row.click()
+  await expect(page.getByTestId('song-back')).toBeVisible()
+  await page.goBack()
+  await expect(search).toHaveValue('folder48')
+  await page.goForward()
+  await page.getByTestId('song-back').click()
+  await expect(page).toHaveURL(origin)
+  await expect(search).toHaveValue('')
+
+  await search.fill('folder48')
+  await expect(label).toHaveText(t('library.sort.relevance'))
+  await page.getByTestId('filters-trigger').click()
+  await page.locator('#library-sort').selectOption('title')
+  await page.keyboard.press('Escape')
+  await row.click()
+  await chooseSongAction(page, t('action.editDetails'))
+  await page.locator('#field-title').fill('Changed folder')
+  const edit = page.url()
+  await page.goBack()
+  const dialog = page.getByTestId('confirm-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(page).toHaveURL(edit)
+  await dialog.getByRole('button', { name: t('action.leave') }).click()
+  await expect(page).toHaveURL(origin)
+  await expect(search).toHaveValue('folder48')
+  await expect(label).toHaveText(t('library.sort.title'))
+  await expect(row).toBeVisible()
+})
+
 test('Library search: offline ordering, reload and browse restoration in both languages @webkit', async () => {
   session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
   const { page, context } = session

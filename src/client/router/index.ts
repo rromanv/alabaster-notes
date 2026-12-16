@@ -45,14 +45,18 @@ export function getSongListOrigin(): SongListOrigin | null {
   return songListOrigin
 }
 
-export function resetSongListOrigin(): void {
-  songListOrigin = null
+function forgetResult(): void {
   result = null
   forgetSearch()
 }
 
+export function resetSongListOrigin(): void {
+  songListOrigin = null
+  forgetResult()
+}
+
 export function forgetMissingResult(songId: string): void {
-  if (result?.songId === songId) resetSongListOrigin()
+  if (result?.songId === songId) forgetResult()
 }
 
 declare module 'vue-router' {
@@ -240,19 +244,24 @@ export function createAppRouter(
 
   let intent: 'list' | 'back' | 'traverse' | 'legacy' | null = null
   let position = history.state.position
+  const editReturns = new WeakMap<object, NonNullable<typeof result>>()
   // The public APIs resolve raw strings before guards run. Clean old links before that step,
   // and distinguish a fresh Library visit from a return to the very same public URL.
   const push = router.push.bind(router)
   const replace = router.replace.bind(router)
   const resolve = router.resolve.bind(router)
   const cleanTarget = (to: RouteLocationRaw, current?: typeof router.currentRoute.value) =>
-    cleanListTarget(to, (pathname) => resolve(pathname, current).path)
+    cleanListTarget(to, (target) => resolve(target, current).path)
   router.resolve = (to: RouteLocationRaw, current?: typeof router.currentRoute.value) =>
     resolve(cleanTarget(to, current), current)
   function navigate(to: RouteLocationRaw, move: Router['push']) {
     const clean = cleanTarget(to)
-    intent =
-      clean !== to ? 'legacy' : typeof to === 'object' && listActions.delete(to) ? 'list' : null
+    intent = clean !== to ? 'legacy' : null
+    if (typeof to === 'object' && clean === to) {
+      const replay = editReturns.get(to)
+      editReturns.delete(to)
+      if (listActions.delete(to) || (move === replace && replay === result)) intent = 'list'
+    }
     return move(clean)
   }
   router.push = (to) => navigate(to, push)
@@ -265,7 +274,22 @@ export function createAppRouter(
     if (isNavigationFailure(failure, NavigationFailureType.cancelled)) return
     const action = intent
     intent = null
+    const backToResults =
+      action === 'back' &&
+      result !== null &&
+      result.position === history.state.position &&
+      to.fullPath === songListOrigin?.fullPath
     if (failure !== undefined) {
+      // Edit Details aborts Back, then replaces with the same target object on confirmation.
+      // Only that object and the still-active result can resume the verified return.
+      if (
+        backToResults &&
+        result !== null &&
+        from.name === 'song-edit' &&
+        isNavigationFailure(failure, NavigationFailureType.aborted)
+      ) {
+        editReturns.set(to, result)
+      }
       if (
         action !== 'list' &&
         to.name === 'library' &&
@@ -282,12 +306,7 @@ export function createAppRouter(
         to.fullPath.split('#')[0] === from.fullPath.split('#')[0] &&
         (to.hash === '#main' ||
           (from.hash === '#main' && (action === 'back' || action === 'traverse')))
-      const returning =
-        result !== null &&
-        (action === 'list' ||
-          (action === 'back' &&
-            result.position === history.state.position &&
-            to.fullPath === songListOrigin?.fullPath))
+      const returning = result !== null && (action === 'list' || backToResults)
       if (!skip && !returning && !(from.name === 'library' && action === 'list')) forgetSearch()
       result = null
     } else if (
@@ -295,9 +314,11 @@ export function createAppRouter(
       to.name === 'song' &&
       typeof to.params.songId === 'string'
     ) {
-      // Traversal can land on a deep link that predates the list, not a result opening.
-      if (action === 'back' || action === 'traverse') resetSongListOrigin()
-      else {
+      if (action === 'back' || action === 'traverse') {
+        // Forward to the item's original entry can still use its public Back link.
+        if (action === 'back' || history.state.back !== from.fullPath) songListOrigin = null
+        forgetResult()
+      } else {
         // The owner may have changed without a route change while either list was open.
         songListOrigin = { name: from.name, fullPath: from.fullPath, query: { ...from.query } }
         result = from.name === 'library' ? { songId: to.params.songId, position } : null
@@ -307,8 +328,7 @@ export function createAppRouter(
       result.songId !== to.params.songId ||
       !['song', 'song-chart', 'song-edit', 'song-print', 'perform-song'].includes(String(to.name))
     ) {
-      result = null
-      forgetSearch()
+      forgetResult()
     }
     position = history.state.position
     // Track the most recent Library or Catalog Audit location before the same-path early return

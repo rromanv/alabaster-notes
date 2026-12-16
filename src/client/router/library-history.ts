@@ -7,7 +7,7 @@ import {
 
 import { readQuery, writeQuery } from '@/library/filters'
 
-type ResolvePath = (pathname: string) => string
+type ResolvePath = (target: RouteLocationRaw) => string
 
 function listPath(raw: string, resolvePath?: ResolvePath): string | null {
   const [pathname = ''] = raw.split(/[?#]/, 1)
@@ -49,15 +49,16 @@ function cleanPath(raw: string, resolvePath?: ResolvePath): string {
 
 export function cleanListTarget(to: RouteLocationRaw, resolvePath: ResolvePath): RouteLocationRaw {
   if (typeof to === 'string') return cleanPath(to, resolvePath)
-  if (to.query && Object.hasOwn(to.query, 'q')) {
-    const query = writeQuery(readQuery(to.query))
-    if ('name' in to && to.name != null) return to.name === 'library' ? { ...to, query } : to
-    const path = listPath(to.path ?? '', resolvePath)
-    // With object targets Vue uses only the pathname from `path`, but still parses its query.
-    if (path !== null) return { ...to, path, query }
-  }
-  const path = to.path === undefined ? undefined : cleanPath(to.path, resolvePath)
-  return path !== undefined && path !== to.path ? { ...to, path } : to
+  // Object targets use separate query/hash fields. Vue ignores but still decodes any
+  // embedded query in `path`, even when a route name takes precedence.
+  const target = to.path?.includes('?') ? { ...to, path: to.path.split(/[?#]/, 1)[0] ?? '' } : to
+  if (!to.query || !('q' in to.query)) return target
+
+  // Let the matcher interpret relative, empty-name and catch-all routes without the query.
+  const path = listPath(resolvePath({ ...target, query: {}, hash: '' }))
+  if (path === null) return target
+  const { hash, replace, force, state } = to
+  return { path, hash, replace, force, state, query: writeQuery(readQuery(to.query)) }
 }
 
 function scrubEntry(event?: PopStateEvent): void {
