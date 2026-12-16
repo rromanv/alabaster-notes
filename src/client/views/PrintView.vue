@@ -60,6 +60,7 @@ import {
   type SetlistPrintMode,
 } from '@/print/layout'
 import type { ChartParseCache } from '@/print/prepare'
+import { returnFromMissingSong } from '@/router'
 import { summarizeSetlistDuration } from '@/setlists/duration'
 import { useSetlistDetail } from '@/setlists/use-setlists'
 import { useReadinessStore } from '@/stores/readiness'
@@ -365,11 +366,11 @@ const backLocation = computed(() => {
       ? { name: 'setlist', params: { setlistId: setlist.value.id } }
       : { name: 'setlists' }
   }
-  if (song.value === null) return { name: 'library' }
-  const arrId = activeArrangement.value?.id
+  const arrId =
+    songDetail.value === undefined ? selectedArrangementId.value : activeArrangement.value?.id
   return {
     name: 'song',
-    params: { songId: song.value.id },
+    params: { songId: songId.value },
     query: arrId ? { arrangement: arrId } : {},
   }
 })
@@ -613,7 +614,21 @@ function onPrintNow(): void {
         data-testid="print-toolbar"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
+          <Button
+            v-if="!isSetlistRoute && songDetail?.song === null"
+            type="button"
+            variant="ghost"
+            class="min-h-11 shrink-0 px-2 sm:px-2.5"
+            :aria-label="t('song.backToLibrary')"
+            data-testid="print-back"
+            @click="returnFromMissingSong(router)"
+          >
+            <ArrowLeft class="size-4" aria-hidden="true" />
+            <span class="sm:hidden">{{ t('action.back') }}</span>
+            <span class="hidden sm:inline">{{ t('song.backToLibrary') }}</span>
+          </Button>
           <RouterLink
+            v-else
             :to="backLocation"
             replace
             :aria-label="backLabel"

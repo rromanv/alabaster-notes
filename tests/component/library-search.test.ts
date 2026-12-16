@@ -16,7 +16,7 @@ import { createListSafeHistory } from '@/router/library-history'
 
 import { BOB, totalsOf } from '../support/fake-api'
 import { deferred, rawDelete, rawOpen } from '../support/idb'
-import { libraryApp, song, songId, type LibraryApp } from './library-harness'
+import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
 
 let app: LibraryApp
 afterEach(() => {
@@ -359,6 +359,128 @@ describe('Library result returns', () => {
     expect(currentSearch(app.library.session)?.text).toBe('box')
   })
 
+  it('keeps the returned title focused when a peer moves its keyed row during a slow update', async () => {
+    const files = [1, 2, 3].map((id) => song(id, { title: `Folder ${id}` }))
+    app = await libraryApp(files, '/library', { history: createListSafeHistory() })
+    await searchFor('folder')
+    await get('filters-trigger').trigger('click')
+    await app.settle()
+    const sort = document.querySelector<HTMLSelectElement>('#library-sort')
+    if (!sort) throw new Error('Missing sort control')
+    sort.value = 'recent'
+    sort.dispatchEvent(new Event('change', { bubbles: true }))
+    await get('filters-trigger').trigger('click')
+    await app.settle()
+    expect(rows()).toEqual([3, 2, 1].map(songId))
+    await open(1)
+    await back()
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(link(1).element)
+      expect(highlight()).toBe(true)
+    })
+    const target = link(1).element
+    const update = holdUpdate()
+    try {
+      await tables().songs.update(songId(1), { isFavorite: 1, touchedAt: 9000, touchRev: 1 })
+      await vi.waitFor(() => {
+        expect(rows()).toEqual([1, 3, 2].map(songId))
+        expect(app.library.indexState).toBe('updating')
+        expect(link(1).element).toBe(target)
+        expect(document.activeElement).toBe(target)
+      })
+      await vi.waitFor(
+        () => {
+          expect(highlight()).toBe(false)
+        },
+        { timeout: 2500 },
+      )
+      expect(app.library.indexState).toBe('updating')
+      expect(document.activeElement).toBe(target)
+    } finally {
+      update.resolve(undefined)
+    }
+    await vi.waitFor(() => {
+      expect(app.library.indexReady).toBe(true)
+    })
+    await app.settle()
+    expect(document.activeElement).toBe(target)
+  })
+
+  it('returns to the same song from Print while its detail is pending', async () => {
+    app = await libraryApp(samples, '/library?fav=1', { history: createStandaloneWebHistory() })
+    await searchFor('box')
+    await open(1)
+    const detail = live.readSongDetail
+    const release = deferred<undefined>()
+    vi.spyOn(live, 'readSongDetail').mockImplementationOnce((id) => async (db) => {
+      await release.promise
+      return detail(id)(db)
+    })
+    try {
+      await app.router.replace(`/songs/${songId(1)}/print`)
+      await app.settle()
+      expect(get('print-back').attributes('href')).toBe(`/songs/${songId(1)}`)
+      await get('print-back').trigger('click')
+      await vi.waitFor(() => {
+        expect(app.router.currentRoute.value.name).toBe('song')
+        expect(app.wrapper.find('[data-testid="song-back"]').exists()).toBe(true)
+      })
+    } finally {
+      release.resolve(undefined)
+    }
+    await back()
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(link(1).element)
+    })
+    expect(currentSearch(app.library.session)?.text).toBe('box')
+  })
+
+  it.each(['browser', 'standalone'])(
+    'preserves the public Library and summary on Print Back after deletion (%s)',
+    async (mode) => {
+      const files = Array.from({ length: 103 }, (_, index) =>
+        song(index + 1, {
+          title: `Folder ${String(index + 1).padStart(3, '0')}`,
+          isFavorite: true,
+        }),
+      )
+      const inventory = chart(1, 103, 'Checklist: envelopes, labels and paper.', 'Inventory')
+      const origin = '/library?sort=recent&fav=1&lang=en'
+      app = await libraryApp([...files, inventory], origin, {
+        history: mode === 'browser' ? createListSafeHistory() : createStandaloneWebHistory(),
+      })
+      await searchFor('folder')
+      expect(rows()).toHaveLength(100)
+      await get('show-more-songs').trigger('click')
+      expect(rows().at(-1)).toBe(songId(103))
+      await open(103)
+      await app.router.replace({
+        name: 'song-print',
+        params: { songId: songId(103) },
+        query: { arrangement: inventory.id },
+      })
+      await vi.waitFor(() => {
+        expect(get('print-back').attributes('href')).toContain(`arrangement=${inventory.id}`)
+        expect(currentSearch(app.library.session)?.text).toBe('folder')
+      })
+      await tables().songs.update(songId(103), { deletedAt: 9000, touchRev: 1 })
+      await vi.waitFor(() => {
+        expect(app.wrapper.find('[data-testid="print-not-found"]').exists()).toBe(true)
+      })
+      expect(get('print-back').attributes('aria-label')).toBe(t('song.backToLibrary'))
+      expect(currentSearch(app.library.session)).toBeNull()
+      await get('print-back').trigger('click')
+      await vi.waitFor(() => {
+        expect(app.router.currentRoute.value.fullPath).toBe(origin)
+        expect(rows()).toHaveLength(102)
+        expect(document.activeElement).toBe(get('song-count').element)
+      })
+      expect(get('song-sort-label').text()).toBe(t('library.sort.recent'))
+      expect(highlight()).toBe(false)
+      expect(currentSearch(app.library.session)).toBeNull()
+    },
+  )
+
   function holdMissingDetail() {
     const detail = live.readSongDetail
     const release = deferred<undefined>()
@@ -374,8 +496,14 @@ describe('Library result returns', () => {
     return { release, missing: missing.promise }
   }
 
-  it.each(['before', 'after'])(
-    'clears private search on peer deletion confirmed %s Back without waiting for detail',
+  it.each([
+    'before Back',
+    'after Back',
+    'after scrolling',
+    'after focusing search',
+    'after typing',
+  ])(
+    'clears only the returned search on peer deletion confirmed %s without waiting for detail',
     async (timing) => {
       const files = Array.from({ length: 102 }, (_, index) =>
         song(index + 1, { title: `Folder ${index}`, isFavorite: true }),
@@ -399,7 +527,7 @@ describe('Library result returns', () => {
         await vi.waitFor(() => {
           expect(app.library.listsCurrent).toBe(false)
         })
-        if (timing === 'before') {
+        if (timing === 'before Back') {
           lists.resolve(undefined)
           await vi.waitFor(() => {
             expect(app.library.listsCurrent).toBe(true)
@@ -411,14 +539,38 @@ describe('Library result returns', () => {
           expect(app.router.currentRoute.value.fullPath).toBe(origin)
           expect(app.wrapper.find('#library-search').exists()).toBe(true)
         })
-        if (timing === 'after') {
+        const focusedSearch = timing === 'after focusing search'
+        const scrolled = timing === 'after scrolling'
+        const typed = timing === 'after typing'
+        const input = app.wrapper.get<HTMLInputElement>('#library-search')
+        if (scrolled || typed) window.dispatchEvent(new WheelEvent('wheel', { deltaY: 60 }))
+        if (focusedSearch || typed) input.element.focus()
+        if (typed) await input.setValue('envelope')
+        const active = document.activeElement
+        if (timing !== 'before Back') {
           expect(currentSearch(app.library.session)?.text).toBe('folder')
           lists.resolve(undefined)
         }
+        if (typed) {
+          await vi.waitFor(() => {
+            expect(app.library.listsCurrent).toBe(true)
+            expect(currentSearch(app.library.session)?.text).toBe('envelope')
+            expect(rows()).toEqual([songId(103)])
+          })
+          expect(document.activeElement).toBe(input.element)
+          expect(highlight()).toBe(false)
+          return
+        }
         await vi.waitFor(() => {
           expect(currentSearch(app.library.session)).toBeNull()
-          expect(document.activeElement).toBe(get('song-count').element)
+          expect(document.activeElement).toBe(
+            scrolled || focusedSearch ? active : get('song-count').element,
+          )
         })
+        if (scrolled || focusedSearch) {
+          await app.settle()
+          expect(document.activeElement).toBe(active)
+        }
       } finally {
         lists.resolve(undefined)
         detail.release.resolve(undefined)

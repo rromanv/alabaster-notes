@@ -5,7 +5,7 @@ import { captureListRow, takeListReturn } from '@/router'
 import { useLibraryStore } from '@/stores/library'
 
 import type { ListSong } from './filters'
-import { currentSearch, forgetSearch, searchReset } from './private-search'
+import { searchReset } from './private-search'
 
 const PAGE = 100
 const HIGHLIGHT_MS = 1400
@@ -43,6 +43,7 @@ export function useListReturn(options: {
   fallbackFocusTarget: () => HTMLElement | null
   rowLinkTarget: (id: string) => HTMLElement | null
   clearTyping: () => void
+  clearReturnedSearch: () => void
 }) {
   const library = useLibraryStore()
   const router = useRouter()
@@ -51,6 +52,7 @@ export function useListReturn(options: {
   const limit = ref(anchor?.limit ?? PAGE)
   const highlight = ref<string | null>(null)
   const restoring = ref(anchor !== null)
+  let clearingMissing = false
   const showMore = () => {
     limit.value += PAGE
   }
@@ -67,14 +69,17 @@ export function useListReturn(options: {
         top: row.getBoundingClientRect().top,
       })
   })
-  watch(options.query, () => {
-    // User query changes cancel synchronously. Clearing a missing result keeps its range.
-    if (!restoring.value) limit.value = PAGE
-  })
+  watch(
+    options.query,
+    () => {
+      if (!clearingMissing) limit.value = PAGE
+    },
+    { flush: 'sync' },
+  )
 
   if (anchor) {
     let top = anchor.top
-    let clearingMissing = false
+    let pendingSnapshot = false
     let frame: number | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let focused: HTMLElement | null = null
@@ -164,31 +169,31 @@ export function useListReturn(options: {
       window.addEventListener('resize', schedule, listen)
       schedule()
     })
-    watch([() => library.session, router.currentRoute], cancel, { flush: 'sync' })
     watch(
-      [searchReset, options.query],
+      [searchReset, options.query, () => library.session, router.currentRoute],
       () => {
-        if (!clearingMissing) cancel()
+        if (clearingMissing) return
+        pendingSnapshot = false
+        cancel()
       },
       { flush: 'sync' },
     )
-    // The detail observer may unmount before delivery. Only a current, unfiltered
-    // snapshot can distinguish a deletion from a filter miss or an incomplete index.
+    // A gesture cancels positioning, not a deletion check already in flight. Once
+    // that read settles, ignore later snapshots unless we still own restoration.
     watch(
-      () =>
-        restoring.value &&
-        top !== null &&
-        library.listsCurrent &&
-        library.lists &&
-        !library.songsById.has(anchor.songId),
-      (missing) => {
-        if (!missing || library.session !== anchor.owner || router.currentRoute.value !== entry)
-          return
+      () => library.listsCurrent,
+      (current) => {
+        if (top === null || (!restoring.value && !pendingSnapshot)) return
+        pendingSnapshot = !current
+        if (!current || !library.lists || library.songsById.has(anchor.songId)) return
+        if (library.session !== anchor.owner || router.currentRoute.value !== entry) return
         top = null
-        if (!currentSearch(anchor.owner)) return
         clearingMissing = true
-        forgetSearch()
-        clearingMissing = false
+        try {
+          options.clearReturnedSearch()
+        } finally {
+          clearingMissing = false
+        }
       },
       { immediate: true, flush: 'sync' },
     )
@@ -196,9 +201,21 @@ export function useListReturn(options: {
       [options.results, () => library.listsCurrent, () => library.indexState],
       () => {
         if (!restoring.value) return
-        // Reindexing can outlast the highlight. Don't leave a detached link's focus on body.
-        if (focused && !focused.isConnected && document.activeElement === document.body)
-          focusSummary()
+        // A keyed move can blur a connected link or leave it focused offscreen.
+        // Repair only an already restored target, even during a slow index update.
+        const active = document.activeElement
+        if (focused && (active === document.body || active === focused)) {
+          if (
+            library.listsCurrent &&
+            top !== null &&
+            focused === options.rowLinkTarget(anchor.songId)
+          ) {
+            align(focused, top)
+            if (active === document.body) focused.focus({ preventScroll: true })
+          } else if (active === document.body) {
+            focusSummary()
+          }
+        }
         schedule()
       },
       { flush: 'post' },

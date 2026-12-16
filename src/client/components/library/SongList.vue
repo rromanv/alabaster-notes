@@ -233,6 +233,12 @@ const { limit, showMore, highlight, restoring } = useListReturn({
   fallbackFocusTarget,
   rowLinkTarget,
   clearTyping,
+  clearReturnedSearch() {
+    // Don't replace a focused input or discard text still in its debounce window.
+    if (typing !== undefined || search.value !== query.value.q) return
+    search.value = ''
+    commitSearch()
+  },
 })
 watch(query, () => (openSwipeId.value = null))
 const shown = computed(() => results.value.slice(0, limit.value))
