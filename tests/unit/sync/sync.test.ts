@@ -18,6 +18,7 @@ import {
   readFullBackupSnapshot,
   readLocalImportSnapshot,
   readOutboxCount,
+  readOutboxToken,
   readSetlistDetail,
   readSongDetail,
   readSyncSummary,
@@ -25,6 +26,8 @@ import {
 import {
   addSetlistEntry,
   addSongsToSetlist,
+  createSetlist,
+  deleteSetlist,
   duplicateSetlist,
   entryNotesVersion,
   importSetlistBundle,
@@ -37,6 +40,7 @@ import {
   addArrangementFrom,
   createSong,
   deleteSong,
+  deleteSongs,
   duplicateSong,
   saveChart,
   setSongsFlag,
@@ -637,7 +641,9 @@ describe('Slice C3: OFF-05 state machine, Dexie sync-operations, PerformingLock 
       status: 'failed',
       lastErrorCode: 'UNPROCESSABLE_ENTITY',
     })
-    await discardFailedOutbox({ access: env.access, session: env.session }, [retryRow.opId])
+    const reviewed = (await readSyncSummary(db, env.session)).discardFingerprints
+    expect(reviewed.has(retryRow.opId)).toBe(true)
+    await discardFailedOutbox({ access: env.access, session: env.session }, reviewed)
     const metaAfterDiscard = await readSyncMeta(db, env.session)
     if (metaAfterDiscard === null) throw new Error('expected owned sync metadata')
     expect(metaAfterDiscard.resyncRequired).toBe(true)
@@ -1981,6 +1987,274 @@ async function collectionFixture() {
 }
 
 describe('sync ownership', () => {
+  it('preserves an offline parent prerequisite when deleting with a disputed child', async () => {
+    const { tables, write, db, session, hooks, runtime, pushes } = await collectionFixture()
+    const parent = await createSetlist(write, { name: 'Pending list' })
+    if (parent.kind !== 'ok') throw new Error('Missing parent')
+    const child = await addSetlistEntry(write, { setlistId: parent.value, arrangementId: ARR_ID })
+    if (child.kind !== 'ok') throw new Error('Missing entry')
+    const [create, entry] = await tables.outbox.orderBy('seq').toArray()
+    if (!create || !entry?.seq) throw new Error('Missing offline creations')
+    await tables.outbox.update(entry.seq, { userId: OTHER_USER })
+    const before = await tables.outbox.toArray()
+    const result = await deleteSetlist(write, parent.value)
+    expect(await tables.outbox.toArray()).toEqual(before)
+    expect(result.kind).not.toBe('ok')
+    expect((await tables.setlists.get(parent.value))?.deletedAt).toBeNull()
+    expect((await tables.setlistEntries.get(child.value))?.deletedAt).toBeNull()
+    await tables.outbox.update(entry.seq, { userId: ALICE })
+    let parentPresent = false
+    hooks.push = (operations) => {
+      const receipts = operations.map((op) => {
+        if (op.entityId === child.value && !parentPresent)
+          return {
+            opId: op.opId,
+            entityId: op.entityId,
+            entityType: op.entityType,
+            status: 'rejected',
+            code: 'NOT_FOUND',
+          }
+        if (op.entityId === parent.value) parentPresent = op.mutation.op === 'put'
+        return accepted(op, op.baseRevision === null ? 1 : 2)
+      })
+      return Response.json({ libraryId: LIBRARY, head: '6', serverTime: 500, receipts })
+    }
+    await runtime.syncNow()
+    expect(pushes.map((batch) => batch.map((op) => op.opId))).toEqual([[create.opId], [entry.opId]])
+    expect((await deleteSetlist(write, parent.value)).kind).toBe('ok')
+    await runtime.syncNow()
+    expect(pushes.slice(2).map((batch) => batch.map((op) => op.entityId))).toEqual([
+      [child.value],
+      [parent.value],
+    ])
+    expect(await tables.outbox.count()).toBe(0)
+    expect(await readPullBarrier(db, session)).toBeNull()
+  })
+
+  it.each(['single', 'bulk', 'replace'])(
+    'rolls back a %s deletion that would strand an offline child, without blocking unrelated work',
+    async (mode) => {
+      const { write, tables, access, session, db } = await collectionFixture()
+      const backup = await exportFullBackup(await readFullBackupSnapshot(access, session), {
+        appVersion: '1.0.0',
+        fallbackName: 'List',
+      })
+      const parsed = await parseBackupBytes(new Uint8Array(await backup.file.blob.arrayBuffer()))
+      const create = async (title: string) => {
+        const result = await createSong(write, {
+          fields: {
+            title,
+            alternateTitle: null,
+            language: null,
+            notes: null,
+            sourceReference: null,
+          },
+          arrangementName: 'Default',
+          source: '',
+          draft: false,
+          tags: ['Group'],
+        })
+        if (result.kind !== 'ok') throw new Error('Missing offline record')
+        return result.value
+      }
+      const id = await create('Pending')
+      const other = await create('Unrelated')
+      const childType = mode === 'bulk' ? 'songTag' : 'arrangement'
+      const child = (await tables.outbox.toArray()).find((row) => row.entityType === childType)
+      if (!child?.seq) throw new Error('Missing child operation')
+      await tables.outbox.update(child.seq, { userId: OTHER_USER })
+      const before = async () =>
+        Promise.all([
+          tables.outbox.toArray(),
+          tables.songs.toArray(),
+          tables.arrangements.toArray(),
+          tables.tags.toArray(),
+          tables.songTags.toArray(),
+          tables.setlistEntries.toArray(),
+        ])
+      const original = await before()
+      const remove = async () => {
+        if (mode === 'single') return deleteSong(write, id)
+        if (mode === 'bulk') return deleteSongs(write, [other, id])
+        const plan = buildBackupRestorePlan(parsed, await readBackupRestoreSnapshot(db, session), {
+          mode: 'replace',
+          conflictStrategy: 'keep-both',
+          restorePreferences: false,
+          includeUnresolvedEdits: false,
+          copySuffix: '(copy)',
+          draftSuffix: '(draft)',
+        })
+        expect(plan.deletes.songs.map((row) => row.id)).toContain(id)
+        return restoreBackup(write, plan)
+      }
+      expect((await remove()).kind).toBe('changed')
+      expect(await before()).toEqual(original)
+      expect((await deleteSong(write, other)).kind).toBe('ok')
+      expect(await tables.outbox.get(child.seq)).toEqual({ ...child, userId: OTHER_USER })
+      await tables.outbox.update(child.seq, { userId: session.userId })
+      expect((await remove()).kind).toBe('ok')
+      expect((await tables.songs.get(id))?.deletedAt).not.toBeNull()
+      expect((await tables.outbox.get(child.seq))?.mutation).toEqual({ op: 'delete' })
+    },
+  )
+
+  it('protects the earlier child put even after a separate removal and ownership correction', async () => {
+    const { write, tables, session } = await collectionFixture()
+    const parent = await createSetlist(write, { name: 'Pending' })
+    if (parent.kind !== 'ok') throw new Error('Missing parent')
+    const child = await addSetlistEntry(write, { setlistId: parent.value, arrangementId: ARR_ID })
+    if (child.kind !== 'ok') throw new Error('Missing entry')
+    const row = (await tables.outbox.toArray()).find((entry) => entry.entityId === child.value)
+    if (!row?.seq) throw new Error('Missing child operation')
+    await tables.outbox.update(row.seq, { userId: OTHER_USER })
+    expect((await removeSetlistEntry(write, parent.value, child.value)).kind).toBe('ok')
+    await tables.outbox.update(row.seq, { userId: session.userId })
+    const before = await tables.outbox.toArray()
+    expect(before).toHaveLength(3)
+    expect((await deleteSetlist(write, parent.value)).kind).toBe('changed')
+    expect(await tables.outbox.toArray()).toEqual(before)
+    expect((await tables.setlists.get(parent.value))?.deletedAt).toBeNull()
+  })
+
+  it('blocks clean completion for a persisted conflict without a recoverable comparison', async () => {
+    const { tables, db, session, runtime, state, calls, pushes, access } = await ownershipFixture()
+    const row = queued({
+      status: 'failed',
+      lastErrorCode: 'CONFLICT',
+      attempts: 1,
+      entityId: TAG_ID,
+    })
+    const seq = await tables.outbox.add(row)
+    await runtime.syncNow()
+    expect(state.lastSyncedAt).toBeNull()
+    expect(state.syncPhase).toBe('error')
+    const summary = await readSyncSummary(db, session)
+    expect(summary.ownershipBlocked).toBe(true)
+    expect(state.outbox).toBe(1)
+    expect(await readOutboxCount(db, session)).toBe(state.outbox)
+    expect(summary.partialBackup).toBe(true)
+    expect((await readFullBackupSnapshot(access, session)).partial).toBe(true)
+    expect((await readBackupRestoreSnapshot(db, session)).partialBackup).toBe(true)
+    const consent = await readOutboxToken(db, session)
+    expect(consent?.partialBackup).toBe(true)
+    expect(summary.openConflicts).toEqual([])
+    expect(summary.failedEntries).toEqual([])
+    expect(JSON.stringify(summary)).not.toContain(row.opId)
+    expect(await tables.outbox.get(seq)).toEqual({ ...row, seq })
+    expect(pushes).toEqual([])
+    expect(calls.some((path) => path.startsWith('/api/sync/changes'))).toBe(false)
+    expect((await readSyncMeta(db, session))?.cursor).toBe('5')
+    expect(await writeSyncMeta(db, session, { lastSyncedAt: 600 })).toBeNull()
+    const comparisonId = await tables.conflicts.add({
+      id: crypto.randomUUID(),
+      entityType: 'tag',
+      entityId: TAG_ID,
+      libraryId: LIBRARY,
+      status: 'open',
+      baseRevision: null,
+      local: { label: 'Local' },
+      remote: {},
+      createdAt: 10,
+    })
+    expect(await readPullBarrier(db, session)).toBe('blocked-conflict')
+    expect((await readSyncSummary(db, session)).openConflicts).toEqual([])
+    const requests = calls.length
+    await runtime.run('online')
+    expect(calls).toHaveLength(requests)
+    await tables.conflicts.update(comparisonId, { remote: { label: 'Remote' } })
+    const repaired = await readSyncSummary(db, session)
+    expect(repaired.ownershipBlocked).toBe(false)
+    expect(repaired.partialBackup).toBe(false)
+    expect((await readOutboxToken(db, session))?.token).not.toBe(consent?.token)
+    expect(repaired.openConflicts).toHaveLength(1)
+    expect(await readPullBarrier(db, session)).toBeNull()
+    await runtime.syncNow()
+    expect(state.outbox).toBe(1)
+    expect(state.conflictCount).toBe(1)
+    expect(await tables.outbox.get(seq)).toEqual({ ...row, seq })
+  })
+
+  it('stops automatic retries for an invalid resync snapshot and accepts a corrected one', async () => {
+    const { db, library, tables, session, state, hooks, runtime, calls } = await ownershipFixture()
+    const before = await writeSyncMeta(db, session, { resyncRequired: true })
+    const valid = hooks.snapshot
+    hooks.snapshot = () =>
+      Response.json({
+        libraryId: LIBRARY,
+        cursor: '6',
+        totals: { ...emptyTotals, tag: 1 },
+        next: null,
+        items: [{ type: 'tag', id: TAG_ID, revision: 1, updatedAt: 4, data: '{}' }],
+      })
+    await runtime.syncNow()
+    expect(state).toMatchObject({
+      syncPhase: 'error',
+      syncError: 'server-error',
+      syncRetryAfterAt: null,
+      ownershipStopped: false,
+    })
+    expect(library.db).toBe(db)
+    expect(await readSyncMeta(db, session)).toEqual(before)
+    expect(await tables.tags.count()).toBe(0)
+    const requests = calls.length
+    hooks.now += 600_000
+    await runtime.run('retry-timer')
+    await runtime.run('online')
+    expect(calls).toHaveLength(requests)
+    hooks.snapshot = valid
+    await runtime.syncNow()
+    expect(await readSyncMeta(db, session)).toMatchObject({ cursor: '6', resyncRequired: false })
+    expect(state.syncPhase).toBe('idle')
+  })
+
+  it.each(['{}', 'not-json'])(
+    'contains a malformed pull body (%s) without closing storage or advancing a cursor',
+    async (invalid) => {
+      const { db, library, tables, session, state, hooks, runtime, calls } =
+        await ownershipFixture()
+      const before = await readSyncMeta(db, session)
+      const page = (data: string) => ({
+        libraryId: LIBRARY,
+        head: '7',
+        cursor: '7',
+        hasMore: false,
+        items: [ENTRY_ID, TAG_ID].map((id, index) => ({
+          type: 'tag' as const,
+          id,
+          revision: 1,
+          seq: String(6 + index),
+          updatedAt: 5,
+          deletedAt: null,
+          lastOpId: null,
+          changeType: 'upsert' as const,
+          data: index === 0 ? JSON.stringify({ label: 'First' }) : data,
+        })),
+      })
+      hooks.changes = () => Response.json(page(invalid))
+      await runtime.syncNow()
+      expect(library.state).toBe('open')
+      expect(library.db).toBe(db)
+      expect(state.syncPhase).toBe('error')
+      expect(state.syncError).toBe('server-error')
+      expect(await readSyncMeta(db, session)).toEqual(before)
+      const requests = calls.length
+      await runtime.run('retry-timer')
+      await runtime.run('online')
+      expect(calls).toHaveLength(requests)
+      expect(await tables.tags.count()).toBe(0)
+      expect((await applyPullPage(db, session, page(invalid), 12)).kind).toBe('invalid-remote')
+      expect((await reconcileFullSnapshot(db, session, page(invalid).items, '7', 12)).kind).toBe(
+        'invalid-remote',
+      )
+      expect(await readSyncMeta(db, session)).toEqual(before)
+      hooks.changes = () => Response.json(page(JSON.stringify({ label: 'Second' })))
+      await runtime.syncNow()
+      expect(await tables.tags.count()).toBe(2)
+      expect((await readSyncMeta(db, session))?.cursor).toBe('7')
+      expect(state.syncPhase).toBe('idle')
+    },
+  )
+
   it.each(['setlist', 'song'])(
     'blocks disputed children before duplicating a %s under fresh IDs',
     async (kind) => {
@@ -2684,7 +2958,10 @@ describe('sync ownership', () => {
       ownershipBlocked: true,
     })
     expect(await retryFailedOutbox({ access, session })).toEqual({ kind: 'ok', value: 0 })
-    expect(await discardFailedOutbox({ access, session })).toEqual({ kind: 'ok', value: 0 })
+    expect(await discardFailedOutbox({ access, session }, summary.discardFingerprints)).toEqual({
+      kind: 'ok',
+      value: 0,
+    })
     await runtime.run('local-edit')
     expect(pushes).toEqual([
       [
@@ -2981,7 +3258,12 @@ describe('sync ownership', () => {
     await tables.outbox.update(seq, { status: 'failed', lastErrorCode: 'VALIDATION_FAILED' })
     expect((await readSyncSummary(db, session)).failedEntries).toEqual([])
     expect(await retryFailedOutbox({ access, session })).toEqual({ kind: 'ok', value: 0 })
-    expect(await discardFailedOutbox({ access, session })).toEqual({ kind: 'ok', value: 0 })
+    expect(
+      await discardFailedOutbox(
+        { access, session },
+        (await readSyncSummary(db, session)).discardFingerprints,
+      ),
+    ).toEqual({ kind: 'ok', value: 0 })
     await tables.outbox.update(seq, { status: 'pending', lastErrorCode: undefined })
     await tables.tags.update(TAG_ID, { libraryId: LIBRARY })
     await runtime.syncNow()
@@ -3123,12 +3405,17 @@ describe('sync ownership', () => {
   })
 
   it('allows owned local recovery with isolated metadata and refuses unsafe actions truthfully', async () => {
-    const { tables, access, session } = await ownershipFixture()
+    const { tables, access, session, db } = await ownershipFixture()
     const meta = { key: 'sync', libraryId: OTHER_LIBRARY, value: { cursor: '7' } }
     await tables.meta.put(meta)
     const failed = queued({ status: 'failed', lastErrorCode: 'VALIDATION_FAILED', baseRevision: 1 })
     await tables.outbox.add(failed)
-    expect(await discardFailedOutbox({ access, session }, [failed.opId])).toEqual({
+    expect(
+      await discardFailedOutbox(
+        { access, session },
+        (await readSyncSummary(db, session)).discardFingerprints,
+      ),
+    ).toEqual({
       kind: 'failed',
     })
     expect(await retryFailedOutbox({ access, session }, [failed.opId])).toEqual({

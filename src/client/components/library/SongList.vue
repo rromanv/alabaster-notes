@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Check, LibraryBig, NotebookPen, Search, SlidersHorizontal, Star, X } from '@lucide/vue'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   onBeforeRouteLeave,
   onBeforeRouteUpdate,
@@ -19,9 +19,18 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Toggle } from '@/components/ui/toggle'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { compareStrings, format, formatNumber, formatPlural, t } from '@/copy'
+import { readSongExport } from '@/db/library/live'
 import { deleteSongs, setFlag, setSongsFlag } from '@/db/library/operations'
 import type { AddSongsToSetlistItem } from '@/db/library/setlist-operations'
-import { applyQuery, readQuery, STATUSES, writeQuery, type ListQuery } from '@/library/filters'
+import {
+  applyQuery,
+  MAX_SEARCH_LENGTH,
+  readQuery,
+  SORTS,
+  STATUSES,
+  writeQuery,
+  type ListQuery,
+} from '@/library/filters'
 import { failureKey, languageName } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
@@ -51,6 +60,8 @@ const router = useRouter()
 
 const query = computed<ListQuery>(() => readQuery(route.query))
 const search = ref(query.value.q)
+const searching = computed(() => query.value.q.trim() !== '')
+const sort = computed(() => (searching.value ? query.value.searchSort : query.value.sort))
 watch(
   () => query.value.q,
   (value) => {
@@ -66,20 +77,25 @@ function clearTyping(): void {
   }
 }
 
-function update(patch: Partial<ListQuery>): void {
+function update(patch: Partial<ListQuery>, order?: string): void {
   const pending = typing !== undefined ? { q: search.value } : {}
   clearTyping()
-  void router.replace({
-    query: writeQuery({ ...query.value, ...pending, ...patch }),
-  })
+  const next = { ...query.value, ...pending, ...patch }
+  // A sort change can land while the first (or last) keystroke is still debouncing.
+  if (order !== undefined) {
+    if (next.q.trim() !== '') next.searchSort = SORTS.find((item) => item === order) ?? 'relevance'
+    else next.sort = order === 'recent' ? 'recent' : 'title'
+  }
+  void router.replace({ query: writeQuery(next) })
 }
 
 function onSearch(value: string): void {
-  search.value = value
+  // Keep the URL valid even for programmatic input or a paste split at a surrogate pair.
+  search.value = value.slice(0, MAX_SEARCH_LENGTH).replace(/[\uD800-\uDBFF]$/, '')
   clearTyping()
   typing = setTimeout(() => {
     typing = undefined
-    update({ q: value })
+    update({ q: search.value })
   }, 120)
 }
 onBeforeRouteUpdate((to) => {
@@ -109,8 +125,14 @@ const tags = computed(() =>
 )
 const tagIdsOf = (songId: string): readonly string[] => library.tagIdsBySong.get(songId) ?? []
 
-const hits = computed(() => (query.value.q.trim() === '' ? null : library.search(query.value.q)))
+const hits = computed(() => (searching.value ? library.search(query.value.q) : null))
 const results = computed(() => applyQuery(library.listSongs, query.value, tagIdsOf, hits.value))
+// Preserve membership across the live read and index update so the same results share one grace period.
+const matchingIds = computed<ReadonlySet<string>>((previous) => {
+  const rows = results.value
+  if (previous?.size === rows.length && rows.every((row) => previous.has(row.id))) return previous
+  return new Set(rows.map((row) => row.id))
+})
 const filtered = computed(
   () =>
     query.value.favorites ||
@@ -122,7 +144,7 @@ const emptyDraftsView = computed(
   () =>
     query.value.status === 'drafts' &&
     results.value.length === 0 &&
-    query.value.q.trim() === '' &&
+    !searching.value &&
     !query.value.favorites &&
     query.value.language === null &&
     query.value.tags.length === 0,
@@ -130,7 +152,7 @@ const emptyDraftsView = computed(
 
 const activeFilterCount = computed(() => {
   let count = 0
-  if (query.value.sort !== 'title') count += 1
+  if (sort.value !== (searching.value ? 'relevance' : 'title')) count += 1
   if (query.value.status !== 'active') count += 1
   if (query.value.language !== null) count += 1
   count += query.value.tags.length
@@ -189,17 +211,10 @@ const activeChips = computed<readonly ActiveChip[]>(() => {
 })
 
 function clearFilters(): void {
-  update({
-    sort: 'title',
-    status: 'active',
-    language: null,
-    tags: [],
-  })
+  update({ status: 'active', language: null, tags: [] }, 'relevance')
 }
 
-const sortLabel = computed(() =>
-  query.value.sort === 'recent' ? t('library.sort.recent') : t('library.sort.title'),
-)
+const sortLabel = computed(() => t(`library.sort.${sort.value}`))
 
 const limit = ref(PAGE)
 watch(query, () => {
@@ -215,12 +230,102 @@ const countLine = computed(() => {
   return n === 1 ? t('library.count.one') : format('library.count.other', { count: n })
 })
 
+const incomplete = computed(() => searching.value && !library.indexReady)
+const degraded = computed(() => searching.value && library.indexState === 'degraded')
+const canRetry = computed(
+  () =>
+    searching.value &&
+    library.canRetryIndex &&
+    readiness.gate.kind === 'content' &&
+    readiness.recovery === null,
+)
+// Avoid announcing an unchanged positive count twice on a quick favorite or sync update.
+const keepCount = ref(false)
+watch(
+  [query, () => library.indexState, matchingIds],
+  ([next, state, ids], [prior, before, oldIds], cleanup) => {
+    keepCount.value = false
+    if (state !== 'updating' || before !== 'ready' || next !== prior || !searching.value) return
+    if (ids.size === 0 || ids !== oldIds) return
+    keepCount.value = true
+    const timer = setTimeout(() => (keepCount.value = false), 250)
+    cleanup(() => {
+      clearTimeout(timer)
+    })
+  },
+)
+const feedback = computed(() => {
+  if (!incomplete.value || keepCount.value) return countLine.value
+  if (degraded.value) {
+    if (!canRetry.value) return t('library.search.limited')
+    return library.index() === null ? t('library.search.titlesOnly') : t('library.search.delayed')
+  }
+  return library.indexState === 'building'
+    ? t('library.search.preparing')
+    : t('library.search.updating')
+})
+const mounted = ref(false)
+onMounted(() => (mounted.value = true))
+onBeforeUnmount(() => (mounted.value = false))
+const announcement = computed(() => {
+  if (!mounted.value || library.listSongs.length === 0) return null
+  if (!searching.value) return countLine.value
+  return format('library.search.summary', { results: feedback.value, order: sortLabel.value })
+})
+
+function retrySearch(): void {
+  document.getElementById('library-search')?.focus()
+  library.retryIndex()
+}
+
 // Single-row favorite & status announcements ---------------------------------------------------
 
 const songCountEl = ref<HTMLElement | null>(null)
 const failure = ref<string | null>(null)
-const statusMessage = ref<string | null>(null)
+const confirmationChanged = Symbol('confirmationChanged')
+const statusMessage = ref<string | typeof confirmationChanged | null>(null)
 const bulkBusy = ref(false)
+
+// Fixed and sticky bars can cover a row even when it intersects the viewport. Measure
+// their actual edges: the controls can wrap and the tab bar is hidden on wider screens.
+function visibleBottom(rect: DOMRect): number {
+  let bottom = window.innerHeight
+  for (const bar of document.querySelectorAll(
+    '[data-testid="bulk-action-bar"], [data-testid="tab-bar"]',
+  )) {
+    const bounds = bar.getBoundingClientRect()
+    if (bounds.bottom > 0 && bounds.left < rect.right && bounds.right > rect.left) {
+      bottom = Math.min(bottom, bounds.top)
+    }
+  }
+  return bottom
+}
+
+// Moving a keyed row can blur its control or leave it focused outside the viewport.
+watch(shown, async () => {
+  const control = document.activeElement
+  if (!searching.value || !(control instanceof HTMLElement) || !control.closest('[data-song]'))
+    return
+  const before = control.getBoundingClientRect()
+  const wasVisible = before.bottom > 0 && before.top < visibleBottom(before)
+  await nextTick()
+  if (!mounted.value) return
+  if (document.activeElement === document.body) {
+    if (!control.isConnected) {
+      fallbackFocusTarget()?.focus()
+      return
+    }
+    control.focus({ preventScroll: true })
+  }
+  if (document.activeElement !== control || !wasVisible) return
+  const after = control.getBoundingClientRect()
+  if (after.top === before.top) return
+  // Scroll only the distance needed to clear the bar, including the focus outline and offset.
+  const ring = 4
+  const overflow = after.bottom + ring - visibleBottom(after)
+  const delta = after.top < ring ? Math.floor(after.top - ring) : Math.ceil(Math.max(0, overflow))
+  if (delta !== 0) window.scrollBy({ top: delta, behavior: 'instant' })
+})
 
 async function onFavorite(songId: string, value: boolean): Promise<void> {
   const deps = owner.deps()
@@ -280,11 +385,6 @@ function toggle(songId: string, value: boolean): void {
   selected.value = next
 }
 const selectionKey = computed(() => [...selected.value].sort().join(','))
-watch(results, (matching) => {
-  const ids = new Set(matching.map((song) => song.id))
-  if ([...selected.value].every((id) => ids.has(id))) return
-  selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
-})
 function selectAll(): void {
   selected.value = new Set(results.value.map((song) => song.id))
 }
@@ -312,6 +412,12 @@ const archiveTargetIds = ref<readonly string[]>([])
 const archiveSingleTitle = ref<string | null>(null)
 const archiveReturnSongId = ref<string | null>(null)
 
+watch([query, deleteConfirmOpen, archiveConfirmOpen], ([next, deleting, archiving], [previous]) => {
+  if (statusMessage.value === confirmationChanged && (next !== previous || deleting || archiving)) {
+    statusMessage.value = null
+  }
+})
+
 const setlistDialogOpen = ref(false)
 const setlistTargetItems = ref<readonly AddSongsToSetlistItem[]>([])
 const setlistReturnSongId = ref<string | null>(null)
@@ -321,6 +427,25 @@ const tagDialogOpen = ref(false)
 const tagTargetIds = ref<readonly string[]>([])
 const tagReturnSongId = ref<string | null>(null)
 const swipePrefs = usePreference('ui.swipeActions')
+
+function hiddenTarget(id: string): boolean {
+  // Concurrent deletions are handled separately by the tag and setlist transactions.
+  return library.songsById.has(id) && !matchingIds.value.has(id)
+}
+watch(matchingIds, (ids) => {
+  if (![...selected.value].every((id) => ids.has(id))) {
+    selected.value = new Set([...selected.value].filter((id) => ids.has(id)))
+  }
+  // A confirmation owns a snapshot: never silently apply it to a different selection.
+  if (deleteConfirmOpen.value && deleteTargetIds.value.some((id) => !ids.has(id))) {
+    deleteConfirmOpen.value = false
+    statusMessage.value = confirmationChanged
+  }
+  if (archiveConfirmOpen.value && archiveTargetIds.value.some((id) => !ids.has(id))) {
+    archiveConfirmOpen.value = false
+    statusMessage.value = confirmationChanged
+  }
+})
 
 const deleteDialogTitle = computed(() => {
   if (deleteSingleTitle.value !== null && deleteTargetIds.value.length === 1) {
@@ -412,7 +537,7 @@ function openSwipeTag(songId: string): void {
 
 function dialogReturnFocus(rowSongId: string | null): HTMLElement | null {
   if (rowSongId !== null) return rowLinkTarget(rowSongId) ?? fallbackFocusTarget()
-  return selecting.value ? null : fallbackFocusTarget()
+  return selecting.value && selected.value.size > 0 ? null : fallbackFocusTarget()
 }
 
 function setlistDialogReturnFocus(): HTMLElement | null {
@@ -421,7 +546,13 @@ function setlistDialogReturnFocus(): HTMLElement | null {
 }
 
 async function onConfirmDelete(): Promise<void> {
-  if (readiness.resuming || bulkBusy.value || deleteTargetIds.value.length === 0) return
+  if (
+    readiness.resuming ||
+    bulkBusy.value ||
+    deleteTargetIds.value.length === 0 ||
+    deleteTargetIds.value.some((id) => !matchingIds.value.has(id))
+  )
+    return
   const deps = owner.deps()
   if (deps === null) {
     failure.value = t(failureKey('stale'))
@@ -452,7 +583,13 @@ async function onConfirmDelete(): Promise<void> {
 }
 
 async function onConfirmArchive(): Promise<void> {
-  if (readiness.resuming || bulkBusy.value || archiveTargetIds.value.length === 0) return
+  if (
+    readiness.resuming ||
+    bulkBusy.value ||
+    archiveTargetIds.value.length === 0 ||
+    archiveTargetIds.value.some((id) => !matchingIds.value.has(id))
+  )
+    return
   const deps = owner.deps()
   if (deps === null) {
     failure.value = t(failureKey('stale'))
@@ -590,27 +727,35 @@ function onBulkTagged(payload: {
 // Batch export (B2-2, B2-3, MR-6) --------------------------------------------------------------
 
 const leftOut = ref<readonly string[]>([])
+const exportOwner = computed(() => {
+  const session = library.session
+  return session === null ? null : `${session.userId}:${session.libraryId}`
+})
 let selectionRound = 0
-watch(selectionKey, () => {
+watch([selectionKey, exportOwner], () => {
   selectionRound += 1
   leftOut.value = []
 })
 async function prepareBatch(kind: 'chordpro' | 'text') {
   const round = selectionRound
   const ids = [...selected.value]
-  const songs = ids
-    .map((id) => library.songsById.get(id))
-    .filter((song) => song !== undefined)
-    .map((song) => ({ id: song.id, title: song.title }))
+  const deps = owner.deps()
+  leftOut.value = []
+  if (!deps) throw new Error('Export unavailable')
   const [{ batchFiles, batchZipFiles }, { zipFile, batchName }] = await Promise.all([
     import('@/export/batch'),
     import('@/export/download'),
   ])
-  const batch = await batchFiles(songs, await library.arrangementsOf(ids), kind, t('name.untitled'))
+  const { songs, arrangements } = await readSongExport(deps.access, deps.session, ids)
+  const batch = await batchFiles(songs, arrangements, kind, t('name.untitled'))
   if (round !== selectionRound) return null
+  if (!owner.deps()) throw new Error('Export unavailable')
   leftOut.value = batch.leftOut
   if (batch.files.length === 0) return null
-  return zipFile(batchName(new Date()), batchZipFiles(batch))
+  const file = await zipFile(batchName(new Date()), batchZipFiles(batch))
+  if (round !== selectionRound) return null
+  if (!owner.deps()) throw new Error('Export unavailable')
+  return file
 }
 
 function clearSearch(): void {
@@ -621,11 +766,22 @@ function clearSearch(): void {
 
 <template>
   <div :class="cn('flex flex-col gap-3', selecting && 'pb-44 md:pb-4')" data-testid="song-list">
-    <LiveRegion role="alert" :text="failure" class="text-sm text-destructive" />
-    <LiveRegion :text="statusMessage" class="sr-only" data-testid="song-list-status" />
+    <LiveRegion
+      role="alert"
+      :text="
+        !library.lists && library.syncSummary?.ownershipBlocked ? t('perform.notReady') : failure
+      "
+      class="text-sm text-destructive"
+    />
+    <LiveRegion
+      :text="statusMessage === confirmationChanged ? t('library.search.changed') : statusMessage"
+      :class="statusMessage === confirmationChanged ? 'text-sm' : 'sr-only'"
+      data-testid="song-list-status"
+    />
+    <LiveRegion :text="announcement" class="sr-only" data-testid="song-results-status" />
 
     <EmptyState
-      v-if="library.listSongs.length === 0 && query.status === 'drafts'"
+      v-if="library.lists && library.listSongs.length === 0 && query.status === 'drafts'"
       headline="empty.drafts.headline"
       body="empty.drafts.body"
       :icon="NotebookPen"
@@ -635,7 +791,7 @@ function clearSearch(): void {
       </RouterLink>
     </EmptyState>
     <EmptyState
-      v-else-if="library.listSongs.length === 0"
+      v-else-if="library.lists && library.listSongs.length === 0"
       headline="empty.library.headline"
       body="empty.library.body"
       :icon="LibraryBig"
@@ -648,7 +804,7 @@ function clearSearch(): void {
       </RouterLink>
     </EmptyState>
 
-    <template v-else>
+    <template v-else-if="library.lists">
       <div class="flex flex-col gap-2">
         <div class="flex items-center gap-2">
           <div class="relative min-w-0 flex-1">
@@ -661,6 +817,7 @@ function clearSearch(): void {
               id="library-search"
               type="search"
               data-testid="library-search"
+              :maxlength="MAX_SEARCH_LENGTH"
               :placeholder="t('library.search.placeholder')"
               :model-value="search"
               :class="cn('min-h-11 bg-card pl-9', search !== '' && 'pr-11')"
@@ -749,11 +906,12 @@ function clearSearch(): void {
                 <FieldLabel for="library-sort">{{ t('library.sort.label') }}</FieldLabel>
                 <NativeSelect
                   id="library-sort"
-                  :model-value="query.sort"
-                  @update:model-value="
-                    (value) => update({ sort: value === 'recent' ? 'recent' : 'title' })
-                  "
+                  :model-value="sort"
+                  @update:model-value="(value) => update({}, value)"
                 >
+                  <option v-if="searching" value="relevance">
+                    {{ t('library.sort.relevance') }}
+                  </option>
                   <option value="title">{{ t('library.sort.title') }}</option>
                   <option value="recent">{{ t('library.sort.recent') }}</option>
                 </NativeSelect>
@@ -824,11 +982,6 @@ function clearSearch(): void {
           </Popover>
         </div>
 
-        <LiveRegion
-          :text="!library.indexReady && query.q !== '' ? t('library.search.preparing') : null"
-          class="text-sm text-muted-foreground"
-        />
-
         <div
           v-if="activeChips.length > 0"
           class="flex flex-wrap items-center gap-1.5"
@@ -850,25 +1003,37 @@ function clearSearch(): void {
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-baseline gap-2">
+        <div class="flex flex-wrap items-baseline gap-2">
           <p
             ref="songCountEl"
             data-testid="song-count"
             tabindex="-1"
             data-programmatic-focus
             class="text-sm font-medium text-muted-foreground"
-            aria-live="polite"
-            aria-atomic="true"
           >
-            {{ countLine }}
+            {{ feedback }}
           </p>
           <span class="text-xs text-muted-foreground" data-testid="song-sort-label">
             {{ sortLabel }}
           </span>
         </div>
         <div class="flex flex-wrap gap-2">
+          <Button
+            v-if="canRetry"
+            type="button"
+            variant="outline"
+            data-testid="retry-search"
+            @click="retrySearch"
+          >
+            {{ t('action.tryAgain') }}
+          </Button>
           <template v-if="selecting">
-            <Button type="button" variant="outline" @click="selectAll">
+            <Button
+              v-if="!incomplete || results.length > 0"
+              type="button"
+              variant="outline"
+              @click="selectAll"
+            >
               {{ format('library.selectAll', { count: results.length }) }}
             </Button>
             <Button type="button" variant="outline" @click="doneSelecting">
@@ -898,11 +1063,13 @@ function clearSearch(): void {
           <!-- Keyed by the selection, so a prepared file never outlives the songs it was made from. -->
           <ExportPanel
             :key="`c-${selectionKey}`"
+            :owner-key="exportOwner"
             :label="t('export.chordpro')"
             :prepare="() => prepareBatch('chordpro')"
           />
           <ExportPanel
             :key="`t-${selectionKey}`"
+            :owner-key="exportOwner"
             :label="t('export.plainText')"
             :prepare="() => prepareBatch('text')"
           />
@@ -914,7 +1081,8 @@ function clearSearch(): void {
       </section>
 
       <EmptyState
-        v-if="results.length === 0 && query.q.trim() !== ''"
+        v-if="results.length === 0 && searching && library.indexReady"
+        class="wrap-anywhere"
         headline="empty.search.headline"
         body="empty.search.body"
         :params="{ query: query.q }"
@@ -935,8 +1103,7 @@ function clearSearch(): void {
         </RouterLink>
       </EmptyState>
       <p
-        v-else-if="results.length === 0 && filtered"
-        role="status"
+        v-else-if="results.length === 0 && !searching && filtered"
         class="text-sm text-muted-foreground"
       >
         {{ t('library.empty.filtered') }}
@@ -950,7 +1117,7 @@ function clearSearch(): void {
           :alternate-title="library.songsById.get(song.id)?.alternateTitle ?? null"
           :summary="library.summaryOf(song.id)"
           :tags="library.labelsOf(song.id)"
-          :sort="query.sort"
+          :sort="sort"
           :selecting="selecting"
           :selected="selected.has(song.id)"
           :open-swipe-id="openSwipeId"
@@ -994,6 +1161,9 @@ function clearSearch(): void {
     <AddToSetlistDialog
       v-model:open="setlistDialogOpen"
       :items="setlistTargetItems"
+      :targets-hidden="
+        setlistDialogOpen && setlistTargetItems.some((item) => hiddenTarget(item.songId))
+      "
       :return-focus="setlistDialogReturnFocus"
       @added="onSetlistAdded"
     />
@@ -1001,6 +1171,7 @@ function clearSearch(): void {
     <BulkTagDialog
       v-model:open="tagDialogOpen"
       :song-ids="tagTargetIds"
+      :targets-hidden="tagDialogOpen && tagTargetIds.some(hiddenTarget)"
       :existing-tags="tags.map((item) => item.label)"
       :return-focus="() => dialogReturnFocus(tagReturnSongId)"
       @tagged="onBulkTagged"

@@ -1,4 +1,4 @@
-import { DOMWrapper } from '@vue/test-utils'
+import { DOMWrapper, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { format, t } from '@/copy/en'
@@ -18,10 +18,15 @@ vi.mock('@/import/ocr/pipeline', () => ({
   classifyScanFile: classify,
   runScanBatch: async (...[items, options]: Parameters<typeof runScanBatch>) => {
     for (const [index, { id, file }] of items.entries()) {
+      if (!file) throw new Error('Missing queued file')
       options.onItemStart?.(id)
       if (index === 1) await holdSecond
       if (options.signal?.aborted) return
-      const url = options.registry.register(id, new Blob(['preview']))
+      if ((await file.text()) === 'exhausted') {
+        options.onItemError?.(id, 'previewFull')
+        continue
+      }
+      const url = options.registry.register(id, new Blob(['preview']), { width: 1, height: 1 })
       options.onItemDone?.(id, {
         source: await file.text(),
         sourceKind: 'pdf-text',
@@ -135,6 +140,27 @@ it('keeps the original preview through partial acceptance and invalid correction
   await click('scan-review-accept')
   expect(cards()).toEqual(['sample-1.pdf (#1)', 'sample-1.pdf (#3)', 'sample-1.pdf (#2)'])
   expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:sample-1')
+})
+
+it('keeps a correction and its temporary URL when another file exceeds preview space', async () => {
+  await scans(mixed)
+  await click('scan-item-review-btn')
+  await click('scan-review-accept')
+  await element('scan-review-dialog').get('textarea').setValue('corrected inventory')
+  await app.wrapper.getComponent({ name: 'ScanReviewDialog' }).vm.$emit('update:open', false)
+  await app.settle()
+  await pick('exhausted')
+  await vi.waitFor(() => {
+    expect(element('scan-item-failed').text()).toContain(t('import.scan.error.previewFull'))
+    expect(element('scan-failure-status').text()).toContain(t('import.scan.error.previewFull'))
+  })
+  expect(revoke).not.toHaveBeenCalled()
+  await click('scan-item-review-btn')
+  expect(element('scan-review-dialog').get('textarea').element.value).toBe('corrected inventory')
+  expect(element('scan-review-image').attributes('src')).toBe('blob:sample-1')
+  await click('scan-review-accept')
+  expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:sample-1')
+  expect(cards()).toHaveLength(3)
 })
 
 it('accounts for every ready scan after an all-oversized file, including capacity and retry', async () => {
@@ -338,6 +364,41 @@ it('processes a scan classified during a slow paste check without another file p
   expect(cards()).toHaveLength(2)
   expect(revoke).toHaveBeenCalledOnce()
 })
+
+it.each(['close', 'switch'])(
+  'defers a later failure while reviewing and handles %s without stale speech',
+  async (action) => {
+    const later = deferred()
+    holdSecond = later.promise
+    await pick('office inventory', 'exhausted')
+    await vi.waitFor(() => {
+      expect(element('scan-item-processing').exists()).toBe(true)
+    })
+    await click('scan-item-review-btn')
+    expect(element('scan-review-dialog').exists()).toBe(true)
+    // The account switch also waits on zero-delay timers between database reads.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    try {
+      later.release()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(150)
+      expect(element('scan-item-failed').text()).toContain(t('import.scan.error.previewFull'))
+      expect(element('scan-failure-status').text()).toBe('')
+      if (action === 'close') {
+        app.wrapper.getComponent({ name: 'ScanReviewDialog' }).vm.$emit('update:open', false)
+        await vi.advanceTimersByTimeAsync(150)
+        expect(element('scan-failure-status').text()).toContain(t('import.scan.error.previewFull'))
+      } else {
+        await app.switchTo(BOB)
+        await vi.advanceTimersByTimeAsync(150)
+        expect(element('scan-failure-status').text()).toBe('')
+        expect(app.wrapper.text()).not.toContain('sample-2.pdf')
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
 
 it('keeps early scans editable and individually actionable while a later scan is processing', async () => {
   const later = deferred()

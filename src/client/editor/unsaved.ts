@@ -28,7 +28,8 @@ export interface OpenEditor {
   risk(): 'changes' | 'conflict' | null
   /** The song title, for the dialog's warning. */
   title(): string
-  exportCopy(): Promise<void>
+  /** False when this draft could not be handed to the browser. */
+  exportCopy(): Promise<boolean>
   /** Read-only while a confirmed switch runs (§18 AM2). */
   setInert(inert: boolean): void
   /** Bumped by every edit, so a change during the switch can be noticed. */

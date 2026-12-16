@@ -15,6 +15,7 @@ import SignOutDialog from '@/components/SignOutDialog.vue'
 import { format as localizedFormat, setActiveLocale, t as localized } from '@/copy'
 import { t } from '@/copy/en'
 import { readFullBackupSnapshot, readOutboxToken } from '@/db/library/live'
+import { createSong } from '@/db/library/operations'
 import { libraryTables } from '@/db/records'
 import { registerEditor, resetUnsaved, type OpenEditor } from '@/editor/unsaved'
 import AppShell from '@/layouts/AppShell.vue'
@@ -40,6 +41,88 @@ afterEach(() => {
 })
 
 describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
+  it.each(['en', 'es'] as const)(
+    'distinguishes a protected prerequisite from a stale replace preview in %s',
+    async (locale) => {
+      setActiveLocale(locale)
+      const env = await enrolledLibrary()
+      const { access, handle } = await env.connection()
+      if (!handle.db) throw new Error('Missing storage')
+      const { outbox, songs } = libraryTables(handle.db)
+      const { file } = await exportFullBackup(await readFullBackupSnapshot(access, env.session), {
+        fallbackName: 'List',
+        appVersion: '1.0.0',
+      })
+      const created = await createSong(
+        { access, session: env.session },
+        {
+          fields: {
+            title: 'Pending',
+            alternateTitle: null,
+            language: null,
+            notes: null,
+            sourceReference: null,
+          },
+          draft: false,
+          tags: [],
+          arrangementName: 'Default',
+          source: '',
+        },
+      )
+      if (created.kind !== 'ok') throw new Error('Missing offline record')
+      const child = (await outbox.toArray()).find((row) => row.entityType === 'arrangement')
+      if (!child?.seq) throw new Error('Missing prerequisite')
+      await outbox.update(child.seq, { userId: crypto.randomUUID() })
+      const original = await outbox.toArray()
+      setActivePinia(createPinia())
+      useAccountStore().profile = { ...ALICE, ...env.session }
+      useReadinessStore().library = 'complete'
+      useLibraryStore().connect(access)
+      const dialog = mount(BackupRestoreDialog, { props: { open: true }, attachTo: document.body })
+      try {
+        await flushPromises()
+        const input = document.querySelector<HTMLInputElement>('[data-testid="backup-file-input"]')
+        if (!input) throw new Error('Missing file control')
+        Object.defineProperty(input, 'files', {
+          value: [
+            { name: file.name, size: file.blob.size, arrayBuffer: () => file.blob.arrayBuffer() },
+          ],
+        })
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+        const control = (id: string) =>
+          document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+        await vi.waitFor(() => {
+          expect(control('backup-mode-replace')).not.toBeNull()
+        })
+        control('backup-mode-replace')?.click()
+        await flushPromises()
+        expect(control('replace-partial-backup')).not.toBeNull()
+        control('backup-restore-confirm')?.click()
+        await vi.waitFor(() => {
+          expect(control('backup-restore-error')?.textContent).toContain(
+            localized('backup.restoreRejected'),
+          )
+        })
+        expect(document.body.textContent).not.toContain(localized('backup.restore.stalePreview'))
+        expect(dialog.emitted('restored')).toBeUndefined()
+        expect(await outbox.toArray()).toEqual(original)
+        expect((await songs.get(created.value))?.deletedAt).toBeNull()
+        await outbox.update(child.seq, { userId: env.session.userId })
+        control('backup-restore-confirm')?.click()
+        await vi.waitFor(() => {
+          expect(control('backup-restore-error')?.textContent).toContain(
+            localized('backup.restore.stalePreview'),
+          )
+        })
+        expect((await songs.get(created.value))?.deletedAt).toBeNull()
+      } finally {
+        dialog.unmount()
+        useLibraryStore().stop()
+        env.close()
+      }
+    },
+  )
+
   it.each(['library', 'account', 'enrollment', 'queue'])(
     'never offers an unverified setlist import match after %s drift or a failed confirmation',
     async (reason) => {
@@ -535,7 +618,7 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
       hasUnsaved: () => true,
       risk: () => 'changes',
       title,
-      exportCopy: () => Promise.resolve(),
+      exportCopy: () => Promise.resolve(true),
       setInert: () => undefined,
       generation: () => 1,
       stored: () => Promise.resolve(true),
@@ -692,7 +775,7 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
       retryPendingRemovals: retryPendingSpy,
     })
 
-    const exportCopySpy = vi.fn(() => Promise.resolve())
+    const exportCopySpy = vi.fn(() => Promise.resolve(true))
     const fakeEditor: OpenEditor = {
       flush: () => Promise.resolve(false),
       hasUnsaved: () => true,

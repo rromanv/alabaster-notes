@@ -93,14 +93,24 @@ export function describeSong(
 export function titleMatches(songs: readonly SongInput[], query: string): string[] {
   const terms = tokenize(query)
   if (terms.length === 0) return []
-  return songs
-    .filter((song) => {
-      const words = tokenize(`${song.title} ${song.alternateTitle ?? ''}`)
-      return terms.every((term, index) =>
-        index === terms.length - 1
-          ? words.some((word) => word.startsWith(term))
-          : words.includes(term),
-      )
-    })
-    .map((song) => song.id)
+  const matches = (words: string[]) =>
+    terms.every((term, index) =>
+      index === terms.length - 1
+        ? words.some((word) => word.startsWith(term))
+        : words.includes(term),
+    )
+  const hits: { id: string; rank: number }[] = []
+  const exact = terms.join(' ')
+  for (const song of songs) {
+    const title = tokenize(song.title)
+    if (matches(title)) {
+      hits.push({ id: song.id, rank: title.join(' ') === exact ? 0 : 1 })
+    } else if (
+      song.alternateTitle !== null &&
+      matches([...title, ...tokenize(song.alternateTitle)])
+    ) {
+      hits.push({ id: song.id, rank: 2 })
+    }
+  }
+  return hits.sort((a, b) => a.rank - b.rank || a.id.localeCompare(b.id)).map((hit) => hit.id)
 }

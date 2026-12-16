@@ -49,7 +49,8 @@ export function useBackupExport() {
       draftSuffix: t('backup.draftSuffix'),
     })
     if (generation !== current || session !== library.session) return null
-    if (!snapshot.partial) completeFile = file.blob
+    if (file.partialBackup) preparedPartial.value = true
+    if (!preparedPartial.value) completeFile = file.blob
     return file
   }
 

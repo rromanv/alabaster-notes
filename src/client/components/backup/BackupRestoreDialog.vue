@@ -284,7 +284,11 @@ async function onCommit(): Promise<void> {
     }
     if (result.kind === 'changed') {
       if (await readLocalSnapshot(gen)) {
-        errorText.value = t('backup.restore.stalePreview')
+        errorText.value = t(
+          result.reason === 'pending-child'
+            ? 'backup.restoreRejected'
+            : 'backup.restore.stalePreview',
+        )
       }
       return
     }

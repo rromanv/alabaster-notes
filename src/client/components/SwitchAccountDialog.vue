@@ -3,6 +3,7 @@ import { computed, nextTick, onScopeDispose, ref, useTemplateRef, watch } from '
 
 import type { Mismatch, SwitchOutcome } from '@/bootstrap/runner'
 
+import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import {
   AlertDialog,
@@ -16,7 +17,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { format, t } from '@/copy'
-import { readOutboxCount } from '@/db/library/live'
+import { readOutboxCount, readSongExport } from '@/db/library/live'
 import { sameOwner } from '@/db/library/ownership'
 import {
   beginConfirmedSwitch,
@@ -79,6 +80,7 @@ function capture(readable = countIsCurrent(), count: number = account.outbox): v
  */
 const unsaved = ref<{ readonly editor: OpenEditor; readonly conflict: boolean }[]>([])
 const checking = ref(false)
+const copyFailed = ref(false)
 let checked = ''
 
 /** Saves every open editor, then counts unsynced edits from storage, not the live count. */
@@ -116,6 +118,7 @@ let releaseSyncPause: (() => void) | null = null
 watch(
   open,
   (isOpen) => {
+    copyFailed.value = false
     if (isOpen) {
       releaseSyncPause ??= account.pauseAutoSync()
       if (!keepShown) {
@@ -156,19 +159,28 @@ const exportOwner = computed(() => {
 /** Every song's charts as ChordPro files (B2 PLAN.md §4.1): not a full backup, and it says so. */
 async function exportSongs() {
   const origin = exportOwner.value
-  if (origin === null) return null
-  const songs = library.listSongs.map((song) => ({ id: song.id, title: song.title }))
+  const deps = library.writeDeps()
+  if (origin === null || !deps) throw new Error('Export unavailable')
   const [{ batchFiles, batchZipFiles }, { zipFile, batchName }] = await Promise.all([
     import('@/export/batch'),
     import('@/export/download'),
   ])
   if (origin !== exportOwner.value) return null
-  const arrangements = await library.arrangementsOf(songs.map((song) => song.id))
+  const { songs, arrangements } = await readSongExport(deps.access, deps.session)
   if (origin !== exportOwner.value) return null
   const batch = await batchFiles(songs, arrangements, 'chordpro', t('name.untitled'))
-  return batch.files.length === 0 || origin !== exportOwner.value
-    ? null
-    : zipFile(batchName(new Date()), batchZipFiles(batch))
+  if (batch.files.length === 0 || origin !== exportOwner.value) return null
+  const file = await zipFile(batchName(new Date()), batchZipFiles(batch))
+  if (origin !== exportOwner.value || library.session !== deps.session)
+    throw new Error('Export unavailable')
+  return file
+}
+
+async function exportEditorCopy(editor: OpenEditor): Promise<void> {
+  const origin = exportOwner.value
+  copyFailed.value = false
+  const result = origin !== null && (await editor.exportCopy().catch(() => false))
+  if (open.value && origin === exportOwner.value && !result) copyFailed.value = true
 }
 
 async function confirm(): Promise<void> {
@@ -290,11 +302,12 @@ async function tryAgain(): Promise<void> {
           variant="outline"
           :disabled="readiness.resuming"
           data-testid="switch-export-chart"
-          @click="entry.editor.exportCopy()"
+          @click="exportEditorCopy(entry.editor)"
         >
           {{ t('action.exportCopy') }}
         </Button>
       </div>
+      <LiveRegion role="alert" :text="copyFailed ? t('export.failed') : null" />
       <AlertDialogFooter>
         <AlertDialogCancel>{{ t('action.cancel') }}</AlertDialogCancel>
         <Button

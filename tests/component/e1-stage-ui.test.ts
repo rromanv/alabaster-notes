@@ -168,6 +168,58 @@ describe('Slice E1: SongView chord diagram popover & duration display', () => {
 })
 
 describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-song overrides, timed scroll & HID pedals', () => {
+  it.each(['direct', 'live'])(
+    'never substitutes a shorter setlist on %s performance isolation',
+    async (mode) => {
+      const first = setlistEntry(1, 1, 1, 0)
+      const path = `/perform/setlist/${SETLIST_1_ID}?entry=${first.id}`
+      app = await libraryApp(
+        [
+          song(1, { title: 'First item' }),
+          song(2, { title: 'Second item' }),
+          chart(1, 1, ''),
+          chart(2, 2, ''),
+          setlist(1, 'Local'),
+          first,
+          setlistEntry(2, 1, 2, 1),
+        ],
+        mode === 'direct' ? '/library' : path,
+        { shell: true },
+      )
+      const { access, session } = must(app.library.writeDeps())
+      const { outbox } = libraryTables(must(access.library()?.db))
+      if (mode === 'live')
+        expect(app.wrapper.get('[data-testid="perf-position"]').text()).toBe(
+          format('perform.position', { current: 1, total: 2 }),
+        )
+      const seq = await outbox.add({
+        ...session,
+        userId: crypto.randomUUID(),
+        opId: crypto.randomUUID(),
+        entityType: 'setlistEntry',
+        entityId: first.id,
+        mutation: { op: 'put', body: JSON.parse(first.data) as unknown },
+        baseRevision: 1,
+        status: 'pending',
+        attempts: 0,
+        createdAt: 1,
+      })
+      if (mode === 'direct') await app.router.push(path)
+      await app.settle()
+      expect(app.wrapper.find('[data-testid="perf-position"]').exists()).toBe(false)
+      expect(app.wrapper.find('[data-testid="perf-next-song"]').exists()).toBe(false)
+      expect(app.wrapper.text()).toContain(t('setlist.check.unavailable'))
+      expect(app.wrapper.text()).not.toContain('Second item')
+      expect(app.wrapper.find(`a[href="/setlists/${SETLIST_1_ID}"]`).exists()).toBe(true)
+      await outbox.update(seq, { userId: session.userId })
+      await app.settle()
+      expect(app.wrapper.get('[data-testid="perf-position"]').text()).toBe(
+        format('perform.position', { current: 1, total: 2 }),
+      )
+      expect(app.wrapper.get('[data-testid="perf-title"]').text()).toBe('First item')
+    },
+  )
+
   it('honors transpose+capo in chord popover, closes popover on pedal PageDown, shows Next Up & jumps sections', async () => {
     const song1Source = [
       '{title: Song One}',

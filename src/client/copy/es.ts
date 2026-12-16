@@ -190,8 +190,19 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'drafts.count.one': '1 borrador',
   'drafts.count.other': '{count} borradores',
   'library.search.label': 'Buscar en tu cancionero',
-  'library.search.preparing': 'Preparando la búsqueda…',
+  'library.search.preparing': 'Buscando en títulos mientras se prepara la búsqueda completa…',
+  'library.search.updating': 'Actualizando resultados de búsqueda…',
+  'library.search.limited':
+    'La búsqueda está limitada por ahora. Aún puedes explorar tus canciones.',
+  'library.search.titlesOnly':
+    'Por ahora solo se buscan títulos. Intenta de nuevo para una búsqueda completa.',
+  'library.search.delayed':
+    'Los resultados pueden estar desactualizados. Intenta de nuevo para actualizarlos.',
+  'library.search.summary': '{results} — Orden: {order}',
+  'library.search.changed':
+    'Las canciones mostradas se actualizaron. Revísalas e intenta de nuevo.',
   'library.sort.label': 'Ordenar',
+  'library.sort.relevance': 'Relevancia',
   'library.sort.title': 'Título A–Z',
   'library.sort.recent': 'Editadas recientemente',
   'library.filter.favorites': 'Favoritas',
@@ -1664,6 +1675,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'No se pudieron confirmar los idiomas de escaneo en este dispositivo. Intenta de nuevo.',
   'import.scan.pack.unsupported':
     'Este navegador no puede leer imágenes ni PDF escaneados. Aún puedes importar PDF con texto seleccionable.',
+  'import.scan.pack.noWorker':
+    'Este navegador no puede leer imágenes ni archivos PDF. Importa texto sin formato.',
   'import.scan.pack.detached':
     'Esta ventana aún no está conectada al escaneo sin conexión. Termina cualquier revisión primero y luego recarga: recargar borra los escaneos temporales.',
   'import.scan.pack.outdated':
@@ -1708,11 +1721,35 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.action.discard': 'Descartar',
   'import.scan.action.acceptAll': 'Agregar todo a la lista de importación',
   'import.scan.action.cancel': 'Cancelar conversión',
+  'import.scan.action.cancelSelection': 'Cancelar esta selección',
   'import.scan.action.clearAll': 'Limpiar todos los escaneos',
   'import.scan.reviewWarning':
     'Al escanear pueden leerse mal algunos acordes o palabras. Revisa cada cifrado antes de guardarlo.',
   'import.scan.error.type': '{name}: elige un archivo PNG, JPEG, WebP, BMP, GIF o PDF.',
   'import.scan.error.tooLarge': '{name}: este archivo supera los 20 MB.',
+  'import.scan.error.named': '{name}: {reason}',
+  'import.scan.error.fileAccess':
+    'No se pudo abrir este archivo. Comprueba que esté disponible en este dispositivo y vuelve a elegirlo.',
+  'import.scan.error.dimensions':
+    'Esta imagen supera los 8192 píxeles en un lado o los 36 MP en total. Elige una foto más pequeña o una captura de pantalla.',
+  'import.scan.error.header':
+    'No se pudo verificar este archivo como imagen fija. Elige una imagen fija en PNG o JPEG.',
+  'import.scan.error.previewFull':
+    'No hay espacio para esta vista previa. Tus otros escaneos y cambios siguen intactos. Acepta o descarta escaneos anteriores, o divide un PDF grande, y vuelve a elegir el archivo.',
+  'import.scan.error.pdfLoad':
+    'El lector de PDF no se pudo cargar o se detuvo. Revisa tu conexión y vuelve a elegir el archivo.',
+  'import.scan.error.pdfSupport':
+    'No se puede usar el lector de PDF aquí. Importa imágenes o texto sin formato.',
+  'import.scan.error.pdfDimensions':
+    'Una imagen de este PDF supera los 36 MP. Reduce su resolución y vuelve a elegir el PDF.',
+  'import.scan.error.pdfEmpty':
+    'No se encontró texto legible. Puede que se hayan omitido imágenes grandes. Prueba con un PDF de menor resolución o importa las páginas como imágenes.',
+  'import.scan.error.timeout':
+    'Este archivo tardó demasiado en leerse. Vuelve a elegirlo o prueba con una copia más pequeña.',
+  'import.scan.error.previousImage':
+    'No se pudo abrir este archivo porque aún se estaba cargando una imagen anterior. Espera un momento y vuelve a elegir este archivo.',
+  'import.scan.pdfWarning':
+    'Pueden faltar imágenes grandes en la vista previa y en el texto. Revisa el PDF original antes de guardar.',
   'import.scan.error.tooMany': 'Solo se pueden poner en espera {max} imágenes o PDF a la vez.',
   'import.scan.error.tooManyPages':
     'Este PDF tiene {pages} páginas. Divídelo en archivos de {max} páginas o menos.',

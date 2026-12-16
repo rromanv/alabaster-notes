@@ -120,9 +120,11 @@ function seedStores(
   )
   library.syncSummary = {
     ownershipBlocked: false,
+    unsyncedCount: account.pendingCount + account.failedCount + openConflictSnapshots.size,
     pendingCount: options.pendingCount ?? 0,
     failedCount: options.failedEntries?.length ?? 0,
     failedEntries: options.failedEntries ?? [],
+    discardFingerprints: new Map(),
     openConflicts: options.conflicts ?? [],
     openConflictSnapshots,
     setlistsById: new Map(),
@@ -147,6 +149,117 @@ afterEach(() => {
 })
 
 describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & AppShell', () => {
+  it.each(['entity', 'dependent', 'queue'])(
+    'rejects stale discard consent after a sibling changes the %s',
+    async (mode) => {
+      const env = await enrolledLibrary()
+      const { handle, access } = await env.connection()
+      const peer = await env.connection()
+      if (!handle.db || !peer.handle.db) throw new Error('Expected storage')
+      const { outbox, setlists, setlistEntries } = libraryTables(handle.db)
+      const sibling = libraryTables(peer.handle.db)
+      const id = crypto.randomUUID(),
+        childId = crypto.randomUUID()
+      const revision = mode === 'dependent' ? null : 1
+      const base = {
+        libraryId: env.session.libraryId,
+        revision,
+        updatedAt: 1,
+        localRev: 1,
+        deletedAt: null,
+      }
+      await setlists.add({ ...base, id, name: 'Local' })
+      await setlistEntries.add({
+        ...base,
+        id: childId,
+        setlistId: id,
+        arrangementId: crypto.randomUUID(),
+        position: 0,
+        keyOverride: null,
+        capoOverride: null,
+      })
+      const failed: OutboxEntry = {
+        ...env.session,
+        entityId: id,
+        entityType: 'setlist',
+        opId: crypto.randomUUID(),
+        baseRevision: revision,
+        mutation: { op: 'put', body: { name: 'Local' } },
+        status: 'failed',
+        attempts: 1,
+        createdAt: 1,
+        lastErrorCode: 'VALIDATION_FAILED',
+      }
+      await outbox.add(failed)
+      const { pinia, library, account } = seedStores({ failedEntries: [failed] })
+      library.session = env.session
+      library.syncSummary = await readSyncSummary(handle.db, env.session)
+      vi.spyOn(library, 'writeDeps').mockReturnValue({ access, session: env.session })
+      const sync = vi.spyOn(account, 'syncNow')
+      const wrapper = mount(SyncSection, {
+        attachTo: document.body,
+        global: { plugins: [pinia], stubs: { RouterLink: true } },
+      })
+      try {
+        await wrapper.get('[data-testid="sync-rejected-discard"]').trigger('click')
+        await flushPromises()
+        const button = [
+          ...document.querySelectorAll<HTMLButtonElement>('[data-testid="confirm-dialog"] button'),
+        ].find(
+          (item) =>
+            item.textContent.trim() ===
+            t(mode === 'dependent' ? 'action.deleteLocalCopy' : 'action.discardAndReload'),
+        )
+        if (!button) throw new Error('Missing confirmation')
+        if (mode === 'entity')
+          expect(
+            (
+              await updateSetlist(
+                { access: peer.access, session: env.session },
+                { setlistId: id, rev: 1, patch: { notes: 'Newer' } },
+              )
+            ).kind,
+          ).toBe('ok')
+        else if (mode === 'dependent')
+          await sibling.setlistEntries.update(childId, { localRev: 2, notes: 'Newer' })
+        else
+          await sibling.outbox.add({
+            ...env.session,
+            entityType: 'setlist',
+            entityId: id,
+            baseRevision: revision,
+            mutation: { op: 'put', body: { name: 'Newer' } },
+            opId: crypto.randomUUID(),
+            status: 'pending',
+            attempts: 0,
+            createdAt: 2,
+          })
+        const before = await outbox.toArray(),
+          parent = await setlists.get(id),
+          child = await setlistEntries.get(childId)
+        library.syncSummary = await readSyncSummary(handle.db, env.session)
+        button.click()
+        await vi.waitFor(() => {
+          expect(
+            sync.mock.calls.length > 0 ||
+              wrapper.get('[data-testid="sync-announcement"]').text() !== '',
+          ).toBe(true)
+        })
+        expect(await outbox.toArray()).toEqual(before)
+        expect(wrapper.get('[data-testid="sync-announcement"]').text()).toBe(
+          t('sync.rejected.actionFailed'),
+        )
+        expect(sync).not.toHaveBeenCalled()
+        expect(await setlists.get(id)).toEqual(parent)
+        expect(await setlistEntries.get(childId)).toEqual(child)
+        expect((await readSyncSummary(handle.db, env.session)).syncMeta.resyncRequired).toBe(false)
+      } finally {
+        wrapper.unmount()
+        env.close()
+      }
+    },
+  )
+
   it('compares the edit made during isolation and refuses a subsequent unseen revision', async () => {
     const env = await enrolledLibrary()
     try {
@@ -427,6 +540,7 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
         const seq = await outbox.add(failed)
         const { pinia, library, account } = seedStores({ failedEntries: [failed] })
         library.session = env.session
+        library.syncSummary = await readSyncSummary(handle.db, env.session)
         vi.spyOn(library, 'writeDeps').mockReturnValue({ access, session: env.session })
         const sync = vi.spyOn(account, 'syncNow')
         const wrapper = mount(SyncSection, {
@@ -722,9 +836,11 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
     library.lists = { songs: [makeSong()], tags: [], songTags: [] }
     library.syncSummary = {
       ownershipBlocked: false,
+      unsyncedCount: 1,
       pendingCount: 0,
       failedCount: 0,
       failedEntries: [],
+      discardFingerprints: new Map(),
       openConflicts: [makeConflict()],
       openConflictSnapshots: new Map([
         [

@@ -35,6 +35,7 @@ import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
 import { fitArrangementNameForBody } from './fit-name'
 import {
   entityKey,
+  isParentType,
   ownershipTables,
   ownsDatabase,
   ownsEntry,
@@ -42,6 +43,7 @@ import {
   portableBody,
   readIsolatedKeys,
   requireEnrollment,
+  strandedConflictKeys,
 } from './ownership'
 import { bodyOf, localRevOf, recordOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
 import { checkIdentity, failureOf, type WriteResult } from './writes'
@@ -84,18 +86,13 @@ export interface ClaimedPushOperation {
 }
 
 export interface PullApplyResult {
-  readonly kind: 'ok' | 'blocked-unsettled' | 'blocked-owner'
+  readonly kind: 'ok' | 'invalid-remote' | NonNullable<PullBarrier>
   readonly appliedCount: number
   readonly conflictCount: number
   readonly rebasedCount: number
 }
 
-export interface ReconcileResult {
-  readonly kind: 'ok' | 'blocked-unsettled' | 'blocked-owner'
-  readonly appliedCount: number
-  readonly conflictCount: number
-  readonly rebasedCount: number
-}
+export type ReconcileResult = PullApplyResult
 
 export type ConflictResolutionChoice =
   'keep-mine' | 'use-server' | 'save-as-new' | 'keep-deleted' | 'restore-mine'
@@ -215,7 +212,7 @@ export async function writeSyncMeta(
   })
 }
 
-type PullBarrier = 'blocked-owner' | 'blocked-unsettled' | null
+type PullBarrier = 'blocked-owner' | 'blocked-unsettled' | 'blocked-conflict' | null
 
 async function pullBarrier(
   db: Dexie,
@@ -224,8 +221,10 @@ async function pullBarrier(
   conflicts?: readonly ConflictRecord[],
   incoming?: readonly Pick<SnapshotItem, 'type' | 'id'>[],
 ): Promise<PullBarrier> {
-  if ((await readIsolatedKeys(db, owner, rows, conflicts, incoming)).size > 0)
-    return 'blocked-owner'
+  const comparisons = conflicts ?? (await libraryTables(db).conflicts.toArray())
+  const isolated = await readIsolatedKeys(db, owner, rows, comparisons, incoming)
+  if (isolated.size > 0) return 'blocked-owner'
+  if (strandedConflictKeys(rows, comparisons, isolated).size > 0) return 'blocked-conflict'
   return rows.some((row) => row.status !== 'failed' && row.attempts >= 1)
     ? 'blocked-unsettled'
     : null
@@ -263,10 +262,6 @@ type WireMutation = PushOperation['mutation']
 function parseMutation(raw: unknown): WireMutation | null {
   const parsed = MutationSchema.safeParse(raw)
   return parsed.success ? parsed.data : null
-}
-
-function isParentType(type: EntityType): boolean {
-  return type === 'song' || type === 'setlist' || type === 'tag'
 }
 
 function isolatedOperation(operation: PushOperation, keys: ReadonlySet<string>): boolean {
@@ -715,7 +710,7 @@ function parseIncoming<T extends SnapshotItem>(items: readonly T[]) {
   for (const item of items) {
     const parsedBody = parseServerBody(item.type, item.data)
     if (parsedBody === 'blocked-owner') return null
-    if (parsedBody === null) throw new Error('Invalid remote payload')
+    if (parsedBody === null) return 'invalid-remote' as const
     checked.push({ item, parsedBody })
   }
   return checked
@@ -1061,9 +1056,9 @@ export async function applyPullPage(
         meta !== null && page.libraryId === libraryId && barrier === null
           ? parseIncoming(page.items)
           : null
-      if (meta === null || incoming === null) {
+      if (meta === null || incoming === null || incoming === 'invalid-remote') {
         return {
-          kind: barrier ?? 'blocked-owner',
+          kind: barrier ?? (incoming === 'invalid-remote' ? 'invalid-remote' : 'blocked-owner'),
           appliedCount: 0,
           conflictCount: 0,
           rebasedCount: 0,
@@ -1414,6 +1409,51 @@ export async function computeDependentFingerprintInTx(
   return parts.join('|')
 }
 
+/** Consent covers exactly the work the discard can erase, not just the failed head. */
+export async function discardFingerprintInTx(
+  transaction: Transaction,
+  owner: LibrarySession,
+  entry: OutboxEntry,
+  isolated: ReadonlySet<string>,
+): Promise<string> {
+  const { entityType: type, entityId: id } = entry
+  if (!isEntityType(type) || isolated.has(entityKey(type, id))) throw new ResolutionChanged()
+  const [record, queue, conflicts] = await Promise.all([
+    transaction.table<RecordOfType[typeof type], string>(TABLE_OF[type]).get(id),
+    transaction
+      .table<OutboxEntry, number>('outbox')
+      .where('[entityType+entityId]')
+      .equals([type, id])
+      .toArray(),
+    transaction
+      .table<ConflictRecord, string>('conflicts')
+      .where('[entityType+entityId]')
+      .equals([type, id])
+      .toArray(),
+  ])
+  const children =
+    entry.baseRevision === null
+      ? await computeDependentFingerprintInTx(transaction, owner, type, id, isolated)
+      : ''
+  return JSON.stringify([
+    type,
+    id,
+    record && [localRevOf(record), record.revision, record.deletedAt],
+    queue.map((row) => [
+      row.seq,
+      row.opId,
+      row.status,
+      row.baseRevision,
+      row.attempts,
+      row.lastErrorCode,
+    ]),
+    conflicts
+      .filter((row) => row.status === 'open')
+      .map((row) => [row.id, row.remoteRevision, row.remoteDeleted, row.localUpdatedAt]),
+    children,
+  ])
+}
+
 /**
  * Non-destructive full-snapshot reconciliation for `410 CURSOR_EXPIRED`, `Discard` reload, or
  * `resyncRequired` (AM2, AM8, AM9, AM10, AM13). Preserves all local pending/failed outbox work,
@@ -1443,9 +1483,9 @@ export async function reconcileFullSnapshot(
 
       const barrier = await pullBarrier(db, allOutbox, owner, allConflicts, items)
       const incoming = meta !== null && barrier === null ? parseIncoming(items) : null
-      if (meta === null || incoming === null) {
+      if (meta === null || incoming === null || incoming === 'invalid-remote') {
         return {
-          kind: barrier ?? 'blocked-owner',
+          kind: barrier ?? (incoming === 'invalid-remote' ? 'invalid-remote' : 'blocked-owner'),
           appliedCount: 0,
           conflictCount: 0,
           rebasedCount: 0,
@@ -2351,18 +2391,17 @@ export async function retryFailedOutbox(
  */
 export async function discardFailedOutbox(
   deps: SyncActionDeps,
-  opIds?: readonly string[],
+  reviewed: ReadonlyMap<string, string>,
 ): Promise<WriteResult<number>> {
   const now = (deps.now ?? Date.now)()
   const work = async (): Promise<WriteResult<number>> => {
     const db = await checkIdentity(deps.access, deps.session)
     const tables = libraryTables(db)
     const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
-    const targetSet = opIds !== undefined ? new Set(opIds) : null
     const count = await db.transaction(
       'rw',
       [...entityTables, tables.outbox, tables.conflicts, tables.meta],
-      async () => {
+      async (transaction) => {
         const rows = await tables.outbox.orderBy('seq').toArray()
         const meta = await readSyncMetaInTx(db, deps.session)
         if (meta === null) throw new Error('Sync ownership unavailable')
@@ -2375,9 +2414,13 @@ export async function discardFailedOutbox(
           if (row.seq === undefined || isolated.has(entityKey(row.entityType, row.entityId)))
             continue
           if (row.status !== 'failed' || row.lastErrorCode === 'CONFLICT') continue
-          if (targetSet !== null && !targetSet.has(row.opId)) continue
+          const expected = reviewed.get(row.opId)
+          if (expected === undefined) continue
+          if (expected !== (await discardFingerprintInTx(transaction, deps.session, row, isolated)))
+            throw new ResolutionChanged()
           targets.push(row)
         }
+        if (targets.length !== reviewed.size) throw new ResolutionChanged()
 
         const clearEntityWork = async (t: EntityType, id: string): Promise<void> => {
           if (isolated.has(entityKey(t, id))) throw new Error('Sync ownership unavailable')
@@ -2475,6 +2518,11 @@ export async function discardFailedOutbox(
       ? await work()
       : await locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work)
   } catch (error: unknown) {
+    if (
+      error instanceof ResolutionChanged ||
+      (error as { inner?: unknown } | null)?.inner instanceof ResolutionChanged
+    )
+      return { kind: 'changed' }
     return failureOf(error)
   }
 }

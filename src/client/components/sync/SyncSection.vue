@@ -34,7 +34,11 @@ const library = useLibraryStore()
 const readiness = useReadinessStore()
 
 const actionAnnouncement = ref<string | null>(null)
-const pendingDiscard = ref<OutboxEntry | null>(null)
+interface DiscardReview {
+  readonly entry: OutboxEntry
+  readonly fingerprint: string | undefined
+}
+const pendingDiscard = ref<DiscardReview | null>(null)
 const workingOpId = ref<string | null>(null)
 
 const openConflicts = computed(() => orderConflicts(library.syncSummary?.openConflicts ?? []))
@@ -44,6 +48,7 @@ const setlistsById = computed(() => library.syncSummary?.setlistsById ?? new Map
 const rejectedItems = computed(() =>
   failedEntries.value.map((entry) => ({
     entry,
+    fingerprint: library.syncSummary?.discardFingerprints.get(entry.opId),
     info: rejectedItemInfo(entry, library.songsById, setlistsById.value),
   })),
 )
@@ -150,13 +155,13 @@ const showBackupShortcut = computed(
 )
 
 const discardBody = computed(() =>
-  pendingDiscard.value?.baseRevision === null
+  pendingDiscard.value?.entry.baseRevision === null
     ? t('sync.rejected.discardBodyLocal')
     : t('sync.rejected.discardBodySynced'),
 )
 
 const discardConfirmLabel = computed(() =>
-  pendingDiscard.value?.baseRevision === null
+  pendingDiscard.value?.entry.baseRevision === null
     ? t('action.deleteLocalCopy')
     : t('action.discardAndReload'),
 )
@@ -167,8 +172,8 @@ watch(discardOpen, (open) => {
   if (!open) pendingDiscard.value = null
 })
 
-function askDiscard(entry: OutboxEntry): void {
-  pendingDiscard.value = entry
+function askDiscard({ entry, fingerprint }: DiscardReview): void {
+  pendingDiscard.value = { entry, fingerprint }
   discardOpen.value = true
 }
 
@@ -189,7 +194,10 @@ function jumpToBackup(): void {
   heading.focus()
 }
 
-async function recoverFailed(entry: OutboxEntry, action: 'retry' | 'discard'): Promise<void> {
+async function recoverFailed(
+  entry: OutboxEntry,
+  action: 'retry' | { fingerprint: string },
+): Promise<void> {
   if (storageBlocked.value || workingOpId.value !== null) return
   const deps = library.writeDeps()
   if (deps === null || !sameOwner(deps.session, entry)) {
@@ -199,8 +207,10 @@ async function recoverFailed(entry: OutboxEntry, action: 'retry' | 'discard'): P
   workingOpId.value = entry.opId
   actionAnnouncement.value = null
   try {
-    const update = action === 'retry' ? retryFailedOutbox : discardFailedOutbox
-    const res = await update(deps, [entry.opId])
+    const res =
+      action === 'retry'
+        ? await retryFailedOutbox(deps, [entry.opId])
+        : await discardFailedOutbox(deps, new Map([[entry.opId, action.fingerprint]]))
     if (!sameOwner(library.session, entry)) return
     if (res.kind === 'ok' && res.value > 0) {
       if (readiness.online) void account.syncNow()
@@ -214,9 +224,13 @@ async function recoverFailed(entry: OutboxEntry, action: 'retry' | 'discard'): P
 }
 
 async function confirmDiscard(): Promise<void> {
-  const entry = pendingDiscard.value
+  const pending = pendingDiscard.value
   pendingDiscard.value = null
-  if (entry !== null) await recoverFailed(entry, 'discard')
+  if (!pending?.fingerprint) {
+    actionAnnouncement.value = t('sync.rejected.actionFailed')
+    return
+  }
+  await recoverFailed(pending.entry, { fingerprint: pending.fingerprint })
 }
 </script>
 
@@ -366,7 +380,7 @@ async function confirmDiscard(): Promise<void> {
                 class="min-h-11"
                 :disabled="storageBlocked || workingOpId !== null"
                 data-testid="sync-rejected-discard"
-                @click="askDiscard(item.entry)"
+                @click="askDiscard(item)"
               >
                 {{
                   item.entry.baseRevision === null

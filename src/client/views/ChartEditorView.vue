@@ -49,7 +49,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { documentTitle, documentTitleFor, format, t, type CopyKey } from '@/copy'
 import type { LibrarySession } from '@/db/library/access'
 import { addArrangementFrom, saveChart, type ChartTarget } from '@/db/library/operations'
-import { readArrangement, readSong } from '@/db/library/live'
+import { canExportDraft, readArrangement, readSong } from '@/db/library/live'
 import { localRevOf } from '@/db/library/records'
 import { Autosave, type AutosaveState, type Timers } from '@/editor/autosave'
 import { EDITOR_TIMERS } from '@/editor/timers'
@@ -180,6 +180,7 @@ const assertive = ref<string | null>(null)
 const recovery = ref<Recovery | null>(null)
 /** Kept text for a song deleted since: the missing-song screen still offers it (Sol R7). */
 const orphan = ref<Recovery | null>(null)
+const exportFailed = ref(false)
 const inert = ref(false)
 /**
  * The sessions whose copy is being saved: a second press makes no second copy (Neon R2), and only
@@ -327,10 +328,39 @@ function unavailableReason(source: string): CopyKey {
     : 'editor.visualUnavailable'
 }
 
-function exportCopy(): Promise<void> {
-  // The title as last read: a song deleted elsewhere still exports under its name.
-  saveFile(chartCopy(binding.value?.title ?? '', binding.value?.session.text ?? text.value))
-  return Promise.resolve()
+// A kept draft can be restored onto a sibling after the original disappears. Its source
+// stays the original (including a first draft with no ID) until the conflict is resolved.
+function draftSource(bound: Binding): string | null {
+  return conflict.value !== null && bound.restoredBase !== null
+    ? bound.restoredBase.arrangementId
+    : bound.arrangementId
+}
+
+async function exportDraft(draft: Binding | Recovery): Promise<boolean> {
+  const deps = library.writeDepsFor(draft.owner)
+  const id = 'session' in draft ? draftSource(draft) : draft.arrangementId
+  const source = 'session' in draft ? draft.session.text : draft.text
+  const title = draft.title
+  exportFailed.value = false
+  const allowed =
+    deps !== null &&
+    (await canExportDraft(deps.access, deps.session, draft.songId, id).catch(() => false))
+  if (draft !== binding.value && draft !== orphan.value) return false
+  if (!allowed || !library.writeDepsFor(draft.owner)) {
+    exportFailed.value = true
+    return false
+  }
+  try {
+    saveFile(chartCopy(title, source))
+    return true
+  } catch {
+    exportFailed.value = true
+    return false
+  }
+}
+
+function exportCopy(): void {
+  if (binding.value !== null) void exportDraft(binding.value)
 }
 
 /** The session takes changes only while nothing holds it. */
@@ -435,7 +465,7 @@ function bind(): void {
     hasUnsaved: () => atRisk(bound),
     risk: () => riskOf(bound),
     title: () => bound.title,
-    exportCopy,
+    exportCopy: () => (binding.value === bound ? exportDraft(bound) : Promise.resolve(false)),
     setInert: (value) => {
       bound.holds.switching = value
       applyHolds(bound)
@@ -449,7 +479,7 @@ function bind(): void {
         kind: r === 'conflict' ? 'conflict' : 'unsaved',
         songId: bound.songId,
         songTitle: bound.title,
-        arrangementId: bound.arrangementId,
+        arrangementId: draftSource(bound),
         text: text.value,
       }
     },
@@ -519,6 +549,8 @@ function arrangementFor(query: unknown): string | null {
 
 function unbind(): void {
   cancelParse()
+  exportFailed.value = false
+  orphan.value = null
   heldFor = null
   deferredCopy = null
   binding.value?.dispose()
@@ -688,7 +720,7 @@ async function saveCopy(bound: Binding): Promise<void> {
   const source = bound.session.text
   const result = await addArrangementFrom(deps, {
     songId: bound.songId,
-    sourceId: bound.arrangementId,
+    sourceId: draftSource(bound),
     name,
     source,
   })
@@ -771,11 +803,8 @@ function findOrphan(): void {
   const gone = detail.value !== undefined && detail.value.song === null
   orphan.value = !gone || session === null ? null : (recoveriesOf(session, songId.value)[0] ?? null)
 }
-function exportOrphan(): void {
-  const kept = orphan.value
-  if (kept !== null) saveFile(chartCopy(kept.title, kept.text))
-}
 function discardOrphan(): void {
+  exportFailed.value = false
   if (orphan.value !== null) forget(orphan.value)
   findOrphan()
 }
@@ -1243,6 +1272,7 @@ async function chooseArrangement(id: string): Promise<void> {
     class="mx-auto max-w-6xl"
   >
     <LibraryGate>
+      <Alert v-if="exportFailed" role="alert" variant="destructive">{{ t('export.failed') }}</Alert>
       <template v-if="detail !== undefined">
         <div v-if="song === null && binding === null" class="flex flex-col gap-4">
           <h1
@@ -1257,7 +1287,7 @@ async function chooseArrangement(id: string): Promise<void> {
             <div class="col-start-2 flex flex-col gap-2">
               <span>{{ format('editor.recoveryDeleted', { title: orphan.title }) }}</span>
               <span class="flex flex-wrap gap-2">
-                <Button data-testid="export-orphan" @click="exportOrphan">{{
+                <Button data-testid="export-orphan" @click="exportDraft(orphan)">{{
                   t('action.exportCopy')
                 }}</Button>
                 <Button variant="outline" data-testid="discard-orphan" @click="discardOrphan">{{

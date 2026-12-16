@@ -6,7 +6,7 @@ import { libraryTables, type SongRecord } from '../records'
 
 import { ACCOUNT_LOCK } from './access'
 import type { WriteDeps } from './operations'
-import { ownsRecord, readEditableWork, requireEnrollment } from './ownership'
+import { entityKey, ownsRecord, readEditableWork, requireEnrollment } from './ownership'
 import { BACKUP_PREFERENCE_KEYS, PREFERENCE_SCHEMAS } from './preferences'
 import { bodyOf, localRevOf, recordOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
 import { checkIdentity, failureOf, writeQueuedEdit, type WriteResult } from './writes'
@@ -14,6 +14,12 @@ import { checkIdentity, failureOf, writeQueuedEdit, type WriteResult } from './w
 class RestoreChanged extends Error {
   override readonly name = 'Changed'
 }
+
+class PendingChild extends RestoreChanged {}
+
+type RestoreResult =
+  | Exclude<WriteResult<void>, { kind: 'changed' }>
+  | { readonly kind: 'changed'; readonly reason?: 'pending-child' }
 
 class RestoreInvalid extends Error {
   override readonly name = 'Invalid'
@@ -76,7 +82,7 @@ function verifyTombstoned<T extends { readonly deletedAt: number | null }>(
 export async function restoreBackup(
   deps: WriteDeps,
   plan: BackupRestoreCommitPlan,
-): Promise<WriteResult<void>> {
+): Promise<RestoreResult> {
   const now = (deps.now ?? Date.now)()
   const newId = deps.newId ?? (() => crypto.randomUUID())
 
@@ -253,10 +259,15 @@ export async function restoreBackup(
         }
 
         // 3. Shared writer matching `writes.ts` validation, lineage, and outbox coalescing.
-        const editable = await readEditableWork(transaction, deps.session)
+        const deleting = new Set<string>()
+        for (const type of Object.keys(TABLE_OF) as EntityType[]) {
+          for (const item of plan.deletes[TABLE_OF[type]]) deleting.add(entityKey(type, item.id))
+        }
+        const editable = await readEditableWork(transaction, deps.session, undefined, deleting)
         if (plan.mode === 'replace' && editable.partialBackup !== pre.partialBackup) {
           throw new RestoreChanged('Backup coverage changed')
         }
+        if (editable.losesPrerequisite) throw new PendingChild('Pending child work')
 
         async function commitEntity<T extends EntityType>(
           type: T,
@@ -551,11 +562,14 @@ export async function restoreBackup(
       ? work()
       : locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work))
   } catch (error: unknown) {
-    if (error instanceof RestoreChanged) return { kind: 'changed' }
-    if (error instanceof RestoreInvalid) return { kind: 'invalid' }
     const inner = (error as { inner?: unknown } | null)?.inner
-    if (inner instanceof RestoreChanged) return { kind: 'changed' }
-    if (inner instanceof RestoreInvalid) return { kind: 'invalid' }
+    if (error instanceof PendingChild || inner instanceof PendingChild) {
+      return { kind: 'changed', reason: 'pending-child' }
+    }
+    if (error instanceof RestoreChanged || inner instanceof RestoreChanged)
+      return { kind: 'changed' }
+    if (error instanceof RestoreInvalid || inner instanceof RestoreInvalid)
+      return { kind: 'invalid' }
     return failureOf(error)
   }
 }

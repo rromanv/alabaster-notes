@@ -1,6 +1,12 @@
 import type { Dexie, Transaction } from 'dexie'
 
-import { EntityTypeSchema, RESERVED_BODY_KEYS, type EntityType } from '../../../shared/entities'
+import {
+  ENTITY_BODY_SCHEMAS,
+  EntityTypeSchema,
+  RESERVED_BODY_KEYS,
+  type EntityType,
+} from '../../../shared/entities'
+import { MutationSchema } from '../../../shared/mutations'
 import { readBootstrapRecord } from '../library-status'
 import { isValidLibraryId, libraryDbName } from '../names'
 import { libraryTables, type ConflictRecord, type OutboxEntry } from '../records'
@@ -206,37 +212,130 @@ export async function readIsolatedKeys(
   return isolated
 }
 
+export function isParentType(type: string): boolean {
+  return type === 'song' || type === 'setlist' || type === 'tag'
+}
+
+/** Earlier clients could fail an operation as conflicted without a usable comparison. */
+export function strandedConflictKeys(
+  rows: readonly OutboxEntry[],
+  conflicts: readonly ConflictRecord[],
+  isolated: ReadonlySet<string>,
+): Set<string> {
+  const stranded = new Set<string>()
+  for (const row of rows) {
+    if (row.status !== 'failed' || row.lastErrorCode !== 'CONFLICT') continue
+    const key = entityKey(row.entityType, row.entityId)
+    if (!isolated.has(key)) stranded.add(key)
+  }
+  if (stranded.size === 0) return stranded
+  for (const conflict of conflicts) {
+    const key = entityKey(conflict.entityType, conflict.entityId)
+    if (conflict.status !== 'open' || !stranded.has(key)) continue
+    const type = EntityTypeSchema.safeParse(conflict.entityType)
+    if (!type.success) continue
+    const schema = ENTITY_BODY_SCHEMAS[type.data]
+    if (
+      (conflict.localDeleted === true || schema.safeParse(conflict.local).success) &&
+      (conflict.remoteDeleted === true || schema.safeParse(conflict.remote).success)
+    )
+      stranded.delete(key)
+  }
+  return stranded
+}
+
+/** An unsent parent create must survive every child put that the same write won't replace.
+ * Include earlier physical rows and children already tombstoned in a previous transaction. */
+async function wouldLosePrerequisite(
+  transaction: Transaction,
+  owner: LibrarySession,
+  rows: readonly OutboxEntry[],
+  isolated: ReadonlySet<string>,
+  pending: ReadonlyMap<string, number>,
+  deleting: ReadonlySet<string>,
+): Promise<boolean> {
+  const creates = new Set<string>()
+  const parents = new Set<string>()
+  for (const row of rows) {
+    // The arrangement referenced by a setlist entry is not a server prerequisite.
+    if (!isParentType(row.entityType) || row.baseRevision !== null) continue
+    const key = entityKey(row.entityType, row.entityId)
+    if (row.seq === undefined || !deleting.has(key) || pending.get(key) !== row.seq) continue
+    if (MutationSchema.safeParse(row.mutation).data?.op === 'put') {
+      creates.add(key)
+      parents.add(row.entityType)
+    }
+  }
+  if (parents.size === 0) return false
+
+  for (const row of rows) {
+    const type = row.entityType
+    if (type !== 'arrangement' && type !== 'songTag' && type !== 'setlistEntry') continue
+    const key = entityKey(type, row.entityId)
+    if (row.seq !== undefined && deleting.has(key) && pending.get(key) === row.seq) continue
+    const links = references[type].filter(([parent]) => parents.has(parent))
+    if (!links.length) continue
+    // Never infer a link from disputed work. Use the owned local record (even a tombstone),
+    // or conservatively protect that parent type if the relationship can't be verified.
+    const mutation = isolated.has(key) ? undefined : MutationSchema.safeParse(row.mutation).data
+    if (mutation?.op === 'delete') continue
+    let source = mutation?.body
+    if (mutation === undefined) {
+      const record = await transaction
+        .table<RecordOfType[typeof type], string>(TABLE_OF[type])
+        .get(row.entityId)
+      if (record && ownsRecord(record, owner.libraryId)) source = record
+    }
+    for (const [parent, field] of links) {
+      const id =
+        typeof source === 'object' && source !== null
+          ? (source as Record<string, unknown>)[field]
+          : null
+      if (typeof id !== 'string' || id === '' || creates.has(entityKey(parent, id))) return true
+    }
+  }
+  return false
+}
+
 /** Capture the original queue before a write can change a reference or tombstone. */
 export async function readEditableWork(
   transaction: Transaction,
   owner: LibrarySession,
   targets?: readonly [EntityType, string][],
+  deleting: ReadonlySet<string> = new Set(),
 ) {
   const pending = new Map<string, number>()
   const open = new Map<string, ConflictRecord>()
-  if (targets?.length === 0) return { pending, open, partialBackup: false }
+  const empty = { pending, open, partialBackup: false, losesPrerequisite: false }
+  if (targets?.length === 0) return empty
+  // A deleted parent can have queued children outside the live write set.
+  const scope = targets?.some(
+    ([type, id]) => isParentType(type) && deleting.has(entityKey(type, id)),
+  )
+    ? undefined
+    : targets
   const outbox = transaction.table<OutboxEntry, number>('outbox')
   const conflicts = transaction.table<ConflictRecord, string>('conflicts')
   const index = '[entityType+entityId]'
   const [rows, active] = await Promise.all([
-    targets === undefined
+    scope === undefined
       ? outbox.toArray()
       : outbox
           .where(index)
-          .anyOf([...targets])
+          .anyOf([...scope])
           .toArray(),
-    (targets === undefined
+    (scope === undefined
       ? conflicts.where('status').equals('open')
       : conflicts
           .where(index)
-          .anyOf([...targets])
+          .anyOf([...scope])
           .filter((row) => row.status === 'open')
     ).toArray(),
   ])
-  if (rows.length === 0 && active.length === 0) return { pending, open, partialBackup: false }
+  if (rows.length === 0 && active.length === 0) return empty
 
   // A child can inherit isolation from work outside the write set. Root entities cannot.
-  const isolated = targets?.some(([type]) => references[type].length > 0)
+  const isolated = scope?.some(([type]) => references[type].length > 0)
     ? await readIsolatedKeys(transaction, owner)
     : await readIsolatedKeys(transaction, owner, rows, active)
   // A retried head may also be unsent. Only the physical tail can absorb another edit.
@@ -251,5 +350,10 @@ export async function readEditableWork(
     const key = entityKey(conflict.entityType, conflict.entityId)
     if (!isolated.has(key) && !open.has(key)) open.set(key, conflict)
   }
-  return { pending, open, partialBackup: isolated.size > 0 }
+  const losesPrerequisite =
+    scope === undefined &&
+    deleting.size > 0 &&
+    (await wouldLosePrerequisite(transaction, owner, rows, isolated, pending, deleting))
+  const partialBackup = isolated.size > 0 || strandedConflictKeys(rows, active, isolated).size > 0
+  return { pending, open, partialBackup, losesPrerequisite }
 }

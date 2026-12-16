@@ -811,10 +811,7 @@ export class AccountRuntime {
       const record = ownsDatabase(db, profile) ? await readBootstrapRecord(db, profile) : null
       const counts = record === null ? null : await readLibraryCounts(db)
       const summary = record === null ? null : await readSyncSummary(db, profile)
-      const outbox =
-        summary === null
-          ? await readOutboxCount(db, profile)
-          : summary.pendingCount + summary.failedCount + summary.openConflicts.length
+      const outbox = summary === null ? await readOutboxCount(db, profile) : summary.unsyncedCount
       if (
         generation !== this.#generation ||
         library.db !== db ||
@@ -917,7 +914,7 @@ export class AccountRuntime {
       this.#state.pendingCount = summary.pendingCount
       this.#state.failedCount = summary.failedCount
       this.#state.conflictCount = summary.openConflicts.length
-      this.#state.outbox = summary.pendingCount + summary.failedCount + summary.openConflicts.length
+      this.#state.outbox = summary.unsyncedCount
       this.#state.lastSyncedAt = summary.syncMeta.lastSyncedAt
       this.#state.syncRetryAfterAt = this.#retryDeadline(summary.syncMeta.nextRetryAt)
       this.#state.pullIncomplete = summary.syncMeta.pullIncomplete
@@ -1144,6 +1141,15 @@ export class AccountRuntime {
     this.#state.syncError = 'server-error'
   }
 
+  /** An invalid page or missing comparison needs manual recovery, not a storage reset. */
+  #stopInvalidSync(signal: AbortSignal, owner: SyncOwner): void {
+    if (isAborted(signal) || !this.#currentOwner(owner)) return
+    this.#stopped = true
+    this.#clearRetryTimer()
+    this.#state.syncPhase = 'error'
+    this.#state.syncError = 'server-error'
+  }
+
   async #activeOwner(owner: SyncOwner): Promise<boolean> {
     if (!this.#currentOwner(owner)) return false
     let active: Profile | null
@@ -1327,6 +1333,7 @@ export class AccountRuntime {
     try {
       const barrier = await readPullBarrier(db, owner)
       if (barrier === 'blocked-owner') this.#stopOwnership(owner)
+      if (barrier === 'blocked-conflict') this.#stopInvalidSync(signal, owner)
       if (barrier !== null) return 'stopped'
     } catch (error) {
       this.#syncStorageFailure(signal, owner, error)
@@ -1378,8 +1385,9 @@ export class AccountRuntime {
       return 'paused'
     }
     if (download.kind !== 'complete') {
-      if (download.kind === 'invalid' && download.ownershipBlocked) {
-        this.#stopOwnership(owner)
+      if (download.kind === 'invalid') {
+        if (download.ownershipBlocked) this.#stopOwnership(owner)
+        else this.#stopInvalidSync(signal, owner)
         return 'stopped'
       }
       if (download.kind === 'stopped') {
@@ -1433,6 +1441,8 @@ export class AccountRuntime {
       }
       if (committed.kind === 'aborted') return 'stopped'
       if (committed.value.kind === 'blocked-owner') this.#stopOwnership(owner)
+      if (committed.value.kind === 'blocked-conflict' || committed.value.kind === 'invalid-remote')
+        this.#stopInvalidSync(signal, owner)
       if (committed.value.kind !== 'ok') return 'stopped'
       // Sol R2 #3: If a post-discard edit was rebased and unblocked, schedule an immediate push continuation!
       return committed.value.rebasedCount > 0 ? 'continue' : 'ok'
@@ -1762,6 +1772,10 @@ export class AccountRuntime {
           this.#stopOwnership(owner)
           return
         }
+        if (barrier === 'blocked-conflict') {
+          this.#stopInvalidSync(signal, owner)
+          return
+        }
         this.#state.syncPhase = 'idle'
         return
       }
@@ -1877,6 +1891,13 @@ export class AccountRuntime {
         if (applyRes.kind === 'aborted') return
         if (applyRes.value.kind === 'blocked-owner') {
           this.#stopOwnership(owner)
+          return
+        }
+        if (
+          applyRes.value.kind === 'blocked-conflict' ||
+          applyRes.value.kind === 'invalid-remote'
+        ) {
+          this.#stopInvalidSync(signal, owner)
           return
         }
         if (applyRes.value.kind === 'blocked-unsettled') {

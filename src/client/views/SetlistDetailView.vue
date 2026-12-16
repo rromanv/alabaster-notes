@@ -226,6 +226,10 @@ function perform(target: string | null): void {
 }
 
 function requestStart(event: MouseEvent, target: string | null = null): void {
+  if (detail.value?.incomplete) {
+    blockStart('setlist.check.unavailable')
+    return
+  }
   if (!(event.currentTarget instanceof HTMLElement) || !summary.value.usable) return
   launchError.value = null
   if (!summary.value.missing && !summary.value.archived) {

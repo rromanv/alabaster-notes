@@ -63,7 +63,7 @@ function editor(
         ? Promise.reject(new Error('unreadable'))
         : Promise.resolve(state.stored),
     title: () => 'Luz',
-    exportCopy: () => Promise.resolve(),
+    exportCopy: () => Promise.resolve(true),
     setInert: (inert) => {
       state.inert = inert
     },

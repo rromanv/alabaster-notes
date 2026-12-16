@@ -812,6 +812,11 @@ export function addArrangementFrom(
   return run(deps, async (context, newId) => {
     if (input.source.length > LIMITS.chartSource) context.invalid()
     const song = await context.live('song', input.songId)
+    if (input.sourceId) {
+      const source = await context.get('arrangement', input.sourceId)
+      if (source && (!ownsRecord(source, context.libraryId) || source.songId !== song.id))
+        context.changed()
+    }
     await context.verifySources([
       { type: 'song', id: song.id },
       ...(input.sourceId ? [{ type: 'arrangement' as const, id: input.sourceId }] : []),
@@ -848,6 +853,7 @@ export function unifyArtistSpelling(
   deps: WriteDeps,
   variantSpellings: readonly string[],
   canonicalRaw: string,
+  reviewedIds: readonly string[] = [],
 ): Promise<WriteResult<UnifyArtistResult>> {
   return run(deps, async (context) => {
     const canonical = canonicalRaw.trim()
@@ -867,13 +873,25 @@ export function unifyArtistSpelling(
     const songById = new Map(liveSongs.map((song) => [song.id, song]))
     const liveArrangements = await context.liveAll('arrangement')
 
+    // A canonical spelling can come from a record that needs no change itself. Include
+    // those sources and the reviewed IDs even if a participant changed since preview.
+    const participants = new Set(reviewedIds)
+    const candidates = new Map<ArrangementRecord, readonly string[]>()
+    for (const arrangement of liveArrangements) {
+      if (!songById.has(arrangement.songId)) continue
+      const artists = readHeader(arrangement.source).artists
+      if (artists.some((artist) => variants.has(artist.trim()) || artist.trim() === canonical)) {
+        participants.add(arrangement.id)
+        candidates.set(arrangement, artists)
+      }
+    }
+    await context.verifySources([...participants].map((id) => ({ type: 'arrangement', id })))
+
     let updatedArrangementCount = 0
     let skippedCount = 0
     const touchedSongIds = new Set<string>()
 
-    for (const arrangement of liveArrangements) {
-      if (!songById.has(arrangement.songId)) continue
-      const artists = readHeader(arrangement.source).artists
+    for (const [arrangement, artists] of candidates) {
       const matchingIndices: number[] = []
       let hasCanonical = false
       for (let i = 0; i < artists.length; i += 1) {
@@ -978,6 +996,12 @@ export function unifyTagSpelling(
     for (const tag of mergeList) {
       linksByTag.set(tag.id, await context.liveBy('songTag', 'tagId', tag.id))
     }
+    await context.verifySources([
+      ...[...new Set([...tagIds, ...mergeMap.keys()])].map((id) => ({ type: 'tag' as const, id })),
+      ...[...linksByTag.values()].flatMap((links) =>
+        links.map(({ id }) => ({ type: 'songTag' as const, id })),
+      ),
+    ])
 
     const rankOf = (tag: TagRecord): number => {
       if (tag.label === canonical) return 2

@@ -23,6 +23,7 @@ import { LIMITS } from '../../../shared/limits'
 const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{
   songIds: readonly string[]
+  targetsHidden?: boolean
   existingTags: readonly string[]
   returnFocus?: () => HTMLElement | null
 }>()
@@ -82,7 +83,7 @@ async function focusInput(): Promise<void> {
 }
 
 async function onSubmit(): Promise<void> {
-  if (readiness.resuming || saving.value) return
+  if (!open.value || readiness.resuming || saving.value || props.targetsHidden) return
   fieldError.value = null
   formError.value = null
 
@@ -167,12 +168,12 @@ async function onSubmit(): Promise<void> {
         </div>
 
         <p
-          v-if="formError"
+          v-if="formError || targetsHidden"
           role="alert"
           class="text-sm text-destructive"
           data-testid="bulk-tag-error"
         >
-          {{ formError }}
+          {{ targetsHidden ? t('library.search.changed') : formError }}
         </p>
 
         <DialogFooter>
@@ -181,7 +182,7 @@ async function onSubmit(): Promise<void> {
           </Button>
           <Button
             type="submit"
-            :disabled="readiness.resuming || saving"
+            :disabled="!open || readiness.resuming || saving || targetsHidden"
             data-testid="bulk-tag-submit"
           >
             {{ t('action.addTag') }}

@@ -273,10 +273,14 @@ export async function runWrite<T>(
         }
         value = await operation(context)
         inside()
-        const targets = [...queue.values()]
-          .filter((entry) => entry.kind !== 'touch')
-          .map((entry): [EntityType, string] => [entry.type, entry.record.id])
-        const editable = await readEditableWork(transaction, session, targets)
+        const targets: [EntityType, string][] = []
+        const deleting = new Set<string>()
+        for (const [key, entry] of queue) {
+          if (entry.kind !== 'touch') targets.push([entry.type, entry.record.id])
+          if (entry.kind === 'delete') deleting.add(key)
+        }
+        const editable = await readEditableWork(transaction, session, targets, deleting)
+        if (editable.losesPrerequisite) throw new Changed('Pending child work')
         for (const entry of queue.values()) await flush(entry)
 
         async function flush(entry: Queued): Promise<void> {
