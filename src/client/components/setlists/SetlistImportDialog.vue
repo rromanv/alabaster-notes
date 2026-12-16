@@ -19,6 +19,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { format, formatPlural, t } from '@/copy'
 import type { LocalImportSnapshot } from '@/db/library/live'
 import { importSetlistBundle } from '@/db/library/setlist-operations'
+import { isSetlistHelperFilename } from '@/import/file-types'
 import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
 import {
@@ -32,7 +33,6 @@ import {
 } from '@/setlists/bundle'
 import {
   buildSetlistHelperCommitPlan,
-  isSetlistHelperFilename,
   parseSetlistHelperFile,
   previewSetlistHelperImport,
   SetlistHelperError,

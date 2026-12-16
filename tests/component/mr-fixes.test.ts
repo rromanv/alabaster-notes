@@ -457,7 +457,7 @@ describe('round 1 review fixes (PR #10)', () => {
     )
     expect(region.hasAttribute('aria-labelledby')).toBe(false)
     const input = app.wrapper.get<HTMLInputElement>('[data-testid="import-files"]')
-    const bad = new File(['x'], 'notes.pdf', { type: 'application/pdf' })
+    const bad = new File(['x'], 'notes.bin', { type: 'application/octet-stream' })
     Object.defineProperty(input.element, 'files', { value: [bad], configurable: true })
     await input.trigger('change')
     await waitForFilesRead(app)
@@ -1220,16 +1220,16 @@ describe('multi-file ZIP chart import in ImportView', () => {
       .spyOn(zipMod, 'openHardenedZipFile')
       .mockRejectedValue(new zipMod.ZipChunkLoadError())
     try {
-      const loosePdfs = Array.from(
+      const unsupported = Array.from(
         { length: MAX_REJECTION_ITEMS },
-        (_, i) => new File(['%PDF'], `loose-${i}.pdf`, { type: 'application/pdf' }),
+        (_, i) => new File(['sample'], `loose-${i}.bin`, { type: 'application/octet-stream' }),
       )
       const failingZips = [
         new File([manyPdfsBuf], 'fail-1.zip', { type: 'application/zip' }),
         new File([manyPdfsBuf], 'fail-2.zip', { type: 'application/zip' }),
       ]
       Object.defineProperty(input.element, 'files', {
-        value: [...loosePdfs, ...failingZips],
+        value: [...unsupported, ...failingZips],
         configurable: true,
       })
       await input.trigger('change')

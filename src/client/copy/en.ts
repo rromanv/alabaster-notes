@@ -345,9 +345,19 @@ export const proposed = {
   'action.editChartText': 'Edit Chart Text',
   'action.useSuggestion': 'Use “{value}” as the {field}',
   'import.title': 'Import Charts',
-  'import.intro':
-    'Choose chart files or ZIP files, or paste a chart. You’ll review each one before anything is saved.',
-  'import.filesLabel': 'Chart files or ZIP files',
+  'import.intro': 'Choose files, take a photo, or paste text. Review each chart before saving.',
+  'import.filesLabel': 'Files: text, ChordPro, OnSong, ZIP, images, or PDFs',
+  'import.fileHint':
+    'You may need a connection to load the PDF reader the first time. Scan support for images and scanned PDFs downloads only if you confirm.',
+  'import.pasteAction': 'Paste text',
+  'import.cameraFallback':
+    'No photo was added. You can choose an existing image, PDF, or chart file instead.',
+  'import.route.scans': 'Images and PDFs go to the scan section below. Check their status there.',
+  'import.route.charts': 'Check the chart import list below for files to review or any notices.',
+  'import.route.mixed':
+    'Images and PDFs go to the scan section here. Check below it for the other files.',
+  'import.route.busy':
+    'Scanning is busy, so images and PDFs weren’t added. Choose them again when it finishes. If you chose other files, check below for them.',
   'import.reading': 'Reading files…',
   'import.readyCount.one': '1 chart ready to review.',
   'import.readyCount.other': '{count} charts ready to review.',
@@ -421,7 +431,10 @@ export const proposed = {
   'import.flag.tooLarge':
     'This chart is too large to save as shown. Shorten the chart text or arrangement name.',
   'import.rejected': 'Not imported',
-  'import.reject.type': '{name}: this kind of file can’t be imported yet.',
+  'import.reject.type':
+    '{name}: this file type can’t be imported here. Use ChordPro, OnSong, or plain text, or choose an image or PDF directly.',
+  'import.reject.setlistHelper':
+    '{name}: CSV and HTML files aren’t imported as charts. For a Setlist Helper export, use Setlists → Import Setlist.',
   'import.reject.unreadable':
     '{name}: this file couldn’t be read as text. Save it as UTF-8 text and try again.',
   'import.reject.tooLarge': '{name}: this chart is too large to import.',
@@ -459,6 +472,8 @@ export const proposed = {
   'import.rejectMore.empty': '{name}: {count} more files are empty.',
   'import.rejectMore.other': '{name}: {count} more files weren’t imported.',
   'import.rejectMore.loose': '{count} more files weren’t imported.',
+  'import.rejectMore.setlistHelper':
+    '{count} more CSV or HTML files weren’t imported as charts. For Setlist Helper exports, use Setlists → Import Setlist.',
   'import.rejectMore.looseTooMany': '{count} more charts are over the {max}-chart limit.',
   'import.rejectMore.looseTooManyZips': '{count} more ZIP files are over the {max}-ZIP limit.',
   'import.rejectMore.looseZipLoadFailed':
