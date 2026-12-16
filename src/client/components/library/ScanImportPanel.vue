@@ -23,6 +23,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { currentLocale, format, formatNumber, t, type CopyKey } from '@/copy'
 import type { Flag } from '@/import/convert'
 import { ocrFlagsFromTokens } from '@/import/ocr/align'
+import { bounded, checkAbort } from '@/import/ocr/guard'
 import { TempAssetRegistry } from '@/import/ocr/temp-registry'
 import {
   MAX_PDF_PAGES,
@@ -58,6 +59,11 @@ export interface AcceptedScanEntry extends ReviewEntry {
   readonly ocrFlags?: readonly Flag[]
 }
 
+interface FileSelection {
+  readonly controller: AbortController
+  readonly added: string[]
+}
+
 const props = defineProps<{
   disabled: boolean
   sessionKey: string | null
@@ -76,7 +82,7 @@ const bannerError = ref<string | null>(null)
 const selectedLang = ref<ScanLanguageChoice>(currentLocale.value === 'es' ? 'spa' : 'eng')
 const batch = shallowRef<{ controller: AbortController; developmentOptIn: boolean } | null>(null)
 const processing = computed(() => batch.value !== null)
-const classification = shallowRef<readonly File[] | null>(null)
+const classification = shallowRef<FileSelection | null>(null)
 let resumeQueued = false
 const downloading = ref(false)
 const downloadProgress = ref<OcrDownloadProgress | null>(null)
@@ -144,7 +150,9 @@ const statusMessage = computed(() => {
     case 'checking':
       return t('import.scan.pack.checking')
     case 'unsupported':
-      return t('import.scan.pack.unsupported')
+      return typeof Worker === 'function'
+        ? t('import.scan.pack.unsupported')
+        : t('import.scan.pack.noWorker')
     case 'detached':
       return t('import.scan.pack.detached')
     case 'outdated':
@@ -183,6 +191,14 @@ const waitingMessage = computed(() => {
   if (statusMessage.value) return statusMessage.value
   return canRetry.value ? t('import.scan.status.retry') : t('import.scan.status.waitingAssets')
 })
+const retryMessage = computed(() =>
+  canRetry.value &&
+  !busy.value &&
+  waitingItems.value.length &&
+  (scanBlock.value || !statusMessage.value)
+    ? waitingMessage.value
+    : null,
+)
 const hasUncertainReady = computed(() =>
   readyItems.value.some((item) => item.uncertainTokens.length > 0),
 )
@@ -200,6 +216,31 @@ const reviewOpen = computed({
   },
 })
 
+const failureAnnouncement = ref<string | null>(null)
+let failureTimer: ReturnType<typeof setTimeout> | undefined
+let pendingFailures: string[] = []
+function clearFeedback(): void {
+  clearTimeout(failureTimer)
+  failureAnnouncement.value = null
+  pendingFailures = []
+}
+function announceFailures(messages: string[]): void {
+  clearTimeout(failureTimer)
+  failureAnnouncement.value = null
+  pendingFailures.push(...messages)
+  if (!pendingFailures.length || reviewOpen.value) return
+  // Identical rejections need a separate accessibility-tree update on WebKit.
+  const started = generation
+  failureTimer = setTimeout(() => {
+    if (!mounted || started !== generation || reviewOpen.value) return
+    failureAnnouncement.value = pendingFailures.join(' ')
+    pendingFailures = []
+  }, 120)
+}
+watch(reviewOpen, (open) => {
+  if (!open && pendingFailures.length) announceFailures([])
+})
+
 const liveAnnouncement = computed(() => {
   if (bannerError.value !== null) return bannerError.value
   if (downloading.value && downloadProgress.value !== null) {
@@ -212,6 +253,19 @@ const liveAnnouncement = computed(() => {
 })
 
 function errorCopyForReason(reason: ScanErrorReason, pages: number | null): string {
+  if (reason === 'dimensions') return t('import.scan.error.dimensions')
+  if (reason === 'header') return t('import.scan.error.header')
+  if (reason === 'previewFull') return t('import.scan.error.previewFull')
+  if (reason === 'pdfLoad') return t('import.scan.error.pdfLoad')
+  if (reason === 'pdfSupport')
+    return typeof Worker === 'function'
+      ? t('import.scan.error.pdfSupport')
+      : t('import.scan.pack.noWorker')
+  if (reason === 'pdfDimensions') return t('import.scan.error.pdfDimensions')
+  if (reason === 'pdfEmpty') return t('import.scan.error.pdfEmpty')
+  if (reason === 'timeout') return t('import.scan.error.timeout')
+  if (reason === 'previousImage') return t('import.scan.error.previousImage')
+  if (reason === 'fileAccess') return t('import.scan.error.fileAccess')
   if (reason === 'tooManyPages') {
     return format('import.scan.error.tooManyPages', {
       pages: pages ?? MAX_PDF_PAGES + 1,
@@ -265,6 +319,8 @@ function releaseItem(id: string): void {
 
 function cancelAndReleaseAll(): void {
   generation += 1
+  clearFeedback()
+  classification.value?.controller.abort()
   classification.value = null
   resumeQueued = false
   acceptance.value?.abort()
@@ -445,92 +501,93 @@ async function processPending(
     let admission: OcrAssetsState | null = null
     const current = (): boolean =>
       batch.value === activeBatch && !controller.signal.aborted && selectedLang.value === lang
-    await runScanBatch(
-      targets.flatMap((item) =>
-        item.file === null ? [] : [{ id: item.id, kind: item.kind, file: item.file }],
-      ),
-      {
-        lang,
-        registry,
-        signal: controller.signal,
-        ensureOcrReady: async () => {
-          // New scans wait for retry without superseding the transfer's status or consent.
-          if (downloading.value) return false
-          scanBlock.value = null
-          admission = await refreshAssetsStatus()
-          if (!current() || !admission) return false
-          if (admission.kind === 'development') {
-            if (developmentOptIn && !navigator.onLine)
-              bannerError.value = t('import.scan.pack.online')
-            return (
-              developmentOptIn && navigator.onLine && targets.every((item) => ids.includes(item.id))
-            )
-          }
-          return isLanguageAvailableOffline(lang, admission)
-        },
-        canScan: async () => {
-          if (!current() || !admission || admission !== assetsStatus.value) return false
-          const permission = await checkOcrPermission(admission, controller.signal)
-          if (!current() || admission !== assetsStatus.value) return false
-          if (permission === 'allowed') return true
-          if (permission === 'performing') scanBlock.value = 'performing'
-          else assetsStatus.value = emptyState(permission)
-          return false
-        },
-        onItemStart: (id) => {
-          const item = queue.find((entry) => entry.id === id)
-          if (item !== undefined) {
-            item.status = 'processing'
-            item.errorReason = null
-            item.errorPages = null
-          }
-        },
-        onItemPage: (id, current, total) => {
-          const item = queue.find((entry) => entry.id === id)
-          if (item !== undefined) {
-            item.currentPage = current
-            item.pageCount = total
-          }
-        },
-        onItemWaitingAssets: (id, startupFailed) => {
-          const item = queue.find((entry) => entry.id === id)
-          if (item === undefined) return
-          item.status = 'waiting-assets'
-          if (startupFailed && current()) {
-            assetsStatus.value = emptyState('unavailable')
-            scanBlock.value = 'startup'
-          }
-        },
-        onItemDone: (id, outcome) => {
-          const item = queue.find((entry) => entry.id === id)
-          if (item === undefined) {
-            registry.revokeItem(id)
-            syncTempCount()
-            return
-          }
-          // Release raw input File handle once temporary preview & text exist (IMP-07).
-          item.file = null
-          item.status = 'ready'
-          item.sourceKind = outcome.sourceKind
-          item.pageCount = outcome.pageCount
-          item.review = startReview(outcome.source)
-          item.editedByUser = false
-          item.uncertainTokens = outcome.uncertainTokens
-          item.previewPages = [...outcome.previewPages]
-          syncTempCount()
-        },
-        onItemError: (id, reason, pages) => {
-          const item = queue.find((entry) => entry.id === id)
-          if (item !== undefined) {
-            item.file = null
-            item.status = 'failed'
-            item.errorReason = reason
-            item.errorPages = pages ?? null
-          }
-          syncTempCount()
-        },
+    await runScanBatch(targets, {
+      lang,
+      registry,
+      signal: controller.signal,
+      ensureOcrReady: async () => {
+        // New scans wait for retry without superseding the transfer's status or consent.
+        if (downloading.value) return false
+        scanBlock.value = null
+        admission = await refreshAssetsStatus()
+        if (!current() || !admission) return false
+        if (admission.kind === 'development') {
+          if (developmentOptIn && !navigator.onLine)
+            bannerError.value = t('import.scan.pack.online')
+          return (
+            developmentOptIn && navigator.onLine && targets.every((item) => ids.includes(item.id))
+          )
+        }
+        return isLanguageAvailableOffline(lang, admission)
       },
-    )
+      canScan: async () => {
+        if (!current() || !admission || admission !== assetsStatus.value) return false
+        const permission = await checkOcrPermission(admission, controller.signal)
+        if (!current() || admission !== assetsStatus.value) return false
+        if (permission === 'allowed') return true
+        if (permission === 'performing') scanBlock.value = 'performing'
+        else assetsStatus.value = emptyState(permission)
+        return false
+      },
+      onItemStart: (id) => {
+        const item = queue.find((entry) => entry.id === id)
+        if (item !== undefined) {
+          item.status = 'processing'
+          item.errorReason = null
+          item.errorPages = null
+        }
+      },
+      onItemPage: (id, current, total) => {
+        const item = queue.find((entry) => entry.id === id)
+        if (item !== undefined) {
+          item.currentPage = current
+          item.pageCount = total
+        }
+      },
+      onItemWaitingAssets: (id, startupFailed) => {
+        const item = queue.find((entry) => entry.id === id)
+        if (item === undefined) return
+        item.status = 'waiting-assets'
+        if (startupFailed && current()) {
+          assetsStatus.value = emptyState('unavailable')
+          scanBlock.value = 'startup'
+        }
+      },
+      onItemDone: (id, outcome) => {
+        const item = queue.find((entry) => entry.id === id)
+        if (item === undefined) {
+          registry.revokeItem(id)
+          syncTempCount()
+          return
+        }
+        // Release raw input File handle once temporary preview & text exist (IMP-07).
+        item.file = null
+        item.status = 'ready'
+        item.sourceKind = outcome.sourceKind
+        item.pageCount = outcome.pageCount
+        item.review = startReview(outcome.source)
+        item.editedByUser = false
+        item.uncertainTokens = outcome.uncertainTokens
+        item.previewPages = [...outcome.previewPages]
+        syncTempCount()
+      },
+      onItemError: (id, reason, pages) => {
+        const item = queue.find((entry) => entry.id === id)
+        if (item !== undefined) {
+          item.file = null
+          item.status = 'failed'
+          item.errorReason = reason
+          item.errorPages = pages ?? null
+          announceFailures([
+            format('import.scan.error.named', {
+              name: item.name,
+              reason: errorCopyForReason(reason, pages ?? null),
+            }),
+          ])
+        }
+        syncTempCount()
+      },
+    })
   } finally {
     if (batch.value === activeBatch) batch.value = null
     syncTempCount()
@@ -543,46 +600,69 @@ async function onFilesPicked(event: Event): Promise<void> {
   input.value = ''
   if (picked.length === 0 || intakeLocked.value) return
 
-  classification.value = picked
+  const selection: FileSelection = { controller: new AbortController(), added: [] }
+  classification.value = selection
   try {
-    await classifyFiles(picked)
+    await classifyFiles(picked, selection)
   } finally {
-    if (classification.value === picked) {
+    picked.length = 0
+    if (classification.value === selection) {
       classification.value = null
       await processPending()
     }
   }
 }
 
-async function classifyFiles(picked: readonly File[]): Promise<void> {
+async function classifyFiles(
+  picked: readonly File[],
+  { controller, added }: FileSelection,
+): Promise<void> {
+  const { signal } = controller
+  clearFeedback()
+  intakeErrors.value = []
   lastAttempt.value = null
   bannerError.value = null
   const errors: string[] = []
   const remaining = Math.max(0, MAX_SCAN_BATCH_FILES - queue.length)
   if (remaining === 0) {
     intakeErrors.value = [format('import.scan.error.tooMany', { max: MAX_SCAN_BATCH_FILES })]
+    announceFailures(intakeErrors.value)
     return
   }
 
-  const { classifyScanFile } = await import('@/import/ocr/pipeline')
-  if (classification.value !== picked) return
+  let pipeline: typeof import('@/import/ocr/pipeline')
+  try {
+    pipeline = await bounded(import('@/import/ocr/pipeline'), 60_000, signal)
+    checkAbort(signal)
+  } catch {
+    if (!signal.aborted) bannerError.value = t('import.scan.error.startup')
+    return
+  }
 
-  let added = 0
   let overflowed = false
 
   for (const file of picked) {
-    if (added >= remaining) {
+    if (added.length >= remaining) {
       overflowed = true
-      continue
+      break
     }
-    const check = await classifyScanFile(file)
-    if (classification.value !== picked) return
+    const check = await pipeline.classifyScanFile(file, signal)
+    if (signal.aborted) return
     if (!check.ok) {
+      if (check.reason === 'cancelled') return
       errors.push(
-        format(
-          check.reason === 'tooLarge' ? 'import.scan.error.tooLarge' : 'import.scan.error.type',
-          { name: file.name },
-        ),
+        check.reason === 'tooLarge' || check.reason === 'type'
+          ? format(
+              check.reason === 'tooLarge' ? 'import.scan.error.tooLarge' : 'import.scan.error.type',
+              { name: file.name },
+            )
+          : format('import.scan.error.named', {
+              name: file.name,
+              reason:
+                check.reason === 'unreadable'
+                  ? t('import.scan.error.fileAccess')
+                  : errorCopyForReason(check.reason, null),
+            }),
       )
       continue
     }
@@ -603,13 +683,14 @@ async function classifyFiles(picked: readonly File[]): Promise<void> {
       errorReason: null,
       errorPages: null,
     })
-    added++
+    added.push(id)
   }
 
   if (overflowed) {
     errors.push(format('import.scan.error.tooMany', { max: MAX_SCAN_BATCH_FILES }))
   }
   intakeErrors.value = errors
+  announceFailures(errors)
 }
 
 function retryScan(): void {
@@ -631,8 +712,15 @@ function onConfirmDownloadAndConvert(): void {
   }
 }
 
-function cancelConversion(): void {
+function cancelSelection(): void {
+  const selection = classification.value
+  if (!selection) return
+  selection.controller.abort()
+  for (const id of selection.added) releaseItem(id)
   classification.value = null
+}
+
+function cancelConversion(): void {
   batch.value?.controller.abort()
   batch.value = null
   resumeQueued = false
@@ -647,6 +735,7 @@ function cancelConversion(): void {
 }
 
 function clearQueue(): void {
+  clearFeedback()
   for (const item of [...queue]) releaseItem(item.id)
   intakeErrors.value = []
   bannerError.value = null
@@ -809,6 +898,17 @@ defineExpose({
         <FileImage class="size-4" aria-hidden="true" />
         <span>{{ t('import.scan.chooseFiles') }}</span>
       </Button>
+      <Button
+        v-if="classification"
+        type="button"
+        variant="outline"
+        class="min-h-11"
+        data-testid="scan-cancel-btn"
+        @click="cancelSelection"
+      >
+        <X class="size-4" aria-hidden="true" />
+        <span>{{ t('import.scan.action.cancelSelection') }}</span>
+      </Button>
     </div>
 
     <!-- Scan language selector & truthful offline language pack status -->
@@ -968,8 +1068,8 @@ defineExpose({
 
     <Alert v-if="canRetry && !busy" data-testid="scan-retry-prompt">
       <div class="col-start-2 flex flex-wrap items-center gap-2">
-        <p v-if="waitingItems.length && (scanBlock || !statusMessage)" class="w-full text-sm">
-          {{ waitingMessage }}
+        <p v-if="retryMessage" class="w-full text-sm">
+          {{ retryMessage }}
         </p>
         <Button type="button" class="min-h-11" data-testid="scan-retry" @click="retryScan">{{
           t('action.tryAgain')
@@ -1063,9 +1163,23 @@ defineExpose({
       <span class="w-full">{{ t('import.scan.pack.continues') }}</span>
     </div>
 
-    <LiveRegion role="status" :text="liveAnnouncement" />
+    <LiveRegion
+      role="status"
+      :class="{ 'sr-only': bannerError !== null || (downloading && downloadProgress !== null) }"
+      :text="liveAnnouncement"
+    />
+    <LiveRegion
+      role="status"
+      class="sr-only"
+      data-testid="scan-failure-status"
+      :text="failureAnnouncement"
+    />
 
-    <Alert v-if="bannerError !== null" variant="destructive" data-testid="scan-banner-error">
+    <Alert
+      v-if="bannerError !== null && bannerError !== retryMessage"
+      variant="destructive"
+      data-testid="scan-banner-error"
+    >
       <p class="col-start-2">{{ bannerError }}</p>
     </Alert>
 
@@ -1079,7 +1193,13 @@ defineExpose({
 
     <!-- Temporary scan & PDF batch queue -->
     <div v-if="queue.length > 0" class="flex flex-col gap-3 border-t border-border pt-4">
-      <p v-if="hasUncertainReady" class="text-xs text-muted-foreground">
+      <p
+        v-if="readyItems.some((item) => item.kind === 'pdf')"
+        class="text-sm text-muted-foreground"
+      >
+        {{ t('import.scan.pdfWarning') }}
+      </p>
+      <p v-if="hasUncertainReady" class="text-sm text-muted-foreground">
         {{ t('import.scan.reviewWarning') }}
       </p>
       <ul
@@ -1176,7 +1296,10 @@ defineExpose({
           {{ t('import.scan.action.acceptAll') }}
         </Button>
         <Button
-          v-if="processing || ((changingPacks || downloading) && waitingItems.length)"
+          v-if="
+            !classification &&
+            (processing || ((changingPacks || downloading) && waitingItems.length))
+          "
           type="button"
           variant="outline"
           class="min-h-11"

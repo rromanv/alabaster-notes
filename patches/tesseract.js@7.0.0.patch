@@ -1,0 +1,71 @@
+diff --git a/NOTICE.alabaster b/NOTICE.alabaster
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2806df33758691aa5ac48ea27482984ff7ab032
+--- /dev/null
++++ b/NOTICE.alabaster
+@@ -0,0 +1,3 @@
++Alabaster Notes modified tesseract.js 7.0.0 in src/worker/browser/spawnWorker.js
++and src/index.d.ts to expose the browser worker for cancellation during startup,
++and in src/createWorker.js to reject late jobs and propagate send failures.
+diff --git a/src/createWorker.js b/src/createWorker.js
+index 89b53b89b27f6579155ed2a0ef372fa8c2a8b8e6..14704a6f8c9375dc08b84c3af689d880972bc043 100644
+--- a/src/createWorker.js
++++ b/src/createWorker.js
+@@ -1 +1,2 @@
+ 'use strict';
++// Modified by Alabaster Notes: settle failed sends and reject jobs after teardown.
+@@ -51,5 +52,9 @@ module.exports = async (langs = 'eng', oem = OEM.LSTM_ONLY, _options = {}, confi
+   const startJob = ({ id: jobId, action, payload }) => (
+     new Promise((resolve, reject) => {
++      if (worker === null) {
++        reject(new Error('Worker terminated'));
++        return;
++      }
+       log(`[${id}]: Start ${jobId}, action=${action}`);
+       // Using both `action` and `jobId` in case user provides non-unique `jobId`.
+       const promiseId = `${action}-${jobId}`;
+@@ -59,6 +64,9 @@ module.exports = async (langs = 'eng', oem = OEM.LSTM_ONLY, _options = {}, confi
+         jobId,
+         action,
+         payload,
++      }).catch((error) => {
++        if (promises[promiseId]?.reject === reject) delete promises[promiseId];
++        reject(error);
+       });
+     })
+   );
+@@ -240,4 +248,4 @@ module.exports = async (langs = 'eng', oem = OEM.LSTM_ONLY, _options = {}, confi
+     .then(() => loadLanguageInternal(langs))
+     .then(() => initializeInternal(langs, oem, config))
+     .then(() => workerResResolve(resolveObj))
+-    .catch(() => {});
++    .catch(workerResReject);
+diff --git a/src/index.d.ts b/src/index.d.ts
+index 2c9689db387906b7ce272ae15005f8b9aa56a269..2a551541c5a5888389525a1428b8c13351706fe3 100644
+--- a/src/index.d.ts
++++ b/src/index.d.ts
+@@ -53,4 +53,6 @@ declare namespace Tesseract {
+   interface WorkerOptions {
++    // Modified by Alabaster Notes: expose the native browser worker at creation.
++    onSpawn?: (worker: globalThis.Worker) => void
+     corePath: string
+     langPath: string
+     cachePath: string
+diff --git a/src/worker/browser/spawnWorker.js b/src/worker/browser/spawnWorker.js
+index f17fcd2ca310f578f09ee03cb69d2da67f36a6e2..eb779508cb6594414dcdf890777ef681911c1384 100644
+--- a/src/worker/browser/spawnWorker.js
++++ b/src/worker/browser/spawnWorker.js
+@@ -7,7 +7,8 @@
+  * @function create a new Worker in browser
+  * @access public
+  */
+-module.exports = ({ workerPath, workerBlobURL }) => {
++// Modified by Alabaster Notes: allow cancellation before startup completes.
++module.exports = ({ workerPath, workerBlobURL, onSpawn }) => {
+   let worker;
+   if (Blob && URL && workerBlobURL) {
+     const blob = new Blob([`importScripts("${workerPath}");`], {
+@@ -21,2 +22,3 @@ module.exports = ({ workerPath, workerBlobURL }) => {
++  onSpawn?.(worker);
+   return worker;
+ };

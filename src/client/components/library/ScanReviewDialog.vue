@@ -160,7 +160,7 @@ function rectH(token: UncertainToken): number {
 <template>
   <Dialog :open="open" @update:open="emit('update:open', $event)">
     <DialogContent
-      class="flex max-h-[90dvh] w-[calc(100vw-2rem)] flex-col gap-4 overflow-hidden p-4 sm:max-w-5xl sm:p-6"
+      class="flex max-h-[90dvh] w-[calc(100vw-2rem)] flex-col gap-4 overflow-y-auto p-4 sm:max-w-5xl sm:p-6"
       data-testid="scan-review-dialog"
     >
       <DialogHeader class="shrink-0 gap-1.5 pr-8 text-left">
@@ -214,6 +214,9 @@ function rectH(token: UncertainToken): number {
         </div>
         <DialogDescription class="text-sm text-muted-foreground">
           {{ t('import.scan.review.description') }}
+          <span v-if="item?.kind === 'pdf'" class="mt-1 block">{{
+            t('import.scan.pdfWarning')
+          }}</span>
         </DialogDescription>
       </DialogHeader>
 
@@ -252,12 +255,12 @@ function rectH(token: UncertainToken): number {
 
       <div
         v-if="item !== null"
-        class="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto md:grid-cols-2 md:overflow-hidden"
+        class="grid min-h-80 flex-1 grid-cols-1 gap-4 overflow-y-auto md:grid-cols-2"
       >
         <!-- Left pane: Temporary original scan / rendered PDF page -->
         <div
           :class="[
-            'min-h-0 flex-col gap-2 overflow-hidden rounded-lg border border-border bg-muted/20 p-3',
+            'min-h-80 flex-col gap-2 overflow-y-auto rounded-lg border border-border bg-muted/20 p-3',
             mobilePane === 'chart' ? 'hidden md:flex' : 'flex',
           ]"
           data-testid="scan-review-original-pane"
@@ -368,7 +371,7 @@ function rectH(token: UncertainToken): number {
         <!-- Right pane: Editable ChordPro text, live chart preview, and Lines to check -->
         <div
           :class="[
-            'min-h-0 flex-col gap-3 overflow-y-auto',
+            'min-h-80 flex-col gap-3 overflow-y-auto',
             mobilePane === 'original' ? 'hidden md:flex' : 'flex',
           ]"
           data-testid="scan-review-chart-pane"

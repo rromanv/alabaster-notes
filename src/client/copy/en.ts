@@ -1630,6 +1630,7 @@ export const proposed = {
   'import.scan.pack.unavailable': 'Couldn’t confirm scan languages on this device. Try again.',
   'import.scan.pack.unsupported':
     'This browser can’t read images or scanned PDFs. You can still import PDFs with selectable text.',
+  'import.scan.pack.noWorker': 'This browser can’t read images or PDFs. Import plain text instead.',
   'import.scan.pack.detached':
     'This window isn’t connected to offline scan support yet. Finish any review first, then reload — reloading clears temporary scans.',
   'import.scan.pack.outdated':
@@ -1674,11 +1675,35 @@ export const proposed = {
   'import.scan.action.discard': 'Discard',
   'import.scan.action.acceptAll': 'Accept all to import list',
   'import.scan.action.cancel': 'Cancel conversion',
+  'import.scan.action.cancelSelection': 'Cancel this selection',
   'import.scan.action.clearAll': 'Clear all scans',
   'import.scan.reviewWarning':
     'Scanning can misread chords or words. Review each chart before saving.',
   'import.scan.error.type': '{name}: choose a PNG, JPEG, WebP, BMP, GIF, or PDF file.',
   'import.scan.error.tooLarge': '{name}: this file is larger than 20 MB.',
+  'import.scan.error.named': '{name}: {reason}',
+  'import.scan.error.fileAccess':
+    'Couldn’t open this file. Make sure it’s available on this device, then choose it again.',
+  'import.scan.error.dimensions':
+    'This image exceeds 8192 pixels on one side or 36 MP in total. Choose a smaller photo or screenshot.',
+  'import.scan.error.header':
+    'Couldn’t verify this file as a still image. Choose a still PNG or JPEG instead.',
+  'import.scan.error.previewFull':
+    'There isn’t room for this preview. Your other scans and edits are intact. Accept or discard earlier scans, or split a large PDF, then choose the file again.',
+  'import.scan.error.pdfLoad':
+    'The PDF reader couldn’t load or stopped. Check your connection and choose the file again.',
+  'import.scan.error.pdfSupport':
+    'The PDF reader can’t be used here. Import images or plain text instead.',
+  'import.scan.error.pdfDimensions':
+    'An image in this PDF is over 36 MP. Reduce its resolution and choose the PDF again.',
+  'import.scan.error.pdfEmpty':
+    'No readable text was found. Large images may have been skipped. Try a lower-resolution PDF or import the pages as images.',
+  'import.scan.error.timeout':
+    'This file took too long to read. Choose it again or try a smaller copy.',
+  'import.scan.error.previousImage':
+    'Couldn’t open this file while an earlier image was still loading. Wait a moment, then choose this file again.',
+  'import.scan.pdfWarning':
+    'Large images may be missing from the preview and text. Check the original PDF before saving.',
   'import.scan.error.tooMany': 'Only {max} images or PDFs can be queued at once.',
   'import.scan.error.tooManyPages':
     'This PDF has {pages} pages. Split it into files of {max} pages or fewer.',

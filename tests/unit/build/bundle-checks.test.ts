@@ -225,5 +225,6 @@ describe('build checks', () => {
     }
     for (const notice of NOTICES) expect(notice.license).not.toBe('UNKNOWN')
     expect(NOTICES.find((notice) => notice.name === 'jszip')?.license).toBe('MIT')
+    expect(NOTICES.find(notice=>notice.name==='tesseract.js')?.texts.some(({text})=>text.includes('src/worker/browser/spawnWorker.js') && text.includes('src/createWorker.js'))).toBe(true)
   })
 })

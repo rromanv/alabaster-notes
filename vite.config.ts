@@ -126,6 +126,7 @@ export default defineConfig({
     assetsInlineLimit: 0,
     sourcemap: false,
   },
+  worker: { format: 'es', plugins: () => [chunkMap(root, outDir, 'pixels')] },
   plugins: [
     vue(),
     tailwindcss(),

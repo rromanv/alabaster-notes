@@ -7,7 +7,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 
 import { checkPlacement } from './bundle-checks.ts'
-import { chunkMapPath, type ChunkRecord } from './chunk-map.ts'
+import { BUILD_MAPS, chunkMapPath, type ChunkRecord } from './chunk-map.ts'
 import { CONTENT_SECURITY_POLICY, renderHeadersFile } from './csp.ts'
 import {
   checkIndexHtml,
@@ -184,6 +184,22 @@ async function verifyPlacement(dist: string, sw: string): Promise<void> {
   const { chunks } = JSON.parse(map) as { chunks: ChunkRecord[] }
   const precached = new Set((extractManifest(sw) ?? []).map((entry) => entry.url))
   for (const failure of checkPlacement(chunks, precached)) fail(failure)
+  const workerMap = JSON.parse(await readFile(chunkMapPath(root, dist, 'pixels'), 'utf8')) as {
+    chunks: ChunkRecord[]
+  }
+  if (
+    !workerMap.chunks.some(
+      (chunk) => chunk.isEntry && chunk.modules.includes('src/client/import/ocr/pixel-worker.ts'),
+    )
+  )
+    fail('Missing pixel worker entry.')
+  for (const chunk of workerMap.chunks) {
+    if (
+      !precached.has(`/${chunk.fileName}`) ||
+      chunk.modules.some((id) => !id.startsWith('src/client/import/ocr/'))
+    )
+      fail(`Pixel worker must be first-party and precached: ${chunk.fileName}`)
+  }
 }
 
 /** Opt-in `/ocr/**` assets exist, match node_modules SHA-384, and stay out of initial precache (G1). */
@@ -255,7 +271,7 @@ async function verifyNotices(dist: string, files: string[]): Promise<void> {
   const texts = [
     { name: 'pnpm-lock.yaml', text: await readFile(join(root, 'pnpm-lock.yaml'), 'utf8') },
     ...(await Promise.all(
-      (['main', 'sw'] as const).map(async (label) => {
+      BUILD_MAPS.map(async (label) => {
         const path = chunkMapPath(root, dist, label)
         return { name: relative(root, path), text: await readFile(path, 'utf8') }
       }),
