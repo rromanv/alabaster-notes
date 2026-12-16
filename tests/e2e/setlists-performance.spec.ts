@@ -143,7 +143,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
 
   async function offlineChecklist(
     slots: Slot[],
-    options: { title?: string; cue?: string; touch?: boolean } = {},
+    options: { title?: string; cue?: string; cueIndex?: number; touch?: boolean } = {},
   ): Promise<Page> {
     session = await launch(profile, {
       viewport: { width: 390, height: 844 },
@@ -153,7 +153,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await enrollAlice(page, proxy.origin)
     await context.setOffline(true)
     await page.evaluate(
-      async ({ slots, libraryId, setlistId, name, title, cue }) => {
+      async ({ slots, libraryId, setlistId, name, title, cue, cueIndex }) => {
         const db = await new Promise<IDBDatabase>((resolve, reject) => {
           const request = indexedDB.open(`alabaster-library-${libraryId}`)
           request.onsuccess = () => {
@@ -207,7 +207,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
             position,
             setlistId,
             arrangementId,
-            notes: position === 0 && cue ? cue : `Station ${position + 1}`,
+            notes: position === cueIndex && cue ? cue : `Station ${position + 1}`,
             arrangementName: 'Checklist',
             songTitle: title ?? slot,
             keyOverride: null,
@@ -231,6 +231,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
         name: checkName,
         title: options.title,
         cue: options.cue,
+        cueIndex: options.cueIndex ?? 0,
       },
     )
     await page.goto(`${proxy.origin}/setlists`)
@@ -322,6 +323,100 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       await page.reload()
       await expect(rows).toHaveCount(1)
       await expect(first.getByTestId('entry-notes-preview')).toHaveText('Station 2')
+    })
+
+    for (const scenario of ['render first', 'reversed', 'handoff', 'handoff then blur'] as const) {
+      test(`#65 ${language} successful move before receipt: ${scenario} @webkit`, async () => {
+        const page = await offlineChecklist(['untimed', 'untimed', 'untimed'], { touch: false })
+        const rows = await openRows(page, 3)
+        const other = await page.context().newPage()
+        await other.goto(page.url())
+        const peer = other.getByTestId('setlist-entry-row')
+        const middle = rows.nth(1)
+        const id = await middle.getAttribute('data-entry-id')
+        if (!id) throw new Error('Missing middle occurrence')
+        await expect(peer.nth(1)).toHaveAttribute('data-entry-id', id)
+        await middle.getByTestId('entry-actions').press('Enter')
+        await holdWriteReceipt(page)
+        await middle.getByTestId('entry-move-up').press('Enter')
+        await expect(page.locator('html')).toHaveAttribute('data-receipt', 'held')
+        await expect(rows.first()).toHaveAttribute('data-entry-id', id)
+        await expect(peer.first()).toHaveAttribute('data-entry-id', id)
+        if (scenario !== 'render first') {
+          await peer.first().getByTestId('entry-actions').press('Enter')
+          await peer.first().getByTestId('entry-move-down').press('Enter')
+          await expect(peer.nth(1)).toHaveAttribute('data-entry-id', id)
+          await expect(middle).toHaveAttribute('data-entry-id', id)
+        }
+        const add = page.getByTestId('add-song-to-setlist')
+        if (scenario === 'handoff' || scenario === 'handoff then blur') await add.focus()
+        if (scenario === 'handoff then blur') await add.blur()
+        const status = page.getByTestId('entry-change-status')
+        await expect(status).toBeEmpty()
+        await page.evaluate(() => window.dispatchEvent(new Event('release-receipt')))
+        await expect(status).toHaveText(
+          translate('setlist.entry.moved', { title: 'untimed', from: 2, to: 1 }),
+        )
+        await expect(page.getByTestId('entry-change-error')).toBeEmpty()
+        const target = page.locator(`[data-entry-id="${id}"]`)
+        await expect(target.getByTestId('entry-notes-preview')).toHaveText('Station 2')
+        if (scenario !== 'handoff then blur') {
+          const focused = scenario === 'handoff' ? add : target
+          await expect(focused).toBeFocused()
+          await focused.blur()
+        }
+
+        // A later move of C must not revive B's original request, even with focus on BODY.
+        await expect(page.locator('body')).toBeFocused()
+        await peer.last().getByTestId('entry-actions').press('Enter')
+        await peer.last().getByTestId('entry-move-up').press('Enter')
+        await expect(middle.getByTestId('entry-notes-preview')).toHaveText('Station 3')
+        await expect(page.locator('body')).toBeFocused()
+      })
+    }
+
+    test(`#65 ${language} rejected removal stays visible below a tall peer row @webkit`, async () => {
+      const cue = 'Check shelf\n'.repeat(81).trim()
+      const page = await offlineChecklist(['untimed', 'untimed', 'untimed'], {
+        touch: false,
+        cue,
+        cueIndex: 2,
+      })
+      await page.setViewportSize({ width: language === 'en' ? 1280 : 390, height: 900 })
+      const rows = await openRows(page, 3)
+      const other = await page.context().newPage()
+      await other.goto(page.url())
+      const peer = other.getByTestId('setlist-entry-row')
+      await rows.first().getByTestId('entry-actions').press('Enter')
+      await rows.first().getByTestId('entry-remove').press('Enter')
+      const release = await holdPeerChanges(other)
+      await peer.last().getByTestId('entry-actions').press('Enter')
+      await peer.last().getByTestId('entry-move-up').press('Enter')
+      await expect(peer.nth(1).getByTestId('entry-notes-preview')).toHaveText(cue)
+      const up = peer.nth(1).getByTestId('entry-move-up')
+      await expect(up).toBeEnabled()
+      await up.press('Enter')
+      await expect(peer.first().getByTestId('entry-notes-preview')).toHaveText(cue)
+      await page.getByTestId('entry-confirm-remove').press('Enter')
+      const remove = page.getByTestId('entry-remove')
+      await expect(remove).toBeFocused()
+      await expect(remove).toHaveAccessibleDescription(copy('setlist.entry.changed'))
+      await page.evaluate(() => {
+        window.scrollTo({ top: 0, behavior: 'instant' })
+      })
+      await expect(remove).toBeInViewport({ ratio: 1 })
+      await release()
+      await expect(rows.getByTestId('entry-notes-preview')).toHaveText([
+        cue,
+        'Station 1',
+        'Station 2',
+      ])
+      await expect(page.getByTestId('entry-change-status')).toBeEmpty()
+      await expect(remove).toBeFocused()
+      await expect(remove).toBeInViewport({ ratio: 1 })
+      const bar = await page.getByTestId('tab-bar').boundingBox()
+      if (bar)
+        expect(await remove.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThan(bar.y)
     })
 
     test(`#65 ${language} failed moves show recovery guidance by the affected row @webkit`, async () => {
@@ -467,6 +562,22 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await rows.last().getByTestId('entry-perform').click()
     await expect(confirmation).toHaveAccessibleName(format('setlist.check.start', { n: 2 }))
     await expect(confirmation).toBeFocused()
+  })
+
+  test('#65 an early drag render does not consume focus before the receipt @webkit', async () => {
+    const page = await offlineChecklist(['untimed', 'untimed'], { touch: false })
+    await page.goto(`${proxy.origin}${checkUrl}`)
+    const rows = page.getByTestId('setlist-entry-row')
+    const grip = rows.last().getByTestId('entry-actions')
+    await grip.focus()
+    await holdWriteReceipt(page)
+    await grip.dragTo(rows.first())
+    await expect(page.locator('html')).toHaveAttribute('data-receipt', 'held')
+    await expect(rows.first().getByTestId('entry-notes-preview')).toHaveText('Station 2')
+    await expect(page.getByTestId('entry-change-status')).toBeEmpty()
+    await page.evaluate(() => window.dispatchEvent(new Event('release-receipt')))
+    await expect(page.getByTestId('entry-change-status')).not.toBeEmpty()
+    await expect(rows.first()).toBeFocused()
   })
 
   test('#65 a second tab reorders via grip, invalidating consent, then deletes the list @webkit', async () => {

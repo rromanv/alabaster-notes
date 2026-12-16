@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowLeft, Ellipsis, Play, Plus } from '@lucide/vue'
-import { useTitle } from '@vueuse/core'
+import { useEventListener, useTitle } from '@vueuse/core'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
@@ -429,6 +429,17 @@ const dragState = shallowRef<{ entryId: string; order: readonly string[]; token:
 )
 const dragType = 'application/x-alabaster-setlist-entry'
 let interaction = 0
+let focusGeneration = 0
+let pendingMoveFocus: number | null = null
+
+// A deliberate handoff still supersedes a pending move if the new control later blurs.
+useEventListener(document, 'focusin', () => {
+  focusGeneration++
+})
+
+function canRestoreFocus(token: number, generation: number): boolean {
+  return !disposed && interaction === token && generation === focusGeneration && !readiness.resuming
+}
 
 function rowElement(id: string): HTMLElement | null {
   return document.getElementById(`setlist-${setlistId.value}-${id}`)
@@ -522,25 +533,46 @@ const removalCurrent = computed(() => {
   )
 })
 
-// A peer update can render after rejection. Vue may detach and reinsert a keyed row even
-// at the same final index, so capture its focused control before patching the list.
+function viewportBottom(): number {
+  const bar = document.querySelector('[data-testid="tab-bar"]')?.getBoundingClientRect()
+  return bar?.height ? Math.min(window.innerHeight, bar.top) : window.innerHeight
+}
+
+// A live update can render after the receipt. Follow the actual focused element,
+// not a past move request: even a row at the same final index can be reinserted.
 watch(order, (ids, previous) => {
-  const id = failedEntryId.value
-  if (!id) return
-  if (!ids.includes(id)) failedEntryId.value = null
-  const row = rowElement(id)
   const focused = document.activeElement
-  if (!(focused instanceof HTMLElement) || !row?.contains(focused)) return
+  const failed = failedEntryId.value
+  if (failed && !ids.includes(failed)) failedEntryId.value = null
+  // The pending move owns its trigger until the receipt, including a reinserted drag grip.
+  if (pendingMoveFocus === focusGeneration || !(focused instanceof HTMLElement)) return
+  const row = focused.closest<HTMLElement>('[data-entry-id]')
+  const id = row?.dataset.entryId
+  if (!id || row !== rowElement(id)) return
+  if (ids.length === previous.length && ids.every((value, index) => value === previous[index]))
+    return
   const token = interaction
+  const generation = focusGeneration
   const index = previous.indexOf(id)
+  const before = focused.getBoundingClientRect()
+  const wasVisible = before.bottom > 0 && before.top < viewportBottom()
   void nextTick(() => {
-    if (
-      disposed ||
-      interaction !== token ||
-      readiness.resuming ||
-      document.activeElement !== document.body
-    )
+    if (!canRestoreFocus(token, generation)) return
+    if (document.activeElement === focused) {
+      // Inserting a tall sibling can push a still-focused control behind the mobile tab bar.
+      if (!wasVisible) return
+      const after = focused.getBoundingClientRect()
+      const ring = 4
+      if (
+        after.top !== before.top &&
+        (after.top < ring || after.bottom + ring > viewportBottom())
+      ) {
+        if (focused === row) focusRow(id)
+        else focused.scrollIntoView({ block: 'center', behavior: 'instant' })
+      }
       return
+    }
+    if (document.activeElement !== document.body) return
     if (focused !== row && focused.isConnected && !focused.matches(':disabled')) {
       focusCheck(focused)
       return
@@ -610,37 +642,6 @@ async function confirmRemoval(): Promise<void> {
   }
 }
 
-const movedFocus = shallowRef<{
-  token: number
-  id: string
-  previous: readonly string[]
-  trigger: Element | null
-  failed: boolean
-} | null>(null)
-watch(
-  [movedFocus, order],
-  ([move, ids]) => {
-    if (!move) return
-    // Failed moves need focus as soon as the error renders, even if the order never changes.
-    if (
-      !move.failed &&
-      ids.length === move.previous.length &&
-      ids.every((id, index) => id === move.previous[index])
-    )
-      return
-    movedFocus.value = null
-    if (
-      interaction === move.token &&
-      !readiness.resuming &&
-      (document.activeElement === document.body || document.activeElement === move.trigger)
-    ) {
-      const from = move.previous.indexOf(move.id)
-      focusRow(ids.includes(move.id) ? move.id : ids[Math.min(from, ids.length - 1)])
-    }
-  },
-  { flush: 'post' },
-)
-
 async function moveEntry(
   entryId: string,
   expectedOrder: readonly string[],
@@ -662,6 +663,8 @@ async function moveEntry(
   const token = beginAction()
   const deps = owner.deps()
   const trigger = document.activeElement
+  const generation = focusGeneration
+  pendingMoveFocus = generation
   const orderedIds = [...expectedOrder]
   orderedIds.splice(from, 1)
   orderedIds.splice(to, 0, entryId)
@@ -686,16 +689,21 @@ async function moveEntry(
     } else {
       reportRowFailure(entryId, result.kind)
     }
-    movedFocus.value = {
-      token,
-      id: entryId,
-      previous: expectedOrder,
-      trigger,
-      failed: result.kind !== 'ok',
-    }
   } finally {
+    pendingMoveFocus = null
     busy.value = false
   }
+
+  // A peer can reverse a committed move before its receipt arrives. Focus once by ID
+  // after the receipt renders; never wait for a future order to differ from the original.
+  await nextTick()
+  if (
+    !canRestoreFocus(token, generation) ||
+    (document.activeElement !== document.body && document.activeElement !== trigger)
+  )
+    return
+  const ids = order.value
+  focusRow(ids.includes(entryId) ? entryId : ids[Math.min(from, ids.length - 1)])
 }
 
 function onMoveEntry(entryId: string, direction: 'up' | 'down'): void {
