@@ -235,6 +235,144 @@ describe('Library result returns', () => {
   }
   const highlight = () => app.wrapper.find('[data-return-highlight]').exists()
 
+  async function returnWithPendingChange(change: { isFavorite: 0 } | { deletedAt: number }) {
+    await open(1)
+    await back()
+    await vi.waitFor(() => {
+      expect(highlight()).toBe(true)
+      expect(document.activeElement).toBe(link(1).element)
+    })
+    const { pending, release } = holdListRead()
+    try {
+      await tables().songs.update(songId(1), { ...change, touchRev: 1 })
+      await vi.waitFor(() => {
+        expect(pending).toHaveBeenCalledOnce()
+        expect(app.library.listsCurrent).toBe(false)
+        expect(app.library.listReadPending).toBe(true)
+      })
+      expect(highlight()).toBe(true)
+      return release
+    } catch (error) {
+      release.resolve(undefined)
+      throw error
+    }
+  }
+
+  it.each(['ArrowDown', 'no gesture', 'other favorite', 'search input', 'blur before refresh'])(
+    'protects focus when a returned favorite leaves the browse list (%s)',
+    async (intent) => {
+      const origin = '/library?fav=1'
+      const files = [1, 2].map((id) => song(id, { title: `Folder ${id}`, isFavorite: true }))
+      app = await libraryApp(files, origin, { history: createListSafeHistory(), shell: true })
+      expect(rows()).toEqual([songId(1), songId(2)])
+      const release = await returnWithPendingChange({ isFavorite: 0 })
+      const original = link(1).element
+      const other = link(2).element
+      const input = app.wrapper.get<HTMLInputElement>('#library-search').element
+      const summary = app.wrapper.get<HTMLElement>('[data-testid="song-count"]').element
+      const fallback = vi.spyOn(summary, 'focus')
+      const scroll = vi.spyOn(window, 'scrollBy')
+      const moved = intent === 'other favorite' ? other : intent === 'search input' ? input : null
+      const blurred = intent === 'blur before refresh'
+      try {
+        if (intent === 'ArrowDown' || blurred)
+          await link(1).trigger('keydown', { key: 'ArrowDown' })
+        if (blurred) original.blur()
+        moved?.focus()
+        await nextTick()
+        expect(highlight()).toBe(intent === 'no gesture')
+        expect(document.activeElement).toBe(blurred ? document.body : (moved ?? original))
+      } finally {
+        release.resolve(undefined)
+      }
+      await vi.waitFor(() => {
+        expect(app.library.songsById.get(songId(1))?.isFavorite).toBe(0)
+        expect(app.library.listsCurrent).toBe(true)
+        expect(app.library.indexReady).toBe(true)
+      })
+      await app.settle()
+      expect(app.router.currentRoute.value.fullPath).toBe(origin)
+      expect(currentSearch(app.library.session)).toBeNull()
+      expect(rows()).toEqual([songId(2)])
+      expect(original.isConnected).toBe(false)
+      expect(highlight()).toBe(false)
+      expect(document.activeElement).toBe(blurred ? document.body : (moved ?? summary))
+      if (moved || blurred) expect(fallback).not.toHaveBeenCalled()
+      if (intent === 'ArrowDown') {
+        expect(fallback).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+        expect(scroll).not.toHaveBeenCalled()
+      }
+    },
+  )
+
+  it.each([
+    { count: 100, focus: 'other result' },
+    { count: 99, focus: 'other result' },
+    { count: 100, focus: 'favorite toggle' },
+    { count: 99, focus: 'favorite toggle' },
+    { count: 100, focus: 'input' },
+    { count: 100, focus: 'anchor' },
+  ])(
+    'clears a deleted search with $count earlier browse rows and focus on $focus',
+    async ({ count, focus }) => {
+      // Clearing the search puts Folder 2 at either the last rendered row or the first hidden one.
+      const files = Array.from({ length: count }, (_, index) =>
+        song(index + 3, { title: `Box ${index + 1}` }),
+      )
+      files.push(song(1, { title: 'Folder 1' }), song(2, { title: 'Folder 2' }))
+      app = await libraryApp(files, '/library', { history: createListSafeHistory(), shell: true })
+      await searchFor('folder')
+      expect(rows().sort()).toEqual([songId(1), songId(2)])
+      const release = await returnWithPendingChange({ deletedAt: 9000 })
+      const original = link(1).element
+      const other =
+        focus === 'favorite toggle'
+          ? app.wrapper.get<HTMLButtonElement>(`[data-song="${songId(2)}"] button[aria-pressed]`)
+              .element
+          : link(2).element
+      const input = app.wrapper.get<HTMLInputElement>('#library-search').element
+      const summary = app.wrapper.get<HTMLElement>('[data-testid="song-count"]').element
+      const fallback = vi.spyOn(summary, 'focus')
+      const scroll = vi.spyOn(window, 'scrollBy')
+      const control = focus === 'input' ? input : focus === 'anchor' ? original : other
+      try {
+        control.focus()
+        await nextTick()
+        expect(highlight()).toBe(focus === 'anchor')
+        expect(currentSearch(app.library.session)?.text).toBe('folder')
+        expect(document.activeElement).toBe(control)
+      } finally {
+        release.resolve(undefined)
+      }
+      await vi.waitFor(() => {
+        expect(app.library.listsCurrent).toBe(true)
+        expect(app.library.indexReady).toBe(true)
+        expect(app.library.songsById.has(songId(1))).toBe(false)
+        expect(app.library.songsById.has(songId(2))).toBe(true)
+        expect(currentSearch(app.library.session)).toBeNull()
+      })
+      await app.settle()
+      expect(app.router.currentRoute.value.fullPath).toBe('/library')
+      expect(input.value).toBe('')
+      expect(app.library.listSongs).toHaveLength(count + 1)
+      expect(rows()).toHaveLength(100)
+      expect(rows().includes(songId(2))).toBe(count === 99)
+      expect(other.isConnected).toBe(count === 99)
+      expect(original.isConnected).toBe(false)
+      expect(highlight()).toBe(false)
+      if (focus === 'input' || count === 99) {
+        expect(document.activeElement).toBe(control)
+        expect(fallback).not.toHaveBeenCalled()
+      } else {
+        expect(document.activeElement).toBe(summary)
+        if (focus !== 'anchor') {
+          expect(fallback).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+          expect(scroll).not.toHaveBeenCalled()
+        }
+      }
+    },
+  )
+
   it('renders the new page of a moved item without restoring a selection', async () => {
     const files = Array.from({ length: 102 }, (_, index) =>
       song(index + 1, {

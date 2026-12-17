@@ -81,7 +81,7 @@ export function useListReturn(options: {
     let top = anchor.top
     let pendingSnapshot = false
     let finishingRefresh = false
-    let removedFocus: Element | null = null
+    let focusedBeforeRefresh: Element | null = null
     let frame: number | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let focused: HTMLElement | null = null
@@ -195,7 +195,7 @@ export function useListReturn(options: {
       () => {
         if (clearingMissing) return
         pendingSnapshot = false
-        removedFocus = null
+        focusedBeforeRefresh = null
         cancel()
       },
       { flush: 'sync' },
@@ -209,20 +209,21 @@ export function useListReturn(options: {
       },
       { flush: 'sync' },
     )
-    // A gesture cancels positioning, not a deletion check already in flight. Once
-    // that read settles, ignore later snapshots unless we still own restoration.
+    // A gesture cancels positioning, not the pending snapshot's focus and privacy checks.
     watch(
       () => library.listsCurrent,
       (current) => {
-        if (top === null || (!restoring.value && !pendingSnapshot)) return
+        if (!restoring.value && !pendingSnapshot) return
         pendingSnapshot = !current
-        if (!current || !library.lists || library.songsById.has(anchor.songId)) return
+        if (!current || !library.lists) return
         if (library.session !== anchor.owner || router.currentRoute.value !== entry) return
-        // Clearing the search disables the normal search focus guard. Remember only
-        // the control about to unmount, even if a gesture canceled positioning.
+
+        // A filter change or clearing the returned search can unmount a different
+        // row than the one we opened. Capture focus before Vue patches the list.
         const active = document.activeElement
-        if (active?.closest('[data-song]')?.getAttribute('data-song') === anchor.songId)
-          removedFocus = active
+        focusedBeforeRefresh = active?.closest('[data-song]') ? active : null
+
+        if (top === null || library.songsById.has(anchor.songId)) return
         top = null
         clearingMissing = true
         try {
@@ -257,10 +258,10 @@ export function useListReturn(options: {
         () => library.listReadPending,
       ],
       () => {
-        const removed = removedFocus
-        removedFocus = null
+        const control = focusedBeforeRefresh
+        focusedBeforeRefresh = null
         if (!restoring.value) {
-          if (removed && !removed.isConnected && document.activeElement === document.body)
+          if (control && !control.isConnected && document.activeElement === document.body)
             options.fallbackFocusTarget()?.focus({ preventScroll: true })
           return
         }
