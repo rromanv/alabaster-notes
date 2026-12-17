@@ -23,6 +23,7 @@ import {
   STATUSES,
   writeQuery,
   type ListQuery,
+  type ListSong,
 } from '@/library/filters'
 import { failureKey, languageName } from '@/library/messages'
 import { applySearch, currentSearch, forgetSearch, searchReset } from '@/library/private-search'
@@ -306,6 +307,48 @@ const confirmationChanged = Symbol('confirmationChanged')
 const statusMessage = ref<string | typeof confirmationChanged | null>(null)
 const bulkBusy = ref(false)
 
+// Only an explicit keyboard action should advance through the list. A live removal
+// of the same control (including after canceling a return) still uses the summary.
+let traversal: { control: HTMLElement; favoriteId: string | null; events: AbortController } | null =
+  null
+
+function cancelTraversal(): void {
+  traversal?.events.abort()
+  traversal = null
+}
+
+function advanceFrom(control: HTMLElement, favoriteId: string | null): void {
+  cancelTraversal()
+  const events = new AbortController()
+  traversal = { control, favoriteId, events }
+  // The live read can lag behind the gesture. Yield even to events outside this list.
+  for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'focusout', 'pagehide']) {
+    window.addEventListener(type, cancelTraversal, { capture: true, signal: events.signal })
+  }
+}
+onBeforeUnmount(cancelTraversal)
+watch([query, searchReset, () => library.session, router.currentRoute], cancelTraversal, {
+  flush: 'sync',
+})
+
+function onShowMore(event: MouseEvent): void {
+  const control = event.currentTarget
+  if (event.detail === 0 && control instanceof HTMLElement && control === document.activeElement)
+    advanceFrom(control, null)
+  showMore()
+}
+
+function takeNextTitle(control: HTMLElement, rows: ListSong[], previous: ListSong[]) {
+  if (!traversal || traversal.control !== control || rows === previous) return
+  const { favoriteId } = traversal
+  // Index updates can precede the live read that actually removes the favorite.
+  if (favoriteId !== null && rows.some((song) => song.id === favoriteId)) return
+  cancelTraversal()
+  if (favoriteId === null) return rows[previous.length]
+  const index = previous.findIndex((song) => song.id === favoriteId)
+  return rows[Math.min(index, rows.length - 1)]
+}
+
 // The return owns focus until canceled. Otherwise protect just the control focused
 // immediately before this render, including when clearing search removes the toolbar.
 watch(
@@ -315,6 +358,7 @@ watch(
     const list = listEl.value
     const control = document.activeElement
     if (!list || !(control instanceof HTMLElement) || !list.contains(control)) return
+    const nextTitle = takeNextTitle(control, rows, previous)
     const before =
       rows !== previous && searching.value && control.closest('[data-song]')
         ? control.getBoundingClientRect()
@@ -331,14 +375,23 @@ watch(
       unavailable(list)
     )
       return
+    if (
+      nextTitle &&
+      (document.activeElement === control || document.activeElement === document.body)
+    ) {
+      const link = rowLinkTarget(nextTitle.id)
+      if (link && !unavailable(link)) {
+        link.focus({ preventScroll: true })
+        if (document.activeElement === link) keepControlVisible(link)
+      }
+    }
     if (document.activeElement === document.body) {
-      // Moving a keyed row can blur its control without disconnecting it. A removed
-      // or disabled control instead yields to the summary or empty Library heading.
+      // Moving a keyed row can blur its control without disconnecting it.
       if (list.contains(control) && !unavailable(control)) control.focus({ preventScroll: true })
       if (document.activeElement === document.body)
         fallbackFocusTarget()?.focus({ preventScroll: true })
     }
-    if (document.activeElement === control && wasVisible) keepSearchControlVisible(control, before)
+    if (document.activeElement === control && wasVisible) keepControlVisible(control, before)
   },
 )
 
@@ -349,9 +402,9 @@ function unavailable(element: HTMLElement): boolean {
   )
 }
 
-function keepSearchControlVisible(control: HTMLElement, before: DOMRect): void {
+function keepControlVisible(control: HTMLElement, before?: DOMRect): void {
   const after = control.getBoundingClientRect()
-  if (after.top === before.top) return
+  if (!after.height || after.top === before?.top) return
   // Scroll only the distance needed to clear the bar, including the focus outline and offset.
   const ring = 4
   const overflow = after.bottom + ring - visibleBottom(after)
@@ -365,7 +418,18 @@ async function onFavorite(songId: string, value: boolean): Promise<void> {
     failure.value = t(failureKey('stale'))
     return
   }
+  const control = document.activeElement
+  if (
+    !value &&
+    query.value.favorites &&
+    control instanceof HTMLElement &&
+    control.matches('button[aria-pressed]:focus-visible') &&
+    control.closest<HTMLElement>('[data-song]')?.dataset.song === songId
+  ) {
+    advanceFrom(control, songId)
+  }
   const result = await setFlag(deps, songId, 'isFavorite', value)
+  if (result.kind !== 'ok' && traversal?.control === control) cancelTraversal()
   failure.value = result.kind === 'ok' ? null : t(failureKey(result.kind))
 }
 
@@ -1162,7 +1226,7 @@ function clearSearch(): void {
         variant="outline"
         class="self-center"
         data-testid="show-more-songs"
-        @click="showMore"
+        @click="onShowMore"
       >
         {{ t('library.showMore') }}
       </Button>

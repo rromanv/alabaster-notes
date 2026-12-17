@@ -263,57 +263,100 @@ for (const standalone of [false, true]) {
   })
 }
 
-async function seedFolders(page: Page): Promise<void> {
-  await page.evaluate(async (libraryId) => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const open = indexedDB.open(`alabaster-library-${libraryId}`)
-      open.onsuccess = () => {
-        resolve(open.result)
-      }
-      open.onerror = () => {
-        reject(open.error ?? new Error('open'))
-      }
-    })
-    try {
-      const tx = db.transaction(['songs', 'arrangements'], 'readwrite')
-      const base = { libraryId, revision: 1, deletedAt: null }
-      for (let number = 1; number <= 425; number++) {
-        const title = `Folder54 ${String(number).padStart(3, '0')}`
-        const id = crypto.randomUUID()
-        tx.objectStore('songs').add({
-          ...base,
-          id,
-          title,
-          titleSort: title.toLowerCase(),
-          updatedAt: 1000 + number,
-          language: 'en',
-          isDraft: 1,
-          isArchived: 0,
-          isFavorite: 1,
-        })
-        if (number === 350) {
-          tx.objectStore('arrangements').add({
-            ...base,
-            id: crypto.randomUUID(),
-            songId: id,
-            updatedAt: 1350,
-            name: 'Checklist',
-            source: 'Inspect folders',
-          })
+async function seedFolders(page: Page, count = 425): Promise<void> {
+  await page.evaluate(
+    async ({ libraryId, count }) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const open = indexedDB.open(`alabaster-library-${libraryId}`)
+        open.onsuccess = () => {
+          resolve(open.result)
         }
-      }
-      await new Promise<void>((resolve, reject) => {
-        tx.oncomplete = () => {
-          resolve()
-        }
-        tx.onabort = () => {
-          reject(tx.error ?? new Error('seed'))
+        open.onerror = () => {
+          reject(open.error ?? new Error('open'))
         }
       })
-    } finally {
-      db.close()
+      try {
+        const tx = db.transaction(['songs', 'arrangements'], 'readwrite')
+        const base = { libraryId, revision: 1, deletedAt: null }
+        for (let number = 1; number <= count; number++) {
+          const title = `Folder54 ${String(number).padStart(3, '0')}`
+          const id = crypto.randomUUID()
+          tx.objectStore('songs').add({
+            ...base,
+            id,
+            title,
+            titleSort: title.toLowerCase(),
+            updatedAt: 1000 + number,
+            language: 'en',
+            isDraft: 1,
+            isArchived: 0,
+            isFavorite: 1,
+          })
+          if (number === 350) {
+            tx.objectStore('arrangements').add({
+              ...base,
+              id: crypto.randomUUID(),
+              songId: id,
+              updatedAt: 1350,
+              name: 'Checklist',
+              source: 'Inspect folders',
+            })
+          }
+        }
+        await new Promise<void>((resolve, reject) => {
+          tx.oncomplete = () => {
+            resolve()
+          }
+          tx.onabort = () => {
+            reject(tx.error ?? new Error('seed'))
+          }
+        })
+      } finally {
+        db.close()
+      }
+    },
+    { libraryId: ALICE_LIBRARY, count },
+  )
+}
+
+for (const action of ['remove favorite', 'show last page']) {
+  test(`Library keyboard traversal: ${action} @webkit`, async () => {
+    const page = await enrolledOffline()
+    await seedFolders(page, 101)
+    await page.goto(`${proxy.origin}/library?status=drafts&fav=1&lang=en`)
+    const rows = page.getByTestId('song-row')
+    const summary = page.getByTestId('song-count')
+    const more = page.getByTestId('show-more-songs')
+    await page.getByTestId('library-search').fill('Folder54')
+    await expect(page.getByTestId('song-sort-label')).toHaveText(t('library.sort.relevance'))
+    await expect(summary).toHaveText(format('drafts.count.other', { count: 101 }))
+    await expect(rows).toHaveCount(100)
+
+    const removing = action === 'remove favorite'
+    const index = removing ? 59 : 100
+    const target = removing ? rows.nth(index).locator('button[aria-pressed]') : more
+    const nextId = removing ? await rows.nth(index + 1).getAttribute('data-song') : null
+    if (removing && !nextId) throw new Error('Missing next result')
+    await target.focus()
+    await expect(target).toBeInViewport({ ratio: 1 })
+    await expect(summary).not.toBeInViewport()
+    await page.keyboard.press(removing ? 'Space' : 'Enter')
+    await expect(more).not.toBeAttached()
+    await expect(rows).toHaveCount(removing ? 100 : 101)
+    const row = rows.nth(index)
+    if (nextId) {
+      await expect(summary).toHaveText(format('drafts.count.other', { count: 100 }))
+      await expect(row).toHaveAttribute('data-song', nextId)
     }
-  }, ALICE_LIBRARY)
+
+    const title = row.getByRole('link')
+    await expect.soft(title).toBeFocused({ timeout: 3000 })
+    await expect.soft(page.locator(':focus')).toBeInViewport({ ratio: 1, timeout: 3000 })
+    await page.keyboard.press('Tab')
+    const favorite = row.locator('button[aria-pressed]')
+    await expect(favorite).toBeFocused({ timeout: 3000 })
+    await expect(favorite).toBeInViewport({ ratio: 1 })
+  })
 }
 
 for (const standalone of [false, true]) {
