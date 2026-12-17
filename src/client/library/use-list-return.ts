@@ -80,16 +80,29 @@ export function useListReturn(options: {
   if (anchor) {
     let top = anchor.top
     let pendingSnapshot = false
+    let finishingRead = false
     let frame: number | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let focused: HTMLElement | null = null
     const events = new AbortController()
     function cancel(): void {
       restoring.value = false
+      finishingRead = false
       highlight.value = null
       events.abort()
       if (frame !== undefined) cancelAnimationFrame(frame)
       clearTimeout(timer)
+    }
+
+    function expire(): void {
+      highlight.value = null
+      if (!library.listReadPending || !focused || document.activeElement !== focused) {
+        cancel()
+        return
+      }
+      // Keep only the in-flight read's pre/post-render repair, never another layout frame.
+      finishingRead = true
+      if (frame !== undefined) cancelAnimationFrame(frame)
     }
 
     function focusSummary(): void {
@@ -112,6 +125,7 @@ export function useListReturn(options: {
     const restore = () => {
       if (
         !restoring.value ||
+        finishingRead ||
         library.session !== anchor.owner ||
         router.currentRoute.value !== entry
       )
@@ -146,12 +160,12 @@ export function useListReturn(options: {
       }
       // A short correction window covers native history scrolling, live writes and rotation.
       if (timer === undefined) {
-        timer = setTimeout(cancel, HIGHLIGHT_MS)
+        timer = setTimeout(expire, HIGHLIGHT_MS)
         schedule()
       }
     }
     function schedule(): void {
-      if (!restoring.value) return
+      if (!restoring.value || finishingRead) return
       if (frame !== undefined) cancelAnimationFrame(frame)
       frame = requestAnimationFrame(restore)
     }
@@ -165,7 +179,7 @@ export function useListReturn(options: {
         (event) => {
           if (
             event.target !== focused &&
-            event.target !== document.getElementById('library-heading')
+            (focused !== null || event.target !== document.getElementById('library-heading'))
           )
             cancel()
         },
@@ -180,6 +194,15 @@ export function useListReturn(options: {
         if (clearingMissing) return
         pendingSnapshot = false
         cancel()
+      },
+      { flush: 'sync' },
+    )
+    // Check focus before the DOM patch can blur the old row. A superseding read
+    // must not inherit the expired return's focus ownership either.
+    watch(
+      () => library.listReadPending,
+      (pending) => {
+        if (finishingRead && (pending || document.activeElement !== focused)) cancel()
       },
       { flush: 'sync' },
     )
@@ -208,17 +231,31 @@ export function useListReturn(options: {
       if (
         !restoring.value ||
         !library.listsCurrent ||
-        highlight.value !== anchor.songId ||
+        top === null ||
+        !focused ||
         document.activeElement !== focused ||
-        rows.length <= limit.value
+        rows.length <= limit.value ||
+        focused !== options.rowLinkTarget(anchor.songId)
       )
         return
       expandTo(rows.findIndex((row) => row.id === anchor.songId))
     })
     watch(
-      [options.results, () => library.listsCurrent, () => library.indexState],
+      [
+        options.results,
+        () => library.listsCurrent,
+        () => library.indexState,
+        () => library.listReadPending,
+      ],
       () => {
         if (!restoring.value) return
+        if (finishingRead) {
+          if (library.listReadPending) return
+          if (!library.listsCurrent) {
+            cancel()
+            return
+          }
+        }
         // A keyed move can blur a connected link or leave it focused offscreen.
         // Repair only an already restored target, even during a slow index update.
         const active = document.activeElement
@@ -234,7 +271,8 @@ export function useListReturn(options: {
             focusSummary()
           }
         }
-        schedule()
+        if (finishingRead) cancel()
+        else schedule()
       },
       { flush: 'post' },
     )
