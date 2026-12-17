@@ -1065,6 +1065,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Reemplazar cancionero no está disponible porque este dispositivo tiene etiquetas con nombres duplicados. Selecciona Cancelar, abre Ajustes → Revisar catálogo → Nombres de etiquetas y elige Unificar solo en los grupos marcados como “Duplicado — bloquea el respaldo completo”. Luego vuelve a abrir el respaldo para ver una nueva vista previa.',
   'backup.restore.duplicateTagLinks':
     'Reemplazar cancionero no está disponible porque la misma etiqueta está vinculada a una canción más de una vez en este dispositivo. Selecciona Cancelar, abre Ajustes → Revisar catálogo → Vínculos de etiquetas duplicados y elige Conservar un vínculo en cada par afectado. Luego vuelve a abrir el respaldo para ver una nueva vista previa.',
+  'backup.restore.tagIdentityConflict':
+    'Reemplazar cancionero no está disponible porque una etiqueta de este respaldo reemplazaría una etiqueta distinta con un nombre equivalente en este dispositivo. Prueba Combinar con el cancionero para conservar la etiqueta existente, o selecciona Cancelar, sincroniza tus dispositivos y resuelve cualquier diferencia de etiquetas antes de volver a abrir el respaldo para ver una nueva vista previa.',
   'backup.restore.stalePreview':
     'Tu cancionero cambió mientras esta vista previa estaba abierta. Revisa el resumen actualizado y confirma de nuevo.',
   'backup.restore.error.setlistBundle':

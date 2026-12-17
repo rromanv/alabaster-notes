@@ -2,7 +2,7 @@ import type { Table } from 'dexie'
 
 import { checkRestoreTags } from '@/backup/archived-conflicts'
 import type { BackupRestoreCommitPlan, PlannedDelete, PlannedEntityRevCheck } from '@/backup/plan'
-import { findTagDuplicate } from '@/backup/tag-duplicates'
+import { displacesTagIdentity, findTagDuplicate } from '@/backup/tag-duplicates'
 import { utf8Bytes } from '@/bootstrap/snapshot'
 
 import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityType } from '../../../shared/entities'
@@ -190,12 +190,30 @@ export async function restoreBackup(
         ) {
           throw new RestoreChanged('live songTags changed')
         }
+        if (plan.mode !== 'replace' && plan.deletes.tags.length > 0) {
+          throw new RestoreInvalid('merge cannot delete tags')
+        }
         if (plan.mode === 'replace') {
           const duplicate = findTagDuplicate(liveTags, liveSongTags, {
             songs: new Set(liveSongs.map((song) => song.id)),
             tags: new Set(liveTags.map((tag) => tag.id)),
           })
           if (duplicate) throw new RestoreInvalid(duplicate)
+          const tombstones = new Set(pre.expectedTombstoned.tags)
+          for (const tag of plan.tags) {
+            if (tag.kind === 'create' && tagsById.has(tag.id))
+              throw new RestoreChanged('tag arrived')
+            if (
+              tag.tombstoneId !== undefined &&
+              (!tombstones.has(tag.tombstoneId) ||
+                tagsById.get(tag.tombstoneId)?.libraryId !== deps.session.libraryId)
+            ) {
+              throw new RestoreInvalid('invalid tag copy source')
+            }
+          }
+          if (displacesTagIdentity(liveTags, plan.tags, tagsById)) {
+            throw new RestoreInvalid('tag identity conflict')
+          }
         }
 
         const liveEntriesBySetlist = new Map<string, { readonly id: string }[]>()

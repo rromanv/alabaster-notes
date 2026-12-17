@@ -510,62 +510,110 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
     }
   })
 
-  it('explains a reserved ordinary tag and offers no restore until the conflict is resolved', async () => {
-    const app = await libraryApp([], '/settings')
-    try {
-      const { handle } = await app.enrolled.connection()
-      if (!handle.db) throw new Error('Missing library')
-      const tables = libraryTables(handle.db)
-      await tables.conflicts.put({
-        id: crypto.randomUUID(),
-        libraryId: app.enrolled.session.libraryId,
-        entityType: 'tag',
-        entityId: crypto.randomUUID(),
-        status: 'open',
-        baseRevision: 1,
-        local: { label: 'Alpha' },
-        remote: { label: 'Beta' },
-        createdAt: 1,
-      })
-      const zip = new JSZip()
-      zip.file(
-        'backup.json',
-        JSON.stringify({
-          format: 'alabaster-backup',
-          schemaVersion: 1,
-          exportedAt: '2026-12-14T00:00:00Z',
-          appVersion: '1.9.0',
-          songs: [],
-          arrangements: [],
-          setlists: [],
-          setlistEntries: [],
-          tags: [{ id: crypto.randomUUID(), label: 'Béta', updatedAt: 1 }],
-          songTags: [],
-          preferences: {},
-        }),
-      )
-      const bytes = await zip.generateAsync({ type: 'arraybuffer' })
-      await app.wrapper.get('[data-testid="backup-restore-open"]').trigger('click')
-      await flushPromises()
-      const input = document.querySelector<HTMLInputElement>('[data-testid="backup-file-input"]')
-      if (!input) throw new Error('Missing file input')
-      Object.defineProperty(input, 'files', {
-        value: [
-          { name: 'test.zip', size: bytes.byteLength, arrayBuffer: () => Promise.resolve(bytes) },
-        ],
-      })
-      input.dispatchEvent(new Event('change', { bubbles: true }))
-      await vi.waitFor(() => {
-        expect(
-          document.querySelector('[data-testid="backup-tag-conflict"]')?.textContent,
-        ).toContain(t('backup.restore.tagConflict'))
-      })
-      expect(document.querySelector('[data-testid="backup-restore-confirm"]')).toBeNull()
-      expect(await tables.outbox.count()).toBe(0)
-    } finally {
-      app.close()
-    }
-  })
+  it.each(['initial', 'merge', 'replace'] as const)(
+    'explains a reserved ordinary tag and offers no restore until the conflict is resolved (%s)',
+    async (mode) => {
+      const app = await libraryApp(mode === 'initial' ? [] : [song(1)], '/settings')
+      try {
+        const { handle } = await app.enrolled.connection()
+        if (!handle.db) throw new Error('Missing library')
+        const tables = libraryTables(handle.db)
+        const conflict = {
+          id: crypto.randomUUID(),
+          libraryId: app.enrolled.session.libraryId,
+          entityType: 'tag' as const,
+          entityId: crypto.randomUUID(),
+          status: 'open' as const,
+          baseRevision: 1,
+          local: { label: 'Alpha' },
+          remote: { label: 'Beta' },
+          createdAt: 1,
+        }
+        if (mode === 'initial') await tables.conflicts.put(conflict)
+        else
+          await tables.tags.put({
+            id: conflict.entityId,
+            libraryId: conflict.libraryId,
+            label: 'Alpha',
+            normalizedLabel: 'alpha',
+            revision: 1,
+            updatedAt: 1,
+            deletedAt: null,
+          })
+        const zip = new JSZip()
+        zip.file(
+          'backup.json',
+          JSON.stringify({
+            format: 'alabaster-backup',
+            schemaVersion: 1,
+            exportedAt: '2026-12-14T00:00:00Z',
+            appVersion: '1.9.0',
+            songs: [],
+            arrangements: [],
+            setlists: [],
+            setlistEntries: [],
+            tags: [{ id: crypto.randomUUID(), label: 'Béta', updatedAt: 1 }],
+            songTags: [],
+            preferences: {},
+          }),
+        )
+        const bytes = await zip.generateAsync({ type: 'arraybuffer' })
+        await app.wrapper.get('[data-testid="backup-restore-open"]').trigger('click')
+        await flushPromises()
+        const input = document.querySelector<HTMLInputElement>('[data-testid="backup-file-input"]')
+        if (!input) throw new Error('Missing file input')
+        Object.defineProperty(input, 'files', {
+          value: [
+            { name: 'test.zip', size: bytes.byteLength, arrayBuffer: () => Promise.resolve(bytes) },
+          ],
+        })
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+        const get = (key: string) => document.querySelector<HTMLElement>(`[data-testid="${key}"]`)
+        const state = () =>
+          Promise.all([
+            tables.songs.toArray(),
+            tables.tags.toArray(),
+            tables.conflicts.toArray(),
+            tables.outbox.toArray(),
+          ])
+        if (mode !== 'initial') {
+          await vi.waitFor(() => {
+            expect(get('backup-restore-confirm')).not.toBeNull()
+          })
+          if (mode === 'replace') {
+            get('backup-mode-replace')?.click()
+            await vi.waitFor(() => {
+              expect(get('backup-replace-warning')).not.toBeNull()
+            })
+          }
+          expect(get('backup-tag-conflict')).toBeNull()
+          await tables.conflicts.put(conflict)
+          const before = await state()
+          const confirm = get('backup-restore-confirm')
+          if (!confirm) throw new Error('Missing confirm action')
+          confirm.focus()
+          expect(document.activeElement).toBe(confirm)
+          confirm.click()
+          await vi.waitFor(() => {
+            expect(get('backup-tag-conflict')).not.toBeNull()
+          })
+          await flushPromises()
+          expect(await state()).toEqual(before)
+          expect(get('backup-restore-error')?.textContent).toBe('')
+          expect(document.activeElement).toBe(get('backup-tag-conflict'))
+        }
+        await vi.waitFor(() => {
+          expect(
+            document.querySelector('[data-testid="backup-tag-conflict"]')?.textContent,
+          ).toContain(t('backup.restore.tagConflict'))
+        })
+        expect(document.querySelector('[data-testid="backup-restore-confirm"]')).toBeNull()
+        expect(await tables.outbox.count()).toBe(0)
+      } finally {
+        app.close()
+      }
+    },
+  )
 
   it('shows corrective guidance rather than a download for unreadable setlist text', async () => {
     const setlistId = crypto.randomUUID()

@@ -22,6 +22,31 @@ import { seriousAxeViolations } from './support/axe.ts'
 import { BUILD_A } from './support/builds.ts'
 import { startWranglerDev, type WranglerDev } from './support/wrangler-dev.ts'
 
+async function tagBackup(label: string) {
+  const zip = new JSZip()
+  zip.file(
+    'backup.json',
+    JSON.stringify({
+      format: 'alabaster-backup',
+      schemaVersion: 1,
+      exportedAt: '2026-12-14T00:00:00Z',
+      appVersion: '1.9.0',
+      songs: [],
+      arrangements: [],
+      setlists: [],
+      setlistEntries: [],
+      tags: [{ id: crypto.randomUUID(), label, updatedAt: 1 }],
+      songTags: [],
+      preferences: {},
+    }),
+  )
+  return {
+    name: 'probe.zip',
+    mimeType: 'application/zip',
+    buffer: await zip.generateAsync({ type: 'nodebuffer' }),
+  }
+}
+
 test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () => {
   let dev: WranglerDev
   let proxy: AccessProxy
@@ -138,6 +163,99 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
     const localized = locale === 'es' ? tEs : t
     const localizedFormat = locale === 'es' ? formatEs : format
 
+    test(`Replace protects tag identity and focuses stale conflict guidance (${locale}) @webkit`, async () => {
+      session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
+      const { page, context } = session
+      await enrollAlice(page, proxy.origin)
+      await context.setOffline(true)
+      await page
+        .getByRole('link', { name: t('nav.settings'), exact: true })
+        .first()
+        .click()
+      if (locale === 'es') await page.getByTestId('settings-language-es').click()
+      await expect(page.locator('html')).toHaveAttribute('lang', locale)
+      const libraryId = '20000000-0000-4000-8000-000000000001'
+      const database = `alabaster-library-${libraryId}`
+      const dialog = page.getByTestId('backup-restore-dialog')
+      const replace = dialog.getByTestId('backup-mode-replace')
+      const confirm = dialog.getByTestId('backup-restore-confirm')
+      const cancel = dialog.getByRole('button', { name: localized('action.cancel') })
+      async function preview(label: string) {
+        await page.getByTestId('backup-restore-open').click()
+        await dialog.getByTestId('backup-file-input').setInputFiles(await tagBackup(label))
+        await expect(confirm).toBeEnabled()
+      }
+
+      const initial = await readDatabase(page, database)
+      // The existing Adoración tag has a different ID and no local duplicate.
+      await preview('ADORACION')
+      await replace.click()
+      const warning = dialog.locator('#backup-replace-cleanup')
+      const guidance = localized('backup.restore.tagIdentityConflict')
+      await expect(warning).toHaveText(guidance)
+      await expect(replace).toHaveAccessibleDescription(guidance)
+      await expect(confirm).toHaveCount(0)
+      await expect(dialog.getByTestId('backup-preview-effect')).toHaveCount(0)
+      await dialog.getByTestId('backup-mode-merge').click()
+      await expect(confirm).toBeEnabled()
+      await expect(warning).toBeEmpty()
+      await cancel.click()
+      expect(await readDatabase(page, database)).toEqual(initial)
+
+      for (const mode of ['merge', 'replace'] as const) {
+        const label = `Incoming ${mode}`
+        await preview(label)
+        if (mode === 'replace') await replace.click()
+        await expect(confirm).toBeEnabled()
+        // Simulate an open conflict arriving from a peer while this preview is paused.
+        await page.evaluate(
+          ({ database, libraryId, label, mode }) =>
+            new Promise<void>((resolve, reject) => {
+              const request = indexedDB.open(database)
+              request.onerror = () => {
+                reject(request.error ?? new Error('Open failed'))
+              }
+              request.onsuccess = () => {
+                const db = request.result
+                const tx = db.transaction('conflicts', 'readwrite')
+                const suffix = mode === 'merge' ? '3' : '4'
+                tx.objectStore('conflicts').add({
+                  id: crypto.randomUUID(),
+                  libraryId,
+                  entityType: 'tag',
+                  entityId: `90000001-0000-4000-8000-00000000000${suffix}`,
+                  status: 'open',
+                  baseRevision: 1,
+                  remoteRevision: 2,
+                  createdAt: 1,
+                  local: { label: mode === 'merge' ? 'Fast' : 'Slow' },
+                  remote: { label },
+                })
+                tx.oncomplete = () => {
+                  resolve()
+                }
+                tx.onabort = () => {
+                  reject(tx.error ?? new Error('Conflict insert failed'))
+                }
+                db.close()
+              }
+            }),
+          { database, libraryId, label, mode },
+        )
+        const before = await readDatabase(page, database)
+        await confirm.focus()
+        await confirm.press('Enter')
+        const alert = dialog.getByTestId('backup-tag-conflict')
+        await expect(alert).toHaveRole('alert')
+        await expect(alert).toHaveText(localized('backup.restore.tagConflict'))
+        await expect(alert).toBeFocused()
+        await expect(dialog.getByTestId('backup-restore-error')).toBeEmpty()
+        await expect(confirm).toHaveCount(0)
+        expect(await readDatabase(page, database)).toEqual(before)
+        await cancel.click()
+      }
+    })
+
     test(`Replace requires explicit catalog cleanup and a fresh preview (${locale}) @webkit`, async () => {
       session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
       const { page, context } = session
@@ -151,28 +269,7 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
       await expect(page.locator('html')).toHaveAttribute('lang', locale)
 
       // The file itself is clean and would discard every duplicate on this device.
-      const zip = new JSZip()
-      zip.file(
-        'backup.json',
-        JSON.stringify({
-          format: 'alabaster-backup',
-          schemaVersion: 1,
-          exportedAt: '2026-12-14T00:00:00Z',
-          appVersion: '1.9.0',
-          songs: [],
-          arrangements: [],
-          setlists: [],
-          setlistEntries: [],
-          tags: [{ id: crypto.randomUUID(), label: 'Rehearsal', updatedAt: 1 }],
-          songTags: [],
-          preferences: {},
-        }),
-      )
-      const file = {
-        name: 'probe.zip',
-        mimeType: 'application/zip',
-        buffer: await zip.generateAsync({ type: 'nodebuffer' }),
-      }
+      const file = await tagBackup('Rehearsal')
       const dialog = page.getByTestId('backup-restore-dialog')
       const replace = dialog.getByTestId('backup-mode-replace')
       const confirm = dialog.getByTestId('backup-restore-confirm')

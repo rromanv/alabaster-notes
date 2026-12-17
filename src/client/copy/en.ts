@@ -1043,6 +1043,8 @@ export const proposed = {
     'Replace Songbook isn’t available because this device has duplicate tag names. Select Cancel, open Settings → Review catalog → Tag spellings, and choose Unify only on the groups marked “Duplicate — blocks full backup”. Then reopen the backup for a fresh preview.',
   'backup.restore.duplicateTagLinks':
     'Replace Songbook isn’t available because the same tag is linked to a song more than once on this device. Select Cancel, open Settings → Review catalog → Duplicate tag links, and choose Keep one link for each affected pair. Then reopen the backup for a fresh preview.',
+  'backup.restore.tagIdentityConflict':
+    'Replace Songbook isn’t available because a tag in this backup would replace a different tag with an equivalent name on this device. Try Merge With Songbook to keep the existing tag, or select Cancel, sync your devices, and resolve any tag differences before reopening the backup for a fresh preview.',
   'backup.restore.stalePreview':
     'Your songbook changed while this preview was open. Review the updated summary and confirm again.',
   'backup.restore.error.setlistBundle':

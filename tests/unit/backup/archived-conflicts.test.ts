@@ -990,6 +990,155 @@ describe('archived conflict recovery', () => {
     },
   )
 
+  it.each([false, true])(
+    'refuses asymmetric Replace before a peer cleanup can erase both recovered tags (reverse IDs: %s)',
+    async (reverse) => {
+      const origin = await setup()
+      const local = await setup(BOB)
+      const peer = await setup(BOB)
+      const songId = uuid()
+      const localId = reverse ? higherTagId : lowerTagId
+      const peerId = reverse ? lowerTagId : higherTagId
+      const archive = await origin.backup([
+        {
+          ...identity(),
+          entityType: 'tag',
+          localDeleted: true,
+          local: { label: 'Old' },
+          remote: { label: 'Beta' },
+        },
+      ])
+      for (const [device, id] of [
+        [local, localId],
+        [peer, peerId],
+      ] as const) {
+        await device.tables.songs.put(recordOf('song', metadata('Folder'), device.envelope(songId)))
+        const recovery = buildBackupRestorePlan(
+          archive,
+          await readBackupRestoreSnapshot(device.db, archive.manifest),
+          options,
+          () => id,
+        )
+        expect((await restoreBackup(device.deps, recovery)).kind).toBe('ok')
+        expect(await addTagToSongs(device.deps, [songId], 'Beta')).toMatchObject({
+          kind: 'ok',
+          value: { taggedCount: 1 },
+        })
+      }
+      const backup = await peer.backup([])
+      const localLink = (await local.backup([])).manifest.songTags[0]
+      if (!localLink) throw new Error('Missing original association')
+      // Only the cleanup device has seen both independently recovered IDs.
+      await peer.tables.tags.put(recordOf('tag', { label: 'Beta' }, peer.envelope(localId)))
+      await peer.tables.songTags.put(
+        recordOf('songTag', { songId, tagId: localId }, peer.envelope(localLink.id)),
+      )
+      const group = auditCatalog(
+        await readCatalogAuditSnapshot(peer.db, BOB.library),
+      ).tagGroups.find((item) => item.duplicate)
+      if (!group) throw new Error('Missing duplicate group')
+      expect(await unifyTagSpelling(peer.deps, group, 'Beta')).toMatchObject({
+        kind: 'ok',
+        value: { keeperTagId: lowerTagId },
+      })
+      const plan = await local.prepare(backup, { mode: 'replace' })
+      expect(plan.preview.blockedByTagConflict).toBe(false)
+      expect(plan.preview.replaceBlocker).toBe('tagIdentityConflict')
+      const state = () =>
+        Promise.all([
+          readBackupRestoreSnapshot(local.db, backup.manifest),
+          local.tables.outbox.toArray(),
+        ])
+      const before = await state()
+      expect(before[1]).toHaveLength(2)
+      const forced = { ...plan, preview: { ...plan.preview, replaceBlocker: null } }
+      for (const attempt of [
+        plan,
+        forced,
+        { ...forced, mode: 'merge' as const },
+        { ...forced, tags: plan.tags.map((tag) => ({ ...tag, tombstoneId: localId })) },
+      ]) {
+        expect((await restoreBackup(local.deps, attempt)).kind).toBe('invalid')
+        expect(await state()).toEqual(before)
+      }
+      const merge = await local.prepare(backup)
+      expect(merge.preview.replaceBlocker).toBeNull()
+      expect((await restoreBackup(local.deps, merge)).kind).toBe('ok')
+      const { manifest } = await local.backup([])
+      expect(manifest.tags).toMatchObject([{ id: localId }])
+      expect(manifest.songTags).toMatchObject([{ id: localLink.id, tagId: localId, songId }])
+    },
+  )
+
+  it.each(['new', 'existing'] as const)(
+    'rechecks a folded tag identity collision (%s backup ID)',
+    async (kind) => {
+      const origin = await setup()
+      const target = await setup(BOB)
+      await origin.tables.tags.put(recordOf('tag', { label: 'BÉTA' }, origin.envelope(higherTagId)))
+      const backup = await origin.backup([])
+      if (kind === 'existing') {
+        await target.tables.tags.put(
+          recordOf('tag', { label: 'Other' }, target.envelope(higherTagId)),
+        )
+      }
+      const label = (name: string) => recordOf('tag', { label: name }, target.envelope(lowerTagId))
+      await target.tables.tags.put(label('Different'))
+      const replace = () => target.prepare(backup, { mode: 'replace' })
+      const clean = await replace()
+      expect(clean.preview.replaceBlocker).toBeNull()
+      // Prove the write guard reads the current label, not just the preview flag or revision.
+      await target.tables.tags.put(label('beta'))
+      const before = await target.tables.tags.toArray()
+      expect((await restoreBackup(target.deps, clean)).kind).toBe('invalid')
+      expect((await replace()).preview.replaceBlocker).toBe('tagIdentityConflict')
+      expect(await target.tables.tags.toArray()).toEqual(before)
+      expect(await target.tables.outbox.count()).toBe(0)
+      await target.tables.tags.update(lowerTagId, { localRev: 2 })
+      expect((await restoreBackup(target.deps, clean)).kind).toBe('changed')
+      expect(await target.tables.outbox.count()).toBe(0)
+      await target.tables.tags.update(lowerTagId, { deletedAt: 2 })
+      const retry = await replace()
+      expect(retry.preview.replaceBlocker).toBeNull()
+      expect((await restoreBackup(target.deps, retry)).kind).toBe('ok')
+      expect((await target.backup([])).manifest.tags).toMatchObject([
+        { id: higherTagId, label: 'BÉTA' },
+      ])
+      expect((await target.tables.tags.get(lowerTagId))?.deletedAt).toBe(2)
+    },
+  )
+
+  it('pins a fresh copy of a deleted tag without reusing an arriving or foreign ID', async () => {
+    const origin = await setup()
+    const target = await setup(BOB)
+    await origin.tables.tags.put(recordOf('tag', { label: 'Beta' }, origin.envelope(higherTagId)))
+    const backup = await origin.backup([])
+    await target.tables.tags.put(recordOf('tag', { label: 'Béta' }, target.envelope(lowerTagId)))
+    const deleted = recordOf(
+      'tag',
+      { label: 'Beta' },
+      { ...target.envelope(higherTagId), deletedAt: 2 },
+    )
+    await target.tables.tags.put(deleted)
+    const replace = () => target.prepare(backup, { mode: 'replace' })
+    const retry = await replace()
+    expect(retry.preview.replaceBlocker).toBeNull()
+    const copy = retry.tags[0]
+    if (!copy) throw new Error('Missing fresh tag copy')
+    expect([lowerTagId, higherTagId]).not.toContain(copy.id)
+    await target.tables.tags.put({ ...deleted, id: copy.id })
+    const before = await target.tables.tags.toArray()
+    expect((await restoreBackup(target.deps, retry)).kind).toBe('changed')
+    expect(await target.tables.tags.toArray()).toEqual(before)
+    await target.tables.tags.update(higherTagId, { libraryId: ALICE.library })
+    const foreign = await replace()
+    expect(foreign.preview.replaceBlocker).toBe('tagIdentityConflict')
+    const current = await target.tables.tags.toArray()
+    expect((await restoreBackup(target.deps, foreign)).kind).toBe('invalid')
+    expect(await target.tables.tags.toArray()).toEqual(current)
+    expect(await target.tables.outbox.count()).toBe(0)
+  })
+
   it('checks destination duplicates even when Replace would discard them, unlike Merge', async () => {
     const origin = await setup()
     const target = await setup(BOB)

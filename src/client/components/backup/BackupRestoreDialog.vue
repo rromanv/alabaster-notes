@@ -96,6 +96,7 @@ const cleanupMessage = computed(() => {
   const reason = preview.value?.replaceBlocker
   if (reason === 'duplicateTags') return t('backup.restore.duplicateTags')
   if (reason === 'duplicateTagLinks') return t('backup.restore.duplicateTagLinks')
+  if (reason === 'tagIdentityConflict') return t('backup.restore.tagIdentityConflict')
   return null
 })
 const blocked = computed(() => cleanupMessage.value !== null || preview.value?.blockedByTagConflict)
@@ -316,6 +317,21 @@ async function onReplaceBackupHanded(): Promise<void> {
   await writePreference(access, session, 'backup.lastExportedAt', Date.now())
 }
 
+async function refreshStalePreview(gen: number): Promise<void> {
+  snapshot.value = null
+  previewOwnerKey = null
+  includeArchivedConflicts.value = false
+  if (!(await readLocalSnapshot(gen))) return
+  if (!blocked.value) {
+    errorText.value = t('backup.restore.stalePreview')
+    return
+  }
+  // The focused confirmation button disappeared with the stale preview.
+  const alertId = cleanupMessage.value ? 'backup-replace-cleanup' : 'backup-tag-conflict'
+  await nextTick()
+  if (gen === readGeneration) document.getElementById(alertId)?.focus()
+}
+
 async function onCommit(): Promise<void> {
   if (
     parsed.value === null ||
@@ -346,18 +362,7 @@ async function onCommit(): Promise<void> {
       return
     }
     if (result.kind === 'changed') {
-      snapshot.value = null
-      previewOwnerKey = null
-      includeArchivedConflicts.value = false
-      if (await readLocalSnapshot(gen)) {
-        if (cleanupMessage.value) {
-          // The focused confirmation button disappeared with the stale preview.
-          await nextTick()
-          if (gen === readGeneration) document.getElementById('backup-replace-cleanup')?.focus()
-        } else {
-          errorText.value = t('backup.restore.stalePreview')
-        }
-      }
+      await refreshStalePreview(gen)
       return
     }
     if (result.kind === 'storage-full') {
@@ -604,6 +609,8 @@ async function onCommit(): Promise<void> {
 
           <Alert
             v-if="preview.blockedByTagConflict"
+            id="backup-tag-conflict"
+            tabindex="-1"
             role="alert"
             class="block border-destructive/50 text-sm"
             data-testid="backup-tag-conflict"
