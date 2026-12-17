@@ -103,6 +103,12 @@ export function useListReturn(options: {
       }
     }
 
+    function expandTo(index: number): boolean {
+      if (index < limit.value) return false
+      limit.value = (Math.floor(index / PAGE) + 1) * PAGE
+      return true
+    }
+
     const restore = () => {
       if (
         !restoring.value ||
@@ -125,8 +131,7 @@ export function useListReturn(options: {
 
       const index =
         top === null ? -1 : options.results.value.findIndex((row) => row.id === anchor.songId)
-      if (index >= limit.value) {
-        limit.value = (Math.floor(index / PAGE) + 1) * PAGE
+      if (expandTo(index)) {
         schedule()
         return
       }
@@ -197,6 +202,19 @@ export function useListReturn(options: {
       },
       { immediate: true, flush: 'sync' },
     )
+    // A peer can push a focused match onto the next page before indexing finishes.
+    // Grow the slice before Vue removes the link; initial focus still waits for readiness.
+    watch(options.results, (rows) => {
+      if (
+        !restoring.value ||
+        !library.listsCurrent ||
+        highlight.value !== anchor.songId ||
+        document.activeElement !== focused ||
+        rows.length <= limit.value
+      )
+        return
+      expandTo(rows.findIndex((row) => row.id === anchor.songId))
+    })
     watch(
       [options.results, () => library.listsCurrent, () => library.indexState],
       () => {

@@ -366,6 +366,7 @@ const backLocation = computed(() => {
       ? { name: 'setlist', params: { setlistId: setlist.value.id } }
       : { name: 'setlists' }
   }
+  if (songDetail.value?.song === null) return { name: 'library' }
   const arrId =
     songDetail.value === undefined ? selectedArrangementId.value : activeArrangement.value?.id
   return {
@@ -375,9 +376,17 @@ const backLocation = computed(() => {
   }
 })
 
-const backLabel = computed(() =>
-  isSetlistRoute.value ? t('print.backToSetlist') : t('print.backToSong'),
-)
+const backLabel = computed(() => {
+  if (isSetlistRoute.value) return t('print.backToSetlist')
+  return backLocation.value.name === 'library' ? t('song.backToLibrary') : t('print.backToSong')
+})
+
+// Intercept only an ordinary activation before RouterLink performs a fresh Library visit.
+function onPrintBack(event: MouseEvent): void {
+  if (event.defaultPrevented || backLocation.value.name !== 'library') return
+  event.preventDefault()
+  returnFromMissingSong(router)
+}
 
 const pageTitle = computed(() => {
   if (!isSetlistRoute.value) {
@@ -614,26 +623,13 @@ function onPrintNow(): void {
         data-testid="print-toolbar"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            v-if="!isSetlistRoute && songDetail?.song === null"
-            type="button"
-            variant="ghost"
-            class="min-h-11 shrink-0 px-2 sm:px-2.5"
-            :aria-label="t('song.backToLibrary')"
-            data-testid="print-back"
-            @click="returnFromMissingSong(router)"
-          >
-            <ArrowLeft class="size-4" aria-hidden="true" />
-            <span class="sm:hidden">{{ t('action.back') }}</span>
-            <span class="hidden sm:inline">{{ t('song.backToLibrary') }}</span>
-          </Button>
           <RouterLink
-            v-else
             :to="backLocation"
             replace
             :aria-label="backLabel"
             :class="cn(buttonVariants({ variant: 'ghost' }), 'min-h-11 shrink-0 px-2 sm:px-2.5')"
             data-testid="print-back"
+            @click.capture.left.exact="onPrintBack"
           >
             <ArrowLeft class="size-4" aria-hidden="true" />
             <span class="sm:hidden">{{ t('action.back') }}</span>

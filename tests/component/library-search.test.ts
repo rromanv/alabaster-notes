@@ -359,8 +359,10 @@ describe('Library result returns', () => {
     expect(currentSearch(app.library.session)?.text).toBe('box')
   })
 
-  it('keeps the returned title focused when a peer moves its keyed row during a slow update', async () => {
-    const files = [1, 2, 3].map((id) => song(id, { title: `Folder ${id}` }))
+  async function returnToLastVisible(count: number) {
+    const files = Array.from({ length: count }, (_, index) =>
+      song(index + 1, { title: `Folder ${index + 1}` }),
+    )
     app = await libraryApp(files, '/library', { history: createListSafeHistory() })
     await searchFor('folder')
     await get('filters-trigger').trigger('click')
@@ -371,14 +373,20 @@ describe('Library result returns', () => {
     sort.dispatchEvent(new Event('change', { bubbles: true }))
     await get('filters-trigger').trigger('click')
     await app.settle()
-    expect(rows()).toEqual([3, 2, 1].map(songId))
-    await open(1)
+    const visible = Math.min(100, count)
+    expect(rows()).toEqual(Array.from({ length: visible }, (_, index) => songId(count - index)))
+    const id = count - visible + 1
+    await open(id)
     await back()
     await vi.waitFor(() => {
-      expect(document.activeElement).toBe(link(1).element)
+      expect(document.activeElement).toBe(link(id).element)
       expect(highlight()).toBe(true)
     })
-    const target = link(1).element
+    return link(id).element
+  }
+
+  it('keeps the returned title focused when a peer moves its keyed row during a slow update', async () => {
+    const target = await returnToLastVisible(3)
     const update = holdUpdate()
     try {
       await tables().songs.update(songId(1), { isFavorite: 1, touchedAt: 9000, touchRev: 1 })
@@ -405,6 +413,56 @@ describe('Library result returns', () => {
     await app.settle()
     expect(document.activeElement).toBe(target)
   })
+
+  it.each(['owned', 'wheel', 'focus elsewhere'])(
+    'follows a returned title across the page boundary only while it owns focus (%s)',
+    async (intent) => {
+      // In recent order ID 2 is row 100; promoting ID 1 pushes it to row 101.
+      const target = await returnToLastVisible(101)
+      const search = app.wrapper.get<HTMLInputElement>('#library-search').element
+      if (intent === 'wheel') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 60 }))
+      if (intent === 'focus elsewhere') search.focus()
+      const checkPosition = () => {
+        if (intent === 'owned') {
+          expect(rows()[100]).toBe(songId(2))
+          expect(link(2).element).toBe(target)
+          expect(document.activeElement).toBe(target)
+        } else {
+          expect(rows()).toHaveLength(100)
+          expect(rows()).not.toContain(songId(2))
+          expect(highlight()).toBe(false)
+          if (intent === 'focus elsewhere') expect(document.activeElement).toBe(search)
+        }
+      }
+      const update = holdUpdate()
+      try {
+        await tables().songs.update(songId(1), { isFavorite: 1, touchedAt: 9000, touchRev: 1 })
+        await vi.waitFor(() => {
+          expect(app.library.indexState).toBe('updating')
+          expect(rows()[0]).toBe(songId(1))
+        })
+        checkPosition()
+        if (intent === 'owned') {
+          expect(highlight()).toBe(true)
+          await vi.waitFor(
+            () => {
+              expect(highlight()).toBe(false)
+            },
+            { timeout: 2500 },
+          )
+          expect(app.library.indexState).toBe('updating')
+          checkPosition()
+        }
+      } finally {
+        update.resolve(undefined)
+      }
+      await vi.waitFor(() => {
+        expect(app.library.indexReady).toBe(true)
+      })
+      await app.settle()
+      checkPosition()
+    },
+  )
 
   it('returns to the same song from Print while its detail is pending', async () => {
     app = await libraryApp(samples, '/library?fav=1', { history: createStandaloneWebHistory() })
@@ -435,9 +493,13 @@ describe('Library result returns', () => {
     expect(currentSearch(app.library.session)?.text).toBe('box')
   })
 
-  it.each(['browser', 'standalone'])(
-    'preserves the public Library and summary on Print Back after deletion (%s)',
-    async (mode) => {
+  it.each([
+    { mode: 'browser', focus: 'print-back' },
+    { mode: 'standalone', focus: 'print-back' },
+    { mode: 'browser', focus: 'print-heading' },
+  ])(
+    'preserves the public Library and summary on Print Back after deletion ($mode) with focus on $focus',
+    async ({ mode, focus }) => {
       const files = Array.from({ length: 103 }, (_, index) =>
         song(index + 1, {
           title: `Folder ${String(index + 1).padStart(3, '0')}`,
@@ -463,11 +525,15 @@ describe('Library result returns', () => {
         expect(get('print-back').attributes('href')).toContain(`arrangement=${inventory.id}`)
         expect(currentSearch(app.library.session)?.text).toBe('folder')
       })
+      const control = get(focus).element as HTMLElement
+      control.focus()
+      expect(document.activeElement).toBe(control)
       await tables().songs.update(songId(103), { deletedAt: 9000, touchRev: 1 })
       await vi.waitFor(() => {
         expect(app.wrapper.find('[data-testid="print-not-found"]').exists()).toBe(true)
       })
       expect(get('print-back').attributes('aria-label')).toBe(t('song.backToLibrary'))
+      expect(document.activeElement).toBe(control)
       expect(currentSearch(app.library.session)).toBeNull()
       await get('print-back').trigger('click')
       await vi.waitFor(() => {
