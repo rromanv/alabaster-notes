@@ -81,7 +81,6 @@ export function useListReturn(options: {
     let top = anchor.top
     let pendingSnapshot = false
     let finishingRefresh = false
-    let focusedBeforeRefresh: Element | null = null
     let frame: number | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let focused: HTMLElement | null = null
@@ -138,7 +137,9 @@ export function useListReturn(options: {
       )
         return
       const active = document.activeElement
-      if (active !== document.body && active !== focused && active?.id !== 'library-heading') {
+      if (
+        focused ? active !== focused : active !== document.body && active?.id !== 'library-heading'
+      ) {
         cancel()
         return
       }
@@ -195,7 +196,6 @@ export function useListReturn(options: {
       () => {
         if (clearingMissing) return
         pendingSnapshot = false
-        focusedBeforeRefresh = null
         cancel()
       },
       { flush: 'sync' },
@@ -209,21 +209,15 @@ export function useListReturn(options: {
       },
       { flush: 'sync' },
     )
-    // A gesture cancels positioning, not the pending snapshot's focus and privacy checks.
+    // A gesture cancels positioning, not a pending deletion check.
     watch(
       () => library.listsCurrent,
       (current) => {
         if (!restoring.value && !pendingSnapshot) return
         pendingSnapshot = !current
-        if (!current || !library.lists) return
+        if (!current || !library.lists || top === null || library.songsById.has(anchor.songId))
+          return
         if (library.session !== anchor.owner || router.currentRoute.value !== entry) return
-
-        // A filter change or clearing the returned search can unmount a different
-        // row than the one we opened. Capture focus before Vue patches the list.
-        const active = document.activeElement
-        focusedBeforeRefresh = active?.closest('[data-song]') ? active : null
-
-        if (top === null || library.songsById.has(anchor.songId)) return
         top = null
         clearingMissing = true
         try {
@@ -234,37 +228,34 @@ export function useListReturn(options: {
       },
       { immediate: true, flush: 'sync' },
     )
-    // A peer can push a focused match onto the next page before indexing finishes.
-    // Grow the slice before Vue removes the link; initial focus still waits for readiness.
-    watch(options.results, (rows) => {
-      if (finishingRefresh && document.activeElement !== focused) cancel()
+    const refresh = [
+      options.results,
+      () => library.listsCurrent,
+      () => library.indexState,
+      () => library.listReadPending,
+    ] as const
+    watch(refresh, ([rows]) => {
+      if (!restoring.value) return
+      // A deliberate blur before the patch is not focus loss caused by Vue.
+      if (focused && document.activeElement !== focused) {
+        cancel()
+        return
+      }
       if (
-        !restoring.value ||
         !library.listsCurrent ||
         top === null ||
         !focused ||
-        document.activeElement !== focused ||
         rows.length <= limit.value ||
         focused !== options.rowLinkTarget(anchor.songId)
       )
         return
+      // Expand before a peer edit can push the focused row out of the rendered page.
       expandTo(rows.findIndex((row) => row.id === anchor.songId))
     })
     watch(
-      [
-        options.results,
-        () => library.listsCurrent,
-        () => library.indexState,
-        () => library.listReadPending,
-      ],
+      refresh,
       () => {
-        const control = focusedBeforeRefresh
-        focusedBeforeRefresh = null
-        if (!restoring.value) {
-          if (control && !control.isConnected && document.activeElement === document.body)
-            options.fallbackFocusTarget()?.focus({ preventScroll: true })
-          return
-        }
+        if (!restoring.value) return
         if (finishingRefresh) {
           if (library.listReadPending) return
           if (!library.listsCurrent) {

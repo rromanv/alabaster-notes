@@ -427,6 +427,98 @@ for (const standalone of [false, true]) {
   })
 }
 
+test('Library return: a peer reorder retains keyboard focus after a wheel gesture @webkit', async () => {
+  const page = await enrolledOffline()
+  const titles = ['Tray54 A', 'Tray54 B', 'Tray54 C']
+  await createTitles(page, titles)
+  const peer = await page.context().newPage()
+  const origin = `${proxy.origin}/library?sort=recent`
+  for (const tab of [peer, page]) {
+    await tab.goto(origin)
+    await expect(tab.getByTestId('song-row').getByRole('link').first()).toHaveText('Tray54 C')
+  }
+  await page.bringToFront()
+  const links = page.getByTestId('song-row').getByRole('link')
+  const title = page.getByRole('link', { name: 'Tray54 A', exact: true })
+  const toggle = peer
+    .getByTestId('song-row')
+    .filter({ hasText: 'Tray54 A' })
+    .locator('button[aria-pressed]')
+  await expect(toggle).toBeAttached()
+  await title.focus()
+  await page.keyboard.press('Enter')
+  await page.getByTestId('song-back').click()
+  await expect(title).toBeFocused()
+  await expect(links.nth(2)).toHaveText('Tray54 A')
+
+  const trace = await title.evaluateHandle((link) => {
+    const row = link.closest('[data-song]')
+    if (!row?.parentElement || !row.querySelector('[data-return-highlight]'))
+      throw new Error('Expected the highlighted return row')
+    const result = {
+      gesture: false,
+      removed: false,
+      reinserted: false,
+      focusEvents: 0,
+      top: window.scrollY,
+    }
+    link.addEventListener('focus', () => {
+      result.focusEvents++
+    })
+    const observer = new MutationObserver((changes) => {
+      for (const change of changes) {
+        if ([...change.removedNodes].includes(row)) result.removed = true
+        if ([...change.addedNodes].includes(row)) result.reinserted = true
+      }
+      if (result.reinserted) observer.disconnect()
+    })
+    observer.observe(row.parentElement, { childList: true })
+
+    // Deliver the gesture inside the real list read, before IndexedDB can finish it.
+    const objectStore = Reflect.get(IDBTransaction.prototype, 'objectStore')
+    IDBTransaction.prototype.objectStore = new Proxy(objectStore, {
+      apply(open, tx: IDBTransaction, args: [string]) {
+        const store = open.apply(tx, args)
+        if (
+          tx.mode === 'readonly' &&
+          store.name === 'songs' &&
+          tx.objectStoreNames.contains('songTags')
+        ) {
+          IDBTransaction.prototype.objectStore = open
+          result.gesture =
+            document.activeElement === link && !!row.querySelector('[data-return-highlight]')
+          link.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 60 }))
+        }
+        return store
+      },
+    })
+    return { link, result }
+  })
+  await toggle.evaluate((button: HTMLButtonElement) => {
+    button.click()
+  })
+  await expect(links.first()).toHaveText('Tray54 A')
+  await expect(links.nth(1)).toHaveText('Tray54 C')
+  await expect(page.locator('[data-return-highlight]')).toHaveCount(0)
+  const state = await trace.evaluate(({ link, result }) => ({
+    ...result,
+    connected: link.isConnected,
+    focused: document.activeElement === link,
+    scroll: window.scrollY,
+  }))
+  expect(state).toMatchObject({
+    gesture: true,
+    removed: true,
+    reinserted: true,
+    connected: true,
+    scroll: state.top,
+  })
+  expect(state.focused).toBe(true)
+  expect(state.focusEvents).toBe(1)
+  await expect(title).toBeFocused()
+  await peer.close()
+})
+
 test('Private Library search: Forward and confirmed Back from offline details @webkit', async () => {
   const page = await enrolledOffline()
   await createTitles(page, ['Folder48'])

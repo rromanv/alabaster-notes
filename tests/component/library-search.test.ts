@@ -235,16 +235,19 @@ describe('Library result returns', () => {
   }
   const highlight = () => app.wrapper.find('[data-return-highlight]').exists()
 
-  async function returnWithPendingChange(change: { isFavorite: 0 } | { deletedAt: number }) {
-    await open(1)
+  async function returnWithPendingChange(
+    change: { isFavorite: 0 } | { deletedAt: number } | { isFavorite: 1; touchedAt: number },
+    id = 1,
+  ) {
+    await open(id)
     await back()
     await vi.waitFor(() => {
       expect(highlight()).toBe(true)
-      expect(document.activeElement).toBe(link(1).element)
+      expect(document.activeElement).toBe(link(id).element)
     })
     const { pending, release } = holdListRead()
     try {
-      await tables().songs.update(songId(1), { ...change, touchRev: 1 })
+      await tables().songs.update(songId(id), { ...change, touchRev: 1 })
       await vi.waitFor(() => {
         expect(pending).toHaveBeenCalledOnce()
         expect(app.library.listsCurrent).toBe(false)
@@ -257,6 +260,251 @@ describe('Library result returns', () => {
       throw error
     }
   }
+
+  function trackRowMove(id: number) {
+    const row = link(id).element.closest('[data-song]')
+    if (!row?.parentElement) throw new Error('Missing result row')
+    // A new index alone need not move this DOM node. Observe the actual reinsertion.
+    const insert = vi.spyOn(row.parentElement, 'insertBefore')
+    return () => insert.mock.calls.some(([child]) => child === row)
+  }
+
+  const star = (id: number) =>
+    app.wrapper.get<HTMLButtonElement>(`[data-song="${songId(id)}"] button[aria-pressed]`).element
+
+  it.each([
+    ...['alternate title', 'equal title hits'].flatMap((order) =>
+      ['title', 'favorite toggle', 'stationary toggle', 'input', 'deliberate blur'].map(
+        (focus) => ({ order, focus }),
+      ),
+    ),
+    ...['title', 'stationary title', 'input', 'deliberate blur'].map((focus) => ({
+      order: 'recent',
+      focus,
+    })),
+  ])(
+    'keeps the chosen control when search clears after deletion ($order, $focus)',
+    async ({ order, focus }) => {
+      const recent = order === 'recent'
+      const files = recent
+        ? [1, 2, 3].map((id) => song(id, { title: `Folder ${id}` }))
+        : [
+            song(1, { title: 'Folder' }),
+            song(2, { title: 'Zebra Folder' }),
+            song(
+              3,
+              order === 'alternate title'
+                ? { title: 'Alpha', alternateTitle: 'Folder' }
+                : { title: 'Alpha Folder' },
+            ),
+          ]
+      app = await libraryApp(files, '/library', { history: createListSafeHistory(), shell: true })
+      expect(rows()).toEqual((recent ? [1, 2, 3] : [3, 1, 2]).map(songId))
+      await searchFor('folder')
+      if (recent) await sortSearchByRecent()
+      const reverses = order !== 'alternate title'
+      const searchOrder = recent ? [3, 2, 1] : reverses ? [1, 2, 3] : [1, 3, 2]
+      expect(rows()).toEqual(searchOrder.map(songId))
+      const release = await returnWithPendingChange({ deletedAt: 9000 }, recent ? 2 : 1)
+      const movedId = recent ? 1 : 3
+      const moved = trackRowMove(movedId)
+      const input = app.wrapper.get<HTMLInputElement>('#library-search').element
+      const controls: Record<string, HTMLElement> = {
+        title: link(movedId).element,
+        'favorite toggle': star(movedId),
+        'stationary title': link(recent ? 3 : 2).element,
+        'stationary toggle': star(recent ? 3 : 2),
+        input,
+        'deliberate blur': recent ? link(1).element : star(3),
+      }
+      const chosen = controls[focus]
+      if (!chosen) throw new Error('Missing focus target')
+      const blur = focus === 'deliberate blur'
+      const scroll = vi.spyOn(window, 'scrollBy')
+      try {
+        expect(rows()).toEqual(searchOrder.map(songId))
+        chosen.focus()
+        if (blur) chosen.blur()
+        await nextTick()
+        expect(document.activeElement).toBe(blur ? document.body : chosen)
+        expect(currentSearch(app.library.session)?.order).toBe(recent ? 'recent' : 'relevance')
+        expect(highlight()).toBe(false)
+      } finally {
+        release.resolve(undefined)
+      }
+      const refocus = vi.spyOn(chosen, 'focus')
+      await vi.waitFor(() => {
+        expect(currentSearch(app.library.session)).toBeNull()
+        expect(app.library.indexReady).toBe(true)
+        expect(rows()).toEqual((recent ? [1, 3] : [3, 2]).map(songId))
+      })
+      await app.settle()
+      expect(input.value).toBe('')
+      expect(app.router.currentRoute.value.fullPath).toBe('/library')
+      expect(moved()).toBe(reverses)
+      expect(chosen.isConnected).toBe(true)
+      expect(highlight()).toBe(false)
+      expect(scroll).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(blur ? document.body : chosen)
+      if (reverses && (focus === 'title' || focus === 'favorite toggle'))
+        expect(refocus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+      else expect(refocus).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    'ArrowDown',
+    'wheel',
+    'wheel then input',
+    'other title',
+    'search input',
+    'no gesture',
+    'blur only',
+  ])('keeps focus through a recent browse reorder (%s)', async (intent) => {
+    const files = [1, 2, 3].map((id) => song(id, { title: `Folder ${id}` }))
+    const origin = '/library?sort=recent'
+    app = await libraryApp(files, origin, { history: createListSafeHistory(), shell: true })
+    expect(rows()).toEqual([3, 2, 1].map(songId))
+    const release = await returnWithPendingChange({ isFavorite: 1, touchedAt: 9000 })
+    const title = link(1).element
+    const moved = trackRowMove(1)
+    const input = app.wrapper.get<HTMLInputElement>('#library-search').element
+    const chosen = intent.endsWith('input')
+      ? input
+      : intent === 'other title'
+        ? link(2).element
+        : title
+    const scroll = vi.spyOn(window, 'scrollBy')
+    try {
+      if (intent.startsWith('wheel'))
+        title.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 60 }))
+      if (intent === 'ArrowDown') await link(1).trigger('keydown', { key: 'ArrowDown' })
+      if (chosen !== title) chosen.focus()
+      if (intent === 'blur only') title.blur()
+      await nextTick()
+      if (intent !== 'blur only') expect(highlight()).toBe(intent === 'no gesture')
+      expect(document.activeElement).toBe(intent === 'blur only' ? document.body : chosen)
+    } finally {
+      release.resolve(undefined)
+    }
+    const refocus = vi.spyOn(title, 'focus')
+    await vi.waitFor(() => {
+      expect(rows()).toEqual([1, 3, 2].map(songId))
+      expect(app.library.indexReady).toBe(true)
+    })
+    await app.settle()
+    expect(currentSearch(app.library.session)).toBeNull()
+    expect(app.router.currentRoute.value.fullPath).toBe(origin)
+    expect(moved()).toBe(true)
+    expect(link(1).element).toBe(title)
+    expect(document.activeElement).toBe(intent === 'blur only' ? document.body : chosen)
+    if (intent !== 'no gesture') {
+      expect(highlight()).toBe(false)
+      expect(scroll).not.toHaveBeenCalled()
+      if (chosen === title && intent !== 'blur only')
+        expect(refocus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+      else expect(refocus).not.toHaveBeenCalled()
+    }
+  })
+
+  it('leaves focus inside an open confirmation during a pending reorder', async () => {
+    const files = [1, 2, 3].map((id) => song(id, { title: `Folder ${id}` }))
+    app = await libraryApp(files, '/library?sort=recent', {
+      history: createListSafeHistory(),
+      shell: true,
+    })
+    const release = await returnWithPendingChange({ isFavorite: 1, touchedAt: 9000 })
+    const moved = trackRowMove(1)
+    const summary = vi.spyOn(
+      app.wrapper.get<HTMLElement>('[data-testid="song-count"]').element,
+      'focus',
+    )
+    let dialogControl: Element | null
+    try {
+      await selectFirst()
+      await get('bulk-delete').trigger('click')
+      await app.settle()
+      dialogControl = document.activeElement
+      expect(dialogControl?.closest('[data-testid="confirm-dialog"]')).toBeTruthy()
+      expect(highlight()).toBe(false)
+    } finally {
+      release.resolve(undefined)
+    }
+    await vi.waitFor(() => {
+      expect(rows()).toEqual([1, 3, 2].map(songId))
+      expect(app.library.indexReady).toBe(true)
+    })
+    await app.settle()
+    expect(moved()).toBe(true)
+    expect(document.activeElement).toBe(dialogControl)
+    expect(summary).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: 'library-search', count: 1 },
+    { name: 'library-search', count: 2 },
+    { name: 'heading', count: 1 },
+    { name: 'anchor', count: 1 },
+    { name: 'clear-search-button', count: 2 },
+    { name: 'song-count', count: 1 },
+    { name: 'song-count', count: 2 },
+    { name: 'select', count: 1 },
+    { name: 'select', count: 2 },
+    { name: 'show-more-songs', count: 101 },
+    { name: 'show-more-songs', count: 102 },
+  ])(
+    'protects Library control focus on deletion ($name, $count songs)',
+    async ({ name, count }) => {
+      const files = Array.from({ length: count }, (_, index) =>
+        song(index + 1, { title: `Folder ${String(index + 1).padStart(3, '0')}` }),
+      )
+      app = await libraryApp(files, '/library', { history: createListSafeHistory(), shell: true })
+      if (name !== 'show-more-songs') await searchFor('folder')
+      const release = await returnWithPendingChange({ deletedAt: 9000 })
+      const heading = app.wrapper.get<HTMLElement>('#library-heading').element
+      const summary = app.wrapper.get<HTMLElement>('[data-testid="song-count"]').element
+      const fallback = count === 1 ? heading : summary
+      const scroll = vi.spyOn(window, 'scrollBy')
+      function target() {
+        if (name === 'heading') return heading
+        if (name === 'anchor') return link(1).element
+        if (name === 'select')
+          return app.wrapper
+            .findAll('button')
+            .find((button) => button.text() === t('library.select'))?.element
+        return get(name).element
+      }
+      const chosen = target()
+      try {
+        if (!(chosen instanceof HTMLElement)) throw new Error('Missing Library control')
+        chosen.focus()
+        await nextTick()
+        expect(document.activeElement).toBe(chosen)
+        expect(app.library.listReadPending).toBe(true)
+        expect(highlight()).toBe(name === 'anchor')
+      } finally {
+        release.resolve(undefined)
+      }
+      const focus = vi.spyOn(fallback, 'focus')
+      await vi.waitFor(() => {
+        expect(app.library.listsCurrent).toBe(true)
+        expect(app.library.listSongs).toHaveLength(count - 1)
+        expect(currentSearch(app.library.session)).toBeNull()
+      })
+      await app.settle()
+      const remains =
+        name === 'heading' || (count === 2 && name !== 'clear-search-button') || count === 102
+      expect(chosen.isConnected).toBe(remains)
+      expect(fallback.isConnected).toBe(true)
+      expect(highlight()).toBe(false)
+      expect(document.activeElement).toBe(remains ? chosen : fallback)
+      if (remains) expect(focus).not.toHaveBeenCalled()
+      else if (name !== 'anchor') {
+        expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+        expect(scroll).not.toHaveBeenCalled()
+      }
+    },
+  )
 
   it.each(['ArrowDown', 'no gesture', 'other favorite', 'search input', 'blur before refresh'])(
     'protects focus when a returned favorite leaves the browse list (%s)',
@@ -509,13 +757,7 @@ describe('Library result returns', () => {
     expect(currentSearch(app.library.session)?.text).toBe('box')
   })
 
-  async function returnToLastVisible(count: number, extraTitle?: string) {
-    const files = Array.from({ length: count }, (_, index) =>
-      song(index + 1, { title: `Folder ${index + 1}` }),
-    )
-    if (extraTitle) files.push(song(count + 1, { title: extraTitle }))
-    app = await libraryApp(files, '/library', { history: createListSafeHistory() })
-    await searchFor('folder')
+  async function sortSearchByRecent() {
     await get('filters-trigger').trigger('click')
     await app.settle()
     const sort = document.querySelector<HTMLSelectElement>('#library-sort')
@@ -524,6 +766,16 @@ describe('Library result returns', () => {
     sort.dispatchEvent(new Event('change', { bubbles: true }))
     await get('filters-trigger').trigger('click')
     await app.settle()
+  }
+
+  async function returnToLastVisible(count: number, extraTitle?: string) {
+    const files = Array.from({ length: count }, (_, index) =>
+      song(index + 1, { title: `Folder ${index + 1}` }),
+    )
+    if (extraTitle) files.push(song(count + 1, { title: extraTitle }))
+    app = await libraryApp(files, '/library', { history: createListSafeHistory() })
+    await searchFor('folder')
+    await sortSearchByRecent()
     const visible = Math.min(100, count)
     expect(rows()).toEqual(Array.from({ length: visible }, (_, index) => songId(count - index)))
     const id = count - visible + 1

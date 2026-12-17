@@ -225,6 +225,7 @@ function clearFilters(): void {
 
 const sortLabel = computed(() => t(`library.sort.${sort.value}`))
 
+const listEl = ref<HTMLElement | null>(null)
 const songCountEl = ref<HTMLElement | null>(null)
 const { limit, showMore, highlight, restoring } = useListReturn({
   results,
@@ -305,24 +306,50 @@ const confirmationChanged = Symbol('confirmationChanged')
 const statusMessage = ref<string | typeof confirmationChanged | null>(null)
 const bulkBusy = ref(false)
 
-// Moving a keyed row can blur its control or leave it focused outside the viewport.
-watch(shown, async () => {
-  if (restoring.value) return
-  const control = document.activeElement
-  if (!searching.value || !(control instanceof HTMLElement) || !control.closest('[data-song]'))
-    return
-  const before = control.getBoundingClientRect()
-  const wasVisible = before.bottom > 0 && before.top < visibleBottom(before)
-  await nextTick()
-  if (!mounted.value) return
-  if (document.activeElement === document.body) {
-    if (!control.isConnected) {
-      fallbackFocusTarget()?.focus()
+// The return owns focus until canceled. Otherwise protect just the control focused
+// immediately before this render, including when clearing search removes the toolbar.
+watch(
+  [shown, () => library.indexState, router.currentRoute, () => library.session, searchReset],
+  async ([rows, , entry, session, reset], [previous, , oldEntry, owner, oldReset]) => {
+    if (restoring.value || entry !== oldEntry || session !== owner || reset !== oldReset) return
+    const list = listEl.value
+    const control = document.activeElement
+    if (!list || !(control instanceof HTMLElement) || !list.contains(control)) return
+    const before =
+      rows !== previous && searching.value && control.closest('[data-song]')
+        ? control.getBoundingClientRect()
+        : null
+    const wasVisible = before && before.bottom > 0 && before.top < visibleBottom(before)
+    await nextTick()
+    if (
+      !mounted.value ||
+      entry !== router.currentRoute.value ||
+      session !== library.session ||
+      reset !== searchReset.value ||
+      !list.isConnected ||
+      readiness.resuming ||
+      unavailable(list)
+    )
       return
+    if (document.activeElement === document.body) {
+      // Moving a keyed row can blur its control without disconnecting it. A removed
+      // or disabled control instead yields to the summary or empty Library heading.
+      if (list.contains(control) && !unavailable(control)) control.focus({ preventScroll: true })
+      if (document.activeElement === document.body)
+        fallbackFocusTarget()?.focus({ preventScroll: true })
     }
-    control.focus({ preventScroll: true })
-  }
-  if (document.activeElement !== control || !wasVisible) return
+    if (document.activeElement === control && wasVisible) keepSearchControlVisible(control, before)
+  },
+)
+
+function unavailable(element: HTMLElement): boolean {
+  return (
+    !!element.closest(':disabled, [hidden], [aria-disabled="true"], [aria-hidden="true"]') ||
+    element.closest<HTMLElement>('[inert]')?.inert === true
+  )
+}
+
+function keepSearchControlVisible(control: HTMLElement, before: DOMRect): void {
   const after = control.getBoundingClientRect()
   if (after.top === before.top) return
   // Scroll only the distance needed to clear the bar, including the focus outline and offset.
@@ -330,7 +357,7 @@ watch(shown, async () => {
   const overflow = after.bottom + ring - visibleBottom(after)
   const delta = after.top < ring ? Math.floor(after.top - ring) : Math.ceil(Math.max(0, overflow))
   if (delta !== 0) window.scrollBy({ top: delta, behavior: 'instant' })
-})
+}
 
 async function onFavorite(songId: string, value: boolean): Promise<void> {
   const deps = owner.deps()
@@ -761,7 +788,11 @@ function clearSearch(): void {
 </script>
 
 <template>
-  <div :class="cn('flex flex-col gap-3', selecting && 'pb-44 md:pb-4')" data-testid="song-list">
+  <div
+    ref="listEl"
+    :class="cn('flex flex-col gap-3', selecting && 'pb-44 md:pb-4')"
+    data-testid="song-list"
+  >
     <LiveRegion role="alert" :text="failure" class="text-sm text-destructive" />
     <LiveRegion
       :text="statusMessage === confirmationChanged ? t('library.search.changed') : statusMessage"
