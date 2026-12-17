@@ -5,7 +5,6 @@ import {
   ZipError,
   type FileLikeForZip,
 } from '@/archive/zip'
-import { foldKey } from '@/bootstrap/project'
 import { utf8Bytes } from '@/bootstrap/snapshot'
 import type { FullBackupSnapshot } from '@/db/library/live'
 import {
@@ -46,6 +45,7 @@ import {
   type BackupUnresolvedEdit,
   type ParsedBackup,
 } from './schema'
+import { findTagDuplicate } from './tag-duplicates'
 
 export interface UnresolvedDraftInput {
   readonly kind: 'unsaved' | 'conflict' | 'recovery'
@@ -168,33 +168,6 @@ function fitsBackupChart(source: string): boolean {
 }
 
 const encoder = new TextEncoder()
-
-// Sync can deliver the same folded label under different IDs. Never hand off a ZIP
-// that restore would reject, or silently collapse tags and their links on export.
-function validateTagLabels(
-  tags: readonly BackupTag[],
-  code: 'duplicateTags' | 'invalidManifest',
-): void {
-  const labels = new Set<string>()
-  for (const tag of tags) {
-    const norm = foldKey(tag.label)
-    if (labels.has(norm)) throw new BackupError(code, 'Duplicate normalized tag.')
-    labels.add(norm)
-  }
-}
-
-// Two offline devices can create different link IDs for the same association.
-function validateTagLinks(
-  links: readonly BackupSongTag[],
-  code: 'duplicateTagLinks' | 'invalidManifest',
-): void {
-  const pairs = new Set<string>()
-  for (const link of links) {
-    const pair = `${link.songId}:${link.tagId}`
-    if (pairs.has(pair)) throw new BackupError(code, 'Duplicate songTag pair.')
-    pairs.add(pair)
-  }
-}
 
 function validateConflicts(conflicts: readonly BackupOpenConflict[]): void {
   const ids = new Set<string>()
@@ -373,15 +346,14 @@ export async function exportFullBackup(
     label: tag.label,
     updatedAt: tag.updatedAt,
   }))
-  validateTagLabels(manifestTags, 'duplicateTags')
-
   const manifestSongTags: BackupSongTag[] = liveSongTags.map((link) => ({
     id: link.id,
     songId: link.songId,
     tagId: link.tagId,
     updatedAt: link.updatedAt,
   }))
-  validateTagLinks(manifestSongTags, 'duplicateTagLinks')
+  const duplicate = findTagDuplicate(manifestTags, manifestSongTags)
+  if (duplicate) throw new BackupError(duplicate, 'Duplicate tag name or songTag pair.')
 
   const drafts = options.unresolvedDrafts ?? []
   const draftBases = drafts.map((draft) =>
@@ -654,7 +626,9 @@ function parseMembers(members: ReadonlyMap<string, Uint8Array>): ParsedBackup {
   }
 
   // 3. Validate tags (unique ID & normalizedLabel) and songTags (unique ID & pair)
-  validateTagLabels(manifest.tags, 'invalidManifest')
+  if (findTagDuplicate(manifest.tags, manifest.songTags)) {
+    throw new BackupError('invalidManifest', 'Duplicate tag name or songTag pair.')
+  }
   const tagIds = new Set<string>()
   for (const tag of manifest.tags) {
     if (tagIds.has(tag.id)) {
@@ -664,7 +638,6 @@ function parseMembers(members: ReadonlyMap<string, Uint8Array>): ParsedBackup {
     tagIds.add(tag.id)
   }
 
-  validateTagLinks(manifest.songTags, 'invalidManifest')
   const songTagIds = new Set<string>()
   for (const link of manifest.songTags) {
     if (songTagIds.has(link.id)) {

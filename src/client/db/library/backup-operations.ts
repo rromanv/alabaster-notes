@@ -2,6 +2,7 @@ import type { Table } from 'dexie'
 
 import { checkRestoreTags } from '@/backup/archived-conflicts'
 import type { BackupRestoreCommitPlan, PlannedDelete, PlannedEntityRevCheck } from '@/backup/plan'
+import { findTagDuplicate } from '@/backup/tag-duplicates'
 import { utf8Bytes } from '@/bootstrap/snapshot'
 
 import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityType } from '../../../shared/entities'
@@ -188,6 +189,13 @@ export async function restoreBackup(
           !sameIdSet(liveSongTags, pre.fullLiveIds.songTags)
         ) {
           throw new RestoreChanged('live songTags changed')
+        }
+        if (plan.mode === 'replace') {
+          const duplicate = findTagDuplicate(liveTags, liveSongTags, {
+            songs: new Set(liveSongs.map((song) => song.id)),
+            tags: new Set(liveTags.map((tag) => tag.id)),
+          })
+          if (duplicate) throw new RestoreInvalid(duplicate)
         }
 
         const liveEntriesBySetlist = new Map<string, { readonly id: string }[]>()

@@ -24,6 +24,7 @@ import {
   type BackupSong,
   type ParsedBackup,
 } from './schema'
+import { findTagDuplicate, type TagDuplicate } from './tag-duplicates'
 
 export type BackupRestoreMode = 'merge' | 'replace'
 export type BackupConflictStrategy = 'keep-both' | 'keep-existing' | 'replace-existing'
@@ -46,6 +47,7 @@ export interface ConflictPreviewItem {
 
 export interface BackupRestorePreview {
   readonly archived: readonly ArchivedPair[]
+  readonly replaceBlocker: TagDuplicate | null
   readonly blockedByTagConflict: boolean
   readonly recoverableArchivedCount: number
   readonly includeArchivedConflicts: boolean
@@ -1495,6 +1497,13 @@ export function buildBackupRestorePlan(
   const prefCount = Object.keys(preferences).length
   const preview: BackupRestorePreview = {
     ...archived,
+    replaceBlocker:
+      mode === 'replace'
+        ? findTagDuplicate(liveTags.values(), liveSongTags.values(), {
+            songs: liveSongs,
+            tags: liveTags,
+          })
+        : null,
     includeArchivedConflicts,
     exportedAt: manifest.exportedAt,
     backupCounts: {

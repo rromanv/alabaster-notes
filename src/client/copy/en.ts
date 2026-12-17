@@ -1039,6 +1039,10 @@ export const proposed = {
   'backup.restore.confirmReplace': 'Replace Songbook',
   'backup.restore.tagConflict':
     'With an unresolved tag conflict on this device, restoring this selection could cause duplicate tag names (including if you later choose Save as New Copy). This entire restore selection is blocked. Resolve any tag conflicts first, then review the restore again.',
+  'backup.restore.duplicateTags':
+    'Replace Songbook isn’t available because this device has duplicate tag names. Select Cancel, open Settings → Review catalog → Tag spellings, and choose Unify only on the groups marked “Duplicate — blocks full backup”. Then reopen the backup for a fresh preview.',
+  'backup.restore.duplicateTagLinks':
+    'Replace Songbook isn’t available because the same tag is linked to a song more than once on this device. Select Cancel, open Settings → Review catalog → Duplicate tag links, and choose Keep one link for each affected pair. Then reopen the backup for a fresh preview.',
   'backup.restore.stalePreview':
     'Your songbook changed while this preview was open. Review the updated summary and confirm again.',
   'backup.restore.error.setlistBundle':

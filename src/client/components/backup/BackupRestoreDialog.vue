@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 
 import {
   buildBackupRestorePlan,
@@ -91,6 +91,14 @@ const preview = computed<BackupRestorePreview | null>(() => {
   if (parsed.value === null || snapshot.value === null) return null
   return previewBackupRestore(parsed.value, snapshot.value, options.value)
 })
+
+const cleanupMessage = computed(() => {
+  const reason = preview.value?.replaceBlocker
+  if (reason === 'duplicateTags') return t('backup.restore.duplicateTags')
+  if (reason === 'duplicateTagLinks') return t('backup.restore.duplicateTagLinks')
+  return null
+})
+const blocked = computed(() => cleanupMessage.value !== null || preview.value?.blockedByTagConflict)
 
 const formattedExportDate = computed(() => {
   const raw = preview.value?.exportedAt
@@ -312,7 +320,7 @@ async function onCommit(): Promise<void> {
   if (
     parsed.value === null ||
     snapshot.value === null ||
-    preview.value?.blockedByTagConflict ||
+    blocked.value ||
     noChanges.value ||
     committing.value ||
     reading.value ||
@@ -342,7 +350,13 @@ async function onCommit(): Promise<void> {
       previewOwnerKey = null
       includeArchivedConflicts.value = false
       if (await readLocalSnapshot(gen)) {
-        errorText.value = t('backup.restore.stalePreview')
+        if (cleanupMessage.value) {
+          // The focused confirmation button disappeared with the stale preview.
+          await nextTick()
+          if (gen === readGeneration) document.getElementById('backup-replace-cleanup')?.focus()
+        } else {
+          errorText.value = t('backup.restore.stalePreview')
+        }
       }
       return
     }
@@ -447,14 +461,29 @@ async function onCommit(): Promise<void> {
               <ToggleGroupItem value="merge" data-testid="backup-mode-merge">
                 {{ t('backup.restore.mode.merge') }}
               </ToggleGroupItem>
-              <ToggleGroupItem value="replace" data-testid="backup-mode-replace">
+              <ToggleGroupItem
+                value="replace"
+                data-testid="backup-mode-replace"
+                :aria-describedby="cleanupMessage ? 'backup-replace-cleanup' : undefined"
+              >
                 {{ t('backup.restore.mode.replace') }}
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
 
+          <LiveRegion
+            id="backup-replace-cleanup"
+            tabindex="-1"
+            role="alert"
+            :text="cleanupMessage"
+            :class="
+              cleanupMessage
+                ? 'rounded-lg border border-destructive/50 bg-card p-3 text-sm leading-relaxed wrap-anywhere'
+                : undefined
+            "
+          />
           <Alert
-            v-if="isReplaceDestructive"
+            v-if="isReplaceDestructive && !cleanupMessage"
             role="alert"
             class="flex flex-col gap-3 border-destructive/50"
             data-testid="backup-replace-warning"
@@ -589,7 +618,7 @@ async function onCommit(): Promise<void> {
             @include="includeArchivedConflicts = $event"
           />
           <div
-            v-if="!preview.blockedByTagConflict"
+            v-if="!blocked"
             class="flex flex-col gap-1 text-sm text-muted-foreground"
             data-testid="backup-preview-effect"
           >
@@ -635,7 +664,7 @@ async function onCommit(): Promise<void> {
           {{ noChanges ? t('action.done') : t('action.cancel') }}
         </Button>
         <Button
-          v-if="preview !== null && !preview.blockedByTagConflict && !noChanges"
+          v-if="preview !== null && !blocked && !noChanges"
           :variant="isReplaceDestructive ? 'destructive' : 'default'"
           :disabled="committing || reading || readiness.resuming"
           :aria-busy="committing ? 'true' : undefined"

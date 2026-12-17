@@ -23,6 +23,7 @@ import {
   applyPullPage,
   applyPushReceipts,
   claimPushBatch,
+  readSyncMeta,
   resolveConflict,
 } from '@/db/library/sync-operations'
 import { libraryTables } from '@/db/records'
@@ -988,6 +989,226 @@ describe('archived conflict recovery', () => {
       }
     },
   )
+
+  it('checks destination duplicates even when Replace would discard them, unlike Merge', async () => {
+    const origin = await setup()
+    const target = await setup(BOB)
+    const backup = await origin.backup([])
+    const songId = uuid()
+    await target.tables.songs.put(recordOf('song', metadata('Folder'), target.envelope(songId)))
+    const addTag = (label: string) =>
+      target.tables.tags.put(recordOf('tag', { label }, target.envelope(uuid())))
+    const tagId = await addTag('Alpha')
+    const other = await addTag('Álpha')
+    const addLink = () =>
+      target.tables.songTags.put(recordOf('songTag', { songId, tagId }, target.envelope(uuid())))
+    await addLink()
+    await addLink()
+    const replace = () => target.prepare(backup, { mode: 'replace' })
+    for (const reason of ['duplicateTags', 'duplicateTagLinks'] as const) {
+      const plan = await replace()
+      expect(plan.preview.replaceBlocker).toBe(reason)
+      expect(plan.deletes.songTags).toHaveLength(2)
+      const before = await readBackupRestoreSnapshot(target.db, backup.manifest)
+      expect((await restoreBackup(target.deps, plan)).kind).toBe('invalid')
+      const merge = await target.prepare(backup)
+      expect(merge.preview.replaceBlocker).toBeNull()
+      expect((await restoreBackup(target.deps, merge)).kind).toBe('ok')
+      expect(await readBackupRestoreSnapshot(target.db, backup.manifest)).toEqual(before)
+      expect(await target.tables.outbox.count()).toBe(0)
+      if (reason === 'duplicateTags') await target.tables.tags.update(other, { deletedAt: 2 })
+    }
+    // Export and catalog cleanup exclude associations without a live parent.
+    await target.tables.songs.update(songId, { deletedAt: 2 })
+    await addTag('Project-Notes')
+    await addTag('Project/Notes')
+    expect((await target.backup([])).manifest.songTags).toHaveLength(0)
+    const clean = await replace()
+    expect(clean.preview.replaceBlocker).toBeNull()
+    expect((await restoreBackup(target.deps, clean)).kind).toBe('ok')
+  })
+
+  for (const reason of ['duplicateTags', 'duplicateTagLinks'] as const) {
+    for (const scenario of ['higher backup', 'lower backup', 'both clean up'] as const) {
+      it.each([false, true])(
+        `keeps the association across cleanup and Replace: ${reason}, ${scenario}, reverse sync: %s`,
+        async (reverse) => {
+          const first = await setup(BOB)
+          const second = await setup(BOB)
+          const devices = [first, second]
+          const songId = uuid()
+          const tagIds = [lowerTagId, higherTagId] as const
+          const linkIds = [
+            '50000000-0000-4000-8000-000000000001',
+            '50000000-0000-4000-8000-000000000002',
+          ] as const
+          const duplicateTags = reason === 'duplicateTags'
+          const original = scenario === 'lower backup' ? 0 : 1
+          const tagId = (slot: 0 | 1) => tagIds[duplicateTags ? slot : 0]
+          const changes = new Map<string, ChangeItem>()
+          let seq = 1
+          async function add(slot: 0 | 1) {
+            const link = linkIds[slot]
+            for (const device of devices) {
+              if (duplicateTags || slot === original) {
+                await device.tables.tags.put(
+                  recordOf(
+                    'tag',
+                    { label: duplicateTags && slot ? 'Álpha' : 'Alpha' },
+                    device.envelope(tagId(slot)),
+                  ),
+                )
+              }
+              await device.tables.songTags.put(
+                recordOf('songTag', { songId, tagId: tagId(slot) }, device.envelope(link)),
+              )
+            }
+          }
+          for (const device of devices) {
+            await device.tables.songs.put(
+              recordOf('song', metadata('Folder'), device.envelope(songId)),
+            )
+          }
+          await add(original)
+          const backup = await second.backup([])
+          const replace = () =>
+            second.prepare(backup, { mode: 'replace', includeArchivedConflicts: false })
+          const clean = await replace()
+          await add(original === 0 ? 1 : 0)
+          const state = () =>
+            Promise.all([
+              readBackupRestoreSnapshot(second.db, backup.manifest),
+              second.tables.outbox.toArray(),
+              second.tables.conflicts.toArray(),
+            ])
+          const before = await state()
+          expect((await restoreBackup(second.deps, clean)).kind).toBe('changed')
+          expect(await state()).toEqual(before)
+          const blocked = await replace()
+          expect(blocked.preview.replaceBlocker).toBe(reason)
+          expect(blocked.preview.blockedByTagConflict).toBe(false)
+          expect((await second.prepare(backup)).preview.replaceBlocker).toBeNull()
+          // A caller bypassing the preview still cannot commit a destructive plan.
+          expect(
+            (await restoreBackup(second.deps, { ...blocked, preview: clean.preview })).kind,
+          ).toBe('invalid')
+          expect(await state()).toEqual(before)
+
+          for (const device of devices) {
+            await expect(device.exportPairs([])).rejects.toMatchObject({ code: reason })
+            const audit = auditCatalog(await readCatalogAuditSnapshot(device.db, BOB.library))
+            if (duplicateTags) {
+              const group = audit.tagGroups.find((item) => item.duplicate)
+              if (!group) throw new Error('Missing duplicate tags')
+              expect(await unifyTagSpelling(device.deps, group, 'Alpha')).toMatchObject({
+                kind: 'ok',
+                value: { keeperTagId: lowerTagId },
+              })
+            } else {
+              const group = audit.duplicateTagLinks[0]
+              if (!group) throw new Error('Missing duplicate links')
+              expect((await keepOneTagLink(device.deps, group)).kind).toBe('ok')
+            }
+            const { manifest } = await device.backup([])
+            expect(manifest.tags).toMatchObject([{ id: lowerTagId }])
+            expect(manifest.songTags).toMatchObject([{ id: linkIds[0], songId, tagId: lowerTagId }])
+          }
+          const cleaned = await state()
+          expect((await restoreBackup(second.deps, blocked)).kind).toBe('changed')
+          expect(await state()).toEqual(cleaned)
+
+          // Both devices must delete exactly the same rows. A second delete converges
+          // on the first tombstone, with a receipt for each device's own operation.
+          for (const device of reverse ? [second, first] : devices) {
+            const expected = duplicateTags ? [linkIds[1], higherTagId] : [linkIds[1]]
+            for (const id of expected) {
+              const batch = await claimPushBatch(device.db, 100 + seq)
+              expect(batch).toHaveLength(1)
+              const op = batch[0]?.operation
+              if (!op) throw new Error('Missing cleanup operation')
+              expect(op).toMatchObject({
+                entityId: id,
+                baseRevision: 1,
+                mutation: { op: 'delete' },
+              })
+              let change = changes.get(op.entityId)
+              if (!change) {
+                seq++
+                change = {
+                  type: op.entityType,
+                  id: op.entityId,
+                  lastOpId: op.opId,
+                  revision: 2,
+                  seq: String(seq),
+                  updatedAt: seq,
+                  deletedAt: seq,
+                  changeType: 'delete',
+                  data: JSON.stringify(
+                    id === higherTagId ? { label: 'Álpha' } : { songId, tagId: tagId(1) },
+                  ),
+                }
+                changes.set(op.entityId, change)
+              }
+              const receipt = PushReceiptSchema.parse({
+                status: 'accepted',
+                opId: op.opId,
+                entityType: op.entityType,
+                entityId: op.entityId,
+                revision: 2,
+                seq: change.seq,
+                updatedAt: change.updatedAt,
+                deletedAt: change.deletedAt,
+              })
+              expect(
+                await applyPushReceipts(device.db, BOB.library, [receipt], 200 + seq, uuid, batch),
+              ).toMatchObject({
+                acceptedCount: 1,
+                rejectedCount: 0,
+                conflictCount: 0,
+                invalidBatch: false,
+              })
+            }
+          }
+          const page = ChangesResponseSchema.parse({
+            libraryId: BOB.library,
+            head: String(seq),
+            cursor: String(seq),
+            hasMore: false,
+            items: [...changes.values()],
+          })
+          for (const device of devices) {
+            expect(await applyPullPage(device.db, BOB.library, page, 300)).toMatchObject({
+              kind: 'ok',
+              conflictCount: 0,
+            })
+            expect((await readSyncMeta(device.db)).cursor).toBe(page.head)
+            expect(await device.tables.conflicts.count()).toBe(0)
+            expect(await device.tables.outbox.count()).toBe(0)
+            const { manifest } = await device.backup([])
+            expect(manifest.songs).toMatchObject([{ id: songId }])
+            expect(manifest.tags).toMatchObject([{ id: lowerTagId }])
+            expect(manifest.songTags).toMatchObject([{ id: linkIds[0], songId, tagId: lowerTagId }])
+          }
+          if (scenario !== 'both clean up') {
+            const retry = await replace()
+            expect(retry.preview.replaceBlocker).toBeNull()
+            expect((await restoreBackup(second.deps, retry)).kind).toBe('ok')
+            const { manifest } = await second.backup([])
+            expect(manifest.tags).toHaveLength(1)
+            expect(manifest.songTags).toMatchObject([{ songId, tagId: manifest.tags[0]?.id }])
+            expect((await second.tables.songTags.get(linkIds[1]))?.deletedAt).toBeTypeOf('number')
+            if (scenario === 'higher backup') {
+              expect(linkIds).not.toContain(manifest.songTags[0]?.id)
+              if (duplicateTags) expect(tagIds).not.toContain(manifest.tags[0]?.id)
+            } else {
+              expect(manifest.songTags[0]?.id).toBe(linkIds[0])
+              expect(manifest.tags[0]?.id).toBe(lowerTagId)
+            }
+          }
+        },
+      )
+    }
+  }
 
   it('blocks duplicate tag links after independent offline cleanup on two devices', async () => {
     const origin = await setup()
