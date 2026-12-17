@@ -80,28 +80,35 @@ export function useListReturn(options: {
   if (anchor) {
     let top = anchor.top
     let pendingSnapshot = false
-    let finishingRead = false
+    let finishingRefresh = false
+    let removedFocus: Element | null = null
     let frame: number | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let focused: HTMLElement | null = null
     const events = new AbortController()
     function cancel(): void {
       restoring.value = false
-      finishingRead = false
+      finishingRefresh = false
       highlight.value = null
       events.abort()
       if (frame !== undefined) cancelAnimationFrame(frame)
       clearTimeout(timer)
     }
 
+    function waitingForIndex(): boolean {
+      return options.searching.value && !library.indexReady && library.indexState !== 'degraded'
+    }
+
     function expire(): void {
       highlight.value = null
-      if (!library.listReadPending || !focused || document.activeElement !== focused) {
+      const pending = library.listReadPending || (library.listsCurrent && waitingForIndex())
+      if (!pending || !focused || document.activeElement !== focused) {
         cancel()
         return
       }
-      // Keep only the in-flight read's pre/post-render repair, never another layout frame.
-      finishingRead = true
+      // A list can arrive before its new search membership. Finish only this refresh,
+      // without another layout frame or a new highlight.
+      finishingRefresh = true
       if (frame !== undefined) cancelAnimationFrame(frame)
     }
 
@@ -125,7 +132,7 @@ export function useListReturn(options: {
     const restore = () => {
       if (
         !restoring.value ||
-        finishingRead ||
+        finishingRefresh ||
         library.session !== anchor.owner ||
         router.currentRoute.value !== entry
       )
@@ -136,12 +143,7 @@ export function useListReturn(options: {
         return
       }
       // A committed write can leave the pre-edit list visible until the next live read.
-      if (
-        !library.lists ||
-        !library.listsCurrent ||
-        (options.searching.value && !library.indexReady && library.indexState !== 'degraded')
-      )
-        return
+      if (!library.lists || !library.listsCurrent || waitingForIndex()) return
 
       const index =
         top === null ? -1 : options.results.value.findIndex((row) => row.id === anchor.songId)
@@ -165,7 +167,7 @@ export function useListReturn(options: {
       }
     }
     function schedule(): void {
-      if (!restoring.value || finishingRead) return
+      if (!restoring.value || finishingRefresh) return
       if (frame !== undefined) cancelAnimationFrame(frame)
       frame = requestAnimationFrame(restore)
     }
@@ -193,6 +195,7 @@ export function useListReturn(options: {
       () => {
         if (clearingMissing) return
         pendingSnapshot = false
+        removedFocus = null
         cancel()
       },
       { flush: 'sync' },
@@ -202,7 +205,7 @@ export function useListReturn(options: {
     watch(
       () => library.listReadPending,
       (pending) => {
-        if (finishingRead && (pending || document.activeElement !== focused)) cancel()
+        if (finishingRefresh && (pending || document.activeElement !== focused)) cancel()
       },
       { flush: 'sync' },
     )
@@ -215,6 +218,11 @@ export function useListReturn(options: {
         pendingSnapshot = !current
         if (!current || !library.lists || library.songsById.has(anchor.songId)) return
         if (library.session !== anchor.owner || router.currentRoute.value !== entry) return
+        // Clearing the search disables the normal search focus guard. Remember only
+        // the control about to unmount, even if a gesture canceled positioning.
+        const active = document.activeElement
+        if (active?.closest('[data-song]')?.getAttribute('data-song') === anchor.songId)
+          removedFocus = active
         top = null
         clearingMissing = true
         try {
@@ -228,6 +236,7 @@ export function useListReturn(options: {
     // A peer can push a focused match onto the next page before indexing finishes.
     // Grow the slice before Vue removes the link; initial focus still waits for readiness.
     watch(options.results, (rows) => {
+      if (finishingRefresh && document.activeElement !== focused) cancel()
       if (
         !restoring.value ||
         !library.listsCurrent ||
@@ -248,8 +257,14 @@ export function useListReturn(options: {
         () => library.listReadPending,
       ],
       () => {
-        if (!restoring.value) return
-        if (finishingRead) {
+        const removed = removedFocus
+        removedFocus = null
+        if (!restoring.value) {
+          if (removed && !removed.isConnected && document.activeElement === document.body)
+            options.fallbackFocusTarget()?.focus({ preventScroll: true })
+          return
+        }
+        if (finishingRefresh) {
           if (library.listReadPending) return
           if (!library.listsCurrent) {
             cancel()
@@ -271,8 +286,8 @@ export function useListReturn(options: {
             focusSummary()
           }
         }
-        if (finishingRead) cancel()
-        else schedule()
+        if (!finishingRefresh) schedule()
+        else if (top === null || !waitingForIndex()) cancel()
       },
       { flush: 'post' },
     )

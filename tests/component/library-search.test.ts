@@ -371,10 +371,11 @@ describe('Library result returns', () => {
     expect(currentSearch(app.library.session)?.text).toBe('box')
   })
 
-  async function returnToLastVisible(count: number) {
+  async function returnToLastVisible(count: number, extraTitle?: string) {
     const files = Array.from({ length: count }, (_, index) =>
       song(index + 1, { title: `Folder ${index + 1}` }),
     )
+    if (extraTitle) files.push(song(count + 1, { title: extraTitle }))
     app = await libraryApp(files, '/library', { history: createListSafeHistory() })
     await searchFor('folder')
     await get('filters-trigger').trigger('click')
@@ -488,6 +489,107 @@ describe('Library result returns', () => {
     expect(document.activeElement).toBe(target)
   }
 
+  it.each([
+    'late list',
+    'late list and held index',
+    'early list',
+    'only index late',
+    'degraded index',
+    'newer read',
+    'focus elsewhere',
+    'wheel',
+    'still excluded',
+  ])('resolves new search membership across row 100 (%s)', async (scenario) => {
+    const target = await returnToLastVisible(100, 'Envelope')
+    const search = app.wrapper.get<HTMLInputElement>('#library-search').element
+    const title = scenario === 'still excluded' ? 'Parcel' : 'Folder 101'
+    expect(rows()[99]).toBe(songId(1))
+    expect(app.library.indexReady).toBe(true)
+    expect(app.library.search('folder')).toHaveLength(100)
+    expect(app.library.search('folder')).not.toContain(songId(101))
+    const { pending, release } = holdListRead()
+    const update = scenario === 'late list' ? null : holdUpdate()
+    try {
+      await tables().songs.update(songId(101), { title, touchedAt: 9000, touchRev: 1 })
+      await vi.waitFor(() => {
+        expect(pending).toHaveBeenCalledOnce()
+        expect(app.library.listReadPending).toBe(true)
+      })
+      const early = scenario === 'early list' || scenario === 'only index late'
+      if (!early) await waitForMarkExpiry(target)
+      release.resolve(undefined)
+      if (update) {
+        // The live title is current, but membership still comes from the prior index.
+        await vi.waitFor(() => {
+          expect(app.library.listsCurrent).toBe(true)
+          expect(app.library.indexState).toBe('updating')
+          expect(app.library.songsById.get(songId(101))?.title).toBe(title)
+          expect(app.library.search('folder')).not.toContain(songId(101))
+          expect(rows()[99]).toBe(songId(1))
+          expect(document.activeElement).toBe(target)
+        })
+        expect(highlight()).toBe(early)
+        if (scenario === 'only index late') {
+          await vi.waitFor(
+            () => {
+              expect(highlight()).toBe(false)
+            },
+            { timeout: 2500 },
+          )
+          expect(app.library.indexState).toBe('updating')
+          expect(document.activeElement).toBe(target)
+        }
+        if (scenario === 'degraded index') {
+          vi.spyOn(SongIndex.prototype, 'upsert').mockImplementationOnce(() => {
+            throw new Error('unavailable')
+          })
+        }
+        if (scenario === 'newer read') {
+          await tables().songs.update(songId(100), { isFavorite: 1, touchRev: 1 })
+          await vi.waitFor(() => {
+            expect(app.library.songsById.get(songId(100))?.isFavorite).toBe(1)
+          })
+        }
+        if (scenario === 'focus elsewhere') search.focus()
+        if (scenario === 'wheel') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 60 }))
+      }
+    } finally {
+      release.resolve(undefined)
+      update?.resolve(undefined)
+    }
+    await vi.waitFor(
+      () => {
+        expect(app.library.songsById.get(songId(101))?.title).toBe(title)
+        expect(app.library.listsCurrent).toBe(true)
+        expect(app.library.indexState).toBe(scenario === 'degraded index' ? 'degraded' : 'ready')
+        expect(highlight()).toBe(false)
+      },
+      { timeout: 3000 },
+    )
+    await app.settle()
+    expect(pending).toHaveBeenCalledTimes(scenario === 'newer read' ? 2 : 1)
+    expect(currentSearch(app.library.session)?.text).toBe('folder')
+    const matches = app.library.search('folder')
+    expect(matches).toContain(songId(1))
+    expect(matches).toHaveLength(scenario === 'still excluded' ? 100 : 101)
+    if (scenario === 'still excluded') {
+      expect(rows()[99]).toBe(songId(1))
+      expect(document.activeElement).toBe(target)
+      return
+    }
+    expect(matches).toContain(songId(101))
+    expect(rows()[0]).toBe(songId(101))
+    if (scenario === 'focus elsewhere' || scenario === 'wheel' || scenario === 'newer read') {
+      expect(rows()).toHaveLength(100)
+      expect(rows()).not.toContain(songId(1))
+      if (scenario === 'focus elsewhere') expect(document.activeElement).toBe(search)
+      return
+    }
+    expect(rows()[100]).toBe(songId(1))
+    expect(link(1).element).toBe(target)
+    expect(document.activeElement).toBe(target)
+  })
+
   it.each(['route', 'owner'])(
     'does not apply a late snapshot to a new %s after highlight expiry',
     async (boundary) => {
@@ -523,58 +625,100 @@ describe('Library result returns', () => {
     },
   )
 
-  it.each(['summary', 'heading', 'focus elsewhere', 'new input', 'early release'])(
-    'handles a peer deletion after initial return focus: %s',
-    async (scenario) => {
-      const files = [song(1, { title: 'Folder', isFavorite: true })]
-      if (scenario !== 'heading') files.push(song(2, { title: 'Envelope', isFavorite: true }))
-      const origin = '/library?sort=recent&fav=1'
-      app = await libraryApp(files, origin, { history: createListSafeHistory(), shell: true })
-      await searchFor('folder')
-      await open(1)
-      await back()
+  it.each([
+    'summary',
+    'heading',
+    'focus elsewhere',
+    'new input',
+    'early release',
+    'wheel',
+    'ArrowDown',
+    'wheel and key empty',
+    'late wheel',
+    'superseding write',
+    'wheel then focus',
+  ])('handles a peer deletion after initial return focus: %s', async (scenario) => {
+    const empty = scenario === 'heading' || scenario === 'wheel and key empty'
+    const files = [song(1, { title: 'Folder', isFavorite: true })]
+    if (!empty) files.push(song(2, { title: 'Envelope', isFavorite: true }))
+    const origin = '/library?sort=recent&fav=1'
+    app = await libraryApp(files, origin, { history: createListSafeHistory(), shell: true })
+    await searchFor('folder')
+    await open(1)
+    await back()
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(link(1).element)
+      expect(highlight()).toBe(true)
+    })
+    const target = link(1).element
+    const input = app.wrapper.get<HTMLInputElement>('#library-search')
+    const fallback = empty
+      ? app.wrapper.get<HTMLElement>('#library-heading')
+      : app.wrapper.get<HTMLElement>('[data-testid="song-count"]')
+    const focus = vi.spyOn(fallback.element, 'focus')
+    const scroll = vi.spyOn(window, 'scrollBy')
+    const moveFocus = ['focus elsewhere', 'new input', 'wheel then focus'].includes(scenario)
+    const gesture = scenario.includes('wheel') || scenario === 'ArrowDown'
+    const { pending, release } = holdListRead()
+    try {
+      await tables().songs.update(songId(1), { deletedAt: 9000, touchRev: 1 })
       await vi.waitFor(() => {
-        expect(document.activeElement).toBe(link(1).element)
-        expect(highlight()).toBe(true)
+        expect(pending).toHaveBeenCalledOnce()
+        expect(app.library.listsCurrent).toBe(false)
+        expect(app.library.listReadPending).toBe(true)
       })
-      const target = link(1).element
-      const input = app.wrapper.get<HTMLInputElement>('#library-search')
-      const { pending, release } = holdListRead()
-      try {
-        await tables().songs.update(songId(1), { deletedAt: 9000, touchRev: 1 })
+      expect(highlight()).toBe(true)
+      if ((!gesture && scenario !== 'early release') || scenario === 'late wheel')
+        await waitForMarkExpiry(target)
+      expect(currentSearch(app.library.session)?.text).toBe('folder')
+      expect(document.activeElement).toBe(target)
+      if (scenario === 'superseding write') {
+        // A second real read must deliver the deletion before the first is released.
+        await tables().songs.update(songId(2), { title: 'Parcel', touchedAt: 9100, touchRev: 1 })
         await vi.waitFor(() => {
-          expect(pending).toHaveBeenCalledOnce()
-          expect(app.library.listsCurrent).toBe(false)
+          expect(pending).toHaveBeenCalledTimes(2)
+          expect(app.library.listsCurrent).toBe(true)
+          expect(app.library.songsById.get(songId(2))?.title).toBe('Parcel')
         })
-        if (scenario !== 'early release') await waitForMarkExpiry(target)
-        expect(currentSearch(app.library.session)?.text).toBe('folder')
-        if (scenario === 'focus elsewhere' || scenario === 'new input') input.element.focus()
-        if (scenario === 'new input') await input.setValue('envelope')
-      } finally {
-        release.resolve(undefined)
       }
-      await vi.waitFor(() => {
-        expect(app.library.listsCurrent).toBe(true)
-        expect(app.library.indexReady).toBe(true)
-        expect(app.library.songsById.has(songId(1))).toBe(false)
-        if (scenario === 'new input')
-          expect(currentSearch(app.library.session)?.text).toBe('envelope')
-        else expect(currentSearch(app.library.session)).toBeNull()
-      })
-      await app.settle()
-      expect(app.router.currentRoute.value.fullPath).toBe(origin)
-      expect(target.isConnected).toBe(false)
-      expect(highlight()).toBe(false)
-      expect(rows()).toEqual(scenario === 'heading' ? [] : [songId(2)])
-      if (scenario === 'focus elsewhere' || scenario === 'new input') {
-        expect(document.activeElement).toBe(input.element)
-      } else if (scenario === 'heading') {
-        expect(document.activeElement).toBe(app.wrapper.get('#library-heading').element)
-      } else {
-        expect(document.activeElement).toBe(get('song-count').element)
+      if (gesture) {
+        if (scenario.includes('wheel'))
+          target.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 60 }))
+        if (scenario === 'ArrowDown' || empty)
+          target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' }))
+        await nextTick()
+        expect(highlight()).toBe(false)
+        expect(document.activeElement).toBe(target)
       }
-    },
-  )
+      if (moveFocus) input.element.focus()
+      if (scenario === 'new input') await input.setValue('envelope')
+    } finally {
+      release.resolve(undefined)
+    }
+    await vi.waitFor(() => {
+      expect(app.library.listsCurrent).toBe(true)
+      expect(app.library.indexReady).toBe(true)
+      expect(app.library.songsById.has(songId(1))).toBe(false)
+      if (scenario === 'new input')
+        expect(currentSearch(app.library.session)?.text).toBe('envelope')
+      else expect(currentSearch(app.library.session)).toBeNull()
+    })
+    await app.settle()
+    expect(app.router.currentRoute.value.fullPath).toBe(origin)
+    expect(target.isConnected).toBe(false)
+    expect(highlight()).toBe(false)
+    expect(rows()).toEqual(empty ? [] : [songId(2)])
+    if (moveFocus) {
+      expect(document.activeElement).toBe(input.element)
+      expect(focus).not.toHaveBeenCalled()
+    } else {
+      expect(document.activeElement).toBe(fallback.element)
+      if (gesture || scenario === 'superseding write') {
+        expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+        expect(scroll).not.toHaveBeenCalled()
+      }
+    }
+  })
 
   it.each(['owned', 'wheel', 'later update'])(
     'handles only the list read already pending at expiry across row 100 (%s)',
