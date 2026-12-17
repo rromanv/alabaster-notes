@@ -13,7 +13,7 @@ import {
   buildPublicDomainChartsZip,
   buildRepresentativeBackupZip,
 } from '../../../scripts/generate-test-pack.ts'
-import { enrolledLibrary } from '../../support/library-session'
+import { ALICE, enrolledLibrary } from '../../support/library-session'
 
 const RESTORE_OPTIONS: BackupRestoreOptions = {
   mode: 'merge',
@@ -100,6 +100,7 @@ describe('Physical-device test-pack generator (Milestone D AM7, AM14)', () => {
         songTags: new Map(),
         preferences: [],
         conflictChecks: [],
+        tagDeletes: { libraryId: ALICE.library, tags: new Set<string>(), songTags: new Set<string>() },
       }
       const plan = buildBackupRestorePlan(parsed, emptyLocal, RESTORE_OPTIONS)
       expect(plan.preview.localEmpty).toBe(true)

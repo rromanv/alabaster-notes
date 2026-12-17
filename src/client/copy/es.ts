@@ -1066,7 +1066,13 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'backup.restore.duplicateTagLinks':
     'Reemplazar cancionero no está disponible porque la misma etiqueta está vinculada a una canción más de una vez en este dispositivo. Selecciona Cancelar, abre Ajustes → Revisar catálogo → Vínculos de etiquetas duplicados y elige Conservar un vínculo en cada par afectado. Luego vuelve a abrir el respaldo para ver una nueva vista previa.',
   'backup.restore.tagIdentityConflict':
-    'Reemplazar cancionero no está disponible porque una etiqueta de este respaldo reemplazaría una etiqueta distinta con un nombre equivalente en este dispositivo. Prueba Combinar con el cancionero para conservar la etiqueta existente, o selecciona Cancelar, sincroniza tus dispositivos y resuelve cualquier diferencia de etiquetas antes de volver a abrir el respaldo para ver una nueva vista previa.',
+    'Reemplazar cancionero no está disponible porque este respaldo contiene otra etiqueta con un nombre equivalente que reemplazaría la etiqueta existente “{tag}” en este dispositivo. Prueba Combinar con el cancionero para conservar la etiqueta existente, o selecciona Cancelar.',
+  'backup.restore.pendingTagDelete':
+    'Este respaldo no se puede restaurar porque una eliminación sin sincronizar de la etiqueta “{tag}” en este dispositivo entra en conflicto con la restauración. Selecciona Cancelar, sincroniza tus dispositivos y resuelve cualquier conflicto. Luego vuelve a abrir el respaldo para ver una nueva vista previa.',
+  'backup.restore.pendingLinkDelete':
+    'Este respaldo no se puede restaurar porque un cambio sin sincronizar que quitó la etiqueta “{tag}” de una canción en este dispositivo entra en conflicto con la restauración. Selecciona Cancelar, sincroniza tus dispositivos y resuelve cualquier conflicto. Luego vuelve a abrir el respaldo para ver una nueva vista previa.',
+  'backup.restore.staleNoChanges':
+    'Tu cancionero cambió mientras esta vista previa estaba abierta. No se restauró nada y el resumen actualizado no muestra cambios por aplicar. Revísalo o selecciona Listo.',
   'backup.restore.stalePreview':
     'Tu cancionero cambió mientras esta vista previa estaba abierta. Revisa el resumen actualizado y confirma de nuevo.',
   'backup.restore.error.setlistBundle':

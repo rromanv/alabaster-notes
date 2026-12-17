@@ -1,7 +1,7 @@
 import { liveQuery, type Collection, type Dexie } from 'dexie'
 
 import type { BackupManifest } from '@/backup/schema'
-import { readBootstrapRecord, type BootstrapRecord } from '../library-status'
+import { BootstrapRecordSchema, readBootstrapRecord, type BootstrapRecord } from '../library-status'
 import type { ManagedDatabase } from '../open'
 import { libraryDbName } from '../names'
 import {
@@ -17,6 +17,7 @@ import {
   type TagRecord,
 } from '../records'
 import { EntityTypeSchema } from '../../../shared/entities'
+import { DeleteMutationSchema } from '../../../shared/mutations'
 import { localRevOf, TABLE_OF } from './records'
 import { computeDependentFingerprintInTx, readSyncMeta, type SyncMeta } from './sync-operations'
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
@@ -411,6 +412,33 @@ export interface ConflictCheck extends ConflictTarget {
 
 export interface BackupRestoreSnapshot extends BackupRows {
   readonly conflictChecks: readonly ConflictCheck[]
+  readonly tagDeletes: OutstandingTagDeletes
+}
+
+export interface OutstandingTagDeletes {
+  readonly libraryId: string
+  readonly tags: ReadonlySet<string>
+  readonly songTags: ReadonlySet<string>
+}
+
+// Failed and in-flight deletes are still outstanding. Read only the tag portion
+// of the compound outbox index, never the contents of unrelated queued edits.
+export async function readTagDeletes(
+  db: Dexie,
+  owner: LibrarySession,
+): Promise<OutstandingTagDeletes> {
+  const tags = new Set<string>()
+  const songTags = new Set<string>()
+  await libraryTables(db)
+    .outbox.where('entityType')
+    .anyOf('tag', 'songTag')
+    .each((row) => {
+      if (row.userId !== owner.userId || row.libraryId !== owner.libraryId) return
+      if (!DeleteMutationSchema.safeParse(row.mutation).success) return
+      const ids = row.entityType === 'tag' ? tags : songTags
+      ids.add(row.entityId)
+    })
+  return { libraryId: owner.libraryId, tags, songTags }
 }
 
 /** Keep only the state that can affect this preview, never the history of chart bodies. */
@@ -470,8 +498,12 @@ export async function readBackupRestoreSnapshot(
       tables.songTags,
       tables.preferences,
       tables.conflicts,
+      tables.meta,
+      tables.outbox,
     ],
     async () => {
+      const { libraryId, value } = BootstrapRecordSchema.parse(await tables.meta.get('bootstrap'))
+      if (libraryDbName(libraryId) !== db.name) throw new Error('Library mismatch')
       const [
         songs,
         arrangements,
@@ -481,6 +513,7 @@ export async function readBackupRestoreSnapshot(
         songTags,
         preferences,
         conflictChecks,
+        tagDeletes,
       ] = await Promise.all([
         tables.songs.toArray(),
         tables.arrangements.toArray(),
@@ -490,9 +523,11 @@ export async function readBackupRestoreSnapshot(
         tables.songTags.toArray(),
         tables.preferences.toArray(),
         readConflictChecks(db, manifest.openConflicts, manifest.tags.length > 0),
+        readTagDeletes(db, { libraryId, userId: value.userId }),
       ])
       return {
         conflictChecks,
+        tagDeletes,
         songs: new Map(songs.map((row) => [row.id, row])),
         arrangements: new Map(arrangements.map((row) => [row.id, row])),
         setlists: new Map(setlists.map((row) => [row.id, row])),

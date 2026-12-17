@@ -2,7 +2,7 @@ import type { Table } from 'dexie'
 
 import { checkRestoreTags } from '@/backup/archived-conflicts'
 import type { BackupRestoreCommitPlan, PlannedDelete, PlannedEntityRevCheck } from '@/backup/plan'
-import { displacesTagIdentity, findTagDuplicate } from '@/backup/tag-duplicates'
+import { displacedTagLabel, findPendingDeletion, findTagDuplicate } from '@/backup/tag-duplicates'
 import { utf8Bytes } from '@/bootstrap/snapshot'
 
 import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityType } from '../../../shared/entities'
@@ -10,7 +10,7 @@ import type { Mutation } from '../../../shared/mutations'
 import { libraryTables, type OutboxEntry, type SongRecord } from '../records'
 
 import { ACCOUNT_LOCK } from './access'
-import { readConflictChecks } from './live'
+import { readConflictChecks, readTagDeletes } from './live'
 import type { WriteDeps } from './operations'
 import { BACKUP_PREFERENCE_KEYS, PREFERENCE_SCHEMAS } from './preferences'
 import { bodyOf, localRevOf, recordOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
@@ -193,25 +193,47 @@ export async function restoreBackup(
         if (plan.mode !== 'replace' && plan.deletes.tags.length > 0) {
           throw new RestoreInvalid('merge cannot delete tags')
         }
+        const tombstones = new Set(pre.expectedTombstoned.tags)
+        for (const tag of plan.tags) {
+          if (tag.kind === 'create' && tagsById.has(tag.id)) throw new RestoreChanged('tag arrived')
+          if (
+            tag.tombstoneId !== undefined &&
+            (tag.kind !== 'create' ||
+              !tombstones.has(tag.tombstoneId) ||
+              tagsById.get(tag.tombstoneId)?.libraryId !== deps.session.libraryId)
+          ) {
+            throw new RestoreInvalid('invalid tag copy source')
+          }
+        }
+        const deletedLinks = new Set(pre.expectedTombstoned.songTags)
+        for (const link of plan.songTags) {
+          if (songTagsById.has(link.id)) throw new RestoreChanged('tag link arrived')
+          if (
+            link.tombstoneId !== undefined &&
+            (!deletedLinks.has(link.tombstoneId) ||
+              songTagsById.get(link.tombstoneId)?.libraryId !== deps.session.libraryId)
+          ) {
+            throw new RestoreInvalid('invalid tag link copy source')
+          }
+        }
+        const pendingDeletion = findPendingDeletion(
+          await readTagDeletes(db, deps.session),
+          tagsById,
+          songTagsById,
+          plan.tags,
+          plan.songTags,
+        )
+        if ((pendingDeletion !== null) !== pre.blockedByDeletion) {
+          throw new RestoreChanged('outstanding tag deletion changed')
+        }
+        if (pendingDeletion) throw new RestoreInvalid('outstanding tag deletion')
         if (plan.mode === 'replace') {
           const duplicate = findTagDuplicate(liveTags, liveSongTags, {
             songs: new Set(liveSongs.map((song) => song.id)),
             tags: new Set(liveTags.map((tag) => tag.id)),
           })
           if (duplicate) throw new RestoreInvalid(duplicate)
-          const tombstones = new Set(pre.expectedTombstoned.tags)
-          for (const tag of plan.tags) {
-            if (tag.kind === 'create' && tagsById.has(tag.id))
-              throw new RestoreChanged('tag arrived')
-            if (
-              tag.tombstoneId !== undefined &&
-              (!tombstones.has(tag.tombstoneId) ||
-                tagsById.get(tag.tombstoneId)?.libraryId !== deps.session.libraryId)
-            ) {
-              throw new RestoreInvalid('invalid tag copy source')
-            }
-          }
-          if (displacesTagIdentity(liveTags, plan.tags, tagsById)) {
+          if (displacedTagLabel(liveTags, plan.tags, tagsById) !== null) {
             throw new RestoreInvalid('tag identity conflict')
           }
         }
@@ -296,7 +318,13 @@ export async function restoreBackup(
           const waiting = await outbox
             .where('[entityType+entityId]')
             .equals([type, record.id])
-            .filter((entry) => entry.status === 'pending' && entry.attempts === 0)
+            .filter(
+              (entry) =>
+                entry.status === 'pending' &&
+                entry.attempts === 0 &&
+                entry.userId === deps.session.userId &&
+                entry.libraryId === deps.session.libraryId,
+            )
             .first()
           if (waiting?.seq !== undefined) {
             await outbox.update(waiting.seq, { opId: newId(), mutation })

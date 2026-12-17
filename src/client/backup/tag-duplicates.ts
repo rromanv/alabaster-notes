@@ -1,26 +1,85 @@
 import { foldKey } from '@/bootstrap/project'
-import type { TagRecord } from '@/db/records'
+import type { OutstandingTagDeletes } from '@/db/library/live'
+import type { SongTagRecord, TagRecord } from '@/db/records'
 
-import type { PlannedTagWrite } from './plan'
+import type { PlannedSongTagWrite, PlannedTagWrite } from './plan'
 
 export type TagDuplicate = 'duplicateTags' | 'duplicateTagLinks'
 
 // A peer may already be removing an incoming ID we have never seen. A fresh
 // copy of a locally tombstoned ID cannot be the target of that peer's delete.
-export function displacesTagIdentity(
+export function displacedTagLabel(
   liveTags: Iterable<TagRecord>,
   writes: readonly PlannedTagWrite[],
   allTags: ReadonlyMap<string, TagRecord>,
-): boolean {
+): string | null {
   const owners = new Map<string, TagRecord>()
   for (const tag of liveTags) owners.set(foldKey(tag.label), tag)
-  return writes.some((write) => {
+  for (const write of writes) {
     const owner = owners.get(foldKey(write.label))
-    if (!owner || owner.id === write.id) return false
-    if (write.kind !== 'create' || !write.tombstoneId || allTags.has(write.id)) return true
+    if (!owner || owner.id === write.id) continue
+    if (write.kind !== 'create' || !write.tombstoneId || allTags.has(write.id)) return owner.label
     const source = allTags.get(write.tombstoneId)
-    return !source || source.deletedAt === null || source.libraryId !== owner.libraryId
-  })
+    if (!source || source.deletedAt === null || source.libraryId !== owner.libraryId)
+      return owner.label
+  }
+  return null
+}
+
+export interface PendingDeletion {
+  readonly type: 'tag' | 'songTag'
+  readonly label: string
+}
+
+// A fresh copy can coexist with its own source's delete, but not a delete of
+// another identity for that name or pair. A null owner means multiple IDs.
+function reserveDelete(owners: Map<string, string | null>, key: string, id: string): void {
+  owners.set(key, owners.has(key) ? null : id)
+}
+
+// Deletes have no bodies: join to the owned records, including tombstones,
+// then check the final mapped writes, not just the IDs inside the ZIP.
+export function findPendingDeletion(
+  deletes: OutstandingTagDeletes,
+  tags: ReadonlyMap<string, TagRecord>,
+  links: ReadonlyMap<string, SongTagRecord>,
+  tagWrites: readonly PlannedTagWrite[],
+  linkWrites: readonly PlannedSongTagWrite[],
+): PendingDeletion | null {
+  if (deletes.tags.size && tagWrites.length) {
+    const names = new Map<string, string | null>()
+    for (const id of deletes.tags) {
+      const tag = tags.get(id)
+      if (tag?.libraryId === deletes.libraryId) reserveDelete(names, foldKey(tag.label), id)
+    }
+    for (const write of tagWrites) {
+      if (deletes.tags.has(write.id)) return { type: 'tag', label: write.label }
+      const owner = names.get(foldKey(write.label))
+      if (owner === undefined || owner === write.tombstoneId) continue
+      const label = owner === null ? write.label : (tags.get(owner)?.label ?? write.label)
+      return { type: 'tag', label }
+    }
+  }
+  if (deletes.songTags.size && linkWrites.length) {
+    const pairs = new Map<string, string | null>()
+    for (const id of deletes.songTags) {
+      const link = links.get(id)
+      if (link?.libraryId === deletes.libraryId)
+        reserveDelete(pairs, `${link.songId}:${link.tagId}`, id)
+    }
+    for (const write of linkWrites) {
+      const owner = pairs.get(`${write.songId}:${write.tagId}`)
+      if (!deletes.songTags.has(write.id) && (owner === undefined || owner === write.tombstoneId))
+        continue
+      const tag = tags.get(write.tagId)
+      const label =
+        tag?.libraryId === deletes.libraryId
+          ? tag.label
+          : tagWrites.find((item) => item.id === write.tagId)?.label
+      if (label !== undefined) return { type: 'songTag', label }
+    }
+  }
+  return null
 }
 
 // Replace must not choose a different survivor from offline catalog cleanup.

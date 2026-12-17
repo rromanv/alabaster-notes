@@ -22,7 +22,11 @@ import { seriousAxeViolations } from './support/axe.ts'
 import { BUILD_A } from './support/builds.ts'
 import { startWranglerDev, type WranglerDev } from './support/wrangler-dev.ts'
 
-async function tagBackup(label: string) {
+async function tagBackup(
+  label: string,
+  link?: { songId: string; tagId: string },
+  archived = false,
+) {
   const zip = new JSZip()
   zip.file(
     'backup.json',
@@ -31,12 +35,40 @@ async function tagBackup(label: string) {
       schemaVersion: 1,
       exportedAt: '2026-12-14T00:00:00Z',
       appVersion: '1.9.0',
-      songs: [],
+      songs: link
+        ? [
+            {
+              id: link.songId,
+              title: 'Box',
+              language: null,
+              alternateTitle: null,
+              sourceReference: null,
+              notes: null,
+              isDraft: false,
+              isArchived: false,
+              isFavorite: false,
+              updatedAt: 1,
+            },
+          ]
+        : [],
       arrangements: [],
       setlists: [],
       setlistEntries: [],
-      tags: [{ id: crypto.randomUUID(), label, updatedAt: 1 }],
-      songTags: [],
+      tags: archived ? [] : [{ id: link?.tagId ?? crypto.randomUUID(), label, updatedAt: 1 }],
+      songTags: link ? [{ ...link, id: crypto.randomUUID(), updatedAt: 1 }] : [],
+      openConflicts: archived
+        ? [
+            {
+              id: crypto.randomUUID(),
+              entityId: crypto.randomUUID(),
+              entityType: 'tag',
+              createdAt: 1,
+              localDeleted: true,
+              local: { label: 'Old' },
+              remote: { label },
+            },
+          ]
+        : [],
       preferences: {},
     }),
   )
@@ -191,7 +223,7 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
       await preview('ADORACION')
       await replace.click()
       const warning = dialog.locator('#backup-replace-cleanup')
-      const guidance = localized('backup.restore.tagIdentityConflict')
+      const guidance = localizedFormat('backup.restore.tagIdentityConflict', { tag: 'Adoración' })
       await expect(warning).toHaveText(guidance)
       await expect(replace).toHaveAccessibleDescription(guidance)
       await expect(confirm).toHaveCount(0)
@@ -253,6 +285,136 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
         await expect(confirm).toHaveCount(0)
         expect(await readDatabase(page, database)).toEqual(before)
         await cancel.click()
+      }
+    })
+
+    test(`Outstanding deletions block restore and stale guidance receives focus (${locale}) @webkit`, async () => {
+      session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
+      const { page, context } = session
+      await enrollAlice(page, proxy.origin)
+      await context.setOffline(true)
+      await page
+        .getByRole('link', { name: t('nav.settings'), exact: true })
+        .first()
+        .click()
+      if (locale === 'es') await page.getByTestId('settings-language-es').click()
+      await expect(page.locator('html')).toHaveAttribute('lang', locale)
+      const libraryId = '20000000-0000-4000-8000-000000000001'
+      const database = `alabaster-library-${libraryId}`
+      const dialog = page.getByTestId('backup-restore-dialog')
+      const confirm = dialog.getByTestId('backup-restore-confirm')
+      const error = dialog.getByTestId('backup-restore-error')
+      const warning = dialog.locator('#backup-replace-cleanup')
+      const open = async (file: Awaited<ReturnType<typeof tagBackup>>) => {
+        await page.getByTestId('backup-restore-open').click()
+        await dialog.getByTestId('backup-file-input').setInputFiles(file)
+        await expect(dialog.getByTestId('backup-preview-summary')).toBeVisible()
+      }
+      for (const type of ['tag', 'songTag', 'recovered'] as const) {
+        const label = `Sample ${type}`
+        const songId = crypto.randomUUID()
+        const tagId = crypto.randomUUID()
+        const id = crypto.randomUUID()
+        const file = await tagBackup(
+          label,
+          type === 'songTag' ? { songId, tagId } : undefined,
+          type === 'recovered',
+        )
+        // A separate connection changes only the queue after the preview has read its tombstones.
+        const change = async (queue: boolean) => {
+          await page.evaluate(
+            ({ database, libraryId, label, songId, tagId, id, type, queue }) =>
+              new Promise<void>((resolve, reject) => {
+                const request = indexedDB.open(database)
+                request.onerror = () => {
+                  reject(request.error ?? new Error('Open failed'))
+                }
+                request.onsuccess = () => {
+                  const db = request.result
+                  const tx = db.transaction(['tags', 'songs', 'songTags', 'outbox'], 'readwrite')
+                  const row = { libraryId, revision: 1, updatedAt: 1, deletedAt: null }
+                  const tag = { ...row, label, normalizedLabel: label.toLowerCase() }
+                  if (type === 'recovered') {
+                    tx.objectStore('tags').add({ ...tag, id })
+                  } else if (queue) {
+                    tx.objectStore('outbox').add({
+                      libraryId,
+                      userId: '10000000-0000-4000-8000-000000000001',
+                      entityType: type,
+                      entityId: id,
+                      opId: crypto.randomUUID(),
+                      baseRevision: 1,
+                      mutation: { op: 'delete' },
+                      status: 'pending',
+                      attempts: 0,
+                      createdAt: 2,
+                    })
+                  } else if (type === 'tag') {
+                    tx.objectStore('tags').add({ ...tag, id, deletedAt: 2 })
+                  } else {
+                    tx.objectStore('tags').add({ ...tag, id: tagId })
+                    tx.objectStore('songs').add({
+                      ...row,
+                      id: songId,
+                      title: 'Box',
+                      titleSort: 'box',
+                      language: null,
+                      isDraft: 0,
+                      isArchived: 0,
+                      isFavorite: 0,
+                    })
+                    tx.objectStore('songTags').add({ ...row, id, songId, tagId, deletedAt: 2 })
+                  }
+                  tx.oncomplete = () => {
+                    resolve()
+                  }
+                  tx.onabort = () => {
+                    reject(tx.error ?? new Error('Peer update failed'))
+                  }
+                  db.close()
+                }
+              }),
+            { database, libraryId, label, songId, tagId, id, type, queue },
+          )
+        }
+        if (type !== 'recovered') await change(false)
+        await open(file)
+        if (type === 'tag') await dialog.getByTestId('backup-mode-replace').click()
+        if (type === 'recovered') await dialog.getByTestId('include-archived').click()
+        await expect(confirm).toBeEnabled()
+        await change(true)
+        const before = await readDatabase(page, database)
+        await confirm.focus()
+        await confirm.press('Enter')
+        if (type === 'recovered') {
+          await expect(error).toHaveText(localized('backup.restore.staleNoChanges'))
+          await expect(error).toBeFocused()
+          await expect(confirm).toHaveCount(0)
+          await expect(dialog.getByTestId('include-archived')).toHaveCount(0)
+          await dialog.getByRole('button', { name: localized('action.done') }).click()
+        } else {
+          const guidance = localizedFormat(
+            type === 'tag' ? 'backup.restore.pendingTagDelete' : 'backup.restore.pendingLinkDelete',
+            { tag: label },
+          )
+          await expect(warning).toHaveText(guidance)
+          await expect(warning).toBeFocused()
+          await expect(error).toBeEmpty()
+          await expect(confirm).toHaveCount(0)
+          await expect(dialog.getByTestId('backup-preview-effect')).toHaveCount(0)
+          const cancel = dialog.getByRole('button', { name: localized('action.cancel') })
+          await cancel.click()
+          await open(file)
+          for (const mode of ['merge', 'replace']) {
+            const toggle = dialog.getByTestId(`backup-mode-${mode}`)
+            if (mode === 'replace') await toggle.click()
+            await expect(toggle).toHaveAccessibleDescription(guidance)
+            await expect(confirm).toHaveCount(0)
+          }
+          await cancel.click()
+        }
+        await expect(dialog).toHaveCount(0)
+        expect(await readDatabase(page, database)).toEqual(before)
       }
     })
 
@@ -660,11 +822,17 @@ test('archived alternatives: inspect, cancel, restore into an empty library and 
     await confirm.click()
     await expect(page.getByTestId('backup-restored-status')).toHaveText(t('backup.restored'))
     await peer.getByTestId('backup-restore-confirm').click()
-    await expect(peer.getByTestId('backup-restore-error')).toContainText(
-      t('backup.restore.stalePreview'),
+    await expect(peer.getByTestId('backup-restore-error')).toHaveText(
+      t('backup.restore.staleNoChanges'),
     )
+    await expect(peer.getByTestId('backup-restore-error')).toBeFocused()
     await expect(peer.getByTestId('include-archived')).toHaveAttribute('aria-checked', 'false')
     await expect(peer.getByTestId('backup-restore-confirm')).toHaveCount(0)
+    await peer.getByTestId('include-archived').click()
+    await expect(peer.getByTestId('backup-restore-confirm')).toBeEnabled()
+    await expect(peer.getByTestId('backup-restore-error')).toHaveText(
+      t('backup.restore.stalePreview'),
+    )
     await peer.close()
     await session.close()
     const reopened = await launch(profile, { offline: true })

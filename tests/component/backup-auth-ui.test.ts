@@ -510,6 +510,98 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
     }
   })
 
+  it.each(['already restored', 'switch mode'] as const)(
+    'keeps stale confirmation guidance actionable after a peer edit (%s)',
+    async (scenario) => {
+      const app = await libraryApp([], '/settings')
+      try {
+        const { handle } = await app.enrolled.connection()
+        if (!handle.db) throw new Error('Missing library')
+        const tables = libraryTables(handle.db)
+        const conflictOnly = scenario === 'already restored'
+        const label = 'Beta'
+        const zip = new JSZip()
+        zip.file(
+          'backup.json',
+          JSON.stringify({
+            format: 'alabaster-backup',
+            schemaVersion: 1,
+            exportedAt: '2026-12-14T00:00:00Z',
+            appVersion: '1.9.0',
+            songs: [],
+            arrangements: [],
+            setlists: [],
+            setlistEntries: [],
+            tags: conflictOnly ? [] : [{ id: crypto.randomUUID(), label, updatedAt: 1 }],
+            songTags: [],
+            preferences: {},
+            openConflicts: conflictOnly
+              ? [
+                  {
+                    id: crypto.randomUUID(),
+                    entityId: crypto.randomUUID(),
+                    entityType: 'tag',
+                    createdAt: 1,
+                    localDeleted: true,
+                    local: { label: 'Old' },
+                    remote: { label },
+                  },
+                ]
+              : [],
+          }),
+        )
+        const bytes = await zip.generateAsync({ type: 'arraybuffer' })
+        await app.wrapper.get('[data-testid="backup-restore-open"]').trigger('click')
+        await flushPromises()
+        const input = document.querySelector<HTMLInputElement>('[data-testid="backup-file-input"]')
+        if (!input) throw new Error('Missing file input')
+        Object.defineProperty(input, 'files', {
+          value: [
+            { name: 'test.zip', size: bytes.byteLength, arrayBuffer: () => Promise.resolve(bytes) },
+          ],
+        })
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+        const get = (key: string) => document.querySelector<HTMLElement>(`[data-testid="${key}"]`)
+        await vi.waitFor(() => {
+          expect(get('backup-restore-confirm')).not.toBeNull()
+        })
+        await tables.tags.add({
+          id: crypto.randomUUID(),
+          libraryId: app.enrolled.session.libraryId,
+          label,
+          normalizedLabel: 'beta',
+          revision: 1,
+          updatedAt: 1,
+          deletedAt: null,
+        })
+        const confirm = get('backup-restore-confirm')
+        if (!confirm) throw new Error('Missing confirmation')
+        confirm.focus()
+        confirm.click()
+        await vi.waitFor(() => {
+          expect(get('backup-restore-error')?.textContent).not.toBe('')
+        })
+        if (conflictOnly) {
+          expect(get('backup-restore-error')?.textContent).toBe(t('backup.restore.staleNoChanges'))
+          expect(document.activeElement).toBe(get('backup-restore-error'))
+          expect(get('backup-restore-dialog')?.textContent).toContain(t('action.done'))
+        } else {
+          expect(get('backup-restore-error')?.textContent).toBe(t('backup.restore.stalePreview'))
+          get('backup-mode-replace')?.click()
+          await vi.waitFor(() => {
+            expect(document.getElementById('backup-replace-cleanup')?.textContent).toContain(label)
+          })
+          expect(get('backup-restore-error')?.textContent).toBe('')
+        }
+        expect(get('backup-restore-confirm')).toBeNull()
+        expect(await tables.outbox.count()).toBe(0)
+        expect(await tables.tags.count()).toBe(1)
+      } finally {
+        app.close()
+      }
+    },
+  )
+
   it.each(['initial', 'merge', 'replace'] as const)(
     'explains a reserved ordinary tag and offers no restore until the conflict is resolved (%s)',
     async (mode) => {

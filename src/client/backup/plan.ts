@@ -24,7 +24,13 @@ import {
   type BackupSong,
   type ParsedBackup,
 } from './schema'
-import { displacesTagIdentity, findTagDuplicate, type TagDuplicate } from './tag-duplicates'
+import {
+  displacedTagLabel,
+  findPendingDeletion,
+  findTagDuplicate,
+  type PendingDeletion,
+  type TagDuplicate,
+} from './tag-duplicates'
 
 export type BackupRestoreMode = 'merge' | 'replace'
 export type BackupConflictStrategy = 'keep-both' | 'keep-existing' | 'replace-existing'
@@ -48,6 +54,8 @@ export interface ConflictPreviewItem {
 export interface BackupRestorePreview {
   readonly archived: readonly ArchivedPair[]
   readonly replaceBlocker: TagDuplicate | 'tagIdentityConflict' | null
+  readonly displacedTag: string | null
+  readonly pendingDeletion: PendingDeletion | null
   readonly blockedByTagConflict: boolean
   readonly recoverableArchivedCount: number
   readonly includeArchivedConflicts: boolean
@@ -197,6 +205,7 @@ export interface PlannedTagWrite {
 export interface PlannedSongTagWrite {
   readonly kind: 'create'
   readonly id: string
+  readonly tombstoneId?: string
   readonly songId: string
   readonly tagId: string
   readonly updatedAt?: number
@@ -233,6 +242,7 @@ export interface BackupRestoreCommitPlan {
     readonly hasOrdinaryTags: boolean
     readonly conflictTargets: readonly ConflictTarget[]
     readonly conflictChecks: readonly ConflictCheck[]
+    readonly blockedByDeletion: boolean
     readonly liveSongs: readonly PlannedEntityRevCheck[]
     readonly liveArrangements: readonly PlannedEntityRevCheck[]
     readonly liveSetlists: readonly PlannedEntityRevCheck[]
@@ -436,6 +446,7 @@ export function buildBackupRestorePlan(
   const usedTagIds = new Set(local.tags.keys())
   for (const tag of manifest.tags) usedTagIds.add(tag.id)
   const usedSongTagIds = new Set(local.songTags.keys())
+  for (const link of manifest.songTags) usedSongTagIds.add(link.id)
 
   const allocId = (used: Set<string>): string => {
     let candidate = newId()
@@ -514,11 +525,13 @@ export function buildBackupRestorePlan(
       } else if (existingAll !== undefined) {
         tombTags.add(bTag.id)
         const id = allocId(usedTagIds)
+        absentTags.add(id)
         survivingTagIds.add(id)
         tagIdMap.set(bTag.id, id)
         tagsOut.push({
           kind: 'create',
           id,
+          tombstoneId: bTag.id,
           expectedLocalRev: null,
           label: bTag.label,
           updatedAt: bTag.updatedAt,
@@ -933,11 +946,13 @@ export function buildBackupRestorePlan(
       } else if (existingAll !== undefined) {
         if (existingAll.deletedAt !== null) tombSongTags.add(bLink.id)
         const id = allocId(usedSongTagIds)
+        absentSongTags.add(id)
         survivingSongTagIds.add(id)
         plannedPairs.add(pairKey)
         songTagsOut.push({
           kind: 'create',
           id,
+          ...(existingAll.deletedAt !== null ? { tombstoneId: bLink.id } : {}),
           songId: mappedSongId,
           tagId: mappedTagId,
           updatedAt: bLink.updatedAt,
@@ -971,11 +986,13 @@ export function buildBackupRestorePlan(
       tombSongTags.add(bLink.id)
       if (parentIsLiveLocal) continue
       const id = allocId(usedSongTagIds)
+      absentSongTags.add(id)
       survivingSongTagIds.add(id)
       plannedPairs.add(pairKey)
       songTagsOut.push({
         kind: 'create',
         id,
+        tombstoneId: bLink.id,
         songId: mappedSongId,
         tagId: mappedTagId,
         updatedAt: bLink.updatedAt,
@@ -984,6 +1001,7 @@ export function buildBackupRestorePlan(
     }
     if (existingAll !== undefined || clonedSong.has(bLink.songId)) {
       const id = allocId(usedSongTagIds)
+      absentSongTags.add(id)
       survivingSongTagIds.add(id)
       plannedPairs.add(pairKey)
       songTagsOut.push({
@@ -1500,19 +1518,30 @@ export function buildBackupRestorePlan(
     for (const item of tagsOut) if (item.kind === 'create') absentTags.add(item.id)
   }
   const prefCount = Object.keys(preferences).length
+  const pendingDeletion = findPendingDeletion(
+    local.tagDeletes,
+    local.tags,
+    local.songTags,
+    tagsOut,
+    songTagsOut,
+  )
+  let displacedTag: string | null = null
   let replaceBlocker: BackupRestorePreview['replaceBlocker'] = null
   if (mode === 'replace') {
     replaceBlocker = findTagDuplicate(liveTags.values(), liveSongTags.values(), {
       songs: liveSongs,
       tags: liveTags,
     })
-    if (!replaceBlocker && displacesTagIdentity(liveTags.values(), tagsOut, local.tags)) {
-      replaceBlocker = 'tagIdentityConflict'
+    if (!replaceBlocker) {
+      displacedTag = displacedTagLabel(liveTags.values(), tagsOut, local.tags)
+      if (displacedTag !== null) replaceBlocker = 'tagIdentityConflict'
     }
   }
   const preview: BackupRestorePreview = {
     ...archived,
     replaceBlocker,
+    displacedTag,
+    pendingDeletion,
     includeArchivedConflicts,
     exportedAt: manifest.exportedAt,
     backupCounts: {
@@ -1582,6 +1611,7 @@ export function buildBackupRestorePlan(
       hasOrdinaryTags: manifest.tags.length > 0,
       conflictTargets,
       conflictChecks: local.conflictChecks,
+      blockedByDeletion: pendingDeletion !== null,
       liveSongs: revList(liveSongs),
       liveArrangements: revList(liveArrs),
       liveSetlists: revList(liveSetlists),

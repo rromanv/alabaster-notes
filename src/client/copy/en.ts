@@ -1044,7 +1044,13 @@ export const proposed = {
   'backup.restore.duplicateTagLinks':
     'Replace Songbook isn’t available because the same tag is linked to a song more than once on this device. Select Cancel, open Settings → Review catalog → Duplicate tag links, and choose Keep one link for each affected pair. Then reopen the backup for a fresh preview.',
   'backup.restore.tagIdentityConflict':
-    'Replace Songbook isn’t available because a tag in this backup would replace a different tag with an equivalent name on this device. Try Merge With Songbook to keep the existing tag, or select Cancel, sync your devices, and resolve any tag differences before reopening the backup for a fresh preview.',
+    'Replace Songbook isn’t available because this backup contains a different tag with an equivalent name that would replace the existing tag “{tag}” on this device. Try Merge With Songbook to keep the existing tag, or select Cancel.',
+  'backup.restore.pendingTagDelete':
+    'This backup can’t be restored because an unsynced removal of the tag “{tag}” on this device conflicts with the restore. Select Cancel, sync your devices, and resolve any conflicts. Then reopen the backup for a fresh preview.',
+  'backup.restore.pendingLinkDelete':
+    'This backup can’t be restored because an unsynced removal of the tag “{tag}” from a song on this device conflicts with the restore. Select Cancel, sync your devices, and resolve any conflicts. Then reopen the backup for a fresh preview.',
+  'backup.restore.staleNoChanges':
+    'Your songbook changed while this preview was open. Nothing was restored, and the updated summary shows no changes to apply. Review it or select Done.',
   'backup.restore.stalePreview':
     'Your songbook changed while this preview was open. Review the updated summary and confirm again.',
   'backup.restore.error.setlistBundle':

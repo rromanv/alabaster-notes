@@ -59,6 +59,7 @@ const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
 const reading = ref(false)
 const committing = ref(false)
 const errorText = ref<string | null>(null)
+const refreshed = ref(false)
 const parsed = shallowRef<ParsedBackup | null>(null)
 const snapshot = shallowRef<BackupRestoreSnapshot | null>(null)
 const mode = ref<BackupRestoreMode>('merge')
@@ -93,10 +94,18 @@ const preview = computed<BackupRestorePreview | null>(() => {
 })
 
 const cleanupMessage = computed(() => {
+  const pending = preview.value?.pendingDeletion
+  if (pending) {
+    const tag = pending.label
+    return pending.type === 'tag'
+      ? format('backup.restore.pendingTagDelete', { tag })
+      : format('backup.restore.pendingLinkDelete', { tag })
+  }
   const reason = preview.value?.replaceBlocker
   if (reason === 'duplicateTags') return t('backup.restore.duplicateTags')
   if (reason === 'duplicateTagLinks') return t('backup.restore.duplicateTagLinks')
-  if (reason === 'tagIdentityConflict') return t('backup.restore.tagIdentityConflict')
+  const tag = preview.value?.displacedTag
+  if (tag != null) return format('backup.restore.tagIdentityConflict', { tag })
   return null
 })
 const blocked = computed(() => cleanupMessage.value !== null || preview.value?.blockedByTagConflict)
@@ -157,6 +166,11 @@ const noChanges = computed(() => {
   )
 })
 
+const restoreNotice = computed(() => {
+  if (!refreshed.value || blocked.value || preview.value === null) return errorText.value
+  return noChanges.value ? t('backup.restore.staleNoChanges') : t('backup.restore.stalePreview')
+})
+
 const visibleConflictItems = computed(() => {
   const all = preview.value?.conflicts.items ?? []
   return showAllConflicts.value ? all : all.slice(0, MAX_CONFLICT_ITEMS_SHOWN)
@@ -170,6 +184,7 @@ function reset(): void {
   reading.value = false
   committing.value = false
   errorText.value = null
+  refreshed.value = false
   parsed.value = null
   snapshot.value = null
   mode.value = 'merge'
@@ -322,12 +337,13 @@ async function refreshStalePreview(gen: number): Promise<void> {
   previewOwnerKey = null
   includeArchivedConflicts.value = false
   if (!(await readLocalSnapshot(gen))) return
-  if (!blocked.value) {
-    errorText.value = t('backup.restore.stalePreview')
-    return
-  }
+  refreshed.value = !blocked.value
   // The focused confirmation button disappeared with the stale preview.
-  const alertId = cleanupMessage.value ? 'backup-replace-cleanup' : 'backup-tag-conflict'
+  const alertId = cleanupMessage.value
+    ? 'backup-replace-cleanup'
+    : preview.value?.blockedByTagConflict
+      ? 'backup-tag-conflict'
+      : 'backup-restore-error'
   await nextTick()
   if (gen === readGeneration) document.getElementById(alertId)?.focus()
 }
@@ -352,6 +368,7 @@ async function onCommit(): Promise<void> {
   const gen = readGeneration
   committing.value = true
   errorText.value = null
+  refreshed.value = false
   try {
     const plan = buildBackupRestorePlan(parsed.value, snapshot.value, options.value)
     const result = await restoreBackup(deps, plan)
@@ -420,10 +437,12 @@ async function onCommit(): Promise<void> {
         </div>
 
         <LiveRegion
+          id="backup-restore-error"
+          tabindex="-1"
           role="alert"
-          :text="errorText"
+          :text="restoreNotice"
           :class="
-            errorText
+            restoreNotice
               ? 'rounded-lg border border-destructive/50 bg-card p-3 text-sm leading-relaxed'
               : undefined
           "
@@ -463,13 +482,21 @@ async function onCommit(): Promise<void> {
               data-testid="backup-restore-mode"
               @update:model-value="onModeChange"
             >
-              <ToggleGroupItem value="merge" data-testid="backup-mode-merge">
+              <ToggleGroupItem
+                value="merge"
+                data-testid="backup-mode-merge"
+                :aria-describedby="
+                  mode === 'merge' && cleanupMessage ? 'backup-replace-cleanup' : undefined
+                "
+              >
                 {{ t('backup.restore.mode.merge') }}
               </ToggleGroupItem>
               <ToggleGroupItem
                 value="replace"
                 data-testid="backup-mode-replace"
-                :aria-describedby="cleanupMessage ? 'backup-replace-cleanup' : undefined"
+                :aria-describedby="
+                  mode === 'replace' && cleanupMessage ? 'backup-replace-cleanup' : undefined
+                "
               >
                 {{ t('backup.restore.mode.replace') }}
               </ToggleGroupItem>

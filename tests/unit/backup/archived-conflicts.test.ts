@@ -17,8 +17,9 @@ import {
   deleteSong,
   keepOneTagLink,
   unifyTagSpelling,
+  updateSong,
 } from '@/db/library/operations'
-import { recordOf } from '@/db/library/records'
+import { localRevOf, recordOf } from '@/db/library/records'
 import {
   applyPullPage,
   applyPushReceipts,
@@ -1067,6 +1068,228 @@ describe('archived conflict recovery', () => {
       const { manifest } = await local.backup([])
       expect(manifest.tags).toMatchObject([{ id: localId }])
       expect(manifest.songTags).toMatchObject([{ id: localLink.id, tagId: localId, songId }])
+    },
+  )
+
+  it.each([
+    ['replace', 'tag'],
+    ['merge', 'tag'],
+    ['replace', 'songTag'],
+    ['merge', 'songTag'],
+  ] as const)(
+    'refuses %s across an outstanding %s deletion under another ID',
+    async (mode, type) => {
+      const local = await setup(BOB)
+      const peer = await setup(BOB)
+      const songId = uuid()
+      const oldLink = '50000000-0000-4000-8000-000000000001'
+      const incomingLink = '50000000-0000-4000-8000-000000000002'
+      const incomingTag = type === 'tag' ? higherTagId : lowerTagId
+      const song = recordOf('song', metadata('Folder'), local.envelope(songId))
+      for (const device of [local, peer]) await device.tables.songs.put(song)
+      const songOnly = await local.backup([])
+      const tag = recordOf('tag', { label: 'Béta' }, local.envelope(lowerTagId))
+      const link = recordOf('songTag', { songId, tagId: lowerTagId }, local.envelope(oldLink))
+      await local.tables.tags.put(tag)
+      await local.tables.songTags.put(link)
+      const original = await local.backup([])
+      await peer.tables.tags.put(
+        type === 'tag' ? recordOf('tag', { label: 'BETA' }, peer.envelope(incomingTag)) : tag,
+      )
+      await peer.tables.songTags.put(
+        recordOf('songTag', { songId, tagId: incomingTag }, peer.envelope(incomingLink)),
+      )
+      const backup = await peer.backup([])
+      // Only the peer has pulled both identities, and cleanup picks the lower ID.
+      await peer.tables.tags.put(tag)
+      await peer.tables.songTags.put(link)
+      const audit = auditCatalog(await readCatalogAuditSnapshot(peer.db, BOB.library))
+      if (type === 'tag') {
+        const group = audit.tagGroups.find((item) => item.duplicate)
+        if (!group) throw new Error('Missing duplicate tags')
+        expect(await unifyTagSpelling(peer.deps, group, tag.label)).toMatchObject({
+          kind: 'ok',
+          value: { keeperTagId: lowerTagId },
+        })
+        const first = await local.prepare(songOnly, { mode: 'replace' })
+        expect((await restoreBackup(local.deps, first)).kind).toBe('ok')
+      } else {
+        const group = audit.duplicateTagLinks[0]
+        if (!group) throw new Error('Missing duplicate links')
+        expect((await keepOneTagLink(peer.deps, group)).kind).toBe('ok')
+        const removal = await updateSong(local.deps, {
+          songId,
+          songRev: localRevOf(song),
+          patch: {},
+          removeTagIds: [lowerTagId],
+        })
+        expect(removal.kind).toBe('ok')
+      }
+      expect((await peer.backup([])).manifest.songTags).toMatchObject([{ id: oldLink }])
+      const prepare = () => local.prepare(backup, { mode })
+      const pending = await local.tables.outbox.toArray()
+      expect(pending).toHaveLength(type === 'tag' ? 2 : 1)
+      const state = () => Promise.all(Object.values(local.tables).map((table) => table.toArray()))
+      const before = await state()
+      const plan = await prepare()
+      expect(plan.songTags).toMatchObject([{ id: incomingLink, tagId: incomingTag, songId }])
+      expect(plan.preview.pendingDeletion).toEqual({ type, label: tag.label })
+      expect((await restoreBackup(local.deps, plan)).kind).toBe('invalid')
+      const forced = { ...plan, preview: { ...plan.preview, pendingDeletion: null } }
+      expect((await restoreBackup(local.deps, forced)).kind).toBe('invalid')
+      const bypass = {
+        ...forced,
+        preconditions: { ...plan.preconditions, blockedByDeletion: false },
+      }
+      expect((await restoreBackup(local.deps, bypass)).kind).toBe('changed')
+      const fakeCopy =
+        type === 'tag'
+          ? { ...bypass, tags: plan.tags.map((item) => ({ ...item, tombstoneId: lowerTagId })) }
+          : {
+              ...bypass,
+              songTags: plan.songTags.map((item) => ({ ...item, tombstoneId: oldLink })),
+            }
+      expect((await restoreBackup(local.deps, fakeCopy)).kind).toBe('invalid')
+      expect(await state()).toEqual(before)
+      // A genuine fresh copy of the deleted identity does not revive it or consume its delete.
+      const own = await local.prepare(original, { mode: 'replace' })
+      expect(own.preview.pendingDeletion).toBeNull()
+      expect((await restoreBackup(local.deps, own)).kind).toBe('ok')
+      const restored = await local.backup([])
+      expect(restored.manifest.songTags).toHaveLength(1)
+      expect(restored.manifest.songTags[0]?.id).not.toBe(oldLink)
+      expect((await local.tables.songTags.get(oldLink))?.deletedAt).toBeTypeOf('number')
+      if (type === 'tag') {
+        expect(restored.manifest.tags[0]?.id).not.toBe(lowerTagId)
+        expect((await local.tables.tags.get(lowerTagId))?.deletedAt).toBeTypeOf('number')
+      }
+      expect(await local.tables.outbox.toArray()).toEqual(expect.arrayContaining(pending))
+    },
+  )
+
+  it.each(['tag', 'songTag'] as const)(
+    'a copy exemption cannot hide another outstanding %s deletion',
+    async (type) => {
+      const local = await setup(BOB)
+      const songId = uuid()
+      const linkId = uuid()
+      const tag = recordOf('tag', { label: 'Beta' }, local.envelope(lowerTagId))
+      const link = recordOf('songTag', { songId, tagId: tag.id }, local.envelope(linkId))
+      await local.tables.songs.put(recordOf('song', metadata('Folder'), local.envelope(songId)))
+      await local.tables.tags.put(tag)
+      if (type === 'songTag') await local.tables.songTags.put(link)
+      const original = await local.backup([])
+      for (const id of [type === 'tag' ? tag.id : link.id, uuid()]) {
+        if (type === 'tag') await local.tables.tags.put({ ...tag, id, deletedAt: 2 })
+        else await local.tables.songTags.put({ ...link, id, deletedAt: 2 })
+        await local.tables.outbox.add({
+          ...local.deps.session,
+          entityType: type,
+          entityId: id,
+          opId: uuid(),
+          baseRevision: 1,
+          mutation: { op: 'delete' },
+          status: 'pending',
+          attempts: 0,
+          createdAt: 2,
+        })
+      }
+      const plan = await local.prepare(original, { mode: 'replace' })
+      expect(plan.preview.pendingDeletion).toEqual({ type, label: tag.label })
+      const before = await local.tables.outbox.toArray()
+      expect((await restoreBackup(local.deps, plan)).kind).toBe('invalid')
+      expect(await local.tables.outbox.toArray()).toEqual(before)
+    },
+  )
+
+  it.each(['tag', 'songTag'] as const)(
+    'rechecks owned %s deletes after preview without invalidating unrelated queue edits',
+    async (type) => {
+      const local = await setup(BOB)
+      const peer = await setup()
+      const songId = uuid()
+      const removedId = uuid()
+      const label = 'ÁLPHA'
+      for (const device of [local, peer]) {
+        await device.tables.songs.put(recordOf('song', metadata('Box'), device.envelope(songId)))
+      }
+      await peer.tables.tags.put(recordOf('tag', { label: 'alpha' }, peer.envelope(higherTagId)))
+      await peer.tables.songTags.put(
+        recordOf('songTag', { songId, tagId: higherTagId }, peer.envelope(uuid())),
+      )
+      const backup = await peer.backup([])
+      const deleted = { ...local.envelope(removedId), deletedAt: 2 }
+      if (type === 'tag') {
+        await local.tables.tags.put(recordOf('tag', { label }, deleted))
+      } else {
+        // Merge must compare the mapped pair, not just the IDs inside the ZIP.
+        await local.tables.tags.put(recordOf('tag', { label }, local.envelope(lowerTagId)))
+        await local.tables.songTags.put(recordOf('songTag', { songId, tagId: lowerTagId }, deleted))
+      }
+      const prepare = () => local.prepare(backup)
+      const clean = await prepare()
+      const deletion = {
+        ...local.deps.session,
+        entityType: type,
+        entityId: removedId,
+        opId: uuid(),
+        baseRevision: 1,
+        mutation: { op: 'delete' },
+        status: 'pending' as const,
+        attempts: 0,
+        createdAt: 2,
+      }
+      const seq = await local.tables.outbox.add({ ...deletion })
+      const state = () => Promise.all(Object.values(local.tables).map((table) => table.toArray()))
+      for (const status of ['pending', 'in-flight', 'failed'] as const) {
+        await local.tables.outbox.update(seq, { status, attempts: status === 'pending' ? 0 : 1 })
+        const before = await state()
+        expect((await restoreBackup(local.deps, clean)).kind).toBe('changed')
+        expect((await prepare()).preview.pendingDeletion).toEqual({ type, label })
+        expect(await state()).toEqual(before)
+      }
+      const blocked = await prepare()
+      // Re-read the record behind the delete too. Neither the queue nor live revisions change.
+      if (type === 'tag') {
+        await local.tables.tags.update(removedId, { label: 'Other', normalizedLabel: 'other' })
+      } else {
+        await local.tables.songTags.update(removedId, { songId: uuid() })
+      }
+      const moved = await state()
+      expect((await prepare()).preview.pendingDeletion).toBeNull()
+      expect((await restoreBackup(local.deps, blocked)).kind).toBe('changed')
+      expect(await state()).toEqual(moved)
+      if (type === 'tag') {
+        await local.tables.tags.update(removedId, { label, normalizedLabel: 'alpha' })
+      } else {
+        await local.tables.songTags.update(removedId, { songId })
+      }
+      const restored = await state()
+      expect((await restoreBackup(local.deps, clean)).kind).toBe('changed')
+      expect(await state()).toEqual(restored)
+      await local.tables.outbox.delete(seq)
+      const after = await state()
+      expect((await restoreBackup(local.deps, blocked)).kind).toBe('changed')
+      expect(await state()).toEqual(after)
+      const retry = await prepare()
+      expect(retry.preview.pendingDeletion).toBeNull()
+      await local.tables.outbox.bulkAdd([
+        { ...deletion, userId: ALICE.id },
+        { ...deletion, opId: uuid(), libraryId: ALICE.library },
+        { ...deletion, opId: uuid(), entityId: uuid() },
+        {
+          ...deletion,
+          opId: uuid(),
+          mutation: { op: 'put', body: type === 'tag' ? { label } : { songId, tagId: lowerTagId } },
+        },
+      ])
+      const unrelated = await local.tables.outbox.toArray()
+      expect((await prepare()).preview.pendingDeletion).toBeNull()
+      expect((await restoreBackup(local.deps, retry)).kind).toBe('ok')
+      expect(await local.tables.outbox.toArray()).toEqual(expect.arrayContaining(unrelated))
+      expect((await local.backup([])).manifest.songTags).toMatchObject([
+        { songId, tagId: type === 'tag' ? higherTagId : lowerTagId },
+      ])
     },
   )
 
