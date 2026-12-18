@@ -54,6 +54,7 @@ export interface Resolution {
   choice: 'keep-mine' | 'use-server' | 'save-as-new' | 'keep-deleted'
   origin: 'intent' | 'held'
   original: string
+  saves?: string[]
   supersedes: string[]
   local: RecordOfType[EntityType]
   remote: V2Version
@@ -743,6 +744,17 @@ export async function queueReplica(
     if (writes.has(id)) continue
     const record = await db.table<RecordOfType[EntityType], string>(TABLE_OF[type]).get(id)
     if (record && !ownsRecord(record, owner.libraryId)) stop()
+    // A full enrollment keeps deleted optional targets only in the verified shadow.
+    if (!record && type === 'arrangement' && !selected.has(id)) {
+      const stored = await db.table<Shadow, string>('shadow').get(id)
+      if (stored) {
+        const { fact } = shadowVersion(stored, owner) ?? stop()
+        if (fact.type !== type || fact.state !== 'tombstone' || !fact.revision) stop()
+        guards.push({ ...target, base: fact.revision })
+        before.push({ target, body: null, deleted: true, updatedAt: fact.updatedAt })
+        continue
+      }
+    }
     if (
       tagKeeper &&
       (!record || record.deletedAt !== null || (record.revision === null && !previous))
@@ -1038,7 +1050,12 @@ export async function collidingKeys(db: Dexie, targets: readonly Target[]) {
   return collisions
 }
 
-async function verify(db: Dexie, owner: ReplicaOwner, pending: Pending) {
+async function verify(
+  db: Dexie,
+  owner: ReplicaOwner,
+  pending: Pending,
+  disputed: ReadonlySet<string>,
+) {
   if (!matches(pending, owner) || !pending.ordinal || pending.opId !== pending.command.opId) stop()
   const intent = await intents(db).get(pending.opId)
   if (
@@ -1107,7 +1124,8 @@ async function verify(db: Dexie, owner: ReplicaOwner, pending: Pending) {
     targets.map(({ id, type }) => ({ id, type, checkSourceLinks: true })),
   )
   for (const target of targets) {
-    if (isolated.has(entityKey(target.type, target.id))) stop()
+    const key = entityKey(target.type, target.id)
+    if (isolated.has(key) || disputed.has(key)) stop()
     // currentResolution verified every rejection mirror and the exact command
     // chain on the reviewed item and each guarded endpoint.
     if (
@@ -1159,6 +1177,7 @@ export async function claimCommands(
 ): Promise<Claim | null> {
   return db.transaction('rw', db.tables, async () => {
     await verifyOwner(db, owner)
+    const disputed = await outputIsolation(db, owner)
     const candidates: Pending[] = []
     let after = 0
     // FIFO is per physical key, including guard keys. Never parse a foreign command
@@ -1175,7 +1194,7 @@ export async function claimCommands(
         )
           continue
         try {
-          await verify(db, owner, row)
+          await verify(db, owner, row, disputed)
           if (!beforeClaim(owner, [row.command])) continue
           candidates.push(row)
           if (candidates.length === 2) break
@@ -1221,9 +1240,10 @@ export async function recheckClaim(db: Dexie, owner: ReplicaOwner, claim: Claim)
     )
   )
     stop()
+  const disputed = await outputIsolation(db, owner)
   for (const pending of claim.pending) {
     if (!pending.ordinal || !exact(await commands(db).get(pending.ordinal), pending)) stop()
-    await verify(db, owner, pending)
+    await verify(db, owner, pending, disputed)
   }
 }
 
@@ -1286,6 +1306,8 @@ export async function validateOutcomes(
         if (fact.revision !== entry.base) stop()
       } else if (entry.op === 'delete') {
         if (fact.state !== 'tombstone' && !(fact.state === 'absent' && entry.base === null)) stop()
+        if (fact.state === 'tombstone' && (fact.revision ?? 0) < Math.max(2, entry.base ?? 0))
+          stop()
       } else if (
         fact.state !== 'live' ||
         fact.revision !== (entry.base ?? 0) + 1 ||
@@ -1325,7 +1347,7 @@ async function verifyPriorFact(
   intent: Intent,
   base: number | null,
   fact: V2Fact,
-  retain: boolean,
+  mode: 'guard' | 'retain' | 'delete',
 ) {
   const parent = intent.parents[fact.id]
   let prior: V2Fact | undefined
@@ -1363,10 +1385,19 @@ async function verifyPriorFact(
     }
   }
   if (!prior) {
-    if (retain || fact.state !== 'absent') stop()
+    if (mode === 'retain' || fact.state !== 'absent') stop()
     return
   }
-  if (!retain) {
+  if (mode === 'delete' && prior.state === 'live') {
+    if (
+      prior.revision !== base ||
+      fact.revision !== (base ?? 0) + 1 ||
+      (fact.seq ?? 0) <= (prior.seq ?? 0)
+    )
+      stop()
+    return
+  }
+  if (mode !== 'retain') {
     if (!exact(prior, fact)) stop()
     return
   }
@@ -1442,17 +1473,17 @@ function settleVerified(
             (expected.body && !expected.deleted && guard.state !== 'live')
           )
             stop()
-          await verifyPriorFact(db, owner, intent, guard.revision, guard, false)
+          await verifyPriorFact(db, owner, intent, guard.revision, guard, 'guard')
         }
         for (const [position, member] of pending.command.members.entries())
-          if (member.op === 'retain')
+          if (member.op === 'retain' || member.op === 'delete')
             await verifyPriorFact(
               db,
               owner,
               intent,
               member.base,
               receipt.members[position] ?? stop(),
-              true,
+              member.op,
             )
       }
       const tagSeq = receipt.reason

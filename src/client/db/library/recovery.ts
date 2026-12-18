@@ -100,6 +100,7 @@ async function queueDecision(
       remote,
       original,
       origin,
+      ...(pair.saves.length ? { saves: pair.saves } : {}),
       alternatives,
       supersedes: pair.supersedes,
       endpoints: pair.endpoints,

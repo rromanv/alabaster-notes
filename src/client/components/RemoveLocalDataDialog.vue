@@ -49,6 +49,7 @@ interface Shown {
   readonly outboxCount: number | null
   readonly outboxToken: string | null
   readonly partialBackup?: boolean
+  readonly retained?: boolean
   readonly recoveryCount: number
   readonly dirtyForms: boolean
 }
@@ -131,6 +132,7 @@ async function prepare(): Promise<void> {
       outboxCount: tokenInfo?.count ?? null,
       outboxToken: tokenInfo?.token ?? null,
       partialBackup: tokenInfo?.partialBackup === true,
+      retained: tokenInfo?.retained === true,
       recoveryCount: owner === null ? 0 : recoveriesOfOwner(owner).length,
       dirtyForms: hasDirtyForms(),
     }
@@ -351,8 +353,13 @@ async function onConfirm(): Promise<void> {
           <span v-else-if="incompleteBackup" role="alert" data-testid="remove-partial-backup">{{
             t('backup.partialRemove')
           }}</span>
-          <span v-else-if="hasUnsyncedWork">{{ t('account.remove.unsyncedBody') }}</span>
+          <span v-else-if="hasUnsyncedWork || shown.retained">{{
+            t('account.remove.unsyncedBody')
+          }}</span>
           <span v-else>{{ format('account.remove.cleanBody', { email: shown.email }) }}</span>
+          <span v-if="!checking && shown.retained" role="alert">{{
+            t('sync.retained.label')
+          }}</span>
           <span
             v-for="(entry, index) in checking || incompleteBackup ? [] : unsaved"
             :key="`unsaved-${index}`"

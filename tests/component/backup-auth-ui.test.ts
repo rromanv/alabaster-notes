@@ -616,6 +616,34 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
     },
   )
 
+  it.each(['en', 'es'] as const)(
+    'warns about retained evidence separately from pending uploads in %s',
+    async (locale) => {
+      setActiveLocale(locale)
+      setActivePinia(createPinia())
+      const account = useAccountStore()
+      account.profile = ALICE
+      useLibraryStore().session = { userId: ALICE.userId, libraryId: ALICE.libraryId }
+      useReadinessStore().library = 'complete'
+      const token = { count: 0, token: 'opaque', retained: true as const }
+      vi.spyOn(account, 'readOutboxToken').mockResolvedValue(token)
+      const dialog = mount(RemoveLocalDataDialog, {
+        props: { open: true },
+        attachTo: document.body,
+      })
+      try {
+        await flushPromises()
+        expect(document.body.textContent).toContain(localized('sync.retained.label'))
+        expect(document.body.textContent).toContain(localized('account.remove.unsyncedBody'))
+        expect(document.body.textContent).not.toContain(
+          localized('account.remove.unsyncedHeadline'),
+        )
+        expect(document.body.textContent).toContain(localized('action.exportBackupFirst'))
+      } finally {
+        dialog.unmount()
+      }
+    },
+  )
   it('offers backup and confirmation for isolated work even with no active edits counted', async () => {
     setActivePinia(createPinia())
     const account = useAccountStore()

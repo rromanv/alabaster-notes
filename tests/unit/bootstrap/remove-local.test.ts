@@ -3,7 +3,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { AccountRuntime, type AccountState } from '@/bootstrap/runner'
 import { createDeviceRegistry } from '@/db/device-db'
 import { ACCOUNT_LOCK } from '@/db/library/access'
-import { readOutboxCount, readSyncSummary } from '@/db/library/live'
+import {
+  readConsent,
+  readFullBackupSnapshot,
+  readOutboxCount,
+  readOutput,
+  readSongExport,
+  readSyncSummary,
+} from '@/db/library/live'
 import { libraryDbName } from '@/db/names'
 import { LibraryOpenLock, openLibraryLockName, type WebLockManager } from '@/db/library/open-lock'
 import { createSong, updateSong } from '@/db/library/operations'
@@ -30,7 +37,7 @@ import { readGeneration } from '@/db/write-generation'
 import { keep, resetUnsaved } from '@/editor/unsaved'
 import { PERFORMING_LOCK } from '@/pwa/protocol'
 
-import { ALICE, BOB, fakeApi } from '../../support/fake-api'
+import { ALICE, BOB, fakeApi, sampleItems } from '../../support/fake-api'
 import { incoming } from '../../support/replica'
 import { databaseNames, freshIndexedDb, type TestIndexedDb } from '../../support/idb'
 import { enrolledLibrary } from '../../support/library-session'
@@ -164,6 +171,57 @@ async function openTab(
     },
   }
 }
+
+describe('Opening a pre-generation standard library', () => {
+  it('initializes only the missing stamp once, retaining six songs, backup, print and consent offline', async () => {
+    const saved = await enrolledLibrary(sampleItems(6))
+    const { session, idb } = saved
+    const old = must((await saved.connection()).handle.db)
+    const { meta, songs } = libraryTables(old)
+    const snapshot = await songs.toArray()
+    await meta.delete('writeGeneration')
+    saved.close()
+    const api = fakeApi()
+    const tab = await openTab(idb, api, { online: () => false })
+    try {
+      const db = must(tab.runtime.library?.db)
+      const access = { registry: () => tab.registry.db, library: () => tab.runtime.library }
+      const stamp = await readGeneration(db)
+      expect(stamp).toMatchObject({ sequence: 0 })
+      expect(db.verno).toBe(1)
+      expect(await libraryTables(db).songs.toArray()).toEqual(snapshot)
+      expect((await readFullBackupSnapshot(access, session)).songs.size).toBe(6)
+      expect((await readSongExport(access, session)).arrangements).toHaveLength(6)
+      expect(
+        await (await readOutput(access, session, { songId: must(snapshot[0]).id }))?.verify(),
+      ).toBe(true)
+      expect(await readConsent(db, session)).not.toBeNull()
+      await tab.runtime.refresh()
+      expect(await readGeneration(db)).toEqual(stamp)
+      expect(api.requests).toEqual([])
+    } finally {
+      tab.close()
+    }
+  })
+
+  it.each(['foreign', 'malformed'] as const)('does not repair %s metadata', async (scenario) => {
+    const saved = await enrolledLibrary(sampleItems(6))
+    const db = must((await saved.connection()).handle.db)
+    const { meta } = libraryTables(db)
+    if (scenario === 'foreign') {
+      await db.table('meta').update('bootstrap', { 'value.userId': BOB.id })
+      await meta.delete('writeGeneration')
+    } else await db.table('meta').update('writeGeneration', { 'value.sequence': -1 })
+    const before = await meta.toArray()
+    saved.close()
+    const tab = await openTab(saved.idb, fakeApi(), { online: () => false })
+    try {
+      expect(await libraryTables(must(tab.runtime.library?.db)).meta.toArray()).toEqual(before)
+    } finally {
+      tab.close()
+    }
+  })
+})
 
 describe('Fresh-only runtime', () => {
   it.each(['initial', 'registration', 'page', 'replaced', 'rollback'] as const)(

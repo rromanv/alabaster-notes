@@ -172,7 +172,11 @@ export async function arrangementReplica() {
   return { ...source, song, arrangement, id, songId, review }
 }
 
-export async function conflictingArrangement(equal = false, localText = 'Local text') {
+export async function conflictingArrangement(
+  equal = false,
+  localText = 'Local text',
+  later?: string,
+) {
   const source = await arrangementReplica()
   const { write, owner, db, claim, song, arrangement, id, songId } = source
   expect(
@@ -184,6 +188,16 @@ export async function conflictingArrangement(equal = false, localText = 'Local t
       })
     ).kind,
   ).toBe('ok')
+  if (later)
+    expect(
+      (
+        await saveChart(write, {
+          songId,
+          target: { kind: 'arrangement', id, rev: 2 },
+          source: later,
+        })
+      ).kind,
+    ).toBe('ok')
   const original = await claim()
   const remote = {
     ...arrangement,

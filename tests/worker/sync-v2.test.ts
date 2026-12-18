@@ -219,7 +219,7 @@ describe('FS1 v2 / synthetic migrated D1', () => {
           type: 'tag',
           op: 'put',
           base: null,
-          body: { label: `Shelf ${index}` },
+          body: { label: `Shelf ${count}-${index}` },
         })),
       )
       const [original] = await push(create)
@@ -245,7 +245,7 @@ describe('FS1 v2 / synthetic migrated D1', () => {
           op: 'put',
           base: null,
           type: 'tag',
-          body: { label: `Bin ${index}` },
+          body: { label: `Bin ${size}-${index}` },
         })),
       )
     const first = make(14)
@@ -289,7 +289,7 @@ describe('FS1 v2 / synthetic migrated D1', () => {
           .bind(libraryId, first.opId, second.opId)
           .all<{ op_id: string }>()
       ).results.map((row) => row.op_id)
-    await grant(12, Date.now() + 600000)
+    await grant(14, Date.now() + 600000)
     expect((await post('sync/v2/push', pair)).status).toBe(503)
     expect(await recorded()).toEqual([first.opId])
     const prefix = await state()
@@ -365,8 +365,20 @@ describe('FS1 v2 / synthetic migrated D1', () => {
               isDraft: false,
             },
           },
-          { type: 'tag', id: left, base: null, op: 'put', body: { label: 'Left' } },
-          { type: 'tag', id: right, base: null, op: 'put', body: { label: 'Right' } },
+          {
+            type: 'tag',
+            id: left,
+            base: null,
+            op: 'put',
+            body: { label: `Left ${race} ${String(reverse)}` },
+          },
+          {
+            type: 'tag',
+            id: right,
+            base: null,
+            op: 'put',
+            body: { label: `Right ${race} ${String(reverse)}` },
+          },
           {
             type: 'songTag',
             id: linkLeft,
@@ -407,7 +419,13 @@ describe('FS1 v2 / synthetic migrated D1', () => {
                 )
               : command(
                   [
-                    { type: 'tag', id: left, op: 'put', base: 1, body: { label: 'LEFT' } },
+                    {
+                      type: 'tag',
+                      id: left,
+                      op: 'put',
+                      base: 1,
+                      body: { label: `LEFT ${race} ${String(reverse)}` },
+                    },
                     { type: 'songTag', id: linkLeft, op: 'retain', base: 1 },
                   ],
                   [parent],
@@ -545,6 +563,93 @@ describe('FS1 v2 / synthetic migrated D1', () => {
     expect((await push({ ...copy('Another'), childrenThrough: head }))[0]?.status).toBe('accepted')
   })
 
+  it('keeps a live chart when stale devices delete opposite siblings', async () => {
+    const song = { type: 'song' as const, id: crypto.randomUUID(), base: 1 }
+    const chart = (name: string) => ({
+      type: 'arrangement' as const,
+      id: crypto.randomUUID(),
+      base: null,
+      op: 'put' as const,
+      body: { songId: song.id, name, source: 'Inventory' },
+    })
+    const first = chart('First'),
+      second = chart('Second')
+    const create = command([
+      {
+        ...song,
+        op: 'put',
+        base: null,
+        body: {
+          title: 'Container',
+          language: null,
+          isFavorite: false,
+          isArchived: false,
+          isDraft: false,
+        },
+      },
+      first,
+      second,
+    ])
+    expect((await push(create))[0]?.status).toBe('accepted')
+    const remove = (id: string, keeper: string) =>
+      command(
+        [
+          { type: 'arrangement', id, op: 'delete', base: 1 },
+          { type: 'arrangement', id: keeper, op: 'retain', base: 1 },
+        ],
+        [song],
+      )
+    expect((await push(remove(first.id, second.id)))[0]?.status).toBe('accepted')
+    const before = await state()
+    expect((await push(remove(second.id, first.id)))[0]?.status).toBe('conflict')
+    expect((await state())?.head).toBe(before?.head)
+    expect(
+      (await push(command([], [{ type: 'arrangement', id: second.id, base: 2 }])))[0]?.guards[0]
+        ?.state,
+    ).toBe('live')
+  })
+
+  it('refuses a second physical link or folded tag label without publishing either duplicate', async () => {
+    const songId = crypto.randomUUID(),
+      tagId = crypto.randomUUID()
+    const link = () => ({
+      type: 'songTag' as const,
+      id: crypto.randomUUID(),
+      op: 'put' as const,
+      base: null,
+      body: { songId, tagId },
+    })
+    const original = command([
+      {
+        type: 'song',
+        op: 'put',
+        id: songId,
+        base: null,
+        body: {
+          title: 'Container',
+          language: null,
+          isFavorite: false,
+          isArchived: false,
+          isDraft: false,
+        },
+      },
+      ...put(tagId, 'Région').members,
+      link(),
+    ])
+    expect((await push(original))[0]?.status).toBe('accepted')
+    const before = await state()
+    const guards = [
+      { id: songId, type: 'song' as const, base: 1 },
+      { id: tagId, type: 'tag' as const, base: 1 },
+    ].sort((left, right) => left.id.localeCompare(right.id))
+    for (const duplicate of [command([link()], guards), put(crypto.randomUUID(), 'REGION')]) {
+      const [conflict] = await push(duplicate)
+      expect(conflict?.status).toBe('conflict')
+      expect(await push(duplicate)).toEqual([conflict])
+      expect((await state())?.head).toBe(before?.head)
+    }
+  })
+
   it('checks the complete ordered membership before renumbering or deleting any entry', async () => {
     const setlistId = crypto.randomUUID(),
       arrangementId = crypto.randomUUID()
@@ -584,6 +689,12 @@ describe('FS1 v2 / synthetic migrated D1', () => {
     const stale = { ...swap(), order: { setlistId, entries: [right.id, left.id] } }
     expect((await push(stale))[0]?.reason).toBe('REVISION')
     expect((await push(command([extra], guards)))[0]?.status).toBe('accepted')
+    const staleAppend = command([entry(2)], guards)
+    const afterAppend = await state()
+    const [duplicate] = await push(staleAppend)
+    expect(duplicate?.status).toBe('conflict')
+    expect(await push(staleAppend)).toEqual([duplicate])
+    expect((await state())?.head).toBe(afterAppend?.head)
     const prior = await state()
     const refused = swap()
     const [blocked] = await push(refused)

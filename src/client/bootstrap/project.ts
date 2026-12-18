@@ -2,6 +2,8 @@ import type { SnapshotItem } from '../../shared/api/snapshot'
 import type { EntityBody } from '../../shared/entities'
 import type { BootstrapRecords } from '@/db/bootstrap-commit'
 import type { Flag } from '@/db/records'
+import { foldKey } from '../../shared/fold-key'
+export { foldKey }
 
 /**
  * Wire items → A1's local records (A3 PLAN.md §4.4). Bodies are kept whole (unknown fields too);
@@ -13,11 +15,6 @@ export type ValidatedItem = {
     readonly body: EntityBody<T>
   }
 }[SnapshotItem['type']]
-
-/** Sort and match key: NFD, combining marks removed, lowercased; the text itself is untouched. */
-export function foldKey(text: string): string {
-  return text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('en')
-}
 
 /** Title match key: folded, punctuation removed, spaces collapsed. */
 export function titleKey(title: string): string {

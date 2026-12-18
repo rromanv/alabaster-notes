@@ -584,6 +584,10 @@ export async function canExportDraft(
         if (checks.some(({ id }) => held.has(entityKey('songTag', id)))) return false
       }
       const isolated = await readIsolatedKeys(transaction, session, undefined, undefined, sources)
+      if (isReplica(db)) {
+        const disputed = await outputIsolation(db, session)
+        if (sources.some(({ type, id }) => disputed.has(entityKey(type, id)))) return false
+      }
       if (sources.some(({ type, id }) => isolated.has(entityKey(type, id)))) return false
       const record =
         arrangementId === null ? undefined : await libraryTables(db).arrangements.get(arrangementId)
@@ -667,7 +671,7 @@ export async function readSongExport(
     })
     if (access.library()?.db !== db) throw new Error('Export unavailable')
     const { songs, arrangements, chartless, withheld } = snapshot
-    if (!arrangements.length && (withheld || (selected && selected.size !== songs.length))) {
+    if (selected ? withheld || selected.size !== songs.length : withheld && !arrangements.length) {
       throw new Error('Export unavailable')
     }
     const verified = new Set(arrangements.map((row) => row.songId))
@@ -733,6 +737,7 @@ export async function readLocalImportSnapshot(
 
 export interface OutboxToken {
   readonly count: number
+  readonly retained?: true
   readonly partialBackup?: true
   /** Opaque confirmation token for the complete database, not an active sync count. */
   readonly token: string
@@ -754,6 +759,7 @@ export async function readConsent(
     const stranded = strandedConflictKeys(rows, comparisons, isolated)
     return {
       generation,
+      retained: isReplica(db) && (await db.table('archiveEvidence').count()) > 0,
       count: unsyncedWork(rows, comparisons) + work.physical,
       owned: unsyncedWork(rows, comparisons, isolated) + work.extra,
       partial: isolated.size > 0 || stranded.size > 0,
@@ -767,6 +773,7 @@ export async function readConsent(
     owned: consent.owned,
     removal: {
       count: consent.count,
+      ...(consent.retained ? { retained: true as const } : {}),
       ...(consent.partial || cut.partial ? { partialBackup: true as const } : {}),
       token: cut.token,
     },

@@ -24,6 +24,7 @@ import {
   parsePortableJson,
 } from '../../shared/lossless-json'
 import { ApiError } from '../http/errors'
+import { foldKey } from '../../shared/fold-key'
 import { d1, type Db } from './client'
 
 type Binding = string | number | null
@@ -200,6 +201,7 @@ function storedFacts(text: string) {
 }
 
 interface Admission extends Head {
+  occupied?: number
   saved: string | null
   user_id: string
   device_id: string
@@ -210,11 +212,23 @@ interface Admission extends Head {
 
 // An expired write allocation does not revoke authority to recover the exact recorded
 // result. A paused/unknown epoch, unregistered device or inactive principal still denies.
-function lookup(scope: Scope, opId: string): Statement {
+function lookup(
+  scope: Scope,
+  opId: string,
+  slots: string[] = [],
+  replacing: string[] = [],
+): Statement {
   const [gate, ...values] = ready(scope, null)
+  // Check the final positions and associations, not intermediate reorder states.
+  // The head CAS binds this indexed read to the same atomic admission.
+  const probe = slots.length
+    ? `, EXISTS (SELECT 1 FROM sync_v2_keys INDEXED BY sync_v2_logical
+    WHERE library_id=? AND logical_key IS NOT NULL AND logical_key IN (${marks(slots.length)}) AND id NOT IN (${marks(replacing.length)})) AS occupied`
+    : ''
   return [
-    `SELECT gate.*,l.op_id AS saved,l.user_id,l.device_id,l.epoch AS saved_epoch,l.digest,l.outcome
+    `SELECT gate.*,l.op_id AS saved,l.user_id,l.device_id,l.epoch AS saved_epoch,l.digest,l.outcome${probe}
     FROM (${gate}) gate LEFT JOIN sync_v2_ledger l ON l.library_id=? AND l.op_id=?`,
+    ...(slots.length ? [scope.libraryId, ...slots, ...replacing] : []),
     ...values,
     scope.libraryId,
     opId,
@@ -247,6 +261,7 @@ function plan(
   prior: Map<string, V2Version>,
   songActivity: number | undefined,
   outside: Set<string>,
+  duplicate: boolean,
   digest: string,
   now: number,
 ) {
@@ -312,6 +327,7 @@ function plan(
       previous = id
     }
   }
+  if (duplicate) return reject('REVISION')
   const updates = new Map<string, V2Version>()
   for (const entry of known.values()) {
     const current = fact(entry)
@@ -395,8 +411,8 @@ function advanceKeys(lib: string, updates: Binding[][]): Statement[] {
     const chunk = updates.slice(start, start + KEYS_PER_UPDATE)
     statements.push(
       [
-        `WITH patch(id,prior,seq,edited) AS (VALUES ${chunk.map(() => '(?,?,?,?)').join(',')})
-      UPDATE sync_v2_keys AS k SET latest=p.seq, activity=CASE WHEN p.edited=1 THEN p.seq ELSE k.activity END
+        `WITH patch(id,prior,seq,edited,slot) AS (VALUES ${chunk.map(() => '(?,?,?,?,?)').join(',')})
+      UPDATE sync_v2_keys AS k SET latest=p.seq, logical_key=p.slot, activity=CASE WHEN p.edited=1 THEN p.seq ELSE k.activity END
       FROM patch AS p WHERE k.library_id=? AND k.id=p.id AND k.latest=p.prior`,
         ...chunk.flat(),
         lib,
@@ -405,6 +421,15 @@ function advanceKeys(lib: string, updates: Binding[][]): Statement[] {
     )
   }
   return statements
+}
+
+function logicalKey(type: V2Fact['type'], body: V2Version['body']) {
+  if (!body) return null
+  if (type === 'tag' && typeof body.label === 'string')
+    return canonicalJson([type, foldKey(body.label)])
+  if (type === 'songTag') return canonicalJson([type, body.songId, body.tagId])
+  if (type === 'setlistEntry') return canonicalJson([type, body.setlistId, body.position])
+  return null
 }
 
 async function admit(
@@ -420,8 +445,13 @@ async function admit(
   )
   const keys = [...members, ...guards].map(({ id }) => id)
   const changing = members.map(({ id }) => id)
+  const slots = members.flatMap((member) => {
+    const slot = member.op === 'put' ? logicalKey(member.type, member.body) : null
+    return slot ? [slot] : []
+  })
+  const replacing = members.filter((member) => member.op !== 'retain').map((member) => member.id)
   const checks: Statement[] = [
-    lookup(scope, opId),
+    lookup(scope, opId, slots, replacing),
     [
       `SELECT k.id AS expected_id,k.type AS expected_type,k.activity,v.* FROM sync_v2_keys k LEFT JOIN sync_v2_versions v
       ON v.library_id=k.library_id AND v.seq=k.latest WHERE k.library_id=? AND k.id IN (${marks(keys.length)})`,
@@ -487,7 +517,18 @@ async function admit(
   const outside = new Set(
     command.order || displaced.length ? rows<{ id: string }>(initial, 2).map(({ id }) => id) : [],
   )
-  const { versions, receipt } = plan(command, head, prior, songActivity, outside, digest, now)
+  const duplicate =
+    new Set(slots).size !== slots.length || rows<Admission>(initial, 0)[0]?.occupied === 1
+  const { versions, receipt } = plan(
+    command,
+    head,
+    prior,
+    songActivity,
+    outside,
+    duplicate,
+    digest,
+    now,
+  )
   const bodyRows: Binding[][] = [],
     updates: Binding[][] = [],
     edges: Binding[][] = []
@@ -507,7 +548,14 @@ async function admit(
     bytes += length
     bodyRows.push([id, firstSeq, canonicalJson({ ...fact, memberCount }), length, text])
     const original = prior.get(id)
-    if (original) updates.push([id, original.fact.seq, seq, seq === fact.editSeq ? 1 : 0])
+    if (original)
+      updates.push([
+        id,
+        original.fact.seq,
+        seq,
+        seq === fact.editSeq ? 1 : 0,
+        logicalKey(type, body),
+      ])
     if (seq !== fact.editSeq) continue
     const old = referencesOf(type, original?.body ?? null)
     const next = referencesOf(type, body)
@@ -526,9 +574,16 @@ async function admit(
     writes.push(
       [
         `INSERT INTO sync_v2_keys SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),
-       json_extract(value,'$[2]'),json_extract(value,'$[2]'),json_extract(value,'$[2]') FROM json_each(?)`,
+       json_extract(value,'$[2]'),json_extract(value,'$[2]'),json_extract(value,'$[2]'),json_extract(value,'$[3]') FROM json_each(?)`,
         lib,
-        canonicalJson(creates.map(({ fact }) => [fact.id, fact.type, fact.seq])),
+        canonicalJson(
+          creates.map(({ fact, body }) => [
+            fact.id,
+            fact.type,
+            fact.seq,
+            logicalKey(fact.type, body),
+          ]),
+        ),
       ],
       requireChanges(creates.length),
     )
@@ -605,10 +660,18 @@ async function admit(
     ],
     requireChanges(1),
   )
+  const indexed = versions.filter(({ fact }) =>
+    ['tag', 'songTag', 'setlistEntry'].includes(fact.type),
+  ).length
   const cost =
-    6 + 4 * versions.length + 2 * creates.length + 3 * (removed + edges.length) + 3 * songs.size
+    6 +
+    4 * versions.length +
+    2 * creates.length +
+    3 * (removed + edges.length) +
+    3 * songs.size +
+    2 * indexed
   const growth =
-    8192 * (1 + versions.length + creates.length + edges.length + songs.size) +
+    8192 * (1 + versions.length + creates.length + edges.length + songs.size + indexed) +
     bytes +
     encodedSize(outcome)
   try {

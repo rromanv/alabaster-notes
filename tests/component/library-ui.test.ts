@@ -879,9 +879,12 @@ describe('batch export', () => {
       expect(text()).toContain(localized('export.failed'))
       expect(text()).not.toContain(localized('export.nothing'))
       await box(2)?.trigger('click')
-      await prepare('ready')
+      await prepare('failed')
+      expect(text()).toContain(localized('export.failed'))
       expect(app.wrapper.get('[data-testid="batch-export"]').text()).not.toContain('First item')
       expect(await outbox.count()).toBe(1)
+      await box(1)?.trigger('click')
+      await prepare('ready')
     },
   )
 

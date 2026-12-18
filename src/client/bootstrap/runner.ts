@@ -21,7 +21,7 @@ import {
   deletingLibrary,
   type DeleteLibraryResult,
 } from '@/db/delete-library'
-import { readGeneration, sameGeneration } from '@/db/write-generation'
+import { GENERATION, readGeneration, sameGeneration } from '@/db/write-generation'
 import type { IndexedDbDeps } from '@/db/factory'
 import { openExistingLibrary } from '@/db/library-schema'
 import { ACCOUNT_LOCK, type LibrarySession } from '@/db/library/access'
@@ -991,6 +991,50 @@ export class AccountRuntime {
     if (library === null || db === null) return
     try {
       const record = ownsDatabase(db, profile) ? await readProfileBootstrap(db, profile) : null
+      // Pre-generation v1 installations already have a complete bootstrap. Add only
+      // the missing stamp, never replace malformed metadata or upgrade a replica.
+      const registry = this.#deps.registry.db
+      if (
+        record &&
+        !this.#deps.freshReplica &&
+        db.verno === 1 &&
+        registry?.verno === 1 &&
+        (await db.table('meta').get(GENERATION)) === undefined
+      ) {
+        await this.#withAccountLock(async () => {
+          const current = () =>
+            generation === this.#generation &&
+            !this.#disposed &&
+            registry === this.#deps.registry.db &&
+            library === this.#library &&
+            library.db === db &&
+            this.#openLock.hasHold(profile.libraryId) &&
+            !this.#openLock.isPageSuspended()
+          if (
+            !current() ||
+            !(await registryConsistent(registry)) ||
+            (await readPendingLibraryDeletions(registry)).includes(profile.libraryId) ||
+            (await registry.table('deviceState').get(`removal:${profile.libraryId}`)) !==
+              undefined ||
+            canonicalJson(await readActiveProfile(registry)) !== canonicalJson(profile)
+          )
+            return
+          const meta = db.table('meta')
+          await db.transaction('rw', meta, async () => {
+            if (
+              (await meta.get(GENERATION)) !== undefined ||
+              canonicalJson(await readProfileBootstrap(db, profile)) !== canonicalJson(record) ||
+              !current()
+            )
+              return
+            await meta.add({
+              key: GENERATION,
+              libraryId: profile.libraryId,
+              value: { incarnation: crypto.randomUUID(), sequence: 0 },
+            })
+          })
+        })
+      }
       const counts = record === null ? null : await readLibraryCounts(db)
       const summary = record === null ? null : await readSyncSummary(db, profile)
       const stopped = record !== null && isReplica(db) && (await replicaStopped(db))

@@ -1,0 +1,2 @@
+ALTER TABLE `sync_v2_keys` ADD `logical_key` text;--> statement-breakpoint
+CREATE INDEX `sync_v2_logical` ON `sync_v2_keys` (`library_id`,`logical_key`,`id`) WHERE "sync_v2_keys"."logical_key" IS NOT NULL;

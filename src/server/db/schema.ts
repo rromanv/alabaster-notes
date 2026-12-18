@@ -255,10 +255,14 @@ export const syncKeys = sqliteTable(
     firstSeq: integer('first_seq').notNull(),
     latest: integer('latest').notNull(),
     activity: integer('activity').notNull(),
+    logicalKey: text('logical_key'),
   },
   (table) => [
     primaryKey({ columns: [table.libraryId, table.id] }),
     uniqueIndex('sync_v2_first').on(table.libraryId, table.firstSeq),
+    index('sync_v2_logical')
+      .on(table.libraryId, table.logicalKey, table.id)
+      .where(sql`${table.logicalKey} IS NOT NULL`),
     check('sync_v2_type', sql`${table.type} ${ENTITY_TYPE_CHECK}`),
     check('sync_v2_key_range', sql`${table.firstSeq} > 0 AND ${table.latest} >= ${table.firstSeq}`),
   ],

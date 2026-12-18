@@ -1,6 +1,7 @@
 import type { Dexie } from 'dexie'
 import { z } from 'zod'
 import { IdSchema } from '../../../shared/ids'
+import { foldKey } from '../../../shared/fold-key'
 
 import {
   referencesOf,
@@ -714,6 +715,19 @@ export async function stageChanges(db: Dexie, expected: Progress, page: V2Page) 
       for (const id of await collidingKeys(db, targets)) held.add(id)
       for (const [id, version] of changes) {
         const { fact } = version
+        // Unlike entries and links, two tags may share no physical endpoint.
+        // Do not project a remote spelling over a pending local reservation.
+        if (fact.type === 'tag' && typeof version.body?.label === 'string') {
+          const siblings = await libraryTables(db)
+            .tags.where('normalizedLabel')
+            .equals(foldKey(version.body.label))
+            .toArray()
+          for (const sibling of siblings) {
+            if (sibling.id === id || sibling.deletedAt !== null) continue
+            if (!changes.has(sibling.id)) held.add(id)
+            else graphOfCut.connect(id, sibling.id)
+          }
+        }
         const local = await db.table<RecordOfType[EntityType], string>(TABLE_OF[fact.type]).get(id)
         const old = ownVersions.get(id) ?? previous.get(id)
         if (!local) {

@@ -6,6 +6,7 @@ import { remapEvidence, validateEvidence } from '@/backup/evidence'
 import { restoreBackup } from '@/db/library/backup-operations'
 import { ACCOUNT_LOCK, type LockRequester } from '@/db/library/access'
 import {
+  canExportDraft,
   readFullBackupSnapshot,
   readBackupRestoreSnapshot,
   readConsent,
@@ -38,6 +39,7 @@ import { runWrite } from '@/db/library/writes'
 import { inspectPins, releasePin } from '@/db/library/recovery'
 import {
   addTagToSongs,
+  saveChart,
   deleteArrangement,
   unifyTagSpelling,
   updateSong,
@@ -1032,6 +1034,63 @@ async function cutToken({ db, owner }: Pick<Awaited<ReturnType<typeof fixture>>,
 }
 
 describe('ordered setlist journal', () => {
+  it('uses the enrolled shadow tombstone when repairing an entry without a local chart', async () => {
+    const source = await arrangementReplica()
+    const { db, tables, owner, id, write, claim, arrangement } = source
+    const list = incoming(3, 'unused'),
+      entry = incoming(4, 'unused')
+    list.fact.type = 'setlist'
+    list.body = { name: 'List' }
+    entry.fact.type = 'setlistEntry'
+    entry.body = {
+      setlistId: list.fact.id,
+      arrangementId: id,
+      position: 0,
+      keyOverride: null,
+      capoOverride: null,
+    }
+    const gone: V2Version = {
+      ...arrangement,
+      opId: crypto.randomUUID(),
+      body: null,
+      fact: {
+        ...arrangement.fact,
+        revision: 2,
+        seq: 5,
+        editSeq: 5,
+        updatedAt: 5,
+        deletedAt: 5,
+        state: 'tombstone',
+      },
+    }
+    await stageChanges(
+      db,
+      await nextChanges(db, owner),
+      changes(owner, 5, [list, entry, gone], 2, null, 3),
+    )
+    // Full enrollment projects only live rows; the owning shadow still has the deletion.
+    await tables.arrangements.delete(id)
+    expect(
+      (
+        await saveEntryNotes(write, {
+          entryId: entry.fact.id,
+          setlistId: list.fact.id,
+          base: { rev: 1, notes: null },
+          text: 'Check',
+        })
+      ).kind,
+    ).toBe('ok')
+    const edit = await claim(),
+      reply = await receipt(edit)
+    const command = edit.push.commands[0]
+    if (!command) throw new Error('No edit')
+    expect(command.guards).toContainEqual({ id, type: 'arrangement', base: 2 })
+    expect(JSON.stringify((await readArchive(source)).recovery)).toContain('tombstone')
+    reply.guards = command.guards.map((guard) => (guard.id === id ? gone.fact : list.fact))
+    for (const fact of reply.members) fact.seq = fact.editSeq = 6
+    expect(await settleCommands(db, owner, edit, [reply])).toBe(1)
+    expect(await tables.arrangements.get(id)).toBeUndefined()
+  })
   it('admits a missing-link note guarded by an accepted tombstone before its echo', async () => {
     const source = await arrangementReplica()
     const { db, owner, write, song, arrangement, songId, id, claim } = source
@@ -1059,6 +1118,12 @@ describe('ordered setlist journal', () => {
     expect((await deleteArrangement(write, id)).kind).toBe('ok')
     const removal = await claim()
     expect(removal.push.commands[0]?.guards).toContainEqual({ id: songId, type: 'song', base: 1 })
+    expect(removal.push.commands[0]?.members[1]).toEqual({
+      id: sibling.fact.id,
+      type: 'arrangement',
+      op: 'retain',
+      base: 1,
+    })
     const gone = {
       ...arrangement.fact,
       state: 'tombstone' as const,
@@ -1070,7 +1135,11 @@ describe('ordered setlist journal', () => {
     }
     expect(
       await settleCommands(db, owner, removal, [
-        { ...(await receipt(removal)), members: [gone], guards: [song.fact] },
+        {
+          ...(await receipt(removal)),
+          members: [gone, { ...sibling.fact, revision: 2, seq: 7 }],
+          guards: [song.fact],
+        },
       ]),
     ).toBe(1)
     expect(
@@ -1088,7 +1157,7 @@ describe('ordered setlist journal', () => {
     const command = edit.push.commands[0]
     if (!command) throw new Error('Missing note')
     reply.guards = command.guards.map((guard) => (guard.id === id ? gone : list.fact))
-    for (const fact of reply.members) fact.seq = fact.editSeq = 7
+    for (const fact of reply.members) fact.seq = fact.editSeq = 8
     expect(await settleCommands(db, owner, edit, [reply])).toBe(1)
     expect((await readSetlistDetail(setlistId, owner)(db)).entries).toMatchObject([
       { status: 'missing', entry: { notes: 'Remember' } },
@@ -1913,6 +1982,30 @@ describe('guarded fresh decisions', () => {
     await expect(settleCommands(db, owner, pending, [accepted])).rejects.toThrow()
     expect(await cutToken(source)).toBe(cut)
   })
+  it('compares the latest offline save and retains both intents until Keep Both is accepted', async () => {
+    const source = await conflictingArrangement(false, 'First offline', 'Second offline')
+    const { db, tables, claim, owner, review, remote, song, id } = source
+    expect((await (await review())('save-as-new')).kind).toBe('ok')
+    expect(await tables.outbox.count()).toBe(3)
+    const pending = await claim()
+    const command = pending.push.commands[0]
+    if (!command) throw new Error('Missing copy')
+    expect(command.members[0]).toMatchObject({ op: 'put', body: { source: 'Second offline' } })
+    const evidence = (await readArchive(source)).recovery ?? []
+    expect(validateEvidence(remapEvidence(evidence))).toHaveLength(evidence.length)
+    for (const text of ['First offline', 'Second offline', 'Other text'])
+      expect(JSON.stringify(evidence).includes(text)).toBe(true)
+    const accepted = await receipt(pending)
+    accepted.guards = command.guards.map((guard) => (guard.id === id ? remote.fact : song.fact))
+    for (const fact of accepted.members) fact.seq = fact.editSeq = fact.updatedAt = 4
+    expect(await settleCommands(db, owner, pending, [accepted])).toBe(1)
+    expect(await db.table('commands').count()).toBe(0)
+    expect(await tables.outbox.count()).toBe(0)
+    expect((await tables.arrangements.toArray()).map((row) => row.source).sort()).toEqual([
+      'Other text',
+      'Second offline',
+    ])
+  })
   it.each(['use-server', 'keep-mine', 'save-as-new', 'equal'] as const)(
     'guards an independent arrangement choice and verifies its exact live song: %s',
     async (action) => {
@@ -2580,6 +2673,25 @@ async function tagGraph(count: number) {
 }
 
 describe('tag keeper dependencies', () => {
+  it('holds an incoming folded tag collision with a pending local tag and keeps both in backup', async () => {
+    const source = await arrangementReplica()
+    const { db, owner, write, tables, songId } = source
+    expect((await addTagToSongs(write, [songId], 'Region')).kind).toBe('ok')
+    const remote = incoming(3, 'Région')
+    expect(
+      await stageChanges(db, await nextChanges(db, owner), changes(owner, 3, [remote], 2, null, 1)),
+    ).toBe('held')
+    expect(await tables.tags.count()).toBe(1)
+    expect(await db.table('alternatives').count()).toBe(1)
+    const archive = await readArchive(source)
+    expect(archive.manifest.tags).toMatchObject([{ label: 'Region' }])
+    expect(
+      archive.recovery?.some(
+        (record) =>
+          record.kind === 'held' && record.versions.some((item) => item.body?.label === 'Région'),
+      ),
+    ).toBe(true)
+  })
   it('verifies a protective retain against its unpulled creation after the creation queue drains', async () => {
     const source = await tagGraph(1)
     const { db, owner, write, claim, links, versions, tables, keep } = source
@@ -3307,61 +3419,108 @@ describe('fresh command journal', () => {
     await settleCommands(db, owner, head, [accepted])
     expect((await claim()).push.commands[0]?.members[0]).toMatchObject({ base: 1, id: saved.value })
   })
-  it.each(['conflict', 'foreign outbox', 'foreign intent', 'foreign command'] as const)(
-    'skips a %s and its successors without touching their attempts',
-    async (reason) => {
-      const { db, write, owner, tables, claim } = await fixture()
-      const saved = await createSetlist(write, { name: 'Box' })
-      if (saved.kind !== 'ok') throw new Error('Save failed')
-      const first = await claim()
-      const head = first.pending[0]
-      if (!head?.ordinal || !head.rows[0]?.seq) throw new Error('Missing claim')
+  it('isolates an inconsistent chart successor before claim and draft export', async () => {
+    const { db, owner, write, tables, songId, id } = await arrangementReplica()
+    for (const rev of [1, 2])
       expect(
-        (await updateSetlist(write, { setlistId: saved.value, rev: 1, patch: { name: 'New box' } }))
-          .kind,
+        (
+          await saveChart(write, {
+            songId,
+            target: { kind: 'arrangement', id, rev },
+            source: `Box ${String(rev)}`,
+          })
+        ).kind,
       ).toBe('ok')
-      const foreign = { userId: crypto.randomUUID() }
-      if (reason === 'conflict') {
-        const rejected: V2Receipt = {
-          ...(await receipt(first)),
-          status: 'conflict',
-          reason: 'REVISION',
-        }
-        await validateOutcomes(first, owner, [rejected])
-        await settleCommands(db, owner, first, [rejected])
-      } else if (reason === 'foreign outbox') await tables.outbox.update(head.rows[0].seq, foreign)
-      else if (reason === 'foreign intent') await db.table('intents').update(head.opId, foreign)
-      else await db.table('commands').update(head.ordinal, foreign)
-      const before = await tables.outbox.toArray()
-      const held = await db.table('commands').toArray()
-      const independent = await createSetlist(write, { name: 'Tray' })
-      if (independent.kind !== 'ok') throw new Error('Independent save failed')
-      const next = await claim()
-      expect(next.uncertain).toBe(false)
-      expect(next.push.commands.map((cmd) => cmd.members.map((member) => member.id))).toEqual([
-        [independent.value],
-      ])
-      expect(await settleCommands(db, owner, next, [await receipt(next)])).toBe(1)
-      expect(await tables.outbox.toArray()).toEqual(before)
-      expect(await db.table('commands').toArray()).toEqual(held)
-      expect(await claimCommands(db, owner, 5)).toBeNull()
-      const summary = await readSyncSummary(db, owner)
-      const consent = await readConsent(db, owner)
-      const owned = reason === 'conflict' ? 2 : 0
-      expect(summary.unsyncedCount).toBe(owned)
-      expect(consent?.owned).toBe(owned)
-      expect(await readOutboxCount(db, owner)).toBe(owned)
-      expect(consent?.removal.count).toBe(2)
-      if (reason !== 'conflict') {
-        expect(summary.ownershipBlocked).toBe(true)
-        expect(summary.setlistsById.has(saved.value)).toBe(false)
-        expect((await readSetlists(db, owner)).map((item) => item.setlist.id)).toEqual([
-          independent.value,
-        ])
-        expect((await readSetlistDetail(saved.value, owner)(db)).incomplete).toBe(true)
+    const tail = await db.table<Pending>('commands').orderBy('ordinal').last()
+    if (!tail) throw new Error('No successor')
+    await db.table('intents').update(tail.opId, { userId: crypto.randomUUID() })
+    expect((await readSyncSummary(db, owner)).ownershipBlocked).toBe(true)
+    expect(await canExportDraft(write.access, owner, songId, id)).toBe(false)
+    expect(await claimCommands(db, owner, 5)).toBeNull()
+    expect((await tables.outbox.toArray()).map((row) => row.attempts)).toEqual([0, 0])
+  })
+  it('rejects a revision-one delete without retiring a live revision-one record', async () => {
+    const { db, owner, write, claim, tables } = await fixture()
+    const list = incoming(1, 'unused')
+    list.fact.type = 'setlist'
+    list.body = { name: 'Box' }
+    await stageChanges(db, await nextChanges(db, owner), changes(owner, 1, [list]))
+    expect((await deleteSetlist(write, list.fact.id)).kind).toBe('ok')
+    const pending = await claim(),
+      reply = await receipt(pending)
+    const fact = reply.members[0]
+    if (!fact) throw new Error('No deletion')
+    Object.assign(fact, { state: 'tombstone', deletedAt: 20, revision: 1, editSeq: 2, seq: 2 })
+    await expect(settleCommands(db, owner, pending, [reply])).rejects.toThrow()
+    expect(await tables.outbox.count()).toBe(1)
+    fact.revision = 2
+    fact.seq = fact.editSeq = 1
+    await expect(settleCommands(db, owner, pending, [reply])).rejects.toThrow()
+    fact.seq = fact.editSeq = 2
+    expect(await settleCommands(db, owner, pending, [reply])).toBe(1)
+  })
+  it.each([
+    'conflict',
+    'foreign outbox',
+    'foreign intent',
+    'foreign command',
+    'foreign successor',
+  ] as const)('skips a %s and its successors without touching their attempts', async (reason) => {
+    const { db, write, owner, tables, claim } = await fixture()
+    const saved = await createSetlist(write, { name: 'Box' })
+    if (saved.kind !== 'ok') throw new Error('Save failed')
+    const first = await claim()
+    const head = first.pending[0]
+    if (!head?.ordinal || !head.rows[0]?.seq) throw new Error('Missing claim')
+    expect(
+      (await updateSetlist(write, { setlistId: saved.value, rev: 1, patch: { name: 'New box' } }))
+        .kind,
+    ).toBe('ok')
+    const foreign = { userId: crypto.randomUUID() }
+    if (reason === 'conflict') {
+      const rejected: V2Receipt = {
+        ...(await receipt(first)),
+        status: 'conflict',
+        reason: 'REVISION',
       }
-    },
-  )
+      await validateOutcomes(first, owner, [rejected])
+      await settleCommands(db, owner, first, [rejected])
+    } else if (reason === 'foreign outbox') await tables.outbox.update(head.rows[0].seq, foreign)
+    else if (reason === 'foreign intent') await db.table('intents').update(head.opId, foreign)
+    else if (reason === 'foreign successor') {
+      const tail = await db.table<Pending>('commands').orderBy('ordinal').last()
+      if (!tail || tail.opId === head.opId) throw new Error('No successor')
+      await db.table('intents').update(tail.opId, foreign)
+    } else await db.table('commands').update(head.ordinal, foreign)
+    const before = await tables.outbox.toArray()
+    const held = await db.table('commands').toArray()
+    const independent = await createSetlist(write, { name: 'Tray' })
+    if (independent.kind !== 'ok') throw new Error('Independent save failed')
+    const next = await claim()
+    expect(next.uncertain).toBe(false)
+    expect(next.push.commands.map((cmd) => cmd.members.map((member) => member.id))).toEqual([
+      [independent.value],
+    ])
+    expect(await settleCommands(db, owner, next, [await receipt(next)])).toBe(1)
+    expect(await tables.outbox.toArray()).toEqual(before)
+    expect(await db.table('commands').toArray()).toEqual(held)
+    expect(await claimCommands(db, owner, 5)).toBeNull()
+    const summary = await readSyncSummary(db, owner)
+    const consent = await readConsent(db, owner)
+    const owned = reason === 'conflict' ? 2 : 0
+    expect(summary.unsyncedCount).toBe(owned)
+    expect(consent?.owned).toBe(owned)
+    expect(await readOutboxCount(db, owner)).toBe(owned)
+    expect(consent?.removal.count).toBe(2)
+    if (reason !== 'conflict') {
+      expect(summary.ownershipBlocked).toBe(true)
+      expect(summary.setlistsById.has(saved.value)).toBe(false)
+      expect((await readSetlists(db, owner)).map((item) => item.setlist.id)).toEqual([
+        independent.value,
+      ])
+      expect((await readSetlistDetail(saved.value, owner)(db)).incomplete).toBe(true)
+    }
+  })
 
   it('holds an entire split command and linked versions, not unrelated incoming edits or later cuts', async () => {
     const { db, owner, tables, write } = await fixture()
@@ -3697,6 +3856,19 @@ describe('fresh command journal', () => {
     const roundTrip = await parseBackupBytes(new Uint8Array(await exported.file.blob.arrayBuffer()))
     expect(roundTrip.recovery).toHaveLength(3)
     expect(JSON.stringify(roundTrip.recovery)).toContain('Crate\\ud800')
+    const dbAfter = reopened.db
+    if (!dbAfter) throw new Error('Closed')
+    const pending = await claimCommands(dbAfter, target.owner, 10)
+    if (!pending) throw new Error('Missing restore command')
+    expect(await settleCommands(dbAfter, target.owner, pending, [await receipt(pending)])).toBe(1)
+    expect(await readSyncSummary(dbAfter, target.owner)).toMatchObject({
+      pendingCount: 0,
+      unsyncedCount: 0,
+    })
+    expect(await readConsent(dbAfter, target.owner)).toMatchObject({
+      owned: 0,
+      removal: { count: 0, retained: true },
+    })
   })
 
   it('does not publish a split command or advance the cursor on bad, duplicate or incomplete pages', async () => {

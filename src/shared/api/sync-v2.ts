@@ -12,7 +12,7 @@ export const V2_STATEMENTS = 30
 export const V2_BINDS = 70
 // Three common parameters (library, sequence base, operation), five per version.
 export const VERSIONS_PER_INSERT = Math.floor((V2_BINDS - 3) / 5)
-export const KEYS_PER_UPDATE = Math.floor((V2_BINDS - 1) / 4)
+export const KEYS_PER_UPDATE = Math.floor((V2_BINDS - 1) / 5)
 const positive = z.number().int().positive()
 const counter = z.number().int().nonnegative()
 const opId = IdSchema.and(z.uuidv4())

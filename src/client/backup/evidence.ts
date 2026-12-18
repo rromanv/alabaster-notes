@@ -82,6 +82,7 @@ const evidence = z.strictObject({
   decision: z
     .strictObject({
       source: ref,
+      latestSave: ref.optional(),
       preference: z.enum(['local', 'remote', 'both']),
       copySuffix: z.string().min(1).max(32).optional(),
     })
@@ -490,6 +491,33 @@ export function validateEvidence(input: readonly unknown[], manifest?: BackupMan
     if (group.decision) {
       const { source, preference } = group.decision
       const original = byRef.get(source)
+      let reviewed = original
+      if (group.decision.latestSave) {
+        reviewed = byRef.get(group.decision.latestSave)
+        const visited = new Set<string>()
+        let save = reviewed
+        while (save && save !== original) {
+          if (
+            visited.has(save.ref) ||
+            save.kind !== 'intent' ||
+            save.decision ||
+            save.outcome !== 'pending' ||
+            save.predecessors.length !== 1 ||
+            !save.versions.some(
+              (item) =>
+                item.role === 'desired' &&
+                item.type === 'arrangement' &&
+                item.entity ===
+                  group.versions.find((version) => version.role === 'alternative')?.entity &&
+                item.basis?.predecessor === save?.predecessors[0],
+            )
+          )
+            refuse()
+          visited.add(save.ref)
+          save = byRef.get(save.predecessors[0] ?? refuse())
+        }
+        if (!visited.size || !save || original?.outcome !== 'conflict') refuse()
+      }
       const remote = group.versions.filter((item) => item.role === 'alternative')
       const target = remote[0]
       const effects = group.versions.filter(
@@ -522,7 +550,7 @@ export function validateEvidence(input: readonly unknown[], manifest?: BackupMan
         !target ||
         remote.length !== 1 ||
         !local ||
-        !original.versions.some(
+        !reviewed?.versions.some(
           (item) =>
             item.role === (original.kind === 'held' ? 'before' : 'desired') &&
             item.entity === target.entity &&
@@ -657,7 +685,13 @@ export function remapEvidence(input: readonly unknown[]): Evidence[] {
         }
       : {}),
     ...(group.decision
-      ? { decision: { ...group.decision, source: alias(group.decision.source) } }
+      ? {
+          decision: {
+            ...group.decision,
+            source: alias(group.decision.source),
+            ...(group.decision.latestSave ? { latestSave: alias(group.decision.latestSave) } : {}),
+          },
+        }
       : {}),
     predecessors: group.predecessors.map(alias),
     ...(group.fragment
@@ -851,6 +885,9 @@ function inventory(snapshot: FullBackupSnapshot, alias: (id: string) => string):
         ? {
             decision: {
               source: groups(resolution.original),
+              ...(resolution.saves?.length
+                ? { latestSave: groups(resolution.saves.at(-1) ?? refuse()) }
+                : {}),
               ...(resolution.copySuffix ? { copySuffix: resolution.copySuffix } : {}),
               preference:
                 resolution.choice === 'use-server'

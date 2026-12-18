@@ -56,6 +56,7 @@ interface Pair {
   local: Local
   remote: V2Version
   alternatives: Alternative[]
+  saves: string[]
   supersedes: string[]
   history: V2Version[]
   copyAllowed: boolean
@@ -66,6 +67,7 @@ const choiceSchema = z.enum(['keep-mine', 'use-server', 'save-as-new', 'keep-del
 const decisionShape = z.strictObject({
   origin: z.enum(['intent', 'held']),
   original: z.uuidv4(),
+  saves: z.array(z.uuidv4()).nonempty().optional(),
   choice: choiceSchema,
   supersedes: z.array(z.uuidv4()),
   local: z.looseObject({ id: z.uuid(), libraryId: z.uuid() }),
@@ -304,6 +306,71 @@ export async function copyAvailable(
  * may retire them, and only after the whole rejection chain has been reviewed. */
 type Source = { origin: 'intent'; row: Pending } | { origin: 'held'; row: Alternative }
 
+// Only an unattempted, linear chain of source edits on this exact chart can
+// join its rejected head. The original wire command and every intent stay intact.
+async function chartSaves(db: Dexie, owner: ReplicaOwner, head: Pending, related: Pending[]) {
+  const first = head.command.members[0]
+  if (first?.type !== 'arrangement' || first.op !== 'put') return null
+  let body = first.body
+  let previous = head
+  const saves: string[] = []
+  for (const row of related.slice(1)) {
+    if (row.resolution) break
+    const command = V2CommandSchema.safeParse(row.command).data
+    const member = command?.members[0]
+    const intent = await db.table<Intent, string>('intents').get(row.opId)
+    const mirror = row.rows[0]
+    const prior = intent?.before[0]
+    if (
+      !command ||
+      !intent ||
+      !belongs(row, owner) ||
+      !belongs(intent, owner) ||
+      !row.ordinal ||
+      row.status !== 'queued' ||
+      row.rejected ||
+      intent.outcome ||
+      intent.resolution ||
+      command.opId !== row.opId ||
+      !equal(intent.desired, command) ||
+      !equal(row.command, command) ||
+      !equal(row.keys, head.keys) ||
+      !equal(intent.keys, head.keys) ||
+      !equal(command.guards, head.command.guards) ||
+      !equal(row.predecessors, [previous.opId]) ||
+      !equal(intent.predecessors, row.predecessors) ||
+      !equal(intent.parents, Object.fromEntries(head.keys.map((key) => [key, previous.opId]))) ||
+      command.members.length !== 1 ||
+      member?.op !== 'put' ||
+      member.type !== first.type ||
+      member.id !== first.id ||
+      member.base !== first.base ||
+      !equal({ ...body, source: member.body.source }, member.body) ||
+      intent.before.length !== 2 ||
+      prior?.target.id !== first.id ||
+      prior.target.type !== first.type ||
+      prior.deleted ||
+      !equal(prior.body, body) ||
+      prior.updatedAt !== previous.rows[0]?.createdAt ||
+      row.rows.length !== 1 ||
+      !mirror?.seq ||
+      !ownsEntry(mirror, owner) ||
+      mirror.entityId !== first.id ||
+      mirror.entityType !== first.type ||
+      mirror.baseRevision !== first.base ||
+      mirror.status !== 'pending' ||
+      mirror.attempts !== 0 ||
+      mirror.createdAt !== intent.createdAt ||
+      !equal(mirror.mutation, { op: 'put', body: member.body })
+    )
+      return null
+    saves.push(row.opId)
+    previous = row
+    body = member.body
+  }
+  return { saves, body }
+}
+
 async function rejectedAttempts(
   db: Dexie,
   owner: ReplicaOwner,
@@ -320,11 +387,16 @@ async function rejectedAttempts(
     (decision && related.at(-1)?.opId !== decision.opId)
   )
     return null
-  const attempts = related.slice(original ? 1 : 0, decision ? -1 : undefined)
+  const tail =
+    original && related[1] && !related[1].resolution
+      ? await chartSaves(db, owner, original, related)
+      : null
+  const saves = tail?.saves ?? []
+  const attempts = related.slice((original ? 1 : 0) + saves.length, decision ? -1 : undefined)
   const supersedes: string[] = []
   const expected = new Map<string, V2Fact[]>()
   const keys = new Set([id, ...endpoints.map((item) => item.remote.fact.id)])
-  for (const attempt of related.slice(0, decision ? -1 : undefined)) {
+  for (const attempt of original ? [original, ...attempts] : attempts) {
     if (
       !belongs(attempt, owner) ||
       attempt.status !== 'blocked' ||
@@ -383,6 +455,7 @@ async function rejectedAttempts(
       !previous ||
       previous.original !== sourceId ||
       previous.origin !== source.origin ||
+      !equal(previous.saves ?? [], saves) ||
       !equal(previous.supersedes, supersedes) ||
       !validDecision(owner, previous, attempt.command, intent.before) ||
       !equal(intent.desired, attempt.command) ||
@@ -483,7 +556,7 @@ async function rejectedAttempts(
     )
       return null
   }
-  return { alternatives, supersedes, versions, facts }
+  return { alternatives, supersedes, versions, facts, saves, latest: tail?.body }
 }
 
 async function hasChildren(db: Dexie, type: EntityType, id: string) {
@@ -685,7 +758,8 @@ async function readPair(
 ): Promise<Pair | null> {
   const basis = localSource(source, owner)
   if (!basis || basis.createdAt === null) return null
-  const { id, type, base, body: localBody, deleted: localDeleted, original } = basis
+  const { id, type, base, body, deleted: localDeleted, original } = basis
+  let localBody = body
   if (type === 'songTag' || !localBody || !validBody(type, localBody)) return null
   if (
     (await db.table('staged').count()) ||
@@ -711,6 +785,7 @@ async function readPair(
   const chain = await rejectedAttempts(db, owner, source, id, related, endpoints, decision)
   if (!chain) return null
   const { alternatives, supersedes, versions, facts } = chain
+  localBody = chain.latest ?? localBody
   for (const endpoint of endpoints)
     if (
       alternatives.some(
@@ -834,6 +909,7 @@ async function readPair(
     local,
     remote,
     alternatives,
+    saves: chain.saves,
     supersedes,
     history: versions.slice(0, -1),
     copyAllowed: !children && !localDeleted && type !== 'tag' && type !== 'setlistEntry',
@@ -1003,6 +1079,7 @@ export async function currentResolution(db: Dexie, owner: ReplicaOwner, pending:
   const pair = await readPair(db, owner, source, pending)
   if (
     !pair ||
+    !equal(pair.saves, resolution.saves ?? []) ||
     !equal(pair.supersedes, resolution.supersedes) ||
     !equal(pair.alternatives, resolution.alternatives) ||
     !equal(pair.local, resolution.local) ||
@@ -1124,7 +1201,7 @@ export async function finishResolution(
   const { meta, outbox } = libraryTables(db)
   const retired =
     resolution.origin === 'intent'
-      ? [resolution.original, ...resolution.supersedes]
+      ? [resolution.original, ...(resolution.saves ?? []), ...resolution.supersedes]
       : resolution.supersedes
   for (const opId of retired) {
     const previous = await db.table<Pending>('commands').where('opId').equals(opId).first()

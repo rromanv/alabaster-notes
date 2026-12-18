@@ -89,16 +89,21 @@ function inventory(persist: string) {
   }
 }
 
-async function edit(page: Page, text: string) {
+async function edit(page: Page, text: string, previous?: string) {
   await page.getByRole('link', { name: /Inventory 1/ }).click()
   await page.getByTestId('edit-chart').click()
   await page.getByTestId('mode-source').click()
   await page.locator('[data-testid="source-editor"] .cm-content').click()
   await page.keyboard.press('ControlOrMeta+A')
+  if (previous) {
+    await page.keyboard.insertText(previous)
+    await expect.poll(() => counts(page)).toMatchObject({ commands: 1 })
+    await page.keyboard.press('ControlOrMeta+A')
+  }
   await page.keyboard.insertText(text)
   await page.getByTestId('editor-done').click()
   await expect(page.getByRole('heading', { name: 'Inventory 1' })).toBeVisible()
-  await expect.poll(() => counts(page)).toMatchObject({ commands: 1 })
+  await expect.poll(() => counts(page)).toMatchObject({ commands: previous ? 2 : 1 })
   await openSettings(page)
 }
 
@@ -122,6 +127,7 @@ async function checkBackup(page: Page) {
     await Promise.all(Object.values(zip.files).map((file) => file.async('string')))
   ).join('\n')
   expect(contents.includes('First inspection')).toBe(true)
+  expect(contents.includes('Initial offline inspection')).toBe(true)
   expect(contents.includes('Later offline inspection')).toBe(true)
   expect(contents.includes(owner) || contents.includes(library)).toBe(false)
   await expect(page.getByTestId('backup-last-exported')).not.toHaveText(t('backup.neverExported'))
@@ -194,13 +200,13 @@ test('@webkit #47 fresh sync: six records, three devices, stale offline edit and
     await first.page.getByRole('link', { name: /Inventory 1/ }).click()
     await expect(first.page.getByTestId('chart')).toContainText('First inspection')
 
-    await edit(third.page, 'Later offline inspection')
+    await edit(third.page, 'Later offline inspection', 'Initial offline inspection')
     await third.context.setOffline(false)
     await expect(third.page.getByTestId('sync-conflict-compare')).toBeVisible()
     await expect(third.page.getByTestId('sync-status-line')).not.toHaveText(t('sync.upToDate'))
     await third.context.setOffline(true)
     const zipBytes = await checkBackup(third.page)
-    expect(await counts(third.page)).toMatchObject({ commands: 1, arrangements: 6 })
+    expect(await counts(third.page)).toMatchObject({ commands: 2, arrangements: 6 })
     await third.page.getByTestId('sync-conflict-compare').click()
     await expect(third.page.getByTestId('conflict-side-local')).toContainText(
       'Later offline inspection',
@@ -208,7 +214,7 @@ test('@webkit #47 fresh sync: six records, three devices, stale offline edit and
     await expect(third.page.getByTestId('conflict-side-remote')).toContainText('First inspection')
     await third.page.getByTestId('conflict-keep-both').click()
     await expect(third.page.getByTestId('conflict-review-dialog')).toBeHidden()
-    expect(await counts(third.page)).toMatchObject({ arrangements: 6, commands: 2 })
+    expect(await counts(third.page)).toMatchObject({ arrangements: 6, commands: 3 })
     // The rejected operation stops automatic retries. Reconnecting cannot approve the choice.
     const pending = third.page.getByTestId('resolution-pending')
     await expect(pending).toHaveText(t('sync.resolution.pending'))
