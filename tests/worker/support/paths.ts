@@ -14,6 +14,7 @@ export interface RunPaths {
   readonly root: string
   readonly buildDir: string
   readonly bundle: string
+  readonly freshBundle: string
   readonly bootstrapBuildDir: string
   readonly emptyAssetsDir: string
   readonly instancesDir: string
@@ -27,6 +28,7 @@ export function runPaths(root: string): RunPaths {
     root,
     buildDir,
     bundle: join(buildDir, 'index.js'),
+    freshBundle: join(root, 'fresh', 'fresh.js'),
     bootstrapBuildDir: join(root, 'bootstrap-build'),
     emptyAssetsDir: join(root, 'assets'),
     instancesDir: join(root, 'instances'),

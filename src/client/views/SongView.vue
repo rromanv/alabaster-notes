@@ -39,6 +39,7 @@ import {
   setFlag,
 } from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
+import { readSongExport } from '@/db/library/live'
 import type { AddSongsToSetlistItem } from '@/db/library/setlist-operations'
 import { resolveConflict } from '@/db/library/sync-operations'
 import type { WriteResult } from '@/db/library/writes'
@@ -110,6 +111,7 @@ const songConflictCopy = computed(() =>
     songConflicts.value,
     library.songsById,
     library.syncSummary?.setlistsById ?? new Map(),
+    library.syncSummary?.openConflictSnapshots,
   ),
 )
 const songQuickResolving = ref(false)
@@ -133,6 +135,10 @@ async function onSongQuickKeepBoth(): Promise<void> {
   }
   const deps = library.writeDeps()
   if (deps === null) return
+  if (snap.decision) {
+    account.openConflictDialog(conflict.id)
+    return
+  }
   songQuickResolving.value = true
   songQuickError.value = null
   try {
@@ -146,6 +152,7 @@ async function onSongQuickKeepBoth(): Promise<void> {
       fallbackSongTitle: t('sync.entity.song'),
       fallbackSetlistName: t('sync.entity.setlist'),
     })
+    if (library.session !== deps.session) return
     if (res.kind === 'changed') {
       account.openConflictDialog(conflict.id)
       return
@@ -563,9 +570,14 @@ useTitle(
 )
 
 async function prepare(kind: ExportKind) {
-  const current = arrangement.value
-  const title = song.value?.title
-  if (current === null || title === undefined) return null
+  const id = songId.value
+  const target = arrangement.value?.id
+  const origin = owner.deps()
+  if (!origin || !target || readiness.resuming) throw new Error('Export unavailable')
+  const snapshot = await readSongExport(origin.access, origin.session, [id])
+  const current = snapshot.arrangements.find((row) => row.id === target && row.songId === id)
+  const title = snapshot.songs.find((row) => row.id === id)?.title
+  if (!current || title === undefined) throw new Error('Export unavailable')
   const [{ arrangementBase, sanitizeFilename }, { EXTENSIONS }, { textFile }] = await Promise.all([
     import('@/export/filename'),
     import('@/export/batch'),
@@ -575,9 +587,17 @@ async function prepare(kind: ExportKind) {
     kind === 'text'
       ? (await import('@/export/plain-text')).plainText(current.source, title)
       : current.source
-  const several = arrangements.value.length > 1
+  const several = snapshot.arrangements.length > 1
   const base = sanitizeFilename(arrangementBase(title, current.name, several), t('name.untitled'))
-  return textFile(`${base}${EXTENSIONS[kind]}`, text)
+  return {
+    ...textFile(`${base}${EXTENSIONS[kind]}`, text),
+    verify: async () =>
+      (await snapshot.verify()) &&
+      !readiness.resuming &&
+      songId.value === id &&
+      arrangement.value?.id === target &&
+      owner.deps()?.session === origin.session,
+  }
 }
 
 function prepareActive() {

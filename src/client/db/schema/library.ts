@@ -24,3 +24,24 @@ export const LIBRARY_SCHEMA: readonly SchemaVersion[] = [
     },
   },
 ]
+
+/** Selected only by the separate fresh build. A populated v1 origin is not an upgrade path. */
+export const FRESH_LIBRARY_SCHEMA: readonly SchemaVersion[] = [
+  ...LIBRARY_SCHEMA,
+  {
+    version: 2,
+    stores: {
+      ...LIBRARY_SCHEMA[0]?.stores,
+      commands: '++ordinal, &opId, *keys, status',
+      intents: 'id, *keys, *predecessors, tagSeq, *acceptedSeq, *acceptedVersions',
+      alternatives: 'id, entityId, reason, version.body.songId, prior.body.songId',
+      shadow: 'id, &seq, *parents',
+      staged: 'seq, entityId, opId',
+      pins: 'id, *keys',
+      archiveEvidence: 'id, group',
+    },
+    upgrade() {
+      throw new Error('Existing library cannot enter a fresh installation')
+    },
+  },
+]

@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 
+import { parsePortableJson } from '../../shared/lossless-json'
 import { ApiError } from './errors'
 
 function invalid(): ApiError {
@@ -21,6 +22,7 @@ export async function readJsonBody<T>(
   request: Request,
   schema: z.ZodType<T>,
   maxBytes: number,
+  strict = false,
 ): Promise<T> {
   if (!isJsonContentType(request.headers.get('Content-Type'))) throw invalid()
   const declared = request.headers.get('Content-Length')
@@ -53,7 +55,8 @@ export async function readJsonBody<T>(
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes))
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: strict }).decode(bytes)
+    parsed = strict ? parsePortableJson(text, maxBytes) : JSON.parse(text)
   } catch {
     throw invalid()
   }

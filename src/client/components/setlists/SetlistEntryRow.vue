@@ -34,6 +34,7 @@ const props = defineProps<{
   showCapo: boolean
   notation?: NotationSystem
   cue: EntryNotes
+  managedNotes?: boolean
   actionError?: string | null
   held?: boolean
   offline?: boolean
@@ -141,7 +142,10 @@ const hasOverrides = computed(
     (props.showCapo && props.item.entry.capoOverride !== null && props.item.entry.capoOverride > 0),
 )
 
-const unregisterDirtyNotes = registerDirtyForm(() => notes.value.dirty)
+const unregisterDirtyNotes = registerDirtyForm(
+  () => !props.managedNotes && notes.value.dirty,
+  () => [props.item.entry.id, notes.value.text, notes.value.composing],
+)
 onScopeDispose(unregisterDirtyNotes)
 onScopeDispose(() => {
   props.cue.endComposition()

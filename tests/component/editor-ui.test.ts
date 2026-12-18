@@ -9,6 +9,7 @@ import { mount } from '@vue/test-utils'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
+import JSZip from 'jszip'
 
 import ChordPalette from '@/components/editor/ChordPalette.vue'
 import SaveStatus from '@/components/editor/SaveStatus.vue'
@@ -26,7 +27,13 @@ import type { Timers } from '@/editor/autosave'
 import { EDITOR_TIMERS } from '@/editor/timers'
 import { chartProblems } from '@/editor/source/lint'
 import { failureKey } from '@/library/messages'
-import { keep, recoveriesOf, recoveryFor, resetUnsaved } from '@/editor/unsaved'
+import {
+  keep,
+  recoveriesOf,
+  recoveryFor,
+  resetUnsaved,
+  snapshotUnresolvedDrafts,
+} from '@/editor/unsaved'
 import { docText, positionAt } from '@/editor/visual/serialize'
 import type { SwitchOutcome } from '@/bootstrap/runner'
 import { parseChart } from '@/music'
@@ -248,6 +255,241 @@ async function openSwitchDialog() {
 }
 
 describe('the chart editor', () => {
+  it.each(['name', 'pending'])(
+    'keeps recovery separate from the sibling %s during a copy (I8-1/2)',
+    async (scenario) => {
+      app = await libraryApp(
+        [
+          song(1, { title: 'Inventory' }),
+          chart(1, 1, ''),
+          chart(2, 1, 'Sibling contents', 'Sibling label'),
+        ],
+        '/library',
+        { shell: true },
+      )
+      const owner = app.enrolled.session
+      const { arrangements, outbox } = tables()
+      await arrangements.update(ARRANGEMENT, { deletedAt: 20 })
+      keep({
+        owner,
+        songId: songId(1),
+        arrangementId: ARRANGEMENT,
+        title: 'Inventory',
+        baseRev: 1,
+        baseText: '',
+        text: 'Recovered inventory',
+      })
+      await app.router.push(`/songs/${songId(1)}/chart?arrangement=${SECOND}`)
+      const restore = () =>
+        document.querySelector<HTMLButtonElement>('[data-testid="restore-recovery"]')
+      await vi.waitFor(() => {
+        expect(restore()).not.toBeNull()
+      })
+      if (scenario === 'pending') {
+        const copy = holdNext('addArrangementFrom')
+        try {
+          await saveAsNew()
+          await vi.waitFor(() => {
+            expect(copy.spy).toHaveBeenCalledOnce()
+          })
+          expect(restore()?.disabled).toBe(true)
+          restore()?.click()
+          expect(recoveriesOf(owner, songId(1))).toHaveLength(1)
+        } finally {
+          copy.release()
+        }
+        await vi.waitFor(async () => {
+          expect(await arrangements.count()).toBe(3)
+        })
+        await waitPast(1200)
+        expect(JSON.stringify(await outbox.toArray())).not.toContain('Recovered inventory')
+        return
+      }
+      await outbox.add({
+        ...owner,
+        userId: BOB.id,
+        opId: crypto.randomUUID(),
+        entityId: SECOND,
+        entityType: 'arrangement',
+        status: 'pending',
+        mutation: { op: 'delete' },
+        baseRevision: 1,
+        attempts: 0,
+        createdAt: 2,
+      })
+      restore()?.click()
+      await app.settle()
+      const undo = document.querySelector<HTMLButtonElement>('[data-testid="editor-undo"]')
+      expect(undo?.disabled).toBe(true)
+      const banner = document.querySelector('[data-testid="editor-conflict"]')
+      if (!banner) throw new Error('Recovery not retained')
+      buttonNamed(t('action.saveAsArrangement'), banner).click()
+      await vi.waitFor(async () => {
+        expect(await arrangements.count()).toBe(3)
+      })
+      const copies = JSON.stringify(await outbox.toArray())
+      expect(copies).toContain('Recovered inventory')
+      expect(copies).not.toContain('Sibling label')
+      expect(copies).not.toContain('Sibling contents')
+    },
+  )
+
+  it('keeps a disputed recovery bound to its original source, not the open sibling', async () => {
+    app = await libraryApp(
+      [song(1, { title: 'Local item' }), chart(1, 1, ''), chart(2, 1, '')],
+      '/library',
+      { shell: true },
+    )
+    const owner = app.enrolled.session
+    const { arrangements, outbox } = tables()
+    await arrangements.update(ARRANGEMENT, { deletedAt: 20 })
+    const seq = await outbox.add({
+      ...owner,
+      userId: BOB.id,
+      entityType: 'arrangement',
+      entityId: ARRANGEMENT,
+      opId: crypto.randomUUID(),
+      baseRevision: 1,
+      mutation: { op: 'delete' },
+      createdAt: 20,
+      status: 'pending',
+      attempts: 0,
+    })
+    const before = await outbox.toArray()
+    keep({
+      owner,
+      songId: songId(1),
+      arrangementId: ARRANGEMENT,
+      title: 'Local item',
+      baseRev: 1,
+      baseText: '',
+      arrangementName: 'Original label',
+      text: '{title: Recovery marker}',
+    })
+    await app.router.push(`/songs/${songId(1)}/chart?arrangement=${SECOND}`)
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="restore-recovery"]')).not.toBeNull()
+    })
+    document.querySelector<HTMLButtonElement>('[data-testid="restore-recovery"]')?.click()
+    await app.settle()
+    const banner = document.querySelector('[data-testid="editor-conflict"]')
+    if (!banner) throw new Error('Expected a pending recovery')
+    const draft = snapshotUnresolvedDrafts(owner)[0]
+    expect(draft).toMatchObject({
+      arrangementId: ARRANGEMENT,
+      arrangementName: 'Original label',
+      songTitle: 'Local item',
+      baseRev: 1,
+      baseText: '',
+    })
+    expect(draft?.text).toContain('Recovery marker')
+    const downloadCopy = vi.spyOn(download, 'saveFile').mockImplementation(() => undefined)
+    buttonNamed(t('action.exportCopy'), banner).click()
+    await app.settle()
+    expect(downloadCopy).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain(t('export.failed'))
+    app.account.mismatch = { userId: BOB.id, email: BOB.email }
+    const dialog = await openSwitchDialog()
+    try {
+      const switchDialog = document.querySelector('[data-testid="switch-dialog"]')
+      if (!switchDialog) throw new Error('Missing account switch dialog')
+      buttonNamed(t('action.exportCopy'), switchDialog).click()
+      await vi.waitFor(() => {
+        expect(switchDialog.textContent).toContain(t('export.failed'))
+      })
+      expect(downloadCopy).not.toHaveBeenCalled()
+      expect(await outbox.toArray()).toEqual(before)
+    } finally {
+      dialog.unmount()
+      app.account.mismatch = null
+      await app.settle()
+    }
+    const save = vi.spyOn(operations, 'addArrangementFrom')
+    buttonNamed(t('action.saveAsArrangement'), banner).click()
+    await vi.waitFor(() => {
+      expect(save).toHaveBeenCalledTimes(1)
+    })
+    expect((await save.mock.results[0]?.value)?.kind).not.toBe('ok')
+    expect(draft?.arrangementId).toBe(ARRANGEMENT)
+    const deps = app.library.writeDeps()
+    if (!deps) throw new Error('No owner')
+    const snapshot = await live.readFullBackupSnapshot(deps.access, owner)
+    expect(snapshot.excludesDraft?.(songId(1), draft?.arrangementId ?? null)).toBe(true)
+    expect(await outbox.toArray()).toEqual(before)
+    expect((await arrangements.get(SECOND))?.source).toBe('')
+    await outbox.update(seq, { userId: owner.userId })
+    await app.settle()
+    buttonNamed(t('action.exportCopy'), banner).click()
+    await vi.waitFor(() => {
+      expect(downloadCopy).toHaveBeenCalledOnce()
+    })
+    buttonNamed(t('action.saveAsArrangement'), banner).click()
+    await vi.waitFor(async () => {
+      expect(await arrangements.count()).toBe(3)
+    })
+    expect((await arrangements.get(SECOND))?.source).toBe('')
+  })
+
+  it.each(['arrangement', 'song'])(
+    'scopes the real switch ZIP to verified work with a disputed %s',
+    async (type) => {
+      app = await libraryApp([
+        song(1, { title: 'Restricted item' }),
+        chart(1, 1, '{title: Restricted marker}', 'Restricted name'),
+        song(2, { title: 'Verified item' }),
+        chart(2, 2, '{title: Verified marker}', 'Verified name'),
+      ])
+      const owner = app.enrolled.session
+      const { outbox } = tables()
+      const row = {
+        ...owner,
+        opId: crypto.randomUUID(),
+        entityType: 'arrangement',
+        entityId: SECOND,
+        mutation: { op: 'put', body: { name: 'Verified name', source: '', songId: songId(2) } },
+        baseRevision: 1,
+        status: 'pending' as const,
+        attempts: 0,
+        createdAt: 1,
+      }
+      await outbox.bulkAdd([
+        row,
+        {
+          ...row,
+          userId: BOB.id,
+          opId: crypto.randomUUID(),
+          entityType: type,
+          entityId: type === 'song' ? songId(1) : ARRANGEMENT,
+        },
+      ])
+      await app.settle()
+      expect(app.account.outbox).toBe(1)
+      app.account.mismatch = { userId: BOB.id, email: BOB.email }
+      const dialog = await openSwitchDialog()
+      const capture = vi.spyOn(download, 'zipFile')
+      try {
+        buttonNamed(t('export.songsFirst')).click()
+        await vi.waitFor(() => {
+          expect(capture).toHaveBeenCalledTimes(1)
+        })
+        const file = await capture.mock.results[0]?.value
+        if (!file) throw new Error('Expected switch archive')
+        const archive = await JSZip.loadAsync(await file.blob.arrayBuffer())
+        const entries = await Promise.all(
+          Object.values(archive.files).map(async (item) => [item.name, await item.async('string')]),
+        )
+        const serialized = JSON.stringify(entries)
+        expect(serialized).toContain('Verified marker')
+        expect(serialized).toContain('Verified name')
+        expect(serialized).not.toContain('Restricted')
+        expect(serialized).not.toContain(BOB.id)
+        expect(await outbox.count()).toBe(2)
+      } finally {
+        dialog.unmount()
+      }
+    },
+  )
+
   it('saves typing in Visual to the arrangement, and says so only once it has', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(1)}/chart`)
     const editor = await visualEditor()
@@ -888,7 +1130,7 @@ describe('the chart editor, round 2 regressions', () => {
     typeAt(editor, LYRIC, 'stuck ')
     app.account.mismatch = { email: BOB.email, userId: BOB.id }
     // The fresh count can't be read: the count is unknown, never the one from before the save.
-    vi.spyOn(live, 'readOutboxCount').mockRejectedValueOnce(new Error('read failed'))
+    vi.spyOn(live, 'readConsent').mockRejectedValueOnce(new Error('read failed'))
     const pinia = getActivePinia()
     if (pinia === undefined) throw new Error('no pinia')
     const dialog = mount(SwitchAccountDialog, {
@@ -1702,7 +1944,9 @@ describe('the chart editor, round 7 regressions', () => {
     expect(document.body.textContent).toContain(t('song.notFound'))
     const saved = vi.spyOn(download, 'saveFile').mockImplementation(() => undefined)
     buttonNamed(t('action.exportCopy')).click()
-    expect(saved).toHaveBeenCalledOnce()
+    await vi.waitFor(() => {
+      expect(saved).toHaveBeenCalledOnce()
+    })
     const file = saved.mock.calls[0]?.[0]
     if (file === undefined) throw new Error('nothing exported')
     expect(file.name).toBe('Corazón Abierto.chordpro')
@@ -2595,6 +2839,11 @@ describe('editor parts', () => {
     for (const [state, online, line] of cases) {
       const wrapper = mount(SaveStatus, { props: { state, online } })
       expect(wrapper.text()).toContain(line)
+      if (state.kind === 'switched') {
+        expect(wrapper.find('button').exists()).toBe(false)
+        expect(wrapper.text()).toContain('original account')
+      }
+      if (state.kind === 'failed') expect(wrapper.text()).toContain(t('action.exportCopy'))
     }
   })
 

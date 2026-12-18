@@ -15,17 +15,21 @@ import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { format, t } from '@/copy'
+import { formOrigin, type FormCapture } from '@/editor/form-origin'
 import { registerDirtyForm } from '@/editor/unsaved'
+import { useOwnerSession } from '@/library/use-owner'
 import { useReadinessStore } from '@/stores/readiness'
 
 import { isRealCalendarDate } from '../../../shared/date'
 import { LIMITS } from '../../../shared/limits'
 
 const readiness = useReadinessStore()
+const owner = useOwnerSession()
 
 const props = defineProps<{
   open: boolean
   mode: 'create' | 'edit'
+  setlistId?: string
   initialName?: string
   initialDate?: string | null
   initialNotes?: string | null
@@ -52,6 +56,7 @@ const notes = ref('')
 const snapshot = ref({ name: '', date: '', notes: '' })
 const capturedRevision = ref<number | undefined>(undefined)
 const submitted = ref(false)
+let capture: FormCapture | null = null
 
 function resetFromProps(): void {
   const initName = props.initialName ?? ''
@@ -62,6 +67,33 @@ function resetFromProps(): void {
   notes.value = initNotes
   snapshot.value = { name: initName, date: initDate, notes: initNotes }
   capturedRevision.value = props.initialRevision
+  const { mode, setlistId, initialRevision, initialDate, initialNotes, initialName } = props
+  const original = {
+    name: initName,
+    ...(initialDate === undefined ? {} : { date: initialDate }),
+    ...(initialNotes === undefined ? {} : { notes: initialNotes }),
+  }
+  const owns = formOrigin(owner.deps())
+  capture = owns
+    ? {
+        owns,
+        read: () => {
+          if (mode !== props.mode || setlistId !== props.setlistId || props.saving) return null
+          const source =
+            setlistId && initialRevision !== undefined && initialName !== undefined
+              ? { id: setlistId, version: initialRevision }
+              : null
+          if (mode === 'edit' ? !source : setlistId !== undefined || initialRevision !== undefined)
+            return null
+          return {
+            kind: 'setlist',
+            source,
+            original,
+            entered: { name: name.value, date: date.value, notes: notes.value },
+          }
+        },
+      }
+    : null
   submitted.value = false
 }
 
@@ -81,7 +113,19 @@ const dirty = computed(
       notes.value !== snapshot.value.notes),
 )
 
-const unregister = registerDirtyForm(() => dirty.value)
+const unregister = registerDirtyForm(
+  () => dirty.value,
+  () => [
+    name.value,
+    date.value,
+    notes.value,
+    capturedRevision.value,
+    props.saving,
+    props.mode,
+    props.setlistId,
+  ],
+  () => capture,
+)
 onScopeDispose(unregister)
 
 const nameError = computed(() => {

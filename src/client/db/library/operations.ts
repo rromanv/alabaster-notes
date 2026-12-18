@@ -9,6 +9,7 @@ import { LIMITS } from '../../../shared/limits'
 import type { ArrangementRecord, SongRecord, TagRecord } from '../records'
 
 import type { LibraryAccess, LibrarySession } from './access'
+import { ownsRecord } from './ownership'
 import { bodyOf, localRevOf, recordOf } from './records'
 import { runWrite, type WriteContext, type WriteResult } from './writes'
 
@@ -261,10 +262,17 @@ export function duplicateSong(
 ): Promise<WriteResult<string>> {
   return run(deps, async (context, newId) => {
     const song = await context.live('song', songId)
+    const arrangements = await context.liveBy('arrangement', 'songId', song.id)
+    const links = await context.liveBy('songTag', 'songId', song.id)
+    await context.verifySources([
+      { type: 'song', id: songId },
+      ...arrangements.map(({ id }) => ({ type: 'arrangement' as const, id })),
+      ...links.map(({ id }) => ({ type: 'songTag' as const, id })),
+    ])
     const copyId = newId()
     const body = { ...bodyOf('song', song), title, isFavorite: false, isArchived: false }
     context.put('song', recordOf('song', body, envelope(context, copyId)))
-    for (const arrangement of await context.liveBy('arrangement', 'songId', song.id)) {
+    for (const arrangement of arrangements) {
       const copy = {
         ...bodyOf('arrangement', arrangement),
         songId: copyId,
@@ -272,7 +280,7 @@ export function duplicateSong(
       }
       context.put('arrangement', recordOf('arrangement', copy, envelope(context, newId())))
     }
-    for (const link of await context.liveBy('songTag', 'songId', song.id)) {
+    for (const link of links) {
       context.put(
         'songTag',
         recordOf('songTag', { songId: copyId, tagId: link.tagId }, envelope(context, newId())),
@@ -359,7 +367,7 @@ export function deleteSongs(
 
     for (const songId of unique) {
       const song = await context.get('song', songId)
-      if (song === undefined || song.deletedAt !== null || song.libraryId !== context.libraryId) {
+      if (song?.deletedAt !== null || !ownsRecord(song, context.libraryId)) {
         skippedCount += 1
         continue
       }
@@ -401,7 +409,7 @@ export function setSongsFlag(
 
     for (const songId of unique) {
       const song = await context.get('song', songId)
-      if (song === undefined || song.deletedAt !== null || song.libraryId !== context.libraryId) {
+      if (song?.deletedAt !== null || !ownsRecord(song, context.libraryId)) {
         skippedCount += 1
         continue
       }
@@ -444,7 +452,7 @@ export function addTagToSongs(
 
     for (const songId of unique) {
       const song = await context.get('song', songId)
-      if (song === undefined || song.deletedAt !== null || song.libraryId !== context.libraryId) {
+      if (song?.deletedAt !== null || !ownsRecord(song, context.libraryId)) {
         missingCount += 1
         continue
       }
@@ -499,6 +507,7 @@ export function addArrangement(
 ): Promise<WriteResult<string>> {
   return run(deps, async (context, newId) => {
     const from = await context.live('arrangement', fromId)
+    await context.verifySources([{ type: 'arrangement', id: fromId }])
     const song = await context.live('song', from.songId)
     const id = newId()
     context.put('arrangement', newArrangement(context, id, song.id, name, from.source))
@@ -528,7 +537,9 @@ export function deleteArrangement(deps: WriteDeps, id: string): Promise<WriteRes
     const arrangement = await context.live('arrangement', id)
     const song = await context.live('song', arrangement.songId)
     const siblings = await context.liveBy('arrangement', 'songId', song.id)
-    if (siblings.filter((entry) => entry.id !== id).length === 0) context.changed()
+    const survivor = siblings.find((entry) => entry.id !== id)
+    if (!survivor) return context.changed()
+    await context.verifySources([{ type: 'arrangement', id: survivor.id }])
     context.remove('arrangement', arrangement)
     context.touch(song)
   })
@@ -790,6 +801,7 @@ export function saveChart(
 
 export interface ArrangementFromInput {
   readonly songId: string
+  readonly sourceId?: string | null
   readonly name: string
   readonly source: string
 }
@@ -802,6 +814,15 @@ export function addArrangementFrom(
   return run(deps, async (context, newId) => {
     if (input.source.length > LIMITS.chartSource) context.invalid()
     const song = await context.live('song', input.songId)
+    if (input.sourceId) {
+      const source = await context.get('arrangement', input.sourceId)
+      if (source && (!ownsRecord(source, context.libraryId) || source.songId !== song.id))
+        context.changed()
+    }
+    await context.verifySources([
+      { type: 'song', id: song.id },
+      ...(input.sourceId ? [{ type: 'arrangement' as const, id: input.sourceId }] : []),
+    ])
     const created = newArrangement(context, newId(), song.id, input.name, input.source)
     context.put('arrangement', created)
     context.touch(song)
@@ -834,6 +855,7 @@ export function unifyArtistSpelling(
   deps: WriteDeps,
   variantSpellings: readonly string[],
   canonicalRaw: string,
+  reviewedIds: readonly string[] = [],
 ): Promise<WriteResult<UnifyArtistResult>> {
   return run(deps, async (context) => {
     const canonical = canonicalRaw.trim()
@@ -853,13 +875,25 @@ export function unifyArtistSpelling(
     const songById = new Map(liveSongs.map((song) => [song.id, song]))
     const liveArrangements = await context.liveAll('arrangement')
 
+    // A canonical spelling can come from a record that needs no change itself. Include
+    // those sources and the reviewed IDs even if a participant changed since preview.
+    const participants = new Set(reviewedIds)
+    const candidates = new Map<ArrangementRecord, readonly string[]>()
+    for (const arrangement of liveArrangements) {
+      if (!songById.has(arrangement.songId)) continue
+      const artists = readHeader(arrangement.source).artists
+      if (artists.some((artist) => variants.has(artist.trim()) || artist.trim() === canonical)) {
+        participants.add(arrangement.id)
+        candidates.set(arrangement, artists)
+      }
+    }
+    await context.verifySources([...participants].map((id) => ({ type: 'arrangement', id })))
+
     let updatedArrangementCount = 0
     let skippedCount = 0
     const touchedSongIds = new Set<string>()
 
-    for (const arrangement of liveArrangements) {
-      if (!songById.has(arrangement.songId)) continue
-      const artists = readHeader(arrangement.source).artists
+    for (const [arrangement, artists] of candidates) {
       const matchingIndices: number[] = []
       let hasCanonical = false
       for (let i = 0; i < artists.length; i += 1) {
@@ -946,7 +980,7 @@ export function unifyTagSpelling(
     const mergeMap = new Map<string, TagRecord>()
     for (const id of new Set(tagIds)) {
       const tag = await context.get('tag', id)
-      if (tag !== undefined && tag.deletedAt === null && tag.libraryId === context.libraryId) {
+      if (tag?.deletedAt === null && ownsRecord(tag, context.libraryId)) {
         mergeMap.set(tag.id, tag)
       }
     }
@@ -964,6 +998,12 @@ export function unifyTagSpelling(
     for (const tag of mergeList) {
       linksByTag.set(tag.id, await context.liveBy('songTag', 'tagId', tag.id))
     }
+    await context.verifySources([
+      ...[...new Set([...tagIds, ...mergeMap.keys()])].map((id) => ({ type: 'tag' as const, id })),
+      ...[...linksByTag.values()].flatMap((links) =>
+        links.map(({ id }) => ({ type: 'songTag' as const, id })),
+      ),
+    ])
 
     const rankOf = (tag: TagRecord): number => {
       if (tag.label === canonical) return 2
@@ -983,6 +1023,7 @@ export function unifyTagSpelling(
       return { updatedSongCount: 0, mergedTagCount: 0, keeperTagId: null }
     }
     const losers = mergeList.slice(1)
+    context.protectTagKeeper(keeper.id)
 
     const liveSongs = await context.liveAll('song')
     const liveSongById = new Map(liveSongs.map((song) => [song.id, song]))

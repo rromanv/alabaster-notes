@@ -39,7 +39,7 @@ import {
   formatDateTime,
   t,
 } from '@/copy'
-import { entryTitle, readSetlistDetail, type ResolvedSetlistEntry } from '@/db/library/live'
+import { entryTitle, readOutput, type ResolvedSetlistEntry } from '@/db/library/live'
 import { setFlag } from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
 import {
@@ -56,8 +56,8 @@ import {
   updateSetlistEntry,
   type UpdateSetlistEntryInput,
 } from '@/db/library/setlist-operations'
-import { checkIdentity, type WriteFailure, type WriteResult } from '@/db/library/writes'
-import { libraryTables } from '@/db/records'
+import type { WriteFailure, WriteResult } from '@/db/library/writes'
+import { checkpoint } from '@/editor/unsaved'
 import type { PreparedFile } from '@/export/download'
 import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
@@ -133,7 +133,7 @@ const message = ref<string | null>(null)
 const snapshotBlocked = ref(false)
 const orphanAlert = computed(() => {
   const cue = orphans.value[0]?.[1]
-  if (!cue) return null
+  if (!cue || detail.value?.incomplete) return null
   const number = format('setlist.entry.songNumber', { n: cue.number })
   return `${number}: ${t(cue.state.text.trim() ? 'setlist.notes.removed' : 'setlist.notes.removedEmpty')}`
 })
@@ -233,6 +233,10 @@ function perform(target: string | null): void {
 }
 
 function requestStart(event: MouseEvent, target: string | null = null): void {
+  if (detail.value?.incomplete) {
+    blockStart('setlist.check.unavailable')
+    return
+  }
   if (!(event.currentTarget instanceof HTMLElement) || !summary.value.usable) return
   launchError.value = null
   if (!summary.value.missing && !summary.value.archived) {
@@ -840,19 +844,21 @@ async function prepareExport(): Promise<PreparedFile | null> {
   snapshotting.value = true
   try {
     if (!(await prepareSnapshot())) return null
-    const db = await checkIdentity(deps.access, deps.session)
-    const tables = libraryTables(db)
-    const fresh = await db.transaction(
-      'r',
-      [tables.setlists, tables.setlistEntries, tables.arrangements, tables.songs],
-      () => readSetlistDetail(original)(db),
-    )
-    if (disposed || original !== setlistId.value || !owner.deps() || !fresh.setlist) {
+    const drafts = checkpoint()
+    const output = await readOutput(deps.access, deps.session, { setlistId: original })
+    const fresh = output?.setlist
+    const current = () =>
+      !disposed &&
+      !dirty.value &&
+      drafts === checkpoint() &&
+      original === setlistId.value &&
+      owner.deps()?.session === deps.session
+    if (!output || !current() || !fresh?.setlist || fresh.incomplete) {
       exportPanel.value?.reset()
       return null
     }
     const result = await exportSetlistBundle(fresh, t('name.untitled'))
-    return result.file
+    return { ...result.file, verify: async () => current() && (await output.verify()) && current() }
   } catch (error: unknown) {
     if (
       error instanceof SetlistBundleError &&
@@ -893,6 +899,7 @@ function onExportDismiss(): void {
 
     <LibraryGate>
       <div
+        id="setlist-launch-notice"
         ref="launchNotice"
         tabindex="-1"
         class="rounded-md focus:outline-2 focus:outline-ring"
@@ -900,7 +907,13 @@ function onExportDismiss(): void {
       >
         <LiveRegion
           role="alert"
-          :text="launchError ? t(launchError) : null"
+          :text="
+            detail?.incomplete
+              ? t('setlist.check.unavailable')
+              : launchError
+                ? t(launchError)
+                : null
+          "
           class="text-sm font-medium"
         />
       </div>
@@ -913,7 +926,7 @@ function onExportDismiss(): void {
         data-testid="entry-change-error"
       />
       <div
-        v-for="[id, cue] in orphans"
+        v-for="[id, cue] in detail?.incomplete ? [] : orphans"
         :key="id"
         class="flex flex-col gap-2 rounded-lg border p-3"
         data-testid="orphan-notes"
@@ -942,7 +955,7 @@ function onExportDismiss(): void {
           >{{ t('action.discard') }}</Button
         >
       </div>
-      <template v-if="detail !== null && setlist === null">
+      <template v-if="detail !== null && setlist === null && !detail.incomplete">
         <div class="flex flex-col gap-3 rounded-lg border bg-card p-6">
           <h1 ref="missingHeading" tabindex="-1" class="text-xl font-semibold">
             {{ t('setlists.notFound') }}
@@ -989,7 +1002,7 @@ function onExportDismiss(): void {
               <Button
                 type="button"
                 class="min-h-11 px-3"
-                :disabled="summary.usable === 0"
+                :disabled="detail?.incomplete || summary.usable === 0"
                 data-testid="start-performance"
                 @click="requestStart($event)"
               >
@@ -1048,7 +1061,7 @@ function onExportDismiss(): void {
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>{{ t('print.group.printExport') }}</DropdownMenuLabel>
                     <DropdownMenuItem
-                      :disabled="entries.length === 0"
+                      :disabled="detail?.incomplete || entries.length === 0"
                       data-testid="setlist-print-floor"
                       @select="
                         void router.replace({
@@ -1061,7 +1074,7 @@ function onExportDismiss(): void {
                       {{ t('print.action.floorSheet') }}
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      :disabled="entries.length === 0"
+                      :disabled="detail?.incomplete || entries.length === 0"
                       data-testid="setlist-print-booklet"
                       @select="
                         void router.replace({
@@ -1073,7 +1086,10 @@ function onExportDismiss(): void {
                     >
                       {{ t('print.action.booklet') }}
                     </DropdownMenuItem>
-                    <DropdownMenuItem :disabled="held || busy" @select="startExport">
+                    <DropdownMenuItem
+                      :disabled="held || busy || detail?.incomplete"
+                      @select="startExport"
+                    >
                       {{ t('setlist.exportBundle') }}
                     </DropdownMenuItem>
                   </DropdownMenuGroup>
@@ -1093,7 +1109,7 @@ function onExportDismiss(): void {
           </div>
 
           <div
-            v-if="entries.length"
+            v-if="entries.length && !detail?.incomplete"
             class="flex flex-col gap-1 rounded-lg border bg-card px-3 py-2 text-sm"
             data-testid="setlist-check"
           >
@@ -1197,7 +1213,7 @@ function onExportDismiss(): void {
         />
 
         <div
-          v-if="entries.length === 0"
+          v-if="entries.length === 0 && !detail?.incomplete"
           class="flex flex-col items-center gap-3 rounded-lg border bg-card p-8 text-center"
           data-testid="setlist-empty-entries"
         >
@@ -1214,6 +1230,7 @@ function onExportDismiss(): void {
             :key="item.entry.id"
             :item="item"
             :cue="cue"
+            managed-notes
             :action-error="failedEntryId === item.entry.id ? rowError : null"
             :offline="!readiness.online"
             :reset-selects="resetSelects"
@@ -1239,6 +1256,7 @@ function onExportDismiss(): void {
         <SetlistFormDialog
           v-model:open="editOpen"
           mode="edit"
+          :setlist-id="setlist.id"
           :initial-name="setlist.name"
           :initial-date="setlist.date"
           :initial-notes="setlist.notes"

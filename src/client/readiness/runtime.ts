@@ -29,6 +29,8 @@ export interface ReadinessRuntime {
 }
 
 export interface ReadinessEnvironment {
+  /** Only a separately selected, verified empty origin may use this build path. */
+  readonly freshReplica?: boolean
   readonly window: Window
   readonly deps: IndexedDbDeps
   /** False in dev builds, where no worker is built (shell reads `unsupported`). */
@@ -124,6 +126,18 @@ function accountState(readiness: ReadinessStore, account: AccountStore): Account
     set syncError(value) {
       account.syncError = value
     },
+    get isolatedWork() {
+      return account.isolatedWork
+    },
+    set isolatedWork(value) {
+      account.isolatedWork = value
+    },
+    get ownershipStopped() {
+      return account.ownershipStopped
+    },
+    set ownershipStopped(value) {
+      account.ownershipStopped = value
+    },
     get syncRetryAfterAt() {
       return account.syncRetryAfterAt
     },
@@ -182,7 +196,7 @@ export function startReadiness(
   accountStore: AccountStore,
 ): ReadinessRuntime {
   const { window: win } = env
-  const registry = createDeviceRegistry(env.deps)
+  const registry = createDeviceRegistry(env.deps, {}, env.freshReplica)
   // Web Locks are missing in some older browsers; the commit precondition covers them (§4.5).
   const locks = (win.navigator as Partial<Pick<Navigator, 'locks'>>).locks
   const initialPerformance = env.initialPerformance ?? false
@@ -200,6 +214,7 @@ export function startReadiness(
 
   const account = new AccountRuntime({
     state: accountState(store, accountStore),
+    freshReplica: env.freshReplica,
     registry,
     indexedDb: env.deps,
     http: browserHttp(win),
@@ -439,8 +454,7 @@ export function startReadiness(
     signOut: () => {
       account.signOut()
     },
-    switchAccount: (targetUserId, shownOutbox, shownFrom, shownLibrary, stillAsShown) =>
-      account.switchAccount(targetUserId, shownOutbox, shownFrom, shownLibrary, stillAsShown),
+    switchAccount: (...args) => account.switchAccount(...args),
     removeLocalData: (shownFrom, shownLibrary, shownOutboxToken, shownOutboxCount, stillAsShown) =>
       account.removeLocalData(
         shownFrom,

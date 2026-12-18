@@ -1,7 +1,7 @@
 import type { IndexedDbDeps } from './factory'
 import { DEVICE_DB_NAME } from './names'
 import { ManagedDatabase, type ManagedDatabaseOptions } from './open'
-import { DEVICE_SCHEMA } from './schema/device'
+import { DEVICE_SCHEMA, FRESH_DEVICE_SCHEMA } from './schema/device'
 
 export type DeviceRegistryOptions = Omit<
   ManagedDatabaseOptions,
@@ -15,11 +15,12 @@ export type DeviceRegistryOptions = Omit<
 export function createDeviceRegistry(
   deps: IndexedDbDeps,
   options: DeviceRegistryOptions = {},
+  fresh = false,
 ): ManagedDatabase {
   return new ManagedDatabase({
     ...options,
     name: DEVICE_DB_NAME,
-    schema: DEVICE_SCHEMA,
+    schema: fresh ? FRESH_DEVICE_SCHEMA : DEVICE_SCHEMA,
     mode: 'create-or-open',
     deps,
   })

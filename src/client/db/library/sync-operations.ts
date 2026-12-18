@@ -1,5 +1,5 @@
 import type Dexie from 'dexie'
-import type { Table } from 'dexie'
+import type { Table, Transaction } from 'dexie'
 
 import { utf8Bytes } from '@/bootstrap/snapshot'
 
@@ -21,6 +21,7 @@ import {
 } from '../../../shared/entities'
 import { fitUtf16, LIMITS } from '../../../shared/limits'
 import { MutationSchema, type Mutation } from '../../../shared/mutations'
+import { readBootstrapRecord } from '../library-status'
 import {
   libraryTables,
   type ArrangementRecord,
@@ -31,7 +32,28 @@ import {
   type SongTagRecord,
 } from '../records'
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
+import {
+  isReplica,
+  receiptFloor,
+  replicaOwner,
+  verifiedReplicaMeta,
+  matchesReplica,
+  type ReplicaOwner,
+} from './commands'
+import { resolveReviewedConflict } from './recovery'
 import { fitArrangementNameForBody } from './fit-name'
+import {
+  entityKey,
+  isParentType,
+  ownershipTables,
+  ownsDatabase,
+  ownsEntry,
+  ownsRecord,
+  portableBody,
+  readIsolatedKeys,
+  requireEnrollment,
+  strandedConflictKeys,
+} from './ownership'
 import { bodyOf, localRevOf, recordOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
 import { checkIdentity, failureOf, type WriteResult } from './writes'
 
@@ -41,7 +63,6 @@ import { checkIdentity, failureOf, type WriteResult } from './writes'
  * tables with zero Dexie schema bump (`LIBRARY_SCHEMA` stays v1).
  */
 export const SYNC_META_KEY = 'sync'
-const BOOTSTRAP_META_KEY = 'bootstrap'
 
 export interface SyncMeta {
   readonly cursor: string | null
@@ -68,21 +89,19 @@ export const DEFAULT_SYNC_META: SyncMeta = {
 export interface ClaimedPushOperation {
   readonly seq: number
   readonly operation: PushOperation
+  readonly previousAttempts: number
+  readonly previousAttemptAt: number | undefined
+  readonly claimedAt: number
 }
 
 export interface PullApplyResult {
-  readonly kind: 'ok' | 'blocked-unsettled'
+  readonly kind: 'ok' | 'invalid-remote' | NonNullable<PullBarrier>
   readonly appliedCount: number
   readonly conflictCount: number
   readonly rebasedCount: number
 }
 
-export interface ReconcileResult {
-  readonly kind: 'ok' | 'blocked-unsettled'
-  readonly appliedCount: number
-  readonly conflictCount: number
-  readonly rebasedCount: number
-}
+export type ReconcileResult = PullApplyResult
 
 export type ConflictResolutionChoice =
   'keep-mine' | 'use-server' | 'save-as-new' | 'keep-deleted' | 'restore-mine'
@@ -106,8 +125,6 @@ export interface SyncActionDeps {
   readonly now?: () => number
   readonly newId?: () => string
 }
-
-const entityKey = (type: string, id: string): string => `${type}:${id}`
 
 function isEntityType(value: string): value is EntityType {
   return EntityTypeSchema.safeParse(value).success
@@ -155,56 +172,115 @@ function normalizeSyncMeta(raw: unknown, fallbackCursor: string | null): SyncMet
   }
 }
 
-async function readSyncMetaInTx(db: Dexie): Promise<SyncMeta> {
+export async function readSyncMetaInTx(db: Dexie, owner: LibrarySession): Promise<SyncMeta | null> {
+  if (!ownsDatabase(db, owner)) return null
   const tables = libraryTables(db)
-  const [syncRow, bootstrapRow] = await Promise.all([
+  const [syncRow, bootstrap] = await Promise.all([
     tables.meta.get(SYNC_META_KEY),
-    tables.meta.get(BOOTSTRAP_META_KEY),
+    readBootstrapRecord(db, owner),
   ])
-  const bootstrapObj =
-    typeof bootstrapRow?.value === 'object' && bootstrapRow.value !== null
-      ? (bootstrapRow.value as Record<string, unknown>)
-      : null
-  const fallbackCursor = typeof bootstrapObj?.cursor === 'string' ? bootstrapObj.cursor : null
-  return normalizeSyncMeta(syncRow?.value, fallbackCursor)
+  if (bootstrap === null || (syncRow !== undefined && !ownsRecord(syncRow, owner.libraryId)))
+    return null
+  if (!isReplica(db)) return normalizeSyncMeta(syncRow?.value, bootstrap.value.cursor)
+  const principal = await replicaOwner(db, owner)
+  const value = syncRow
+    ? verifiedReplicaMeta(syncRow.value, principal)
+    : { ...DEFAULT_SYNC_META, cursor: bootstrap.value.cursor }
+  if (!value || Number(value.cursor) < Number(bootstrap.value.cursor)) return null
+  const normalized = normalizeSyncMeta(value, bootstrap.value.cursor)
+  const floor = await receiptFloor(db, principal)
+  if (floor === null) return null
+  if (floor > Number(normalized.cursor) || (await tables.meta.get('replica-progress')))
+    return { ...normalized, pullIncomplete: true }
+  return normalized
 }
 
 async function writeSyncMetaInTx(
   db: Dexie,
-  libraryId: string,
+  owner: LibrarySession,
   patch: Partial<SyncMeta>,
-): Promise<SyncMeta> {
+): Promise<SyncMeta | null> {
   const tables = libraryTables(db)
-  const current = await readSyncMetaInTx(db)
+  const current = await readSyncMetaInTx(db, owner)
+  if (current === null) return null
   const next: SyncMeta = {
     ...current,
     ...patch,
     discardedKeys:
       patch.discardedKeys !== undefined ? [...new Set(patch.discardedKeys)] : current.discardedKeys,
   }
-  await tables.meta.put({ key: SYNC_META_KEY, libraryId, value: next })
+  const value = isReplica(db) ? { ...next, replica: await replicaOwner(db, owner) } : next
+  await tables.meta.put({ key: SYNC_META_KEY, libraryId: owner.libraryId, value })
   return next
 }
 
-export async function readSyncMeta(db: Dexie): Promise<SyncMeta> {
+export async function readSyncMeta(db: Dexie, owner: LibrarySession): Promise<SyncMeta | null> {
   const tables = libraryTables(db)
-  return db.transaction('r', tables.meta, () => readSyncMetaInTx(db))
+  return db.transaction('r', tables.meta, async () => readSyncMetaInTx(db, owner))
+}
+
+/** Retry accounting may only increase the saved floors. A verified complete
+ * turn is the sole operation that clears them. */
+export function recordReplicaRetry(db: Dexie, owner: ReplicaOwner, now: number, until: number) {
+  const { meta } = libraryTables(db)
+  return db.transaction('rw', meta, async () => {
+    const current = await readSyncMetaInTx(db, owner)
+    if (!current || !matchesReplica(await replicaOwner(db, owner), owner)) return null
+    const next = verifiedReplicaMeta(
+      {
+        ...current,
+        replica: owner,
+        lastAttemptAt: Math.max(current.lastAttemptAt ?? 0, now),
+        consecutiveFailures: current.consecutiveFailures + 1,
+        nextRetryAt: Math.max(current.nextRetryAt ?? 0, until),
+      },
+      owner,
+    )
+    if (!next) return null
+    await meta.put({ key: SYNC_META_KEY, libraryId: owner.libraryId, value: next })
+    return next
+  })
 }
 
 export async function writeSyncMeta(
   db: Dexie,
-  libraryId: string,
+  owner: LibrarySession,
   patch: Partial<SyncMeta>,
-): Promise<SyncMeta> {
+): Promise<SyncMeta | null> {
   const tables = libraryTables(db)
-  return db.transaction('rw', tables.meta, () => writeSyncMetaInTx(db, libraryId, patch))
+  if (isReplica(db)) return null
+  if (patch.lastSyncedAt === undefined)
+    return db.transaction('rw', tables.meta, async () => writeSyncMetaInTx(db, owner, patch))
+  return db.transaction('rw', ownershipTables(db), async () => {
+    if ((await pullBarrier(db, await tables.outbox.toArray(), owner)) !== null) return null
+    return writeSyncMetaInTx(db, owner, patch)
+  })
 }
 
-/** True while any non-failed outbox row has `attempts >= 1` (unknown server outcome, AM8). */
-export async function hasUnsettledAttemptedOutbox(db: Dexie): Promise<boolean> {
-  const tables = libraryTables(db)
-  const rows = await tables.outbox.toArray()
+type PullBarrier = 'blocked-owner' | 'blocked-unsettled' | 'blocked-conflict' | null
+
+async function pullBarrier(
+  db: Dexie,
+  rows: readonly OutboxEntry[],
+  owner: LibrarySession,
+  conflicts?: readonly ConflictRecord[],
+  incoming?: readonly Pick<SnapshotItem, 'type' | 'id'>[],
+): Promise<PullBarrier> {
+  const comparisons = conflicts ?? (await libraryTables(db).conflicts.toArray())
+  const isolated = await readIsolatedKeys(db, owner, rows, comparisons, incoming)
+  if (isolated.size > 0) return 'blocked-owner'
+  if (strandedConflictKeys(rows, comparisons, isolated).size > 0) return 'blocked-conflict'
   return rows.some((row) => row.status !== 'failed' && row.attempts >= 1)
+    ? 'blocked-unsettled'
+    : null
+}
+
+export async function readPullBarrier(db: Dexie, owner: LibrarySession): Promise<PullBarrier> {
+  const tables = libraryTables(db)
+  return db.transaction('r', ownershipTables(db), async () => {
+    if ((await readSyncMetaInTx(db, owner)) === null) return 'blocked-owner'
+    return pullBarrier(db, await tables.outbox.toArray(), owner)
+  })
 }
 
 function parentKeysOfBody(type: EntityType, body: Record<string, unknown>): string[] {
@@ -233,8 +309,18 @@ function parseMutation(raw: unknown): WireMutation | null {
   return parsed.success ? parsed.data : null
 }
 
-function isParentType(type: EntityType): boolean {
-  return type === 'song' || type === 'setlist' || type === 'tag'
+function isolatedOperation(operation: PushOperation, keys: ReadonlySet<string>): boolean {
+  const { entityType, entityId, mutation } = operation
+  if (keys.has(entityKey(entityType, entityId))) return true
+  // An isolated child may not have a trustworthy local parent link.
+  if (mutation.op === 'delete' && isParentType(entityType)) {
+    for (const key of keys) {
+      if (entityType === 'song' && key.startsWith('arrangement:')) return true
+      if (entityType === 'setlist' && key.startsWith('setlistEntry:')) return true
+      if ((entityType === 'song' || entityType === 'tag') && key.startsWith('songTag:')) return true
+    }
+  }
+  return false
 }
 
 /**
@@ -243,229 +329,292 @@ function isParentType(type: EntityType): boolean {
  */
 export async function claimPushBatch(
   db: Dexie,
+  owner: LibrarySession,
   now: number,
   maxOps: number = PUSH_MAX_OPERATIONS,
   maxBytes: number = PUSH_TARGET_PAYLOAD_BYTES,
 ): Promise<ClaimedPushOperation[]> {
+  if (isReplica(db)) return []
   const tables = libraryTables(db)
-  return db.transaction(
-    'rw',
-    [
-      tables.outbox,
-      tables.conflicts,
-      tables.meta,
-      tables.arrangements,
-      tables.setlistEntries,
-      tables.songTags,
-    ],
-    async () => {
-      const [rawOutbox, allConflicts, meta, arrangements, setlistEntries, songTags] =
-        await Promise.all([
-          tables.outbox.orderBy('seq').toArray(),
-          tables.conflicts.toArray(),
-          readSyncMetaInTx(db),
-          tables.arrangements.toArray(),
-          tables.setlistEntries.toArray(),
-          tables.songTags.toArray(),
-        ])
+  return db.transaction('rw', ownershipTables(db), async () => {
+    const [rawOutbox, allConflicts, meta, arrangements, setlistEntries, songTags] =
+      await Promise.all([
+        tables.outbox.orderBy('seq').toArray(),
+        tables.conflicts.toArray(),
+        readSyncMetaInTx(db, owner),
+        tables.arrangements.toArray(),
+        tables.setlistEntries.toArray(),
+        tables.songTags.toArray(),
+      ])
 
-      // Recover any stale `'in-flight'` rows left behind by a closed/crashed tab while keeping
-      // their original `opId`, payload, `baseRevision`, and `attempts >= 1` intact (Sol #1, Opus B1).
-      const allOutbox: OutboxEntry[] = []
-      for (const row of rawOutbox) {
-        if (row.status === 'in-flight' && row.seq !== undefined) {
-          await tables.outbox.update(row.seq, { status: 'pending' })
-          allOutbox.push({ ...row, status: 'pending' })
-        } else {
-          allOutbox.push(row)
-        }
+    if (meta === null) return []
+    const isolated = await readIsolatedKeys(db, owner, rawOutbox, allConflicts)
+    // Recover interrupted sends without changing their idempotency or coalescing boundaries.
+    const allOutbox: OutboxEntry[] = []
+    for (const row of rawOutbox) {
+      if (isolated.has(entityKey(row.entityType, row.entityId))) continue
+      if (row.status === 'in-flight' && row.seq !== undefined) {
+        await tables.outbox.update(row.seq, { status: 'pending' })
+        allOutbox.push({ ...row, status: 'pending' })
+      } else {
+        allOutbox.push(row)
       }
+    }
 
-      const arrById = new Map(arrangements.map((r) => [r.id, r]))
-      const entryById = new Map(setlistEntries.map((r) => [r.id, r]))
-      const songTagById = new Map(songTags.map((r) => [r.id, r]))
+    const local = (row: { libraryId: string }) => ownsRecord(row, owner.libraryId)
+    const arrById = new Map(arrangements.filter(local).map((r) => [r.id, r]))
+    const entryById = new Map(setlistEntries.filter(local).map((r) => [r.id, r]))
+    const songTagById = new Map(songTags.filter(local).map((r) => [r.id, r]))
 
-      const parentKeysForEntry = (
-        type: EntityType,
-        id: string,
-        mutation: WireMutation | null,
-      ): string[] => {
-        if (mutation !== null && mutation.op === 'put') {
-          return parentKeysOfBody(type, mutation.body as Record<string, unknown>)
-        }
-        switch (type) {
-          case 'arrangement': {
-            const r = arrById.get(id)
-            return r !== undefined ? [entityKey('song', r.songId)] : []
-          }
-          case 'setlistEntry': {
-            const r = entryById.get(id)
-            return r !== undefined ? [entityKey('setlist', r.setlistId)] : []
-          }
-          case 'songTag': {
-            const r = songTagById.get(id)
-            return r !== undefined ? [entityKey('song', r.songId), entityKey('tag', r.tagId)] : []
-          }
-          default:
-            return []
-        }
+    const parentKeysForEntry = (
+      type: EntityType,
+      id: string,
+      mutation: WireMutation | null,
+    ): string[] => {
+      if (mutation !== null && mutation.op === 'put') {
+        return parentKeysOfBody(type, mutation.body as Record<string, unknown>)
       }
-
-      const openConflictKeys = new Set<string>()
-      const parentsWithChildWork = new Set<string>()
-      const unsettledParentCreates = new Set<string>()
-
-      for (const conflict of allConflicts) {
-        if (conflict.status !== 'open') continue
-        openConflictKeys.add(entityKey(conflict.entityType, conflict.entityId))
-        if (isEntityType(conflict.entityType)) {
-          const body =
-            typeof conflict.local === 'object' && conflict.local !== null
-              ? (conflict.local as Record<string, unknown>)
-              : null
-          const pKeys =
-            body !== null
-              ? parentKeysOfBody(conflict.entityType, body)
-              : parentKeysForEntry(conflict.entityType, conflict.entityId, null)
-          for (const pk of pKeys) parentsWithChildWork.add(pk)
+      switch (type) {
+        case 'arrangement': {
+          const r = arrById.get(id)
+          return r !== undefined ? [entityKey('song', r.songId)] : []
         }
-      }
-
-      const discardedKeys = new Set(meta.discardedKeys)
-      const headByKey = new Map<string, OutboxEntry>()
-      const blockedKeys = new Set<string>()
-
-      for (const row of allOutbox) {
-        const key = entityKey(row.entityType, row.entityId)
-        if (!headByKey.has(key)) headByKey.set(key, row)
-        if (row.status === 'failed') blockedKeys.add(key)
-
-        if (isEntityType(row.entityType)) {
-          const mut = parseMutation(row.mutation)
-          for (const pk of parentKeysForEntry(row.entityType, row.entityId, mut)) {
-            parentsWithChildWork.add(pk)
-          }
-          if (
-            isParentType(row.entityType) &&
-            row.baseRevision === null &&
-            mut !== null &&
-            mut.op === 'put'
-          ) {
-            unsettledParentCreates.add(key)
-          }
+        case 'setlistEntry': {
+          const r = entryById.get(id)
+          return r !== undefined ? [entityKey('setlist', r.setlistId)] : []
         }
+        case 'songTag': {
+          const r = songTagById.get(id)
+          return r !== undefined ? [entityKey('song', r.songId), entityKey('tag', r.tagId)] : []
+        }
+        default:
+          return []
       }
+    }
 
-      interface Candidate {
-        readonly row: OutboxEntry
-        readonly seq: number
-        readonly op: PushOperation
-        readonly tier: number
+    const openConflictKeys = new Set<string>()
+    const parentsWithChildWork = new Set<string>()
+    const unsettledParentCreates = new Set<string>()
+
+    for (const conflict of allConflicts) {
+      if (!local(conflict) || conflict.status !== 'open') continue
+      if (isolated.has(entityKey(conflict.entityType, conflict.entityId))) continue
+      openConflictKeys.add(entityKey(conflict.entityType, conflict.entityId))
+      if (isEntityType(conflict.entityType)) {
+        const body =
+          typeof conflict.local === 'object' && conflict.local !== null
+            ? (conflict.local as Record<string, unknown>)
+            : null
+        const pKeys =
+          body !== null
+            ? parentKeysOfBody(conflict.entityType, body)
+            : parentKeysForEntry(conflict.entityType, conflict.entityId, null)
+        for (const pk of pKeys) parentsWithChildWork.add(pk)
       }
-      const candidates: Candidate[] = []
+    }
 
-      for (const [key, row] of headByKey) {
-        if (row.seq === undefined) continue
-        if (row.status === 'failed' || row.status === 'in-flight') continue
-        if (blockedKeys.has(key) || openConflictKeys.has(key) || discardedKeys.has(key)) continue
-        if (!isEntityType(row.entityType)) continue
-        const mutation = parseMutation(row.mutation)
-        if (mutation === null) continue
+    const discardedKeys = new Set(meta.discardedKeys)
+    const headByKey = new Map<string, OutboxEntry>()
+    const blockedKeys = new Set<string>()
 
-        // AM13 parent-delete barrier (unsent deletes only; attempted ops replay for their receipt).
-        if (
-          row.attempts === 0 &&
-          mutation.op === 'delete' &&
-          isParentType(row.entityType) &&
-          parentsWithChildWork.has(key)
-        ) {
+    for (const row of allOutbox) {
+      const key = entityKey(row.entityType, row.entityId)
+      if (!headByKey.has(key)) headByKey.set(key, row)
+      if (row.status === 'failed') blockedKeys.add(key)
+
+      if (isEntityType(row.entityType)) {
+        const mut = parseMutation(row.mutation)
+        if (mut?.op === 'put' && (typeof mut.body !== 'object' || mut.body === null)) {
+          blockedKeys.add(key)
           continue
         }
-
-        // AM13 child-put barrier (unsent puts only; attempted ops replay for their receipt).
-        if (row.attempts === 0 && mutation.op === 'put' && !isParentType(row.entityType)) {
-          const pKeys = parentKeysForEntry(row.entityType, row.entityId, mutation)
-          const parentBlocked = pKeys.some(
-            (pk) =>
-              unsettledParentCreates.has(pk) ||
-              openConflictKeys.has(pk) ||
-              blockedKeys.has(pk) ||
-              discardedKeys.has(pk),
-          )
-          if (parentBlocked) continue
+        for (const pk of parentKeysForEntry(row.entityType, row.entityId, mut)) {
+          parentsWithChildWork.add(pk)
         }
+        if (
+          isParentType(row.entityType) &&
+          row.baseRevision === null &&
+          mut !== null &&
+          mut.op === 'put'
+        ) {
+          unsettledParentCreates.add(key)
+        }
+      }
+    }
 
-        // Ordering tiers: 0 = parent puts, 1 = child puts, 2 = child deletes, 3 = parent deletes.
-        const tier =
-          mutation.op === 'put'
-            ? isParentType(row.entityType)
-              ? 0
-              : 1
-            : isParentType(row.entityType)
-              ? 3
-              : 2
+    interface Candidate {
+      readonly row: OutboxEntry
+      readonly seq: number
+      readonly op: PushOperation
+      readonly tier: number
+    }
+    const candidates: Candidate[] = []
 
-        candidates.push({
-          row,
-          seq: row.seq,
-          op: {
-            opId: row.opId,
-            entityType: row.entityType,
-            entityId: row.entityId,
-            baseRevision: row.baseRevision,
-            mutation,
-          },
-          tier,
-        })
+    for (const [key, row] of headByKey) {
+      if (row.seq === undefined) continue
+      if (row.status !== 'pending') continue
+      if (blockedKeys.has(key) || openConflictKeys.has(key) || discardedKeys.has(key)) continue
+      if (!isEntityType(row.entityType)) continue
+      const mutation = parseMutation(row.mutation)
+      if (mutation === null) continue
+      const op = {
+        opId: row.opId,
+        entityType: row.entityType,
+        entityId: row.entityId,
+        baseRevision: row.baseRevision,
+        mutation,
+      }
+      if (isolatedOperation(op, isolated)) continue
+
+      // AM13 parent-delete barrier (unsent deletes only; attempted ops replay for their receipt).
+      if (
+        row.attempts === 0 &&
+        mutation.op === 'delete' &&
+        isParentType(row.entityType) &&
+        parentsWithChildWork.has(key)
+      ) {
+        continue
       }
 
-      candidates.sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : a.seq - b.seq))
-
-      const claimed: ClaimedPushOperation[] = []
-      let totalBytes = 128
-      for (const candidate of candidates) {
-        if (claimed.length >= maxOps) break
-        const opBytes = utf8Bytes(JSON.stringify(candidate.op)) + 4
-        if (claimed.length > 0 && totalBytes + opBytes > maxBytes) break
-        totalBytes += opBytes
-        await tables.outbox.update(candidate.seq, {
-          status: 'in-flight',
-          attempts: candidate.row.attempts + 1,
-          lastAttemptAt: now,
-        })
-        claimed.push({ seq: candidate.seq, operation: candidate.op })
+      // AM13 child-put barrier (unsent puts only; attempted ops replay for their receipt).
+      if (row.attempts === 0 && mutation.op === 'put' && !isParentType(row.entityType)) {
+        const pKeys = parentKeysForEntry(row.entityType, row.entityId, mutation)
+        const parentBlocked = pKeys.some(
+          (pk) =>
+            unsettledParentCreates.has(pk) ||
+            openConflictKeys.has(pk) ||
+            blockedKeys.has(pk) ||
+            discardedKeys.has(pk),
+        )
+        if (parentBlocked) continue
       }
-      return claimed
-    },
-  )
+
+      // Ordering tiers: 0 = parent puts, 1 = child puts, 2 = child deletes, 3 = parent deletes.
+      const tier =
+        mutation.op === 'put'
+          ? isParentType(row.entityType)
+            ? 0
+            : 1
+          : isParentType(row.entityType)
+            ? 3
+            : 2
+
+      candidates.push({ row, seq: row.seq, op, tier })
+    }
+
+    candidates.sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : a.seq - b.seq))
+
+    const claimed: ClaimedPushOperation[] = []
+    let totalBytes = 128
+    for (const candidate of candidates) {
+      if (claimed.length >= maxOps) break
+      const opBytes = utf8Bytes(JSON.stringify(candidate.op)) + 4
+      if (claimed.length > 0 && totalBytes + opBytes > maxBytes) break
+      totalBytes += opBytes
+      await tables.outbox.update(candidate.seq, {
+        status: 'in-flight',
+        attempts: candidate.row.attempts + 1,
+        lastAttemptAt: now,
+      })
+      claimed.push({
+        seq: candidate.seq,
+        operation: candidate.op,
+        previousAttempts: candidate.row.attempts,
+        previousAttemptAt: candidate.row.lastAttemptAt,
+        claimedAt: now,
+      })
+    }
+    return claimed
+  })
 }
 
-/**
- * Releases claimed `'in-flight'` rows after a non-OK push response:
- * - `'retryable'`: returns to `'pending'` keeping `attempts >= 1` so pull stays blocked (AM8).
- * - `'failed'`: persists terminal `400`/`422` validation failure so it never auto-resends (AM5).
- */
+function matchesClaim(
+  row: OutboxEntry | undefined,
+  owner: LibrarySession,
+  claim: ClaimedPushOperation,
+): row is OutboxEntry {
+  const { operation } = claim
+  if (
+    row === undefined ||
+    !ownsEntry(row, owner) ||
+    row.status !== 'in-flight' ||
+    row.seq !== claim.seq ||
+    row.opId !== operation.opId ||
+    row.entityType !== operation.entityType ||
+    row.entityId !== operation.entityId ||
+    row.baseRevision !== operation.baseRevision ||
+    row.attempts !== claim.previousAttempts + 1 ||
+    row.lastAttemptAt !== claim.claimedAt
+  )
+    return false
+  const mutation = parseMutation(row.mutation)
+  return mutation !== null && JSON.stringify(mutation) === JSON.stringify(operation.mutation)
+}
+
+/** A retry must still be the same batch, including references that became ambiguous while asleep. */
+export async function checkPushReplay(
+  db: Dexie,
+  owner: LibrarySession,
+  claimed: readonly ClaimedPushOperation[],
+): Promise<'ok' | 'stale' | 'blocked-owner'> {
+  if (isReplica(db)) return 'blocked-owner'
+  const tables = libraryTables(db)
+  return db.transaction('r', ownershipTables(db), async () => {
+    if ((await readSyncMetaInTx(db, owner)) === null) return 'blocked-owner'
+    const rows = await tables.outbox.toArray()
+    const isolated = await readIsolatedKeys(db, owner, rows)
+    const bySeq = new Map(rows.map((row) => [row.seq, row]))
+    let stale = false
+    for (const claim of claimed) {
+      const row = bySeq.get(claim.seq)
+      if (
+        isolatedOperation(claim.operation, isolated) ||
+        (row !== undefined && !ownsEntry(row, owner))
+      )
+        return 'blocked-owner'
+      if (!matchesClaim(row, owner, claim)) stale = true
+    }
+    if (stale && isolated.size > 0) return 'blocked-owner'
+    return stale ? 'stale' : 'ok'
+  })
+}
+
+/** Only a known cancellation before dispatch may restore an unattempted edit. */
 export async function releasePushBatch(
   db: Dexie,
-  seqs: readonly number[],
-  mode: 'retryable' | 'failed' = 'retryable',
-  errorCode?: string,
+  owner: LibrarySession,
+  claimed: readonly ClaimedPushOperation[],
+  mode: 'retryable' | 'failed' | 'unsent' = 'retryable',
 ): Promise<void> {
-  if (seqs.length === 0) return
+  if (isReplica(db) || claimed.length === 0) return
   const tables = libraryTables(db)
-  await db.transaction('rw', tables.outbox, async () => {
-    for (const seq of seqs) {
-      const row = await tables.outbox.get(seq)
-      if (row !== undefined && row.status === 'in-flight') {
-        if (mode === 'failed') {
-          await tables.outbox.update(seq, {
-            status: 'failed',
-            lastErrorCode: errorCode ?? 'VALIDATION_FAILED',
-          })
-        } else {
-          await tables.outbox.update(seq, { status: 'pending' })
-        }
+  await db.transaction('rw', ownershipTables(db), async () => {
+    if ((await readSyncMetaInTx(db, owner)) === null) return
+    const isolated = await readIsolatedKeys(db, owner)
+    for (const claim of claimed) {
+      const row = await tables.outbox.get(claim.seq)
+      if (!matchesClaim(row, owner, claim) || isolated.has(entityKey(row.entityType, row.entityId)))
+        continue
+      if (mode === 'failed') {
+        await tables.outbox.update(claim.seq, {
+          status: 'failed',
+          lastErrorCode: 'VALIDATION_FAILED',
+        })
+        continue
       }
+      // A concurrent writer can already have queued the next edit. Never make the head
+      // coalescible again in front of it; replay that head under its original identity.
+      const restore =
+        mode === 'unsent' &&
+        claim.previousAttempts === 0 &&
+        (await tables.outbox
+          .where('[entityType+entityId]')
+          .equals([row.entityType, row.entityId])
+          .count()) === 1
+      await tables.outbox.update(claim.seq, {
+        status: 'pending',
+        ...(restore ? { attempts: 0, lastAttemptAt: claim.previousAttemptAt } : {}),
+      })
     }
   })
 }
@@ -481,10 +630,15 @@ async function touchParentSongIfNeeded(
     const links = await tables.songTags.where('tagId').equals(record.id).toArray()
     const touched = new Set<string>()
     for (const link of links) {
-      if (link.deletedAt !== null || touched.has(link.songId)) continue
+      if (
+        !ownsRecord(link, record.libraryId) ||
+        link.deletedAt !== null ||
+        touched.has(link.songId)
+      )
+        continue
       touched.add(link.songId)
       const song = await tables.songs.get(link.songId)
-      if (song === undefined || song.deletedAt !== null) continue
+      if (song?.deletedAt !== null || !ownsRecord(song, record.libraryId)) continue
       await tables.songs.put({
         ...song,
         touchRev: touchRevOf(song) + 1,
@@ -496,7 +650,7 @@ async function touchParentSongIfNeeded(
   if (type !== 'arrangement' && type !== 'songTag') return
   const songId = (record as ArrangementRecord | SongTagRecord).songId
   const song = await tables.songs.get(songId)
-  if (song === undefined || song.deletedAt !== null) return
+  if (song?.deletedAt !== null || !ownsRecord(song, record.libraryId)) return
   await tables.songs.put({
     ...song,
     touchRev: touchRevOf(song) + 1,
@@ -506,6 +660,7 @@ async function touchParentSongIfNeeded(
 
 async function rebaseUnsentFollowUps(
   outbox: Table<OutboxEntry, number>,
+  owner: LibrarySession,
   type: EntityType,
   entityId: string,
   newRevision: number | null,
@@ -513,7 +668,7 @@ async function rebaseUnsentFollowUps(
 ): Promise<void> {
   const rows = await outbox.where('[entityType+entityId]').equals([type, entityId]).toArray()
   for (const row of rows) {
-    if (row.seq === undefined) continue
+    if (row.seq === undefined || !ownsEntry(row, owner)) continue
     // AM8: rebase ONLY strictly unsent follow-ups (status === 'pending' && attempts === 0).
     if (row.status === 'pending' && row.attempts === 0) {
       if (expectedOldBase !== undefined && row.baseRevision !== expectedOldBase) continue
@@ -545,7 +700,7 @@ async function upsertOpenConflict(
   const existing = await conflicts
     .where('[entityType+entityId]')
     .equals([params.entityType, params.entityId])
-    .filter((c) => c.status === 'open')
+    .filter((c) => c.libraryId === params.libraryId && c.status === 'open')
     .first()
   if (existing !== undefined) {
     await conflicts.put({
@@ -582,9 +737,13 @@ async function upsertOpenConflict(
   })
 }
 
-function parseServerBody(type: EntityType, json: string): EntityBody<EntityType> | null {
+function parseServerBody(
+  type: EntityType,
+  json: string,
+): EntityBody<EntityType> | 'blocked-owner' | null {
   try {
     const raw: unknown = JSON.parse(json)
+    if (!portableBody(raw)) return 'blocked-owner'
     const parsed = ENTITY_BODY_SCHEMAS[type].safeParse(raw)
     return parsed.success ? parsed.data : null
   } catch {
@@ -592,69 +751,52 @@ function parseServerBody(type: EntityType, json: string): EntityBody<EntityType>
   }
 }
 
+/** A typed refusal commits the transaction, so check the entire batch before its first write. */
+function parseIncoming<T extends SnapshotItem>(items: readonly T[]) {
+  const checked: { item: T; parsedBody: EntityBody<EntityType> }[] = []
+  for (const item of items) {
+    const parsedBody = parseServerBody(item.type, item.data)
+    if (parsedBody === 'blocked-owner') return null
+    if (parsedBody === null) return 'invalid-remote' as const
+    checked.push({ item, parsedBody })
+  }
+  return checked
+}
+
 /**
  * Applies push receipts atomically in ONE Dexie transaction (AM2, AM3, AM8, Sol #4, Opus NB #3/#12).
- * - When `claimed` is supplied, validates every receipt strictly against the claimed batch
+ * - Validates every receipt strictly against the claimed batch
  *   (`opId`, `entityType`, `entityId`, no duplicates) and verifies `(seq, opId, entity, in-flight)`
- *   in Dexie before touching any row. Any unacknowledged claimed row is returned in `missingSeqs`.
+ *   in Dexie before touching any row.
  * - Never bumps `localRev` on accepted receipts so `ChartEditorView` autosave never falsely pauses.
  * - Includes post-pruning identical-content convergence fallback on conflict receipts (`attempts >= 1`).
  */
 export async function applyPushReceipts(
   db: Dexie,
-  libraryId: string,
+  owner: LibrarySession,
   receipts: readonly PushReceipt[],
   now: number,
+  claimed: readonly ClaimedPushOperation[],
   newId: () => string = () => crypto.randomUUID(),
-  claimed?: readonly ClaimedPushOperation[],
 ): Promise<{
   readonly acceptedCount: number
   readonly conflictCount: number
   readonly rejectedCount: number
   readonly invalidBatch: boolean
-  readonly missingSeqs: readonly number[]
+  readonly staleClaim?: true
+  readonly hasPending: boolean
 }> {
-  const claimedByOpId =
-    claimed !== undefined ? new Map(claimed.map((c) => [c.operation.opId, c])) : null
-  const seenOpIds = new Set<string>()
-  if (claimedByOpId !== null) {
-    // Reject duplicate, mismatched, or incomplete receipt batches atomically BEFORE mutating any row (Sol R2 / Opus NB #1).
-    for (const receipt of receipts) {
-      if (seenOpIds.has(receipt.opId)) {
-        return {
-          acceptedCount: 0,
-          conflictCount: 0,
-          rejectedCount: 0,
-          invalidBatch: true,
-          missingSeqs: claimed?.map((c) => c.seq) ?? [],
-        }
-      }
-      seenOpIds.add(receipt.opId)
-      const match = claimedByOpId.get(receipt.opId)
-      if (
-        match === undefined ||
-        match.operation.entityType !== receipt.entityType ||
-        match.operation.entityId !== receipt.entityId
-      ) {
-        return {
-          acceptedCount: 0,
-          conflictCount: 0,
-          rejectedCount: 0,
-          invalidBatch: true,
-          missingSeqs: claimed?.map((c) => c.seq) ?? [],
-        }
-      }
-    }
-    if (claimed !== undefined && seenOpIds.size !== claimed.length) {
-      return {
-        acceptedCount: 0,
-        conflictCount: 0,
-        rejectedCount: 0,
-        invalidBatch: true,
-        missingSeqs: claimed.map((c) => c.seq),
-      }
-    }
+  const { libraryId } = owner
+  const invalid = {
+    acceptedCount: 0,
+    conflictCount: 0,
+    rejectedCount: 0,
+    invalidBatch: true,
+    hasPending: false,
   }
+  const remaining = new Map(claimed.map((claim) => [claim.operation.opId, claim]))
+  if (isReplica(db) || remaining.size !== claimed.length || receipts.length !== claimed.length)
+    return invalid
 
   const tables = libraryTables(db)
   const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
@@ -665,28 +807,53 @@ export async function applyPushReceipts(
       let acceptedCount = 0
       let conflictCount = 0
       let rejectedCount = 0
-      const acknowledgedSeqs = new Set<number>()
-
+      if ((await readSyncMetaInTx(db, owner)) === null) return invalid
+      const rows = await tables.outbox.toArray()
+      const isolated = await readIsolatedKeys(db, owner, rows)
+      const bySeq = new Map(rows.map((row) => [row.seq, row]))
+      const verified = []
+      let stale = false
       for (const receipt of receipts) {
-        const expectedClaim = claimedByOpId?.get(receipt.opId)
-        const entry =
-          expectedClaim !== undefined
-            ? await tables.outbox.get(expectedClaim.seq)
-            : await tables.outbox.where('opId').equals(receipt.opId).first()
-        if (entry?.seq === undefined) continue
+        if (isolated.has(entityKey(receipt.entityType, receipt.entityId))) return invalid
+        const claim = remaining.get(receipt.opId)
         if (
-          entry.opId !== receipt.opId ||
-          entry.entityType !== receipt.entityType ||
-          entry.entityId !== receipt.entityId ||
-          entry.status !== 'in-flight'
-        ) {
-          continue
-        }
-        acknowledgedSeqs.add(entry.seq)
+          claim === undefined ||
+          claim.operation.entityType !== receipt.entityType ||
+          claim.operation.entityId !== receipt.entityId
+        )
+          return invalid
+        remaining.delete(receipt.opId)
+        const entry = bySeq.get(claim.seq)
         const type = receipt.entityType
+        const remoteBody =
+          receipt.status === 'conflict' ? parseServerBody(type, receipt.serverData) : null
+        if (
+          remoteBody === 'blocked-owner' ||
+          (receipt.status === 'conflict' && remoteBody === null)
+        )
+          return invalid
         const entityTable = db.table<RecordOfType[typeof type], string>(TABLE_OF[type])
         const liveRecord = await entityTable.get(receipt.entityId)
+        if (liveRecord !== undefined && !ownsRecord(liveRecord, libraryId)) return invalid
+        if (!matchesClaim(entry, owner, claim)) {
+          stale = true
+          continue
+        }
+        verified.push({
+          receipt,
+          remoteBody,
+          entry: { ...entry, seq: claim.seq },
+          type,
+          entityTable,
+          liveRecord,
+        })
+      }
 
+      // A local resolution may supersede a claim during HTTP. Still check the entire batch
+      // for identity failures before distinguishing this from an unsafe receipt.
+      if (stale) return isolated.size > 0 ? invalid : { ...invalid, staleClaim: true as const }
+
+      for (const { receipt, remoteBody, entry, type, entityTable, liveRecord } of verified) {
         if (receipt.status === 'accepted' || receipt.status === 'already-applied') {
           await tables.outbox.delete(entry.seq)
           if (liveRecord !== undefined && receipt.revision !== null) {
@@ -698,6 +865,7 @@ export async function applyPushReceipts(
           }
           await rebaseUnsentFollowUps(
             tables.outbox,
+            owner,
             type,
             receipt.entityId,
             receipt.revision,
@@ -708,7 +876,6 @@ export async function applyPushReceipts(
         }
 
         if (receipt.status === 'conflict') {
-          const remoteBody = parseServerBody(type, receipt.serverData)
           const mut = parseMutation(entry.mutation)
 
           // AM2/Sol #4 post-pruning identical-content fallback: if our attempted `put` matches the
@@ -731,6 +898,7 @@ export async function applyPushReceipts(
             }
             await rebaseUnsentFollowUps(
               tables.outbox,
+              owner,
               type,
               receipt.entityId,
               receipt.serverRevision,
@@ -783,18 +951,16 @@ export async function applyPushReceipts(
         rejectedCount += 1
       }
 
-      const missingSeqs =
-        claimed !== undefined
-          ? claimed.filter((c) => !acknowledgedSeqs.has(c.seq)).map((c) => c.seq)
-          : []
-      for (const seq of missingSeqs) {
-        const row = await tables.outbox.get(seq)
-        if (row !== undefined && row.status === 'in-flight') {
-          await tables.outbox.update(seq, { status: 'pending' })
-        }
-      }
-
-      return { acceptedCount, conflictCount, rejectedCount, invalidBatch: false, missingSeqs }
+      // Settlement only removes or fails the claimed heads and rebases pending follow-ups.
+      const settled = new Set(claimed.map((claim) => claim.seq))
+      const hasPending = rows.some(
+        (row) =>
+          row.status !== 'failed' &&
+          row.seq !== undefined &&
+          !settled.has(row.seq) &&
+          !isolated.has(entityKey(row.entityType, row.entityId)),
+      )
+      return { acceptedCount, conflictCount, rejectedCount, invalidBatch: false, hasPending }
     },
   )
 }
@@ -852,9 +1018,10 @@ async function parentsWithDependentWorkInTx(
     tables.setlistEntries.toArray(),
     tables.songTags.toArray(),
   ])
-  const arrById = new Map(arrangements.map((r) => [r.id, r]))
-  const entryById = new Map(setlistEntries.map((r) => [r.id, r]))
-  const songTagById = new Map(songTags.map((r) => [r.id, r]))
+  const local = (row: { libraryId: string }) => ownsRecord(row, libraryId)
+  const arrById = new Map(arrangements.filter(local).map((r) => [r.id, r]))
+  const entryById = new Map(setlistEntries.filter(local).map((r) => [r.id, r]))
+  const songTagById = new Map(songTags.filter(local).map((r) => [r.id, r]))
 
   const parents = new Set<string>()
   const addChildParents = (type: string, id: string, rawBody?: unknown): void => {
@@ -889,17 +1056,17 @@ async function parentsWithDependentWorkInTx(
     addChildParents(conflict.entityType, conflict.entityId, conflict.local)
   }
   for (const r of arrangements) {
-    if (r.libraryId === libraryId && r.deletedAt === null && r.revision === null) {
+    if (local(r) && r.deletedAt === null && r.revision === null) {
       parents.add(entityKey('song', r.songId))
     }
   }
   for (const r of setlistEntries) {
-    if (r.libraryId === libraryId && r.deletedAt === null && r.revision === null) {
+    if (local(r) && r.deletedAt === null && r.revision === null) {
       parents.add(entityKey('setlist', r.setlistId))
     }
   }
   for (const r of songTags) {
-    if (r.libraryId === libraryId && r.deletedAt === null && r.revision === null) {
+    if (local(r) && r.deletedAt === null && r.revision === null) {
       parents.add(entityKey('song', r.songId))
       parents.add(entityKey('tag', r.tagId))
     }
@@ -913,11 +1080,14 @@ async function parentsWithDependentWorkInTx(
  */
 export async function applyPullPage(
   db: Dexie,
-  libraryId: string,
+  owner: LibrarySession,
   page: ChangesResponse,
   now: number,
   newId: () => string = () => crypto.randomUUID(),
 ): Promise<PullApplyResult> {
+  if (isReplica(db))
+    return { kind: 'blocked-owner', appliedCount: 0, conflictCount: 0, rebasedCount: 0 }
+  const { libraryId } = owner
   const tables = libraryTables(db)
   const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
 
@@ -928,11 +1098,21 @@ export async function applyPullPage(
       const [allOutbox, allConflicts, meta] = await Promise.all([
         tables.outbox.orderBy('seq').toArray(),
         tables.conflicts.toArray(),
-        readSyncMetaInTx(db),
+        readSyncMetaInTx(db, owner),
       ])
 
-      if (allOutbox.some((row) => row.status !== 'failed' && row.attempts >= 1)) {
-        return { kind: 'blocked-unsettled', appliedCount: 0, conflictCount: 0, rebasedCount: 0 }
+      const barrier = await pullBarrier(db, allOutbox, owner, allConflicts, page.items)
+      const incoming =
+        meta !== null && page.libraryId === libraryId && barrier === null
+          ? parseIncoming(page.items)
+          : null
+      if (meta === null || incoming === null || incoming === 'invalid-remote') {
+        return {
+          kind: barrier ?? (incoming === 'invalid-remote' ? 'invalid-remote' : 'blocked-owner'),
+          appliedCount: 0,
+          conflictCount: 0,
+          rebasedCount: 0,
+        }
       }
 
       const parentsWithChildWork = await parentsWithDependentWorkInTx(
@@ -951,7 +1131,7 @@ export async function applyPullPage(
       }
       const openConflictByKey = new Map<string, ConflictRecord>()
       for (const conflict of allConflicts) {
-        if (conflict.status === 'open') {
+        if (conflict.libraryId === libraryId && conflict.status === 'open') {
           openConflictByKey.set(entityKey(conflict.entityType, conflict.entityId), conflict)
         }
       }
@@ -960,12 +1140,8 @@ export async function applyPullPage(
       let conflictCount = 0
       let rebasedCount = 0
 
-      for (const item of page.items) {
+      for (const { item, parsedBody } of incoming) {
         const type = item.type
-        const parsedBody = parseServerBody(type, item.data)
-        if (parsedBody === null) {
-          throw new Error(`Invalid remote ${type} payload at seq ${item.seq}`)
-        }
         const key = entityKey(type, item.id)
         const entityTable = db.table<RecordOfType[typeof type], string>(TABLE_OF[type])
         const existing = await entityTable.get(item.id)
@@ -980,7 +1156,7 @@ export async function applyPullPage(
             if (existing !== undefined) {
               await entityTable.put({ ...existing, revision: item.revision })
             }
-            await rebaseUnsentFollowUps(tables.outbox, type, item.id, item.revision)
+            await rebaseUnsentFollowUps(tables.outbox, owner, type, item.id, item.revision)
             appliedCount += 1
             rebasedCount += 1
             continue
@@ -1092,6 +1268,7 @@ export async function applyPullPage(
           }
           await rebaseUnsentFollowUps(
             tables.outbox,
+            owner,
             type,
             item.id,
             item.revision,
@@ -1179,7 +1356,7 @@ export async function applyPullPage(
         conflictCount += 1
       }
 
-      await writeSyncMetaInTx(db, libraryId, {
+      await writeSyncMetaInTx(db, owner, {
         cursor: page.cursor,
         pullIncomplete: page.hasMore,
         discardedKeys: [...discarded],
@@ -1197,12 +1374,20 @@ export async function applyPullPage(
  * outbox rows, or child conflicts that appeared after the user started reviewing (Sol R2 #2).
  */
 export async function computeDependentFingerprintInTx(
-  db: Dexie,
+  db: Transaction,
+  owner: LibrarySession,
   parentType: EntityType,
   parentId: string,
+  isolated: ReadonlySet<string>,
 ): Promise<string> {
   if (!isParentType(parentType)) return ''
-  const tables = libraryTables(db)
+  const tables = {
+    arrangements: db.table<ArrangementRecord, string>('arrangements'),
+    setlistEntries: db.table<SetlistEntryRecord, string>('setlistEntries'),
+    songTags: db.table<SongTagRecord, string>('songTags'),
+    outbox: db.table<OutboxEntry, number>('outbox'),
+    conflicts: db.table<ConflictRecord, string>('conflicts'),
+  }
   const children: Array<{
     readonly type: EntityType
     readonly id: string
@@ -1216,6 +1401,7 @@ export async function computeDependentFingerprintInTx(
       tables.songTags.where('songId').equals(parentId).toArray(),
     ])
     for (const a of arrs) {
+      if (!ownsRecord(a, owner.libraryId)) continue
       children.push({
         type: 'arrangement',
         id: a.id,
@@ -1224,11 +1410,13 @@ export async function computeDependentFingerprintInTx(
       })
     }
     for (const l of links) {
+      if (!ownsRecord(l, owner.libraryId)) continue
       children.push({ type: 'songTag', id: l.id, rev: localRevOf(l), del: l.deletedAt !== null })
     }
   } else if (parentType === 'setlist') {
     const entries = await tables.setlistEntries.where('setlistId').equals(parentId).toArray()
     for (const e of entries) {
+      if (!ownsRecord(e, owner.libraryId)) continue
       children.push({
         type: 'setlistEntry',
         id: e.id,
@@ -1239,6 +1427,7 @@ export async function computeDependentFingerprintInTx(
   } else {
     const links = await tables.songTags.where('tagId').equals(parentId).toArray()
     for (const l of links) {
+      if (!ownsRecord(l, owner.libraryId)) continue
       children.push({ type: 'songTag', id: l.id, rev: localRevOf(l), del: l.deletedAt !== null })
     }
   }
@@ -1249,6 +1438,7 @@ export async function computeDependentFingerprintInTx(
 
   const parts: string[] = []
   for (const child of children) {
+    if (isolated.has(entityKey(child.type, child.id))) continue
     const [outboxRows, conflictRows] = await Promise.all([
       tables.outbox.where('[entityType+entityId]').equals([child.type, child.id]).toArray(),
       tables.conflicts.where('[entityType+entityId]').equals([child.type, child.id]).toArray(),
@@ -1258,7 +1448,7 @@ export async function computeDependentFingerprintInTx(
       .sort()
       .join(',')
     const conflictSig = conflictRows
-      .filter((c) => c.status === 'open')
+      .filter((c) => c.libraryId === owner.libraryId && c.status === 'open')
       .map((c) => `${c.id}:${String(c.remoteRevision ?? '')}:${String(c.remoteDeleted ?? false)}`)
       .sort()
       .join(',')
@@ -1269,6 +1459,51 @@ export async function computeDependentFingerprintInTx(
   return parts.join('|')
 }
 
+/** Consent covers exactly the work the discard can erase, not just the failed head. */
+export async function discardFingerprintInTx(
+  transaction: Transaction,
+  owner: LibrarySession,
+  entry: OutboxEntry,
+  isolated: ReadonlySet<string>,
+): Promise<string> {
+  const { entityType: type, entityId: id } = entry
+  if (!isEntityType(type) || isolated.has(entityKey(type, id))) throw new ResolutionChanged()
+  const [record, queue, conflicts] = await Promise.all([
+    transaction.table<RecordOfType[typeof type], string>(TABLE_OF[type]).get(id),
+    transaction
+      .table<OutboxEntry, number>('outbox')
+      .where('[entityType+entityId]')
+      .equals([type, id])
+      .toArray(),
+    transaction
+      .table<ConflictRecord, string>('conflicts')
+      .where('[entityType+entityId]')
+      .equals([type, id])
+      .toArray(),
+  ])
+  const children =
+    entry.baseRevision === null
+      ? await computeDependentFingerprintInTx(transaction, owner, type, id, isolated)
+      : ''
+  return JSON.stringify([
+    type,
+    id,
+    record && [localRevOf(record), record.revision, record.deletedAt],
+    queue.map((row) => [
+      row.seq,
+      row.opId,
+      row.status,
+      row.baseRevision,
+      row.attempts,
+      row.lastErrorCode,
+    ]),
+    conflicts
+      .filter((row) => row.status === 'open')
+      .map((row) => [row.id, row.remoteRevision, row.remoteDeleted, row.localUpdatedAt]),
+    children,
+  ])
+}
+
 /**
  * Non-destructive full-snapshot reconciliation for `410 CURSOR_EXPIRED`, `Discard` reload, or
  * `resyncRequired` (AM2, AM8, AM9, AM10, AM13). Preserves all local pending/failed outbox work,
@@ -1276,12 +1511,15 @@ export async function computeDependentFingerprintInTx(
  */
 export async function reconcileFullSnapshot(
   db: Dexie,
-  libraryId: string,
+  owner: LibrarySession,
   items: readonly SnapshotItem[],
   snapshotCursor: string,
   now: number,
   newId: () => string = () => crypto.randomUUID(),
 ): Promise<ReconcileResult> {
+  if (isReplica(db))
+    return { kind: 'blocked-owner', appliedCount: 0, conflictCount: 0, rebasedCount: 0 }
+  const { libraryId } = owner
   const tables = libraryTables(db)
   const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
 
@@ -1292,11 +1530,18 @@ export async function reconcileFullSnapshot(
       const [allOutbox, allConflicts, meta] = await Promise.all([
         tables.outbox.orderBy('seq').toArray(),
         tables.conflicts.toArray(),
-        readSyncMetaInTx(db),
+        readSyncMetaInTx(db, owner),
       ])
 
-      if (allOutbox.some((row) => row.status !== 'failed' && row.attempts >= 1)) {
-        return { kind: 'blocked-unsettled', appliedCount: 0, conflictCount: 0, rebasedCount: 0 }
+      const barrier = await pullBarrier(db, allOutbox, owner, allConflicts, items)
+      const incoming = meta !== null && barrier === null ? parseIncoming(items) : null
+      if (meta === null || incoming === null || incoming === 'invalid-remote') {
+        return {
+          kind: barrier ?? (incoming === 'invalid-remote' ? 'invalid-remote' : 'blocked-owner'),
+          appliedCount: 0,
+          conflictCount: 0,
+          rebasedCount: 0,
+        }
       }
 
       const parentsWithChildWork = await parentsWithDependentWorkInTx(
@@ -1315,7 +1560,7 @@ export async function reconcileFullSnapshot(
       }
       const openConflictByKey = new Map<string, ConflictRecord>()
       for (const conflict of allConflicts) {
-        if (conflict.status === 'open') {
+        if (conflict.libraryId === libraryId && conflict.status === 'open') {
           openConflictByKey.set(entityKey(conflict.entityType, conflict.entityId), conflict)
         }
       }
@@ -1330,12 +1575,8 @@ export async function reconcileFullSnapshot(
       let rebasedCount = 0
 
       // 1. Reconcile all live remote items.
-      for (const item of items) {
+      for (const { item, parsedBody } of incoming) {
         const type = item.type
-        const parsedBody = parseServerBody(type, item.data)
-        if (parsedBody === null) {
-          throw new Error(`Invalid snapshot ${type} payload for ${item.id}`)
-        }
         const key = entityKey(type, item.id)
         const entityTable = db.table<RecordOfType[typeof type], string>(TABLE_OF[type])
         const existing = await entityTable.get(item.id)
@@ -1348,7 +1589,7 @@ export async function reconcileFullSnapshot(
           if (existing !== undefined) {
             await entityTable.put({ ...existing, revision: item.revision })
           }
-          await rebaseUnsentFollowUps(tables.outbox, type, item.id, item.revision)
+          await rebaseUnsentFollowUps(tables.outbox, owner, type, item.id, item.revision)
           discarded.delete(key)
           appliedCount += 1
           rebasedCount += 1
@@ -1394,6 +1635,7 @@ export async function reconcileFullSnapshot(
           }
           await rebaseUnsentFollowUps(
             tables.outbox,
+            owner,
             type,
             item.id,
             item.revision,
@@ -1460,7 +1702,7 @@ export async function reconcileFullSnapshot(
         const entityTable = db.table<RecordOfType[typeof type], string>(TABLE_OF[type])
         const localRows = await entityTable.toArray()
         for (const record of localRows) {
-          if (record.libraryId !== libraryId || record.deletedAt !== null) continue
+          if (!ownsRecord(record, libraryId) || record.deletedAt !== null) continue
           const key = entityKey(type, record.id)
           if (remoteByKey.has(key)) continue
           const rows = outboxByKey.get(key) ?? []
@@ -1591,7 +1833,7 @@ export async function reconcileFullSnapshot(
         conflictCount += 1
       }
 
-      await writeSyncMetaInTx(db, libraryId, {
+      await writeSyncMetaInTx(db, owner, {
         cursor: snapshotCursor,
         resyncRequired: false,
         pullIncomplete: false,
@@ -1623,25 +1865,30 @@ export async function resolveConflict(
   const newId = deps.newId ?? (() => crypto.randomUUID())
   const suffix = input.copySuffix ?? '(copy)'
 
-  const work = async (): Promise<WriteResult<void>> => {
-    const db = await checkIdentity(deps.access, deps.session)
+  const legacy = async (db: Dexie): Promise<WriteResult<void>> => {
     const tables = libraryTables(db)
     const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
 
     await db.transaction(
       'rw',
       [...entityTables, tables.outbox, tables.conflicts, tables.meta],
-      async () => {
+      async (transaction) => {
+        await requireEnrollment(db, deps.session)
         const conflict = await tables.conflicts.get(input.conflictId)
         if (
           conflict === undefined ||
           conflict.status !== 'open' ||
-          conflict.libraryId !== deps.session.libraryId ||
           !isEntityType(conflict.entityType)
         ) {
           throw new ResolutionChanged()
         }
         const type = conflict.entityType
+        const isolated = await readIsolatedKeys(db, deps.session)
+        if (
+          conflict.libraryId !== deps.session.libraryId ||
+          isolated.has(entityKey(type, conflict.entityId))
+        )
+          throw new Error('Conflict ownership unavailable')
         const entityTable = db.table<RecordOfType[typeof type], string>(TABLE_OF[type])
         const live = await entityTable.get(conflict.entityId)
 
@@ -1658,9 +1905,11 @@ export async function resolveConflict(
         // Sol R2 #2: For parent conflicts, verify dependent child work did not change since review began!
         if (input.expectedDependentToken !== undefined && isParentType(type)) {
           const actualDependentToken = await computeDependentFingerprintInTx(
-            db,
+            transaction,
+            deps.session,
             type,
             conflict.entityId,
+            isolated,
           )
           if (actualDependentToken !== input.expectedDependentToken) {
             throw new ResolutionChanged()
@@ -1668,8 +1917,10 @@ export async function resolveConflict(
         }
 
         const clearEntityOutbox = async (t: EntityType, id: string): Promise<void> => {
+          if (isolated.has(entityKey(t, id))) throw new Error('Conflict ownership unavailable')
           const rows = await tables.outbox.where('[entityType+entityId]').equals([t, id]).toArray()
           for (const row of rows) {
+            if (!ownsEntry(row, deps.session)) throw new Error('Conflict ownership unavailable')
             if (row.seq !== undefined) await tables.outbox.delete(row.seq)
           }
         }
@@ -1680,7 +1931,7 @@ export async function resolveConflict(
             .equals([t, id])
             .toArray()
           for (const row of rows) {
-            if (row.status === 'open') {
+            if (row.libraryId === deps.session.libraryId && row.status === 'open') {
               await tables.conflicts.put({ ...row, status: 'resolved' })
             }
           }
@@ -1740,6 +1991,7 @@ export async function resolveConflict(
             childType: K,
             child: RecordOfType[K],
           ): Promise<void> => {
+            if (!ownsRecord(child, deps.session.libraryId)) return
             const [existingOutbox, existingConflicts] = await Promise.all([
               tables.outbox.where('[entityType+entityId]').equals([childType, child.id]).toArray(),
               tables.conflicts
@@ -1747,7 +1999,9 @@ export async function resolveConflict(
                 .equals([childType, child.id])
                 .toArray(),
             ])
-            const openConflict = existingConflicts.find((c) => c.status === 'open')
+            const openConflict = existingConflicts.find(
+              (c) => c.libraryId === deps.session.libraryId && c.status === 'open',
+            )
             const hadOutbox = existingOutbox.length > 0
             const alreadyDeletedRemotely = openConflict?.remoteDeleted === true
             const targetRev = openConflict?.remoteRevision ?? child.revision
@@ -1811,7 +2065,9 @@ export async function resolveConflict(
               tables.songTags.where('songId').equals(conflict.entityId).toArray(),
             ])
             for (const arr of arrs) {
-              if (arr.deletedAt !== null) continue
+              if (!ownsRecord(arr, deps.session.libraryId) || arr.deletedAt !== null) continue
+              if (isolated.has(entityKey('arrangement', arr.id)))
+                throw new Error('Conflict ownership unavailable')
               const arrBody = bodyOf('arrangement', arr)
               const fittedName = fitArrangementNameForBody(
                 newSongId,
@@ -1828,9 +2084,11 @@ export async function resolveConflict(
               })
             }
             for (const link of links) {
-              if (link.deletedAt !== null) continue
+              if (!ownsRecord(link, deps.session.libraryId) || link.deletedAt !== null) continue
+              if (isolated.has(entityKey('songTag', link.id)))
+                throw new Error('Conflict ownership unavailable')
               const tag = await tables.tags.get(link.tagId)
-              if (tag === undefined || tag.deletedAt !== null) continue
+              if (tag?.deletedAt !== null || !ownsRecord(tag, deps.session.libraryId)) continue
               await putValidatedNewEntity('songTag', newId(), {
                 songId: newSongId,
                 tagId: link.tagId,
@@ -1842,6 +2100,8 @@ export async function resolveConflict(
           if (type === 'arrangement') {
             const src = parsedLocal.data as EntityBody<'arrangement'>
             const parentSong = await tables.songs.get(src.songId)
+            if (parentSong !== undefined && !ownsRecord(parentSong, deps.session.libraryId))
+              throw new Error('Conflict ownership unavailable')
             let targetSongId = src.songId
             if (parentSong === undefined || parentSong.deletedAt !== null) {
               // Parent song was deleted remotely: create a standalone restored song + attach chart!
@@ -1888,7 +2148,9 @@ export async function resolveConflict(
               .equals(conflict.entityId)
               .toArray()
             for (const entry of entries) {
-              if (entry.deletedAt !== null) continue
+              if (!ownsRecord(entry, deps.session.libraryId) || entry.deletedAt !== null) continue
+              if (isolated.has(entityKey('setlistEntry', entry.id)))
+                throw new Error('Conflict ownership unavailable')
               const eBody = bodyOf('setlistEntry', entry)
               await putValidatedNewEntity('setlistEntry', newId(), {
                 ...eBody,
@@ -1901,6 +2163,8 @@ export async function resolveConflict(
           if (type === 'setlistEntry') {
             const src = parsedLocal.data as EntityBody<'setlistEntry'>
             const parentSetlist = await tables.setlists.get(src.setlistId)
+            if (parentSetlist !== undefined && !ownsRecord(parentSetlist, deps.session.libraryId))
+              throw new Error('Conflict ownership unavailable')
             let targetSetlistId = src.setlistId
             if (parentSetlist === undefined || parentSetlist.deletedAt !== null) {
               targetSetlistId = newId()
@@ -1917,7 +2181,10 @@ export async function resolveConflict(
             const siblings = await tables.setlistEntries
               .where('setlistId')
               .equals(targetSetlistId)
-              .filter((e: SetlistEntryRecord) => e.deletedAt === null)
+              .filter(
+                (e: SetlistEntryRecord) =>
+                  ownsRecord(e, deps.session.libraryId) && e.deletedAt === null,
+              )
               .toArray()
             const maxPos = siblings.reduce((m, e) => Math.max(m, e.position), -1)
             await putValidatedNewEntity('setlistEntry', newId(), {
@@ -1935,9 +2202,11 @@ export async function resolveConflict(
             await putValidatedNewEntity('tag', newTagId, { ...src, label })
             const links = await tables.songTags.where('tagId').equals(conflict.entityId).toArray()
             for (const link of links) {
-              if (link.deletedAt !== null) continue
+              if (!ownsRecord(link, deps.session.libraryId) || link.deletedAt !== null) continue
+              if (isolated.has(entityKey('songTag', link.id)))
+                throw new Error('Conflict ownership unavailable')
               const song = await tables.songs.get(link.songId)
-              if (song === undefined || song.deletedAt !== null) continue
+              if (song?.deletedAt !== null || !ownsRecord(song, deps.session.libraryId)) continue
               await putValidatedNewEntity('songTag', newId(), {
                 songId: link.songId,
                 tagId: newTagId,
@@ -1953,10 +2222,10 @@ export async function resolveConflict(
             tables.tags.get(src.tagId),
           ])
           if (
-            song === undefined ||
-            song.deletedAt !== null ||
-            tag === undefined ||
-            tag.deletedAt !== null
+            song?.deletedAt !== null ||
+            !ownsRecord(song, deps.session.libraryId) ||
+            tag?.deletedAt !== null ||
+            !ownsRecord(tag, deps.session.libraryId)
           ) {
             throw new ResolutionInvalid('songTag parents deleted')
           }
@@ -1987,14 +2256,14 @@ export async function resolveConflict(
             const parent = await tables.songs.get(
               (parsedRemote.data as EntityBody<'arrangement'>).songId,
             )
-            if (parent === undefined || parent.deletedAt !== null) {
+            if (parent?.deletedAt !== null || !ownsRecord(parent, deps.session.libraryId)) {
               throw new ResolutionInvalid('parent song deleted')
             }
           } else if (type === 'setlistEntry') {
             const parent = await tables.setlists.get(
               (parsedRemote.data as EntityBody<'setlistEntry'>).setlistId,
             )
-            if (parent === undefined || parent.deletedAt !== null) {
+            if (parent?.deletedAt !== null || !ownsRecord(parent, deps.session.libraryId)) {
               throw new ResolutionInvalid('parent setlist deleted')
             }
           } else if (type === 'songTag') {
@@ -2004,10 +2273,10 @@ export async function resolveConflict(
               tables.tags.get(body.tagId),
             ])
             if (
-              song === undefined ||
-              song.deletedAt !== null ||
-              tag === undefined ||
-              tag.deletedAt !== null
+              song?.deletedAt !== null ||
+              !ownsRecord(song, deps.session.libraryId) ||
+              tag?.deletedAt !== null ||
+              !ownsRecord(tag, deps.session.libraryId)
             ) {
               throw new ResolutionInvalid('parent deleted')
             }
@@ -2108,10 +2377,7 @@ export async function resolveConflict(
   }
 
   try {
-    const locks = deps.access.locks
-    return locks === undefined
-      ? await work()
-      : await locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work)
+    return await resolveReviewedConflict(deps, { ...input, copySuffix: suffix }, now, legacy)
   } catch (error: unknown) {
     if (error instanceof ResolutionChanged) return { kind: 'changed' }
     if (error instanceof ResolutionInvalid) return { kind: 'invalid' }
@@ -2130,13 +2396,16 @@ export async function retryFailedOutbox(
   const newId = deps.newId ?? (() => crypto.randomUUID())
   const work = async (): Promise<WriteResult<number>> => {
     const db = await checkIdentity(deps.access, deps.session)
+    if (isReplica(db)) return { kind: 'changed' }
     const tables = libraryTables(db)
     const targetSet = opIds !== undefined ? new Set(opIds) : null
-    const count = await db.transaction('rw', tables.outbox, async () => {
+    const count = await db.transaction('rw', ownershipTables(db), async () => {
+      await requireEnrollment(db, deps.session)
       const rows = await tables.outbox.toArray()
+      const isolated = await readIsolatedKeys(db, deps.session, rows)
       let reset = 0
       for (const row of rows) {
-        if (row.seq === undefined) continue
+        if (row.seq === undefined || isolated.has(entityKey(row.entityType, row.entityId))) continue
         if (row.status !== 'failed' || row.lastErrorCode === 'CONFLICT') continue
         if (targetSet !== null && !targetSet.has(row.opId)) continue
         await tables.outbox.update(row.seq, {
@@ -2171,37 +2440,46 @@ export async function retryFailedOutbox(
  */
 export async function discardFailedOutbox(
   deps: SyncActionDeps,
-  opIds?: readonly string[],
+  reviewed: ReadonlyMap<string, string>,
 ): Promise<WriteResult<number>> {
   const now = (deps.now ?? Date.now)()
   const work = async (): Promise<WriteResult<number>> => {
     const db = await checkIdentity(deps.access, deps.session)
+    if (isReplica(db)) return { kind: 'changed' }
     const tables = libraryTables(db)
     const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
-    const targetSet = opIds !== undefined ? new Set(opIds) : null
     const count = await db.transaction(
       'rw',
       [...entityTables, tables.outbox, tables.conflicts, tables.meta],
-      async () => {
+      async (transaction) => {
         const rows = await tables.outbox.orderBy('seq').toArray()
-        const meta = await readSyncMetaInTx(db)
+        const meta = await readSyncMetaInTx(db, deps.session)
+        if (meta === null) throw new Error('Sync ownership unavailable')
+        const isolated = await readIsolatedKeys(db, deps.session, rows)
         const discarded = new Set(meta.discardedKeys)
         let needsResync = meta.resyncRequired
         const targets: OutboxEntry[] = []
 
         for (const row of rows) {
-          if (row.seq === undefined) continue
+          if (row.seq === undefined || isolated.has(entityKey(row.entityType, row.entityId)))
+            continue
           if (row.status !== 'failed' || row.lastErrorCode === 'CONFLICT') continue
-          if (targetSet !== null && !targetSet.has(row.opId)) continue
+          const expected = reviewed.get(row.opId)
+          if (expected === undefined) continue
+          if (expected !== (await discardFingerprintInTx(transaction, deps.session, row, isolated)))
+            throw new ResolutionChanged()
           targets.push(row)
         }
+        if (targets.length !== reviewed.size) throw new ResolutionChanged()
 
         const clearEntityWork = async (t: EntityType, id: string): Promise<void> => {
+          if (isolated.has(entityKey(t, id))) throw new Error('Sync ownership unavailable')
           const outRows = await tables.outbox
             .where('[entityType+entityId]')
             .equals([t, id])
             .toArray()
           for (const outRow of outRows) {
+            if (!ownsEntry(outRow, deps.session)) throw new ResolutionChanged()
             if (outRow.seq !== undefined) await tables.outbox.delete(outRow.seq)
           }
           const cRows = await tables.conflicts
@@ -2209,7 +2487,7 @@ export async function discardFailedOutbox(
             .equals([t, id])
             .toArray()
           for (const cRow of cRows) {
-            if (cRow.status === 'open') {
+            if (cRow.libraryId === deps.session.libraryId && cRow.status === 'open') {
               await tables.conflicts.put({ ...cRow, status: 'resolved' })
             }
           }
@@ -2218,6 +2496,8 @@ export async function discardFailedOutbox(
         const tombstoneLocalAndChildren = async (t: EntityType, id: string): Promise<void> => {
           const tTable = db.table<RecordOfType[typeof t], string>(TABLE_OF[t])
           const rec = await tTable.get(id)
+          if (rec !== undefined && !ownsRecord(rec, deps.session.libraryId))
+            throw new ResolutionChanged()
           if (rec !== undefined && rec.deletedAt === null) {
             const tomb = { ...rec, deletedAt: now, updatedAt: now, localRev: localRevOf(rec) + 1 }
             await tTable.put(tomb)
@@ -2229,6 +2509,7 @@ export async function discardFailedOutbox(
             childType: K,
             child: RecordOfType[K],
           ): Promise<void> => {
+            if (!ownsRecord(child, deps.session.libraryId)) return
             if (child.deletedAt === null) {
               await db.table<RecordOfType[K], string>(TABLE_OF[childType]).put({
                 ...child,
@@ -2271,7 +2552,7 @@ export async function discardFailedOutbox(
         }
 
         if (targets.length > 0) {
-          await writeSyncMetaInTx(db, deps.session.libraryId, {
+          await writeSyncMetaInTx(db, deps.session, {
             discardedKeys: [...discarded],
             resyncRequired: needsResync,
           })
@@ -2287,6 +2568,11 @@ export async function discardFailedOutbox(
       ? await work()
       : await locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work)
   } catch (error: unknown) {
+    if (
+      error instanceof ResolutionChanged ||
+      (error as { inner?: unknown } | null)?.inner instanceof ResolutionChanged
+    )
+      return { kind: 'changed' }
     return failureOf(error)
   }
 }

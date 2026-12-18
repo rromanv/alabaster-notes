@@ -285,6 +285,36 @@ describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
     return must(document.querySelector('[data-testid="switch-dialog"]'))
   }
 
+  it('prepares comparison-only switch consent without an open editor (I8-3)', async () => {
+    app = await libraryApp([song(1)])
+    await tables().conflicts.add({
+      id: crypto.randomUUID(),
+      libraryId: ALICE.library,
+      entityType: 'tag',
+      entityId: crypto.randomUUID(),
+      status: 'open',
+      baseRevision: 1,
+      local: { label: 'Shelf' },
+      remote: { label: 'Box' },
+      createdAt: 1,
+    })
+    const current = app
+    const dialog = await openSwitch(() => {
+      current.account.outbox = 0
+    })
+    await vi.waitFor(() => {
+      expect(dialog.textContent).toContain(
+        format('account.switch.unsynced', { owner: ALICE.email }),
+      )
+      expect(dialog.querySelector('[data-testid="switch-checking"]')).toBeNull()
+    })
+    expect(dialog.textContent).not.toContain('Shelf')
+    expect(dialog.querySelector('[data-testid="export-panel"]')).not.toBeNull()
+    expect(labelsOf(dialog)).toContain(t('account.switch.backupOptional'))
+    expect(labelsOf(dialog)).toContain(t('export.songsFirst'))
+    expect(dialog.textContent).toContain(t('export.notBackup'))
+  })
+
   it('an unreadable songbook says its edits can’t be checked and offers Try Again, not Switch', async () => {
     app = await libraryApp([song(1)])
     app.readiness.libraryStorage = 'unavailable'
@@ -305,10 +335,14 @@ describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
     )
     app.account.outbox = 1
     await app.settle()
+    await vi.waitFor(() => {
+      expect(dialog.querySelector('[data-testid="switch-checking"]')).toBeNull()
+    })
     expect(dialog.textContent).not.toContain(
       format('account.switch.unsynced', { owner: ALICE.email }),
     )
-    expect(dialog.querySelector('[data-testid="export-panel"]')).toBeNull()
+    expect(labelsOf(dialog)).not.toContain(t('export.songsFirst'))
+    expect(labelsOf(dialog)).toContain(t('account.switch.backupOptional'))
   })
 
   function labelsOf(dialog: Element): string[] {
@@ -343,6 +377,7 @@ describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
       ALICE.id,
       must(app.account.profile).libraryId,
       expect.any(Function),
+      expect.stringMatching(/^[a-f0-9]{64}$/),
     )
     const reopened = must(document.querySelector('[data-testid="switch-dialog"]'))
     expect(reopened.textContent).toContain(
@@ -386,7 +421,21 @@ describe('the switch dialog confirms what it showed (F7, MR A1)', () => {
   it('a count that changed before the switch reopens with the new warning and the export offer', async () => {
     app = await libraryApp([song(1)])
     const current = app
-    vi.spyOn(current.account, 'switchAccount').mockImplementationOnce(() => {
+    vi.spyOn(current.account, 'switchAccount').mockImplementationOnce(async () => {
+      await tables().outbox.bulkAdd(
+        [1, 2].map((createdAt) => ({
+          userId: ALICE.id,
+          libraryId: ALICE.library,
+          opId: crypto.randomUUID(),
+          entityType: 'tag',
+          entityId: crypto.randomUUID(),
+          baseRevision: null,
+          mutation: { op: 'put', body: { label: `Box ${createdAt}` } },
+          status: 'pending' as const,
+          attempts: 0,
+          createdAt,
+        })),
+      )
       current.account.outbox = 2
       return Promise.resolve('ask-again')
     })

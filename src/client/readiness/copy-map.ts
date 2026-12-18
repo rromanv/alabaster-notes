@@ -185,6 +185,12 @@ export function songbookEntry(
   if (account.pendingDeletion === true) {
     return { body: 'account.pendingDeletion', action: 'retry-removal' }
   }
+  if (account.bootstrap === 'occupied-unverified') {
+    return {
+      body: 'enroll.occupiedUnverified',
+      ...(online ? { action: 'try-again' as const } : {}),
+    }
+  }
   if (library === 'absent' && account.enrollmentPaused === true) {
     return { body: 'account.removedPaused', ...signInWhen(online) }
   }
@@ -222,7 +228,7 @@ export function songbookEntry(
       'storage-full': { body: 'enroll.storageFull', action: 'try-again' },
       failed: { body: 'enroll.failed', action: 'try-again' },
       idle: null,
-    } satisfies Record<BootstrapState, CopyEntry | null>
+    } satisfies Record<Exclude<BootstrapState, 'occupied-unverified'>, CopyEntry | null>
   )[account.bootstrap]
   if (bootstrapEntry !== null) return bootstrapEntry
   if (account.session === 'unreachable') return { body: 'enroll.unreachable', action: 'try-again' }

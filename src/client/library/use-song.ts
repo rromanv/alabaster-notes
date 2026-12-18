@@ -21,7 +21,7 @@ export function useSongDetail(songId: Ref<string>): Ref<SongDetail | undefined> 
     const id = songId.value
     observer = observe(
       () => access.library(),
-      readSongDetail(id),
+      readSongDetail(id, library.session),
       (value) => {
         // Only a completed read confirms deletion, including while editing or printing.
         if (value.song === null) forgetMissingResult(id)

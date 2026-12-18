@@ -23,7 +23,8 @@ let proxy: AccessProxy
 let profile: string
 let session: AppSession | undefined
 
-test.beforeAll(async () => {
+// An import may sync before its browser closes. Each profile needs its own seeded server too.
+test.beforeEach(async () => {
   dev = await startWranglerDev({
     name: 'g1-ocr',
     env: 'production',
@@ -32,23 +33,19 @@ test.beforeAll(async () => {
     seeds: ['tests/fixtures/d1/seed-content.sql'],
   })
   proxy = await AccessProxy.start(dev.origin)
-})
-
-test.afterAll(async () => {
-  await proxy.stop()
-  await dev.stop()
-})
-
-test.beforeEach(async () => {
   proxy.mode = signedIn('alice')
-  proxy.log.length = 0
   profile = await newProfile()
 })
 
 test.afterEach(async () => {
-  await session?.close()
-  session = undefined
-  await removeProfile(profile)
+  try {
+    await session?.close()
+    session = undefined
+    await removeProfile(profile)
+  } finally {
+    await proxy.stop()
+    await dev.stop()
+  }
 })
 
 /** Builds a valid minimal PDF-1.4 document with selectable chords-over-lyrics text. */

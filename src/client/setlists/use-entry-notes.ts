@@ -10,6 +10,7 @@ import {
 import type { SetlistDetail } from '@/db/library/live'
 import type { WriteDeps } from '@/db/library/operations'
 import { entryNotesVersion, saveEntryNotes } from '@/db/library/setlist-operations'
+import { formOrigin } from '@/editor/form-origin'
 import { registerDirtyForm } from '@/editor/unsaved'
 import { useReadinessStore } from '@/stores/readiness'
 
@@ -23,7 +24,10 @@ export function useEntryNotes(
 ) {
   const router = useRouter()
   const readiness = useReadinessStore()
-  const notes = shallowReactive(new Map<string, EntryNotes & { title: string; number: number }>())
+  const notes = shallowReactive(
+    new Map<string, EntryNotes & { title: string; number: number; orphaned: boolean }>(),
+  )
+  let owns: ReturnType<typeof formOrigin> = null
   const dirty = computed(() => [...notes.values()].some((cue) => cue.state.dirty))
   const rows = computed(() =>
     (detail.value?.entries ?? []).map((item) => {
@@ -85,12 +89,14 @@ export function useEntryNotes(
   function reset(): void {
     for (const cue of notes.values()) cue.dispose()
     notes.clear()
+    owns = null
   }
   watch(setlistId, reset, { flush: 'sync' })
   watch(
     detail,
     (next) => {
       if (!next) return
+      if (next.entries.length) owns ??= formOrigin(deps())
       const present = new Set<string>()
       for (const [index, { entry, song }] of next.entries.entries()) {
         const { id, setlistId: parent, libraryId } = entry
@@ -98,6 +104,7 @@ export function useEntryNotes(
         present.add(id)
         const existing = notes.get(id)
         if (existing) {
+          existing.orphaned = false
           existing.title = title
           existing.number = index + 1
           existing.observe(entryNotesVersion(entry))
@@ -110,10 +117,61 @@ export function useEntryNotes(
           }
           return saveEntryNotes(owner, { setlistId: parent, entryId: id, base, text })
         })
-        notes.set(id, { ...cue, title, number: index + 1 })
+        // The collection outlives the row when an entry disappears. Register the
+        // controller once and retain its original base, including before IME commit.
+        const origin = owns
+        const item = shallowReactive({
+          ...cue,
+          title,
+          number: index + 1,
+          orphaned: false,
+          dispose() {
+            unregister()
+            cue.dispose()
+          },
+        })
+        const unregister = registerDirtyForm(
+          () => cue.state.dirty,
+          () => [cue.snapshot(), item.orphaned, item.title, item.number, detail.value?.incomplete],
+          () =>
+            origin
+              ? {
+                  owns: origin,
+                  read: () => {
+                    const { base, stored, entered, conflict, composition, saving } = cue.snapshot()
+                    if (
+                      saving ||
+                      !detail.value ||
+                      detail.value.incomplete ||
+                      deps()?.session.libraryId !== libraryId ||
+                      parent !== setlistId.value ||
+                      base.body?.setlistId !== parent ||
+                      stored.body?.setlistId !== parent ||
+                      stored.rev < base.rev
+                    )
+                      return null
+                    return {
+                      kind: 'entry-notes',
+                      id,
+                      base: { version: base.rev, body: base.body },
+                      stored: { version: stored.rev, body: stored.body },
+                      entered,
+                      composition,
+                      conflict,
+                      orphaned: item.orphaned,
+                      title: item.title,
+                      number: item.number,
+                    }
+                  },
+                }
+              : null,
+        )
+        notes.set(id, item)
       }
       for (const [id, cue] of notes) {
-        if (!present.has(id) && !cue.state.dirty) {
+        if (present.has(id)) continue
+        if (cue.state.dirty) cue.orphaned = true
+        else {
           cue.dispose()
           notes.delete(id)
         }
@@ -142,6 +200,8 @@ export function useEntryNotes(
     const row = rows.value.find(({ cue }) => cue.state.dirty)
     if (row) {
       row.cue.focus()
+    } else if (detail.value?.incomplete) {
+      document.getElementById('setlist-launch-notice')?.focus()
     } else if (orphans.value[0]) {
       document.getElementById(`orphan-${orphans.value[0][0]}`)?.focus()
     }
@@ -238,7 +298,6 @@ export function useEntryNotes(
       release(to)
     }),
   )
-  onScopeDispose(registerDirtyForm(() => dirty.value))
   useEventListener(window, 'beforeunload', (event) => {
     if (dirty.value) event.preventDefault()
   })

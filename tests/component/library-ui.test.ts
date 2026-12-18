@@ -1,6 +1,7 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setActiveLocale, t as localized } from '@/copy'
 import { format, t } from '@/copy/en'
 import { libraryTables } from '@/db/records'
 import { noticeLabel } from '@/legal/label'
@@ -14,6 +15,7 @@ let app: LibraryApp | null = null
 afterEach(() => {
   app?.close()
   app = null
+  setActiveLocale('en')
   document.body.innerHTML = ''
 })
 
@@ -53,6 +55,28 @@ const LIBRARY = [
 ]
 
 describe('Library', () => {
+  it.each(['en', 'es'] as const)(
+    'does not report a failed save for an unverified catalog read in %s',
+    async (locale) => {
+      app = await libraryApp([], '/settings/catalog-audit')
+      setActiveLocale(locale)
+      const { meta } = tables()
+      const record = await meta.get('bootstrap')
+      if (!record) throw new Error('Expected enrollment')
+      await meta.put({ ...record, libraryId: BOB.library })
+      await vi.waitFor(() => {
+        expect(text()).toContain(localized('perform.notReady'))
+      })
+      expect(text()).not.toContain(localized('song.actionFailed'))
+      expect(text()).not.toContain(localized('storage.unavailable'))
+      expect(app.wrapper.find('[data-testid="audit-all-clear"]').exists()).toBe(false)
+      await meta.put(record)
+      await vi.waitFor(() => {
+        expect(text()).toContain(localized('audit.allClearTitle'))
+      })
+    },
+  )
+
   it('lists songs with their count, artist and key, and searches lyrics without accents', async () => {
     app = await libraryApp(LIBRARY)
     expect(app.wrapper.get('[data-testid="song-count"]').text()).toBe(
@@ -668,9 +692,104 @@ describe('the switch dialog after a B2 write (PLAN §11, AM16)', () => {
     expect(panel?.dataset.state).toBe('nothing')
     expect(dialog.textContent).toContain(t('export.nothing'))
   })
+
+  it.each(['song', 'arrangement'] as const)(
+    'distinguishes a blocked switch archive (%s) from a genuinely chartless library',
+    async (type) => {
+      const item = chart(1, 1, '')
+      app = await libraryApp([song(1, { title: 'Local item' }), item])
+      await app.wrapper.get('[data-testid="song-row"] [aria-pressed]').trigger('click')
+      const { arrangements, outbox } = tables()
+      await app.settle()
+      const dialog = await openSwitch()
+      const row = (await outbox.toArray()).find((entry) => entry.entityType === 'song')
+      if (!row?.seq) throw new Error('Missing pending edit')
+      if (type === 'song') await outbox.update(row.seq, { userId: BOB.id })
+      else await arrangements.update(item.id, { libraryId: BOB.library })
+      const before = await outbox.toArray()
+      const panel = dialog.querySelector<HTMLElement>('[data-testid="export-panel"]')
+      if (!panel) throw new Error('Missing switch export')
+      panel.querySelector('button')?.click()
+      await vi.waitFor(() => {
+        expect(panel.dataset.state).toBe('failed')
+      })
+      expect(panel.textContent).toContain(t('export.failed'))
+      expect(panel.textContent).not.toContain(t('export.nothing'))
+      expect(await outbox.toArray()).toEqual(before)
+      if (type === 'song') await outbox.update(row.seq, { userId: ALICE.id })
+      else await arrangements.update(item.id, { libraryId: ALICE.library })
+      panel.querySelector('button')?.click()
+      await vi.waitFor(() => {
+        expect(panel.dataset.state).toBe('ready')
+      })
+    },
+  )
 })
 
 describe('notices and edited text after a later change', () => {
+  it.each(['single', 'form', 'cached'])(
+    'refuses disputed %s output, retaining the original draft (I8-6)',
+    async (surface) => {
+      const item = chart(1, 1, 'Private contents')
+      const id = songId(1)
+      app = await libraryApp(
+        [song(1, { title: 'Inventory' }), item],
+        `/songs/${id}${surface === 'form' ? '/edit' : ''}`,
+      )
+      const download = await import('@/export/download')
+      const save = vi.spyOn(download, 'saveFile').mockImplementation(() => undefined)
+      const panel = () => document.querySelector<HTMLElement>('[data-testid="export-panel"]')
+      try {
+        if (surface === 'form') await type('input[name="alternateTitle"]', 'Keep this')
+        if (surface === 'cached') {
+          await chooseSongAction(t('export.plainText'))
+          await vi.waitFor(() => {
+            expect(panel()?.dataset.state).toBe('ready')
+          })
+        }
+        const { outbox } = tables()
+        const seq = await outbox.add({
+          ...app.enrolled.session,
+          userId: BOB.id,
+          opId: crypto.randomUUID(),
+          entityType: 'arrangement',
+          entityId: item.id,
+          mutation: { op: 'delete' },
+          baseRevision: 1,
+          attempts: 0,
+          createdAt: 1,
+          status: 'pending',
+        })
+        if (surface === 'form') {
+          await button(t('action.exportCopy'))?.trigger('click')
+        } else if (surface === 'cached') {
+          panel()?.querySelector('button')?.click()
+        } else await chooseSongAction(t('export.chordpro'))
+        await vi.waitFor(() => {
+          expect(text()).toContain(
+            t(surface === 'cached' ? 'export.revalidationFailed' : 'export.failed'),
+          )
+        })
+        expect(save).not.toHaveBeenCalled()
+        await outbox.update(seq, { userId: ALICE.id })
+        if (surface === 'form') {
+          await button(t('action.exportCopy'))?.trigger('click')
+          await vi.waitFor(() => {
+            expect(save).toHaveBeenCalledOnce()
+          })
+          expect(await save.mock.calls[0]?.[0].blob.text()).toContain('Keep this')
+        } else {
+          await chooseSongAction(t('export.chordpro'))
+          await vi.waitFor(() => {
+            expect(panel()?.dataset.state).toBe('ready')
+          })
+        }
+      } finally {
+        save.mockRestore()
+      }
+    },
+  )
+
   it('shows only the deletion notice when a failed save is followed by a deletion', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(1)}/edit`)
     await type('input[name="alternateTitle"]', 'Mine')
@@ -719,6 +838,56 @@ describe('notices and edited text after a later change', () => {
 })
 
 describe('batch export', () => {
+  it.each(['en', 'es'] as const)(
+    'does not label isolated files as missing charts in %s',
+    async (locale) => {
+      const item = chart(1, 1, '')
+      app = await libraryApp([
+        song(1, { title: 'First item' }),
+        item,
+        song(2, { title: 'Other item' }),
+        chart(2, 2, ''),
+      ])
+      setActiveLocale(locale)
+      await app.settle()
+      await button(localized('library.select'))?.trigger('click')
+      const rows = app.wrapper.findAll('[data-testid="song-row"]')
+      const box = (index: number) =>
+        rows.find((row) => row.attributes('data-song') === songId(index))?.get('[role="checkbox"]')
+      await box(1)?.trigger('click')
+      const { outbox } = tables()
+      await outbox.add({
+        ...app.enrolled.session,
+        userId: BOB.id,
+        opId: crypto.randomUUID(),
+        entityType: 'arrangement',
+        entityId: item.id,
+        baseRevision: 1,
+        status: 'pending',
+        attempts: 0,
+        createdAt: 1,
+        mutation: { op: 'delete' },
+      })
+      const prepare = async (state: string) => {
+        const panel = app?.wrapper.get('[data-testid="batch-export"] [data-testid="export-panel"]')
+        await panel?.get('button').trigger('click')
+        await vi.waitFor(() => {
+          expect(panel?.attributes('data-state')).toBe(state)
+        })
+      }
+      await prepare('failed')
+      expect(text()).toContain(localized('export.failed'))
+      expect(text()).not.toContain(localized('export.nothing'))
+      await box(2)?.trigger('click')
+      await prepare('failed')
+      expect(text()).toContain(localized('export.failed'))
+      expect(app.wrapper.get('[data-testid="batch-export"]').text()).not.toContain('First item')
+      expect(await outbox.count()).toBe(1)
+      await box(1)?.trigger('click')
+      await prepare('ready')
+    },
+  )
+
   it('drops the “left out” line when the selection changes', async () => {
     app = await libraryApp(LIBRARY, '/library')
     await button(t('library.select'))?.trigger('click')
@@ -771,8 +940,8 @@ describe('changes made while an earlier one is pending', () => {
       chart(1, 1, '{title: Has chart}\n[G]One'),
       song(2, { title: 'No chart' }),
     ])
-    const library = app.library
-    const read = library.arrangementsOf.bind(library)
+    const live = await import('@/db/library/live')
+    const read = live.readSongExport
     let release: () => void = () => undefined
     const held = new Promise<void>((resolve) => {
       release = resolve
@@ -781,11 +950,11 @@ describe('changes made while an earlier one is pending', () => {
     const reading = new Promise<void>((resolve) => {
       started = resolve
     })
-    library.arrangementsOf = async (ids) => {
+    const delayed = vi.spyOn(live, 'readSongExport').mockImplementationOnce(async (...args) => {
       started()
       await held
-      return read(ids)
-    }
+      return read(...args)
+    })
     await button(t('library.select'))?.trigger('click')
     await app.settle()
     const box = (title: string) =>
@@ -801,6 +970,8 @@ describe('changes made while an earlier one is pending', () => {
     await box('No chart')?.trigger('click')
     await app.settle()
     release()
+    await delayed.mock.results[0]?.value
+    delayed.mockRestore()
     await app.settle()
     expect(text()).not.toContain(format('export.leftOut', { titles: 'No chart' }))
   })

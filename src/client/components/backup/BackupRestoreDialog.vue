@@ -3,13 +3,12 @@ import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from
 
 import {
   buildBackupRestorePlan,
-  previewBackupRestore,
   type BackupConflictStrategy,
   type BackupRestoreMode,
   type BackupRestoreOptions,
-  type BackupRestorePreview,
 } from '@/backup/plan'
 import type { ParsedBackup } from '@/backup/schema'
+import { backupErrorCopy, useBackupExport } from '@/backup/use-backup-export'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import { Alert } from '@/components/ui/alert'
@@ -29,26 +28,20 @@ import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, formatDateTime, t } from '@/copy'
 import { restoreBackup } from '@/db/library/backup-operations'
-import {
-  readBackupRestoreSnapshot,
-  readFullBackupSnapshot,
-  type BackupRestoreSnapshot,
-} from '@/db/library/live'
-import { writePreference } from '@/db/library/preferences'
-import { snapshotUnresolvedDrafts } from '@/editor/unsaved'
-import type { PreparedFile } from '@/export/download'
+import { readBackupRestoreSnapshot, type BackupRestoreSnapshot } from '@/db/library/live'
+import { ACCOUNT_LOCK } from '@/db/library/access'
+import { checkIdentity } from '@/db/library/writes'
 import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
 import { useAccountStore } from '@/stores/account'
-import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 
 const MAX_CONFLICT_ITEMS_SHOWN = 5
 
 const open = defineModel<boolean>('open', { required: true })
-const emit = defineEmits<{ restored: [] }>()
+const emit = defineEmits<{ restored: [withEvidence: boolean] }>()
 
-const library = useLibraryStore()
+const { ownerKey, partial, prepareBackup, onBackupHanded, resetCoverage } = useBackupExport()
 const account = useAccountStore()
 const readiness = useReadinessStore()
 const owner = useOwnerSession()
@@ -66,12 +59,6 @@ const includeUnresolvedEdits = ref(false)
 const showAllConflicts = ref(false)
 let readGeneration = 0
 let previewOwnerKey: string | null = null
-let backupExportSession: { readonly userId: string; readonly libraryId: string } | null = null
-
-const ownerKey = computed(() => {
-  const session = library.session
-  return session === null ? null : `${session.userId}:${session.libraryId}`
-})
 
 const options = computed<BackupRestoreOptions>(() => ({
   mode: mode.value,
@@ -82,10 +69,11 @@ const options = computed<BackupRestoreOptions>(() => ({
   draftSuffix: t('backup.draftSuffix'),
 }))
 
-const preview = computed<BackupRestorePreview | null>(() => {
+const reviewed = computed(() => {
   if (parsed.value === null || snapshot.value === null) return null
-  return previewBackupRestore(parsed.value, snapshot.value, options.value)
+  return buildBackupRestorePlan(parsed.value, snapshot.value, options.value)
 })
+const preview = computed(() => reviewed.value?.preview ?? null)
 
 const formattedExportDate = computed(() => {
   const raw = preview.value?.exportedAt
@@ -130,10 +118,18 @@ const visibleConflictItems = computed(() => {
   const all = preview.value?.conflicts.items ?? []
   return showAllConflicts.value ? all : all.slice(0, MAX_CONFLICT_ITEMS_SHOWN)
 })
+const noChanges = computed(() => {
+  const { added, updated, removed } = effectTotals.value
+  const plan = reviewed.value
+  return (
+    plan !== null && !added && !updated && !removed && !plan.preferences && !plan.evidence?.length
+  )
+})
 const totalConflictItems = computed(() => preview.value?.conflicts.items.length ?? 0)
 const hasOverflowConflicts = computed(() => totalConflictItems.value > MAX_CONFLICT_ITEMS_SHOWN)
 
 function reset(): void {
+  resetCoverage()
   readGeneration += 1
   previewOwnerKey = null
   reading.value = false
@@ -147,6 +143,8 @@ function reset(): void {
   includeUnresolvedEdits.value = false
   showAllConflicts.value = false
 }
+
+watch(ownerKey, reset)
 
 let releaseSyncPause: (() => void) | null = null
 watch(
@@ -190,26 +188,26 @@ function mapBackupError(error: unknown): string {
   return t('backup.restoreRejected')
 }
 
-function backupErrorCopy(error: unknown): string {
-  if (
-    error !== null &&
-    typeof error === 'object' &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'draftTooLarge'
-  ) {
-    return t('backup.error.draftTooLarge')
-  }
-  return t('backup.creationFailed')
-}
-
 async function readLocalSnapshot(gen: number): Promise<boolean> {
   const originOwner = ownerKey.value
-  const db = library.access()?.library()?.db ?? null
-  if (db === null || originOwner === null) {
+  const deps = owner.deps()
+  previewOwnerKey = null
+  snapshot.value = null
+  if (deps === null || originOwner === null) {
     errorText.value = t('backup.restoreRejected')
     return false
   }
-  const snap = await readBackupRestoreSnapshot(db)
+  const { access, session } = deps
+  const read = async () => {
+    const db = await checkIdentity(access, session)
+    const result = await readBackupRestoreSnapshot(db, session)
+    if (access.library()?.db !== db) throw new Error('Restore storage changed')
+    return result
+  }
+  const snap =
+    access.locks === undefined
+      ? await read()
+      : await access.locks.request(ACCOUNT_LOCK, { mode: 'shared' }, read)
   if (gen !== readGeneration || ownerKey.value !== originOwner) return false
   snapshot.value = snap
   previewOwnerKey = originOwner
@@ -246,44 +244,10 @@ async function onFileChange(event: Event): Promise<void> {
 
 function onModeChange(value: unknown): void {
   if (readiness.resuming) return
+  if (value === 'replace' && snapshot.value?.fresh && !parsed.value?.recovery) return
   if (value === 'merge' || value === 'replace') {
     mode.value = value
   }
-}
-
-async function prepareBackupBeforeReplace(): Promise<PreparedFile | null> {
-  if (readiness.resuming) return null
-  const access = library.access()
-  const session = library.session
-  if (access === null || session === null) return null
-  backupExportSession = { userId: session.userId, libraryId: session.libraryId }
-  const [{ exportFullBackup }, full] = await Promise.all([
-    import('@/backup/archive'),
-    readFullBackupSnapshot(access, session),
-  ])
-  const result = await exportFullBackup(full, {
-    fallbackName: t('name.untitled'),
-    appVersion: __APP_VERSION__,
-    unresolvedDrafts: snapshotUnresolvedDrafts(session),
-    draftSuffix: t('backup.draftSuffix'),
-  })
-  return result.file
-}
-
-async function onReplaceBackupHanded(): Promise<void> {
-  if (readiness.resuming) return
-  const access = library.access()
-  const session = library.session
-  if (
-    access === null ||
-    session === null ||
-    backupExportSession === null ||
-    backupExportSession.userId !== session.userId ||
-    backupExportSession.libraryId !== session.libraryId
-  ) {
-    return
-  }
-  await writePreference(access, session, 'backup.lastExportedAt', Date.now())
 }
 
 async function onCommit(): Promise<void> {
@@ -305,17 +269,32 @@ async function onCommit(): Promise<void> {
   committing.value = true
   errorText.value = null
   try {
-    const plan = buildBackupRestorePlan(parsed.value, snapshot.value, options.value)
+    const plan = reviewed.value
+    if (!plan || plan.tagBlocked) return
+    if (noChanges.value) {
+      open.value = false
+      return
+    }
     const result = await restoreBackup(deps, plan)
     if (gen !== readGeneration) return
     if (result.kind === 'ok') {
-      emit('restored')
+      emit('restored', !!plan.evidence?.length)
       open.value = false
       return
     }
     if (result.kind === 'changed') {
+      if (result.reason !== 'pending-child') {
+        mode.value = 'merge'
+        conflictStrategy.value = 'keep-both'
+        restorePreferences.value = false
+        includeUnresolvedEdits.value = false
+      }
       if (await readLocalSnapshot(gen)) {
-        errorText.value = t('backup.restore.stalePreview')
+        errorText.value = t(
+          result.reason === 'pending-child'
+            ? 'backup.restoreRejected'
+            : 'backup.restore.stalePreview',
+        )
       }
       return
     }
@@ -374,7 +353,7 @@ async function onCommit(): Promise<void> {
 
         <LiveRegion
           role="alert"
-          :text="errorText"
+          :text="errorText ?? (reviewed?.tagBlocked ? t('backup.restoreRejected') : null)"
           :class="
             errorText
               ? 'rounded-lg border border-destructive/50 bg-card p-3 text-sm leading-relaxed'
@@ -419,7 +398,11 @@ async function onCommit(): Promise<void> {
               <ToggleGroupItem value="merge" data-testid="backup-mode-merge">
                 {{ t('backup.restore.mode.merge') }}
               </ToggleGroupItem>
-              <ToggleGroupItem value="replace" data-testid="backup-mode-replace">
+              <ToggleGroupItem
+                v-if="!snapshot?.fresh || parsed?.recovery"
+                value="replace"
+                data-testid="backup-mode-replace"
+              >
                 {{ t('backup.restore.mode.replace') }}
               </ToggleGroupItem>
             </ToggleGroup>
@@ -449,13 +432,26 @@ async function onCommit(): Promise<void> {
                   : format('backup.restore.replaceUnsynced.other', { count: account.outbox })
               }}
             </p>
+            <p
+              v-if="partial || snapshot?.partialBackup"
+              data-testid="replace-partial-backup"
+              class="text-sm leading-relaxed"
+            >
+              {{ t('backup.partialReplace') }}
+            </p>
             <ExportPanel
-              :label="t('action.exportBackupFirst')"
-              :prepare="prepareBackupBeforeReplace"
+              :label="
+                t(
+                  partial || snapshot?.partialBackup
+                    ? 'backup.partialFirst'
+                    : 'action.exportBackupFirst',
+                )
+              "
+              :prepare="prepareBackup"
               :owner-key="ownerKey"
               :error-copy="backupErrorCopy"
               :disabled="readiness.resuming"
-              @handed="onReplaceBackupHanded"
+              @handed="onBackupHanded"
             />
           </Alert>
 
@@ -592,14 +588,18 @@ async function onCommit(): Promise<void> {
         <Button
           v-if="preview !== null"
           :variant="isReplaceDestructive ? 'destructive' : 'default'"
-          :disabled="committing || reading || readiness.resuming"
+          :disabled="committing || reading || readiness.resuming || reviewed?.tagBlocked"
           :aria-busy="committing ? 'true' : undefined"
           data-testid="backup-restore-confirm"
           @click="onCommit"
         >
           <Spinner v-if="committing" />
           {{
-            isReplaceDestructive ? t('backup.restore.confirmReplace') : t('backup.restore.confirm')
+            noChanges
+              ? t('action.done')
+              : isReplaceDestructive
+                ? t('backup.restore.confirmReplace')
+                : t('backup.restore.confirm')
           }}
         </Button>
       </DialogFooter>

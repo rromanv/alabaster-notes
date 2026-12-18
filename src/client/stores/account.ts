@@ -32,6 +32,7 @@ export interface AccountServices {
     shownFrom: string | null,
     shownLibrary: string | null,
     stillAsShown: () => Promise<boolean>,
+    token: string,
   ): Promise<SwitchOutcome>
   /** Destructive local device removal guarded by Web Locks and outbox-token verification. */
   removeLocalData(
@@ -89,6 +90,8 @@ export const useAccountStore = defineStore('account', () => {
   // Incremental sync & conflict recovery signals (C3 PLAN.md §3.3, AM15b).
   const syncPhase = ref<SyncPhase>('idle')
   const syncError = ref<SyncErrorReason>(null)
+  const isolatedWork = ref(false)
+  const ownershipStopped = ref(false)
   const syncRetryAfterAt = ref<number | null>(null)
   const retryCoolingDown = ref(false)
   const lastSyncedAt = ref<number | null>(null)
@@ -102,6 +105,20 @@ export const useAccountStore = defineStore('account', () => {
   const focusedConflictId = ref<string | null>(null)
   /** Always-mounted global status announcement for completed conflict resolution (Neon R1 NB). */
   const syncAnnouncement = ref<string | null>(null)
+  let announcementGeneration = 0
+  watch(
+    [
+      () => profile.value?.userId,
+      () => profile.value?.libraryId,
+      () => bootstrap.value === 'occupied-unverified',
+    ],
+    () => {
+      announcementGeneration++
+      syncAnnouncement.value = null
+      closeConflictDialog()
+    },
+    { flush: 'sync' },
+  )
 
   let cooldownTimer: ReturnType<typeof setTimeout> | null = null
   let services: AccountServices | null = null
@@ -185,8 +202,9 @@ export const useAccountStore = defineStore('account', () => {
   function announceSync(message: string): void {
     // Clear first so consecutive resolutions with the same text reliably re-announce to screen readers.
     syncAnnouncement.value = null
+    const generation = ++announcementGeneration
     queueMicrotask(() => {
-      syncAnnouncement.value = message
+      if (generation === announcementGeneration) syncAnnouncement.value = message
     })
   }
 
@@ -201,6 +219,7 @@ export const useAccountStore = defineStore('account', () => {
     shownFrom: string | null,
     shownLibrary: string | null,
     stillAsShown: () => Promise<boolean>,
+    token: string,
   ): Promise<SwitchOutcome> {
     const outcome =
       (await services?.switchAccount(
@@ -209,6 +228,7 @@ export const useAccountStore = defineStore('account', () => {
         shownFrom,
         shownLibrary,
         stillAsShown,
+        token,
       )) ?? 'not-switched'
     if (outcome === 'switched') resetSongListOrigin()
     return outcome
@@ -255,6 +275,8 @@ export const useAccountStore = defineStore('account', () => {
     removeDialogOpen,
     syncPhase,
     syncError,
+    isolatedWork,
+    ownershipStopped,
     syncRetryAfterAt,
     retryCoolingDown,
     lastSyncedAt,

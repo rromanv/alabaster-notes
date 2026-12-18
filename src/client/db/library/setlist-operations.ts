@@ -7,6 +7,7 @@ import type { ArrangementRecord, SetlistEntryRecord, SetlistRecord, SongRecord }
 
 import { byCreation, byEntryOrder, entryTitle, type ResolvedSetlistEntry } from './live'
 import type { WriteDeps } from './operations'
+import { ownsRecord } from './ownership'
 import { bodyOf, localRevOf, recordOf } from './records'
 import { runWrite, type WriteContext, type WriteResult } from './writes'
 
@@ -183,6 +184,10 @@ export function duplicateSetlist(
     const entries = (await context.liveBy('setlistEntry', 'setlistId', setlist.id)).sort(
       byEntryOrder,
     )
+    await context.verifySources([
+      { type: 'setlist', id: setlist.id },
+      ...entries.map(({ id }) => ({ type: 'setlistEntry' as const, id })),
+    ])
     const copyId = newId()
     const copyBody: EntityBody<'setlist'> = {
       ...bodyOf('setlist', setlist),
@@ -324,11 +329,7 @@ export function addSongsToSetlist(
       if (song === undefined) {
         const fetched = await context.get('song', item.songId)
         song =
-          fetched !== undefined &&
-          fetched.deletedAt === null &&
-          fetched.libraryId === context.libraryId
-            ? fetched
-            : null
+          fetched?.deletedAt === null && ownsRecord(fetched, context.libraryId) ? fetched : null
         songCache.set(item.songId, song)
       }
       if (song === null) {
@@ -339,9 +340,8 @@ export function addSongsToSetlist(
       if (item.arrangementId !== undefined) {
         const arr = await context.get('arrangement', item.arrangementId)
         if (
-          arr === undefined ||
-          arr.deletedAt !== null ||
-          arr.libraryId !== context.libraryId ||
+          arr?.deletedAt !== null ||
+          !ownsRecord(arr, context.libraryId) ||
           arr.songId !== song.id
         ) {
           skippedCount += 1
@@ -417,10 +417,11 @@ export function addSongsToSetlist(
 export interface EntryNotesVersion {
   readonly rev: number
   readonly notes: string | null
+  readonly body?: EntityBody<'setlistEntry'>
 }
 
 export function entryNotesVersion(entry: SetlistEntryRecord): EntryNotesVersion {
-  return { rev: localRevOf(entry), notes: entry.notes ?? null }
+  return { rev: localRevOf(entry), notes: entry.notes ?? null, body: bodyOf('setlistEntry', entry) }
 }
 
 export interface EntryNotesResult {
@@ -438,6 +439,7 @@ export function saveEntryNotes(
     await context.live('setlist', input.setlistId)
     const entry = await context.live('setlistEntry', input.entryId)
     if (entry.setlistId !== input.setlistId) context.changed()
+    await context.verifySources([{ type: 'setlistEntry', id: entry.id }])
     const current = entryNotesVersion(entry)
     const notes = normalizeOptionalText(input.text, LIMITS.entryNotes)
     if (notes !== null && notes.length > LIMITS.entryNotes) context.invalid()
@@ -446,8 +448,12 @@ export function saveEntryNotes(
     if (current.notes !== input.base.notes || current.notes === notes) {
       return { version: current, writtenFrom: null }
     }
-    context.put('setlistEntry', patchEntry(entry, { notes }))
-    return { version: { rev: current.rev + 1, notes }, writtenFrom: current.rev }
+    const next = patchEntry(entry, { notes })
+    context.put('setlistEntry', next)
+    return {
+      version: { ...entryNotesVersion(next), rev: current.rev + 1 },
+      writtenFrom: current.rev,
+    }
   })
 }
 
@@ -509,6 +515,12 @@ async function reviewedOrder(context: WriteContext, setlistId: string, order: re
   await context.live('setlist', setlistId)
   const live = (await context.liveBy('setlistEntry', 'setlistId', setlistId)).sort(byEntryOrder)
   if (!sameEntryOrder(live, order)) context.changed()
+  context.protectEntryOrder(setlistId, order)
+  // A removal can renumber every survivor. Ownership must still hold for the entire order.
+  await context.verifySources([
+    { type: 'setlist', id: setlistId },
+    ...live.map(({ id }) => ({ type: 'setlistEntry' as const, id })),
+  ])
   return live
 }
 
@@ -683,6 +695,21 @@ export function importSetlistBundle(
   plan: SetlistImportCommitPlan,
 ): Promise<WriteResult<string>> {
   return run(deps, async (context) => {
+    await context.verifySources([
+      { type: 'setlist', id: plan.setlistTargetId },
+      ...plan.songs.map((song) => ({
+        type: 'song' as const,
+        id: song.kind === 'existing' ? song.songId : song.targetId,
+      })),
+      ...plan.arrangements.map((arr) => ({
+        type: 'arrangement' as const,
+        id: arr.kind === 'create' ? arr.targetId : arr.arrangementId,
+      })),
+      ...plan.entries.map(({ targetId }) => ({ type: 'setlistEntry' as const, id: targetId })),
+      ...plan.entries.flatMap(({ missingCheck }) =>
+        missingCheck ? [{ type: 'arrangement' as const, id: missingCheck.arrangementId }] : [],
+      ),
+    ])
     if (plan.preserveSetlistId) {
       if ((await context.get('setlist', plan.setlistTargetId)) !== undefined) context.changed()
     }

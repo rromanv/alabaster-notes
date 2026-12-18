@@ -2249,12 +2249,41 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       viewport: { width: 1280, height: 900 },
     })
     const { page } = session
+    type PrintWindow = typeof window & { __e3PrintCalls: number; __e3Snapshot?: string }
     await page.addInitScript(() => {
-      ;(window as unknown as { __e3PrintCalls: number }).__e3PrintCalls = 0
+      const printer = window as PrintWindow
+      printer.__e3PrintCalls = 0
       window.print = () => {
-        ;(window as unknown as { __e3PrintCalls: number }).__e3PrintCalls += 1
+        printer.__e3PrintCalls++
+        window.dispatchEvent(new Event('beforeprint'))
+        const snapshot = document.documentElement.cloneNode(true) as HTMLElement
+        for (const script of snapshot.querySelectorAll('script')) script.remove()
+        printer.__e3Snapshot = `<!doctype html>${snapshot.outerHTML}`
+        window.dispatchEvent(new Event('afterprint'))
       }
     })
+
+    // page.pdf() on the live app is an unverified menu print. Render the exact document
+    // handed to window.print() instead, with its real styles and offline asset origin.
+    const printPreview = async (calls = 1) => {
+      await page.getByTestId('print-trigger').click()
+      await expect
+        .poll(() => page.evaluate(() => (window as PrintWindow).__e3PrintCalls))
+        .toBe(calls)
+      if (ENGINE !== 'chromium') return
+      const html = await page.evaluate(() => (window as PrintWindow).__e3Snapshot)
+      if (!html) throw new Error('No verified print snapshot')
+      const preview = await page.context().newPage()
+      try {
+        await preview.goto(`${proxy.origin}/library`)
+        await preview.setContent(html)
+        await preview.emulateMedia({ media: 'print' })
+        await expect(preview.getByTestId('print-paper')).toBeVisible()
+        return await preview.pdf({ format: 'Letter', printBackground: true })
+      } finally {
+        await preview.close()
+      }
+    }
 
     // 1. Single Transposed Chart from Song View menu
     await page.goto(`${proxy.origin}/songs/${ALICE_SONG_1}`)
@@ -2331,11 +2360,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     expect(collapsedToolbarHeight).toBeLessThan(160)
     await page.setViewportSize({ width: 1280, height: 900 })
 
-    // Trigger window.print()
-    await page.getByTestId('print-trigger').click()
-    expect(
-      await page.evaluate(() => (window as unknown as { __e3PrintCalls: number }).__e3PrintCalls),
-    ).toBe(1)
+    const singlePdf = await printPreview()
 
     // Emulate @media print: verify chrome hidden, crisp white paper & dark ink despite Dark Mode,
     // and true side-by-side 2-column CSS Grid layout (no broken WebKit column-count)
@@ -2387,10 +2412,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
       singlePrintMetrics.leftRightEdge ?? 0,
     )
     expect(singlePrintMetrics.overflow).toBeLessThanOrEqual(0)
-    if (ENGINE === 'chromium') {
-      const singlePdf = await page.pdf({ format: 'Letter', printBackground: true })
-      expect(countPdfPages(singlePdf)).toBe(1)
-    }
+    if (singlePdf) expect(countPdfPages(singlePdf)).toBe(1)
     await page.emulateMedia({ media: 'screen' })
 
     // Verify canonical Dexie arrangement source is untouched
@@ -2418,6 +2440,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     ).toBeLessThanOrEqual(0)
     await page.setViewportSize({ width: 1280, height: 900 })
 
+    const floorPdf = await printPreview()
     await page.emulateMedia({ media: 'print' })
     const floorPrintMetrics = await page.evaluate(() => {
       const toolbar = document.querySelector<HTMLElement>("[data-testid='print-toolbar']")
@@ -2429,10 +2452,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     })
     expect(floorPrintMetrics.toolbarDisplay).toBe('none')
     expect(floorPrintMetrics.floorPageDisplay).toBe('block')
-    if (ENGINE === 'chromium') {
-      const floorPdf = await page.pdf({ format: 'Letter', printBackground: true })
-      expect(countPdfPages(floorPdf)).toBe(1)
-    }
+    if (floorPdf) expect(countPdfPages(floorPdf)).toBe(1)
     await page.emulateMedia({ media: 'screen' })
 
     // 3. Setlist Chart Booklet (TOC + 1 chart per page + missing entry #1 + zero blank pages)
@@ -2454,6 +2474,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     ).toBeLessThanOrEqual(0)
     await page.setViewportSize({ width: 1280, height: 900 })
 
+    const bookletPdf = await printPreview()
     await page.emulateMedia({ media: 'print' })
     const tocDisplay = await page
       .getByTestId('booklet-toc')
@@ -2476,10 +2497,11 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
         st.breakBefore === 'page' || st.breakBefore === 'always' || st.pageBreakBefore === 'always',
       ).toBe(true)
     }
-    if (ENGINE === 'chromium') {
+    if (bookletPdf) {
       // TOC (page 1) + Song #2 (page 2) + Song #3 (page 3) = 3 exact Letter pages, zero blank trailing page
-      const bookletPdf = await page.pdf({ format: 'Letter', printBackground: true })
       expect(countPdfPages(bookletPdf)).toBe(3)
+      const unverified = await page.pdf({ format: 'Letter', printBackground: true })
+      expect(countPdfPages(unverified)).toBe(1)
     }
 
     // Turn TOC OFF -> entry #1 is missing, so Song #2 must start on page 1 (2 exact Letter pages!)
@@ -2487,11 +2509,8 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByTestId('print-options-toggle').click()
     await page.getByTestId('print-booklet-toc-toggle').click()
     await expect(page.getByTestId('booklet-toc')).toHaveCount(0)
-    await page.emulateMedia({ media: 'print' })
-    if (ENGINE === 'chromium') {
-      const noTocPdf = await page.pdf({ format: 'Letter', printBackground: true })
-      expect(countPdfPages(noTocPdf)).toBe(2)
-    }
+    const noTocPdf = await printPreview(2)
+    if (noTocPdf) expect(countPdfPages(noTocPdf)).toBe(2)
     await page.emulateMedia({ media: 'screen' })
 
     expect(await session.violations()).toEqual([])

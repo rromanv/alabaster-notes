@@ -157,6 +157,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Alabaster Notes no puede comunicarse con tu cancionero en línea ahora mismo. Intenta de nuevo en un momento.',
   'enroll.serverError':
     'Algo salió mal de nuestro lado al traer tu cancionero a este dispositivo. Intenta de nuevo en un momento.',
+  'enroll.occupiedUnverified':
+    'La configuración se detuvo porque no se pudieron verificar datos locales existentes. No se borró nada; no quites los datos locales. Revisa la cuenta original y el espacio, o comunícate con la persona propietaria.',
   'enroll.failed':
     'No se pudo traer tu cancionero a este dispositivo, así que aún no se guardó nada. Intenta de nuevo.',
   'enroll.storageFull':
@@ -174,6 +176,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Iniciaste sesión como {current}. Este dispositivo empezó a preparar el cancionero de {owner}, pero aún no se ha descargado.',
   'account.switchAction': 'Cambiar a {current}',
   'account.switch.title': '¿Cambiar este dispositivo a {current}?',
+  'account.switch.backupOptional': 'Exportar respaldo (opcional)',
   'account.switch.body':
     'El cancionero de {owner} queda guardado en este dispositivo y no cambiará. Para volver a usarlo, inicia sesión como {owner} y cambia de cuenta.',
   'account.switch.bodyIncomplete':
@@ -521,6 +524,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'export.leftOut': 'Omitidas (aún sin cifrado): {titles}',
   'export.nothing': 'Ninguna de estas canciones tiene aún un cifrado para exportar.',
   'export.failed': 'No se pudo preparar este archivo. Intenta de nuevo.',
+  'export.revalidationFailed':
+    'El cancionero o la cuenta activa cambiaron, así que este archivo no se exportó. Revisa la cuenta activa y prepáralo de nuevo.',
   'export.key': 'Tonalidad: {key}',
   'export.tempo': 'Tempo: {tempo}',
   'export.time': 'Compás: {time}',
@@ -616,7 +621,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'editor.tooLong':
     'Este cifrado es demasiado largo para guardarlo. Acórtalo o exporta una copia para conservarlo.',
   'editor.switched':
-    'Ahora hay otro cancionero abierto en este dispositivo, así que este cifrado no se puede guardar aquí. Exporta una copia para conservar tus cambios.',
+    'Hay otro cancionero activo en este dispositivo, así que este borrador no se puede guardar ni exportar aquí. Vuelve a su cuenta original para reintentar.',
   'editor.updatedElsewhere': 'Este cifrado se actualizó en otra ventana.',
   'editor.changedElsewhere':
     'Este cifrado cambió en otra ventana. Tu versión sigue aquí: guárdala como un nuevo arreglo o carga la última versión.',
@@ -1002,11 +1007,25 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'action.retryRemoval': 'Reintentar borrado',
   'backup.heading': 'Respaldo y restauración',
   'backup.exportAction': 'Exportar respaldo completo',
+  'backup.partialAction': 'Exportar respaldo parcial',
+  'backup.partialFirst': 'Exportar respaldo parcial primero',
+  'backup.partialWarning':
+    'Este respaldo parcial no incluye los elementos o cambios recientes que no se pudieron verificar. No actualizará la fecha del último respaldo completo.',
+  'backup.partialRemove':
+    'Quitar los datos locales borrará la copia de tu biblioteca en este dispositivo. El respaldo que exportes aquí no incluirá los elementos ni los cambios sin verificar. Cancela para conservarlos en este dispositivo.',
+  'backup.partialReplace':
+    'El respaldo que exportes aquí no incluirá los elementos ni los cambios sin verificar. Reemplazar tu cancionero podría sobrescribirlos o borrarlos. Cancela para conservarlos en este dispositivo.',
+  'backup.partialReady':
+    'El respaldo parcial “{name}” está listo. No incluye los elementos ni los cambios sin verificar.',
+  'backup.partialHanded':
+    'Alabaster Notes entregó el respaldo parcial “{name}” a tu navegador. La fecha del último respaldo completo no cambió.',
   'backup.exportNote':
     'Incluye todas las canciones, arreglos, listas, etiquetas y ajustes de pantalla. Nunca incluye credenciales de acceso.',
   'backup.restoreAction': 'Restaurar desde respaldo…',
   'backup.copySuffix': '(del respaldo)',
   'backup.draftSuffix': '(borrador del respaldo)',
+  'backup.error.fullUnavailable':
+    'Respaldo completo no disponible: algunos elementos superan el límite o no son compatibles. Tus cambios locales siguen intactos y la fecha del último respaldo no cambió.',
   'backup.error.draftTooLarge':
     'Un borrador sin guardar es demasiado grande para un respaldo completo. Guárdalo o recórtalo primero, o exporta una copia de ese cifrado.',
   'backup.restore.title': 'Restaurar desde respaldo',
@@ -1095,6 +1114,52 @@ export const proposed: Record<keyof typeof enProposed, string> = {
 
   // Slice C3: sincronización incremental y conflictos.
   'sync.heading': 'Sincronización',
+  'sync.retained.label': 'Conservado en este dispositivo (inactivo, sin sincronizar)',
+  'sync.resolution.verified': 'Resolución verificada',
+  'sync.resolution.pending': 'Resolución guardada en este dispositivo — pendiente de sincronizar',
+  'sync.protected.heading': 'Versiones protegidas tras restaurar',
+  'sync.protected.body':
+    'Tras restaurar un respaldo, este dispositivo conserva estas versiones para que las revises si los cambios entrantes difieren. Los cambios posteriores también pueden requerir revisión. Esta protección no se sincroniza con otros dispositivos.',
+  'sync.protected.count.one': '1 versión protegida',
+  'sync.protected.count.other': '{count} versiones protegidas',
+  'sync.protected.scope.merge': 'Al combinar un respaldo',
+  'sync.protected.scope.replace': 'Al reemplazar tu cancionero',
+  'sync.protected.protectedAt': 'Protegido: {date}',
+  'sync.protected.status.diverged': 'Difiere de la versión actual o sincronizada',
+  'sync.protected.status.matches': 'Coincide con la versión actual en este dispositivo',
+  'sync.protected.inspectAction': 'Revisar versiones protegidas',
+  'sync.protected.inspectItem': 'Revisar versiones protegidas de “{title}”',
+  'sync.protected.listLabel': 'Versiones protegidas localmente tras restaurar',
+  'sync.protected.empty': 'No hay versiones protegidas actualmente en este dispositivo.',
+  'sync.protected.releaseAction': 'Dejar de proteger',
+  'sync.protected.releaseItemLabel': 'Dejar de proteger “{title}”',
+  'sync.protected.releaseTitle.one': '¿Dejar de proteger 1 versión en este dispositivo?',
+  'sync.protected.releaseTitle.other': '¿Dejar de proteger {count} versiones en este dispositivo?',
+  'sync.protected.releaseBody':
+    'Esto quita la protección local en este dispositivo para que futuros cambios puedan aplicarse sin esta comprobación. No elige una versión entrante, no borra ningún elemento actual, no resuelve conflictos ni cancela tus ediciones.',
+  'sync.protected.releaseCancel': 'Seguir protegiendo',
+  'sync.protected.released.one':
+    'Se quitó la protección local de 1 versión en este dispositivo. No se cambió ningún elemento actual y futuros cambios podrán aplicarse sin esta comprobación.',
+  'sync.protected.released.other':
+    'Se quitó la protección local de {count} versiones en este dispositivo. No se cambió ningún elemento actual y futuros cambios podrán aplicarse sin esta comprobación.',
+  'sync.protected.releaseChanged':
+    'Tu cancionero cambió mientras revisabas esto. Revisa la lista actualizada antes de dejar de proteger.',
+  'sync.protected.releaseFailed':
+    'No se pudo actualizar la protección local ahora mismo. Intenta de nuevo en un momento.',
+  'sync.conflict.historyHeadline': 'Se registraron varias versiones de “{title}”.',
+  'sync.conflict.historyWarning':
+    'Revisa abajo las versiones anteriores registradas antes de elegir. Nada se quita de inmediato. Una vez que tu elección se verifique en línea, estas versiones dejarán de aparecer en la comparación.',
+  'sync.conflict.historyCount.one': '1 versión anterior registrada',
+  'sync.conflict.historyCount.other': '{count} versiones anteriores registradas',
+  'sync.conflict.historyRegionLabel': 'Versiones anteriores registradas',
+  'sync.conflict.historyVersionLabel': 'Versión anterior {index}',
+  'sync.conflict.equalHeadline':
+    'Ambas versiones muestran el mismo contenido, pero las dos opciones funcionan de forma distinta.',
+  'sync.conflict.equalBody':
+    'Conservar la versión de este dispositivo pide registrar que la conservaste. Si se verifica en línea, las ediciones o eliminaciones anteriores desactualizadas no podrán aplicarse sin cambios. Elegir la versión sincronizada la acepta sin esa protección.',
+  'sync.conflict.equalKeepThisHint':
+    'Pide registrar que conservas esta versión para que ediciones o eliminaciones anteriores desactualizadas no puedan aplicarse sin cambios si se verifica en línea.',
+  'sync.conflict.equalKeepOtherHint': 'Acepta la versión sincronizada actual sin esa protección.',
   'sync.syncing': 'Sincronizando cambios…',
   'sync.pending.one': '1 cambio esperando sincronizarse.',
   'sync.pending.other': '{count} cambios esperando sincronizarse.',
@@ -1436,6 +1501,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Las apps instaladas en la pantalla de inicio de iPhone y iPad no pueden abrir el cuadro de impresión directamente. Abre esta página en Safari, o comparte o copia este enlace para imprimir o guardar un PDF.',
   'print.nonDestructiveNote':
     'Los cambios aquí son solo para imprimir. Tu arreglo guardado queda intacto.',
+  'print.incomplete':
+    'No se pudo verificar esta lista por completo en este dispositivo, así que no se puede imprimir. Vuelve a la lista e intenta de nuevo.',
   'print.unavailable':
     'La impresión no está disponible en este navegador. Prueba desde el menú Imprimir o Compartir de tu navegador.',
   'print.missingEntriesNotice.one':

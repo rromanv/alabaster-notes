@@ -1,4 +1,5 @@
 import { foldKey } from '@/bootstrap/project'
+import { remapManifest, type Evidence } from './evidence'
 import type { BackupRestoreSnapshot } from '@/db/library/live'
 import type { BackupPreferences } from '@/db/library/preferences'
 import { localRevOf } from '@/db/library/records'
@@ -12,6 +13,10 @@ import type {
 } from '@/db/records'
 
 import { fitUtf16, LIMITS } from '../../shared/limits'
+import { canonicalJson } from '../../shared/lossless-json'
+import { ENTITY_TYPES, type EntityType } from '../../shared/entities'
+import { TABLE_OF } from '@/db/library/records'
+import { IdSchema } from '../../shared/ids'
 
 import {
   fitArrangementNameForBody,
@@ -19,6 +24,7 @@ import {
   type BackupSetlist,
   type BackupSetlistEntry,
   type BackupSong,
+  type FieldPresence,
   type ParsedBackup,
 } from './schema'
 
@@ -195,6 +201,12 @@ export interface PlannedDelete {
 }
 
 export interface BackupRestoreCommitPlan {
+  readonly presence?: FieldPresence
+  readonly activity?: Readonly<Record<string, number>>
+  readonly tagBlocked?: boolean
+  readonly survivors?: readonly { id: string; type: EntityType }[]
+  readonly evidence?: readonly Evidence[]
+  readonly additiveOnly?: boolean
   readonly mode: BackupRestoreMode
   readonly songs: readonly PlannedSongWrite[]
   readonly arrangements: readonly PlannedArrangementWrite[]
@@ -216,6 +228,7 @@ export interface BackupRestoreCommitPlan {
   readonly preferences: BackupPreferences | null
   /** Bidirectional stale-preview preconditions checked before ANY write runs (AM4, AM15, AM16). */
   readonly preconditions: {
+    readonly partialBackup: boolean
     readonly liveSongs: readonly PlannedEntityRevCheck[]
     readonly liveArrangements: readonly PlannedEntityRevCheck[]
     readonly liveSetlists: readonly PlannedEntityRevCheck[]
@@ -332,13 +345,127 @@ function revList<T extends { readonly id: string; readonly localRev?: number }>(
 
 // Planner --------------------------------------------------------------------------------------
 
+// Only the exact plan shown in this session can authorize a fresh restore. The file,
+// settings, random choices and destination identity stay private to this plan instance.
+const reviews = new WeakMap<
+  BackupRestoreCommitPlan,
+  {
+    binding: NonNullable<BackupRestoreSnapshot['binding']>
+    source: ParsedBackup
+    options: BackupRestoreOptions
+    ids: string[]
+  }
+>()
+
+export function reviewedRestore(
+  plan: BackupRestoreCommitPlan,
+  current: BackupRestoreSnapshot,
+): BackupRestoreCommitPlan | null {
+  const review = reviews.get(plan)
+  const binding = current.binding
+  if (
+    !review ||
+    !binding ||
+    review.binding.db !== binding.db ||
+    canonicalJson(review.binding.owner) !== canonicalJson(binding.owner) ||
+    canonicalJson(review.binding.generation) !== canonicalJson(binding.generation)
+  )
+    return null
+  let index = 0
+  const rebuilt = planRestore(review.source, current, review.options, () => {
+    const id = review.ids[index++]
+    if (!id) throw new Error('Unexpected restore allocation')
+    return id
+  })
+  return index === review.ids.length && canonicalJson(rebuilt) === canonicalJson(plan)
+    ? rebuilt
+    : null
+}
+
 export function buildBackupRestorePlan(
   parsed: ParsedBackup,
   local: BackupRestoreSnapshot,
   options: BackupRestoreOptions,
   newId: () => string = () => crypto.randomUUID(),
 ): BackupRestoreCommitPlan {
-  const { manifest, chartsByArrangementId, draftsByEditId, preferences } = parsed
+  if (!local.fresh) return planRestore(parsed, local, options, newId)
+  const binding = local.binding
+  if (!binding) throw new Error('Missing restore binding')
+  const ids: string[] = []
+  const reserved = new Set(
+    ENTITY_TYPES.flatMap((type) => [
+      ...local[TABLE_OF[type]].keys(),
+      ...parsed.manifest[TABLE_OF[type]].map((row) => row.id),
+    ]),
+  )
+  const plan = planRestore(parsed, local, options, () => {
+    const id = IdSchema.parse(newId())
+    if (reserved.has(id)) throw new Error('Duplicate restore identifier')
+    reserved.add(id)
+    ids.push(id)
+    return id
+  })
+  reviews.set(plan, {
+    binding: { ...binding, owner: { ...binding.owner }, generation: { ...binding.generation } },
+    source: structuredClone(parsed),
+    options: { ...options },
+    ids,
+  })
+  return plan
+}
+
+function planRestore(
+  parsed: ParsedBackup,
+  local: BackupRestoreSnapshot,
+  options: BackupRestoreOptions,
+  newId: () => string,
+): BackupRestoreCommitPlan {
+  let { manifest, chartsByArrangementId, draftsByEditId } = parsed
+  let presence = parsed.presence
+  let activity = parsed.activity
+  const preferences = local.fresh
+    ? Object.fromEntries(
+        Object.entries(parsed.preferences).filter(
+          ([key, value]) =>
+            !local.preferences.some((pref) => pref.key === key && pref.value === value),
+        ),
+      )
+    : parsed.preferences
+  if (local.fresh) {
+    const reserved = new Set(
+      [
+        local.songs,
+        local.arrangements,
+        local.tags,
+        local.songTags,
+        local.setlists,
+        local.setlistEntries,
+      ].flatMap((rows) => [...rows.keys()]),
+    )
+    const aliases = new Map<string, string>()
+    const mapId = (id: string) => {
+      const known = aliases.get(id)
+      if (known) return known
+      const fresh = newId()
+      if (fresh === id || reserved.has(fresh)) throw new Error('Restore identifier collision')
+      reserved.add(fresh)
+      aliases.set(id, fresh)
+      return fresh
+    }
+    manifest = remapManifest(manifest, mapId)
+    if (presence)
+      presence = Object.fromEntries(
+        Object.entries(presence).map(([id, fields]) => [mapId(id), fields]),
+      )
+    if (activity)
+      activity = Object.fromEntries(
+        Object.entries(activity).map(([id, stamp]) => [mapId(id), stamp]),
+      )
+    chartsByArrangementId = new Map(
+      [...chartsByArrangementId].map(([id, text]) => [mapId(id), text]),
+    )
+    draftsByEditId = new Map([...draftsByEditId].map(([id, text]) => [mapId(id), text]))
+  }
   const liveSongs = liveMap(local.songs)
   const liveArrs = liveMap(local.arrangements)
   const liveSetlists = liveMap(local.setlists)
@@ -420,9 +547,24 @@ export function buildBackupRestorePlan(
 
   // 1. Tags ------------------------------------------------------------------------------------
   const liveTagByNorm = new Map<string, TagRecord>()
+  const ambiguousLabels = new Set<string>()
   for (const tag of liveTags.values()) {
-    liveTagByNorm.set(foldKey(tag.label), tag)
+    const label = foldKey(tag.label)
+    if (liveTagByNorm.has(label)) ambiguousLabels.add(label)
+    liveTagByNorm.set(label, tag)
   }
+  const reservations = local.tagReservations
+  const affected = new Set(manifest.tags.map((tag) => foldKey(tag.label)))
+  if (mode === 'replace') for (const label of liveTagByNorm.keys()) affected.add(label)
+  const tagBlocked =
+    !!reservations &&
+    ((mode === 'replace' && (reservations.ids.size > 0 || reservations.labels.size > 0)) ||
+      [...affected].some(
+        (label) =>
+          ambiguousLabels.has(label) ||
+          reservations.labels.has(label) ||
+          reservations.ids.has(liveTagByNorm.get(label)?.id ?? ''),
+      ))
   const tagIdMap = new Map<string, string>()
   const renamedTagIds = new Set<string>()
 
@@ -586,7 +728,10 @@ export function buildBackupRestorePlan(
         unchangedLiveSongs.add(existingLive.id)
       } else {
         songConflicts += 1
-        conflictItems.push({ kind: 'song', label: existingLive.title })
+        conflictItems.push({
+          kind: 'song',
+          label: local.partialBackup ? bSong.title : existingLive.title,
+        })
         if (strategy === 'keep-both') {
           survivingSongIds.add(existingLive.id)
           const copyId = allocId(usedSongIds)
@@ -761,7 +906,9 @@ export function buildBackupRestorePlan(
         arrIdMap.set(bArr.id, existingLive.id)
       } else {
         arrConflicts += 1
-        const songTitle = liveSongs.get(targetSongId)?.title ?? backupSongTitleById.get(bArr.songId)
+        const songTitle = local.partialBackup
+          ? backupSongTitleById.get(bArr.songId)
+          : (liveSongs.get(targetSongId)?.title ?? backupSongTitleById.get(bArr.songId))
         conflictItems.push({
           kind: 'arrangement',
           label: songTitle === undefined ? bArr.name : `${songTitle} — ${bArr.name}`,
@@ -1102,7 +1249,8 @@ export function buildBackupRestorePlan(
     orderedBackupEntries: readonly BackupSetlistEntry[],
     forceFreshIds: boolean,
   ): void => {
-    for (const [position, bEntry] of orderedBackupEntries.entries()) {
+    for (const [index, bEntry] of orderedBackupEntries.entries()) {
+      const position = presence ? bEntry.position : index
       const resolvedArrId = resolveEntryArrangement(bEntry)
       const existingAll = local.setlistEntries.get(bEntry.id)
       let id: string
@@ -1140,7 +1288,8 @@ export function buildBackupRestorePlan(
     const localById = new Map(existingLocalEntries.map((e) => [e.id, e]))
     const keptLocalEntryIds = new Set<string>()
 
-    for (const [position, bEntry] of orderedBackupEntries.entries()) {
+    for (const [index, bEntry] of orderedBackupEntries.entries()) {
+      const position = presence ? bEntry.position : index
       const resolvedArrId = resolveEntryArrangement(bEntry)
       const existingSameSetlist = localById.get(bEntry.id)
       if (existingSameSetlist !== undefined) {
@@ -1271,7 +1420,7 @@ export function buildBackupRestorePlan(
           const localEntry = existingLocalEntries[idx]
           if (localEntry === undefined) return false
           const expectedArrId = arrIdMap.get(bEntry.arrangementId) ?? bEntry.arrangementId
-          return entryMatches(localEntry, bEntry, expectedArrId, idx)
+          return entryMatches(localEntry, bEntry, expectedArrId, presence ? bEntry.position : idx)
         })
 
       if (setlistMatches(existingLive, bSl) && allEntriesMatch) {
@@ -1281,7 +1430,10 @@ export function buildBackupRestorePlan(
         for (const bEntry of orderedBackup) resolveEntryArrangement(bEntry)
       } else {
         setlistConflicts += 1
-        conflictItems.push({ kind: 'setlist', label: existingLive.name })
+        conflictItems.push({
+          kind: 'setlist',
+          label: local.partialBackup ? bSl.name : existingLive.name,
+        })
         if (strategy === 'keep-both') {
           survivingSetlistIds.add(existingLive.id)
           for (const e of existingLocalEntries) survivingEntryIds.add(e.id)
@@ -1441,8 +1593,30 @@ export function buildBackupRestorePlan(
     preferenceCount: prefCount,
   }
 
+  const selected = {
+    song: survivingSongIds,
+    arrangement: survivingArrIds,
+    setlist: survivingSetlistIds,
+    setlistEntry: survivingEntryIds,
+    tag: survivingTagIds,
+    songTag: survivingSongTagIds,
+  }
+  const survivors = ENTITY_TYPES.flatMap((type) =>
+    [...selected[type]]
+      .filter((id) => local[TABLE_OF[type]].get(id)?.deletedAt === null)
+      .map((id) => ({ id, type })),
+  )
+  // Importing inert evidence again or changing preferences alone does not select
+  // any live keeper and cannot displace pending associations.
+  const changesEntities = Object.values(preview.effect).some((count) => count > 0)
   return {
     mode,
+    ...(tagBlocked && changesEntities ? { tagBlocked: true } : {}),
+    ...(presence ? { presence } : {}),
+    ...(activity ? { activity } : {}),
+    ...(local.fresh ? { survivors } : {}),
+    ...(parsed.recovery ? { evidence: parsed.recovery } : {}),
+    ...(local.fresh && !parsed.recovery ? { additiveOnly: true } : {}),
     songs: songsOut,
     arrangements: arrsOut,
     setlists: setlistsOut,
@@ -1460,6 +1634,7 @@ export function buildBackupRestorePlan(
     },
     preferences: options.restorePreferences && prefCount > 0 ? preferences : null,
     preconditions: {
+      partialBackup: local.partialBackup === true,
       liveSongs: revList(liveSongs),
       liveArrangements: revList(liveArrs),
       liveSetlists: revList(liveSetlists),

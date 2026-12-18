@@ -19,6 +19,7 @@ export interface ArtistSpellingVariant {
 
 export interface ArtistSpellingGroup {
   readonly key: string
+  readonly arrangementIds: readonly string[]
   readonly suggested: string
   readonly totalSongs: number
   readonly totalArrangements: number
@@ -169,6 +170,7 @@ export function auditCatalog(snapshot: CatalogAuditSnapshot): CatalogAuditReport
 
     artistGroups.push({
       key,
+      arrangementIds: [...groupArrangements],
       suggested: pickSuggestedSpelling(
         variants.map((variant) => ({ label: variant.spelling, count: variant.songCount })),
       ),

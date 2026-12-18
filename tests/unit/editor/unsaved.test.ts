@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { reactive, ref } from 'vue'
 
 import {
   beginConfirmedSwitch,
+  checkpoint,
+  registerDirtyForm,
   confirmedSwitchRunning,
   flushAll,
   forget,
@@ -13,6 +16,7 @@ import {
   recoveryToOffer,
   registerEditor,
   resetUnsaved,
+  snapshotUnresolvedDrafts,
   restoreOutcome,
   unsavedEditors,
   type ConfirmedSwitch,
@@ -63,7 +67,7 @@ function editor(
         ? Promise.reject(new Error('unreadable'))
         : Promise.resolve(state.stored),
     title: () => 'Luz',
-    exportCopy: () => Promise.resolve(),
+    exportCopy: () => Promise.resolve(true),
     setInert: (inert) => {
       state.inert = inert
     },
@@ -72,6 +76,38 @@ function editor(
 }
 
 describe('open editors', () => {
+  it('revokes consent on dirty-to-dirty edits and recovery changes even after revert', async () => {
+    const input = ref('Box')
+    const unregister = registerDirtyForm(
+      () => input.value !== '',
+      () => input.value,
+    )
+    const first = checkpoint()
+    const hold = begin()
+    input.value = 'Crate'
+    input.value = 'Box'
+    expect(checkpoint()).not.toBe(first)
+    expect(checkpoint()).not.toContain('Box')
+    expect(await hold.stillAsShown()).toBe(false)
+    hold.release()
+    unregister()
+    const another = begin()
+    const before = checkpoint()
+    const recovery = {
+      owner: ALICE,
+      songId: 'box',
+      title: 'Title',
+      arrangementId: null,
+      text: 'Notes',
+      baseRev: null,
+      baseText: null,
+    }
+    keep(recovery)
+    forget(recovery)
+    expect(await another.stillAsShown()).toBe(false)
+    expect(checkpoint()).not.toBe(before)
+    another.release()
+  })
   it('saves every editor first and reports what still couldn’t be saved', async () => {
     registerEditor(editor(true))
     const stuck = editor(false)
@@ -242,5 +278,20 @@ describe('recovery after a switch in another window', () => {
     forget(first)
     expect(recoveryFor(ALICE, 's1', 'a1')).toBeUndefined()
     expect(recoveriesOf(ALICE, 's1')).toEqual([])
+  })
+
+  it('keeps equal text from separate occurrences and forgets only the reviewed proxy', () => {
+    const first = { ...recovery, title: 'Earlier', arrangementName: 'First' }
+    const latest = { ...recovery, title: 'Later', arrangementName: 'Second' }
+    keep(first)
+    keep(latest)
+    expect(snapshotUnresolvedDrafts(ALICE)).toMatchObject([
+      { songTitle: 'Later', baseText: 'base', arrangementName: 'Second' },
+      { songTitle: 'Earlier', baseText: 'base', arrangementName: 'First' },
+    ])
+    forget({ ...latest })
+    expect(recoveriesOf(ALICE, 's1')).toEqual([latest, first])
+    forget(reactive(latest))
+    expect(recoveriesOf(ALICE, 's1')).toEqual([first])
   })
 })
