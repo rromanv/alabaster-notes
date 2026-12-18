@@ -1,5 +1,5 @@
 /**
- * Builds the E2E production builds (A, B, and C — or A only with `--only-a` for WebKit) and
+ * Builds the E2E production builds (A, B, and C — or A only for WebKit), the isolated fresh build and
  * prepares reusable local Wrangler D1 templates concurrently so every E2E spec clones a ready
  * D1 database in milliseconds instead of re-running `wrangler d1` CLI commands.
  */
@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
-import { BUILD_A, E2E_BUILDS, type E2eBuild } from '../tests/e2e/support/builds.ts'
+import { BUILD_A, BUILD_FRESH, E2E_BUILDS, type E2eBuild } from '../tests/e2e/support/builds.ts'
 import {
   D1_TEMPLATE_READY,
   D1_TEMPLATES_DIR,
@@ -59,7 +59,12 @@ function runAsync(
 async function buildVariant(build: E2eBuild): Promise<void> {
   const outDir = relative(process.cwd(), build.dir)
   const env = { BUILD_ID: build.id, OUT_DIR: outDir }
-  await runAsync('pnpm', ['exec', 'vite', 'build', '--logLevel', 'warn', '--bypass-lock'], env)
+  const mode = build.name === 'fresh' ? ['--mode', 'fresh-e2e'] : []
+  await runAsync(
+    'pnpm',
+    ['exec', 'vite', 'build', ...mode, '--logLevel', 'warn', '--bypass-lock'],
+    env,
+  )
   await runAsync('node', ['scripts/verify-build.ts', outDir], env)
 }
 
@@ -118,6 +123,6 @@ const templates: readonly D1TemplateSpec[] = onlyA
 mkdirSync(D1_TEMPLATES_DIR, { recursive: true })
 
 await Promise.all([
-  ...builds.map((build) => buildVariant(build)),
+  ...[...builds, BUILD_FRESH].map((build) => buildVariant(build)),
   ...templates.map((spec) => buildD1Template(spec)),
 ])

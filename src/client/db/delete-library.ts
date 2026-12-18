@@ -14,6 +14,13 @@ export const DEFAULT_BLOCKED_TIMEOUT_MS = 3_000
 /** Tracks in-flight blocked deletes per `(IDBFactory, dbName)` so retries never pile up behind one. */
 const inFlightDeletes = new WeakMap<IDBFactory, Map<string, Promise<boolean>>>()
 
+export function deletingLibrary(
+  deps: Pick<IndexedDbDeps, 'indexedDB'>,
+  libraryId: string,
+): boolean {
+  return inFlightDeletes.get(deps.indexedDB)?.has(libraryDbName(libraryId)) === true
+}
+
 function trackedMapFor(idb: IDBFactory): Map<string, Promise<boolean>> {
   let map = inFlightDeletes.get(idb)
   if (map === undefined) {

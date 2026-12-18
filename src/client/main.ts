@@ -37,6 +37,7 @@ const runtime = startReadiness(
   readiness,
   {
     window,
+    freshReplica: import.meta.env.MODE === 'fresh-e2e',
     deps: { indexedDB: window.indexedDB, IDBKeyRange: window.IDBKeyRange },
     serviceWorkerEnabled: import.meta.env.PROD,
     buildId: __BUILD_ID__,

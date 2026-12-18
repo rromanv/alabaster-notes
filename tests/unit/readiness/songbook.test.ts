@@ -36,6 +36,19 @@ const signals = (overrides: Partial<AccountSignals> = {}): AccountSignals => ({
 })
 
 describe('songbookEntry', () => {
+  it.each([true, false])(
+    'warns against erasing an occupied unverifiable library (online=%s)',
+    (online) => {
+      const entry = songbookEntry(
+        'incomplete',
+        signals({ bootstrap: 'occupied-unverified', mismatch: { email: 'other@example.test' } }),
+        online,
+      )
+      expect(entry.body).toBe('enroll.occupiedUnverified')
+      expect(entry.params).toBeUndefined()
+      expect(entry.action).toBe(online ? 'try-again' : undefined)
+    },
+  )
   it.each<[Partial<AccountSignals>, CopyKey, string | undefined]>([
     [{ session: 'denied' }, 'access.denied', 'try-again'],
     [{ session: 'blocked' }, 'access.denied', 'sign-in'],

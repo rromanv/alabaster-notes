@@ -100,7 +100,7 @@ describe('Physical-device test-pack generator (Milestone D AM7, AM14)', () => {
         songTags: new Map(),
         preferences: [],
         conflictChecks: [],
-        tagDeletes: { libraryId: ALICE.library, tags: new Set<string>(), songTags: new Set<string>() },
+        tagDeletes: { libraryId: ALICE.library, tags: new Set<string>(), songTags: new Set<string>(), renames: new Set<string>(), awaitingPull: false },
       }
       const plan = buildBackupRestorePlan(parsed, emptyLocal, RESTORE_OPTIONS)
       expect(plan.preview.localEmpty).toBe(true)
@@ -132,11 +132,11 @@ describe('Physical-device test-pack generator (Milestone D AM7, AM14)', () => {
     try {
       const { access, handle } = await env.connection()
       if (handle.db === null) throw new Error('expected open library db')
-      const localBefore = await readBackupRestoreSnapshot(handle.db, parsed.manifest)
+      const localBefore = await readBackupRestoreSnapshot(handle.db, env.session)
       const plan = buildBackupRestorePlan(parsed, localBefore, RESTORE_OPTIONS)
       const res = await restoreBackup({ access, session: env.session }, plan)
       expect(res).toEqual({ kind: 'ok', value: undefined })
-      const localAfter = await readBackupRestoreSnapshot(handle.db, parsed.manifest)
+      const localAfter = await readBackupRestoreSnapshot(handle.db, env.session)
       expect(localAfter.songs.size).toBe(50)
       expect(localAfter.arrangements.size).toBe(50)
       expect(localAfter.tags.size).toBe(8)

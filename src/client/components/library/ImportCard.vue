@@ -172,7 +172,7 @@ function setField(field: 'title' | 'chartKey', value: string): void {
 }
 
 // Import Charts takes text still waiting for the pause, so nothing typed is left behind.
-defineExpose({ flush: commitText })
+defineExpose({ flush: commitText, pendingText: () => draft.value })
 onBeforeUnmount(() => {
   clearTimeout(timer)
 })

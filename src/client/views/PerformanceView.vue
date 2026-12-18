@@ -113,7 +113,11 @@ const songIdParam = computed(() => (!isSetlistMode.value ? String(route.params.s
 const setlistDetail = useSetlistDetail(setlistId)
 const songDetail = useSongDetail(songIdParam)
 
-const setlistEntries = computed(() => setlistDetail.value?.entries ?? [])
+// A direct link and a live refresh can both bypass the start button's preflight.
+const incomplete = computed(() => isSetlistMode.value && setlistDetail.value?.incomplete === true)
+const setlistEntries = computed(() =>
+  incomplete.value ? [] : (setlistDetail.value?.entries ?? []),
+)
 
 const currentEntryIndex = computed(() => {
   if (!isSetlistMode.value || setlistEntries.value.length === 0) return -1
@@ -494,6 +498,15 @@ const saveError = ref<string | null>(null)
 const activeSectionBlockIndex = ref(-1)
 const activeChord = shallowRef<ChordDiagramSelection | null>(null)
 
+watch(incomplete, (blocked) => {
+  if (!blocked) return
+  jumpOpen.value = false
+  keyOpen.value = false
+  sectionsOpen.value = false
+  saveOpen.value = false
+  activeChord.value = null
+})
+
 const anyDialogOpen = computed(
   () =>
     displayOpen.value ||
@@ -844,6 +857,7 @@ async function onConfirmSaveTransposed(name: string): Promise<void> {
   try {
     const result = await addArrangementFrom(deps, {
       songId: song.id,
+      sourceId: currentArrangement.value?.id ?? null,
       name,
       source: transposed.text,
     })
@@ -897,7 +911,7 @@ const nextUpTempoBadge = computed(() => {
 })
 
 function goToEntry(entryId: string): void {
-  if (!isSetlistMode.value || setlistId.value === '') return
+  if (!isSetlistMode.value || incomplete.value || setlistId.value === '') return
   activeChord.value = null
   clearPendingScrollTargets()
   autoScroller.pause()
@@ -1375,9 +1389,19 @@ const missingEntryName = computed(() =>
         </div>
 
         <template v-else-if="lockState === 'granted'">
+          <div
+            v-if="incomplete"
+            role="alert"
+            class="flex flex-col gap-3 rounded-lg border bg-card p-6"
+          >
+            <p>{{ t('setlist.check.unavailable') }}</p>
+            <RouterLink :to="backLocation" replace :class="buttonVariants({ variant: 'outline' })">
+              {{ t('perform.backToSetlist') }}
+            </RouterLink>
+          </div>
           <!-- Setlist empty or missing setlist -->
           <div
-            v-if="isSetlistMode && setlistDetail !== null && setlistDetail.setlist === null"
+            v-else-if="isSetlistMode && setlistDetail !== null && setlistDetail.setlist === null"
             class="flex flex-col gap-3 rounded-lg border bg-card p-6"
             data-testid="perf-not-found"
           >
@@ -1557,7 +1581,7 @@ const missingEntryName = computed(() =>
       <!-- Transport Controls Row -->
       <div class="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
         <!-- Song Prev / Next -->
-        <div v-if="isSetlistMode" class="flex items-center gap-1">
+        <div v-if="isSetlistMode && !incomplete" class="flex items-center gap-1">
           <Button
             type="button"
             variant="outline"
@@ -1768,7 +1792,7 @@ const missingEntryName = computed(() =>
     />
 
     <PerformanceSongJumpDialog
-      v-if="isSetlistMode"
+      v-if="isSetlistMode && !incomplete"
       v-model:open="jumpOpen"
       :entries="setlistEntries"
       :current-entry-id="currentSetlistEntry?.entry.id ?? null"

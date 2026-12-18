@@ -6,7 +6,7 @@ import {
   ocrFlagsFromTokens,
   pdfItemsToPositionedPage,
 } from '@/import/ocr/align'
-import { flatFieldNormalizePixels } from '@/import/ocr/ocr-worker'
+import { flatFieldNormalizePixels } from '@/import/ocr/pixels'
 import { TempAssetRegistry } from '@/import/ocr/temp-registry'
 import type { PositionedPage, PositionedToken } from '@/import/ocr/types'
 import { downloadOcrPacks } from '@/pwa/ocr-assets'
@@ -190,9 +190,10 @@ describe('TempAssetRegistry cleanup contract (G1 IMP-07)', () => {
     })
 
     const blob = new Blob(['x'], { type: 'image/png' })
-    const u1 = registry.register('scan-1', blob)
-    const u2 = registry.register('scan-1', blob)
-    const u3 = registry.register('scan-2', blob)
+    const size = { width: 1, height: 1 }
+    const u1 = registry.register('scan-1', blob, size)
+    const u2 = registry.register('scan-1', blob, size)
+    const u3 = registry.register('scan-2', blob, size)
 
     expect(registry.activeCount()).toBe(3)
     expect(registry.urlsFor('scan-1')).toEqual([u1, u2])

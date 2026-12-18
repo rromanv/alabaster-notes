@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { format, formatPlural, t } from '@/copy'
+import type { LibrarySession } from '@/db/library/access'
 import { observe, readCatalogAuditSnapshot, type Observer } from '@/db/library/live'
 import { keepOneTagLink, unifyArtistSpelling, unifyTagSpelling } from '@/db/library/operations'
 import {
@@ -37,7 +38,7 @@ const owner = useOwnerSession()
 
 const snapshot = shallowRef<CatalogAuditSnapshot | null>(null)
 const loading = ref(true)
-const readError = ref(false)
+const readError = ref<'perform.notReady' | 'storage.unavailable' | null>(null)
 const busyKey = ref<string | null>(null)
 const statusText = ref('')
 const statusMessage = useTemplateRef<HTMLElement>('statusMessage')
@@ -62,43 +63,54 @@ function startObserver(): void {
   stopObserver()
   const access = library.access()
   const session = library.session
+  snapshot.value = null
+  readError.value = null
   if (access === null || session === null) {
-    snapshot.value = null
     loading.value = false
     return
   }
   loading.value = true
-  readError.value = false
+  const handle = access.library()
+  const current = () => library.session === session && access.library() === handle
   let first = true
   observer = observe(
-    () => access.library(),
-    (db) => readCatalogAuditSnapshot(db, session.libraryId),
+    () => handle,
+    (db) => readCatalogAuditSnapshot(db, session),
     (next) => {
+      if (!current()) return
+      if (debounceTimer !== null) clearTimeout(debounceTimer)
+      if (next.unavailable) {
+        snapshot.value = null
+        readError.value = 'perform.notReady'
+        loading.value = false
+        return
+      }
       if (first) {
         first = false
         snapshot.value = next
         loading.value = false
-        readError.value = false
+        readError.value = null
         return
       }
-      if (debounceTimer !== null) clearTimeout(debounceTimer)
       debounceTimer = setTimeout(() => {
         debounceTimer = null
+        if (!current()) return
         snapshot.value = next
         loading.value = false
-        readError.value = false
+        readError.value = null
       }, 150)
     },
     () => {
-      access.library()?.markUnavailable()
+      if (!current()) return
+      handle?.markUnavailable()
       loading.value = false
-      readError.value = true
+      readError.value = 'storage.unavailable'
     },
   )
 }
 
 watch(
-  () => library.session?.libraryId ?? null,
+  () => library.session,
   () => {
     artistDrafts.value = {}
     tagDrafts.value = {}
@@ -174,22 +186,21 @@ function songCountLabel(count: number): string {
   return formatPlural(count, { one: 'audit.groupCount.one', other: 'audit.groupCount.other' })
 }
 
-async function refreshNow(libraryId: string): Promise<void> {
+async function refreshNow(session: LibrarySession): Promise<void> {
   const handle = library.access()?.library() ?? null
   const db = handle?.db ?? null
   if (handle === null || db === null || handle.state !== 'open') return
-  const currentLibraryId = (): string | null => library.session?.libraryId ?? null
-  if (currentLibraryId() !== libraryId) return
+  if (library.session !== session) return
   try {
-    const next = await readCatalogAuditSnapshot(db, libraryId)
-    if (currentLibraryId() !== libraryId) return
+    const next = await readCatalogAuditSnapshot(db, session)
+    if (library.session !== session || library.access()?.library()?.db !== db) return
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer)
       debounceTimer = null
     }
-    snapshot.value = next
+    snapshot.value = next.unavailable ? null : next
     loading.value = false
-    readError.value = false
+    readError.value = next.unavailable ? 'perform.notReady' : null
   } catch {
     // Live observer remains active and reports storage errors.
   }
@@ -214,7 +225,9 @@ async function onUnifyArtist(group: ArtistSpellingGroup): Promise<void> {
       deps,
       group.variants.map((variant) => variant.spelling),
       target,
+      group.arrangementIds,
     )
+    if (library.session !== deps.session) return
     if (result.kind !== 'ok') {
       errorText.value = t(failureKey(result.kind))
       return
@@ -240,7 +253,7 @@ async function onUnifyArtist(group: ArtistSpellingGroup): Promise<void> {
     artistDrafts.value = Object.fromEntries(
       Object.entries(artistDrafts.value).filter(([key]) => key !== group.key),
     )
-    await refreshNow(deps.session.libraryId)
+    await refreshNow(deps.session)
   } finally {
     busyKey.value = null
   }
@@ -259,11 +272,11 @@ async function onKeepOneLink(pair: DuplicateTagLinks, event: Event): Promise<voi
   statusText.value = ''
   try {
     const result = await keepOneTagLink(deps, pair)
-    if (owner.deps() === null) return
+    if (library.session !== deps.session) return
     if (result.kind !== 'ok') {
       if (result.kind === 'changed') {
         errorText.value = t('sync.conflict.changedRetry')
-        await refreshNow(deps.session.libraryId)
+        await refreshNow(deps.session)
       } else {
         errorText.value = t(failureKey(result.kind))
       }
@@ -271,7 +284,7 @@ async function onKeepOneLink(pair: DuplicateTagLinks, event: Event): Promise<voi
     }
     const hadFocus = document.activeElement === button
     statusText.value = t('audit.tagLinkFixed')
-    await refreshNow(deps.session.libraryId)
+    await refreshNow(deps.session)
     await nextTick()
     if (
       hadFocus &&
@@ -301,9 +314,10 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
   statusText.value = ''
   try {
     const result = await unifyTagSpelling(deps, group, target)
+    if (library.session !== deps.session) return
     if (result.kind === 'changed') {
       errorText.value = t('sync.conflict.changedRetry')
-      await refreshNow(deps.session.libraryId)
+      await refreshNow(deps.session)
       return
     }
     if (result.kind !== 'ok') {
@@ -322,7 +336,7 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
     tagDrafts.value = Object.fromEntries(
       Object.entries(tagDrafts.value).filter(([key]) => key !== group.key),
     )
-    await refreshNow(deps.session.libraryId)
+    await refreshNow(deps.session)
   } finally {
     busyKey.value = null
   }
@@ -379,7 +393,7 @@ async function onUnifyTag(group: TagSpellingGroup): Promise<void> {
       </div>
 
       <Alert v-else-if="readError" role="alert" variant="destructive">
-        <p>{{ t(failureKey('failed')) }}</p>
+        <p>{{ t(readError) }}</p>
       </Alert>
 
       <div

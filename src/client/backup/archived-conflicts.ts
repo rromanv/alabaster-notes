@@ -1,6 +1,7 @@
 import { foldKey } from '@/bootstrap/project'
 import { translationsOf } from '@/copy'
 import type { BackupRestoreSnapshot, ConflictCheck } from '@/db/library/live'
+import { remap, type Evidence } from './evidence'
 import { fitUtf16, LIMITS } from '../../shared/limits'
 import type {
   BackupRestoreMode,
@@ -12,7 +13,12 @@ import type {
   PlannedSongWrite,
   PlannedTagWrite,
 } from './plan'
-import type { BackupOpenConflict, ParsedBackup } from './schema'
+import {
+  optionalFields,
+  PORTABLE_CONFLICT_BODY_SCHEMAS,
+  type BackupOpenConflict,
+  type ParsedBackup,
+} from './schema'
 
 export type ArchivedOutcome =
   | 'included'
@@ -22,20 +28,100 @@ export type ArchivedOutcome =
   | 'deleted'
   | 'relationship'
   | 'reserved'
+  | 'protected'
+  | 'unavailable'
   | 'spelling'
   | 'skipped'
   | 'duplicate'
   | 'copy'
   | 'draft'
 
+type Occurrence = Evidence['versions'][number]
+type Comparison = {
+  [Kind in BackupOpenConflict['entityType']]: {
+    id: string
+    entityId: string
+    entityType: Kind
+    local: SideBody<Kind> | null
+    remote: SideBody<Kind> | null
+    localDeleted?: boolean
+    remoteDeleted?: boolean
+    origin?: 'prior' | 'desired' | 'comparison'
+  }
+}[BackupOpenConflict['entityType']]
+
+// Match materialized versions by their explicit evidence edges, not by label,
+// order or timestamp. Pins, staged fragments and accepted history stay inert.
+export function archivedComparisons(
+  parsed: ParsedBackup,
+  alias: (id: string) => string = (id) => id,
+): Comparison[] {
+  const groups = parsed.recovery
+  if (!groups) return parsed.manifest.openConflicts
+  const result: Comparison[] = []
+  const held = new Map<string, Occurrence>()
+  const paired = new Set<string>()
+  for (const group of groups) {
+    if (group.kind !== 'held') continue
+    for (const item of group.versions) {
+      if (item.role === 'alternative' && item.version) held.set(item.version, item)
+    }
+  }
+  function add(origin: NonNullable<Comparison['origin']>, local?: Occurrence, remote?: Occurrence) {
+    const source = local ?? remote
+    if (!source) return
+    const body = (item?: Occurrence) =>
+      item?.body ? remap(PORTABLE_CONFLICT_BODY_SCHEMAS[item.type].parse(item.body), alias) : null
+    // validateEvidence checked the body discriminator and version ownership.
+    result.push({
+      id: source.ref,
+      entityId: alias(source.entity),
+      entityType: source.type,
+      origin,
+      local: body(local),
+      remote: body(remote),
+      localDeleted: local?.state === 'tombstone',
+      remoteDeleted: remote?.state === 'tombstone',
+    } as Comparison)
+  }
+  for (const group of groups) {
+    if (group.kind === 'comparison') {
+      const local = group.versions.find((item) => item.role === 'local')
+      const remote = group.versions.find((item) => item.role === 'alternative')
+      if (!local || !remote || local.entity !== remote.entity || local.type !== remote.type)
+        throw new Error('Invalid archived comparison')
+      add('comparison', local, remote)
+    }
+    if (group.kind !== 'intent' || group.outcome !== 'conflict') continue
+    for (const item of group.versions) {
+      if (item.role !== 'desired') continue
+      const fact = group.versions.find((row) => row.role === 'fact' && row.entity === item.entity)
+      const other = fact?.version ? held.get(fact.version) : undefined
+      if (other) paired.add(other.ref)
+      add('desired', item, other ?? fact)
+    }
+  }
+  for (const group of groups) {
+    if (group.kind !== 'held') continue
+    const remote = group.versions.find((item) => item.role === 'alternative')
+    if (!remote || paired.has(remote.ref)) continue
+    const prior = group.versions.find(
+      (item) => item.role === 'before' && item.entity === remote.entity,
+    )
+    add('prior', prior, remote)
+  }
+  return result
+}
+
 export interface ArchivedPair {
-  readonly conflict: BackupOpenConflict
+  readonly conflict: Comparison
   readonly local: ArchivedOutcome
   readonly remote: ArchivedOutcome
   readonly known?: ConflictCheck['status']
 }
 
 interface RecoveryPlan {
+  presence?: Record<string, readonly string[]>
   songs: PlannedSongWrite[]
   arrangements: PlannedArrangementWrite[]
   setlists: PlannedSetlistWrite[]
@@ -59,7 +145,7 @@ type SideBody<Kind extends BackupOpenConflict['entityType']> = Extract<
   { entityType: Kind }
 >['local']
 
-function songKey(body: SideBody<'song'>): string {
+function songValues(body: SideBody<'song'>): string {
   return JSON.stringify([
     body.title,
     body.alternateTitle,
@@ -72,7 +158,7 @@ function songKey(body: SideBody<'song'>): string {
   ])
 }
 
-function setlistKey(body: SideBody<'setlist'>): string {
+function setlistValues(body: SideBody<'setlist'>): string {
   return JSON.stringify([body.name, body.date, body.notes, body.isArchived ?? false])
 }
 
@@ -187,11 +273,31 @@ function ordinaryOutcome(
 }
 
 export function planArchivedConflicts(
-  parsed: ParsedBackup,
+  parsed: Pick<ParsedBackup, 'manifest' | 'chartsByArrangementId'>,
+  comparisons: readonly Comparison[],
   local: BackupRestoreSnapshot,
   plan: RecoveryPlan,
 ) {
   const { manifest, chartsByArrangementId } = parsed
+  // The ordinary v2 manifest normalizes optional fields for display. Compare
+  // the original presence bits as well, including on repeated copy recovery.
+  function presenceKey(type: 'song' | 'setlist', body: object) {
+    if (!plan.presence) return ''
+    const included =
+      'id' in body && typeof body.id === 'string' ? plan.presence[body.id] : undefined
+    return optionalFields[type]
+      .map((key) => ((included ? included.includes(key) : Object.hasOwn(body, key)) ? '1' : '0'))
+      .join('')
+  }
+  const songKey = (body: SideBody<'song'>) => songValues(body) + presenceKey('song', body)
+  const setlistKey = (body: SideBody<'setlist'>) =>
+    setlistValues(body) + presenceKey('setlist', body)
+  function copyId(type: 'song' | 'setlist', body: object) {
+    const id = allocate()
+    if (plan.presence)
+      plan.presence[id] = optionalFields[type].filter((key) => Object.hasOwn(body, key))
+    return id
+  }
   const { finalTags, liveLabels, reserved, blockedLabels } = checkRestoreTags(
     local.conflictChecks,
     local.tags,
@@ -199,7 +305,7 @@ export function planArchivedConflicts(
     plan.deletedTags,
   )
   const blockedByTagConflict = blockedLabels.size > 0
-  if (!manifest.openConflicts.length) {
+  if (!comparisons.length) {
     return { archived: [], recoverableArchivedCount: 0, blockedByTagConflict }
   }
   const songs = indexById(manifest.songs)
@@ -225,7 +331,7 @@ export function planArchivedConflicts(
     manifest.setlistEntries,
     manifest.songTags,
     manifest.unresolvedEdits,
-    manifest.openConflicts,
+    comparisons,
     plan.songs,
     plan.arrangements,
     plan.setlists,
@@ -242,9 +348,10 @@ export function planArchivedConflicts(
     used.add(edit.songId)
     if (edit.arrangementId) used.add(edit.arrangementId)
   }
-  for (const pair of manifest.openConflicts) {
+  for (const pair of comparisons) {
     used.add(pair.entityId)
     for (const body of [pair.local, pair.remote]) {
+      if (!body) continue
       if ('songId' in body) used.add(body.songId)
       if ('tagId' in body) used.add(body.tagId)
       if ('setlistId' in body) used.add(body.setlistId)
@@ -320,7 +427,7 @@ export function planArchivedConflicts(
       setlist: plan.setlistIdMap,
       arrangement: plan.arrIdMap,
     }
-    for (const { entityType, entityId } of manifest.openConflicts) {
+    for (const { entityType, entityId } of comparisons) {
       if (entityType !== 'song' && entityType !== 'setlist' && entityType !== 'arrangement')
         continue
       direct.add(`${entityType}:${entityId}`)
@@ -376,6 +483,11 @@ export function planArchivedConflicts(
     }
   }
   const exactLabels = new Set(finalTags.values())
+  const protectedNames = new Set(local.tagReservations?.labels)
+  for (const id of [...local.tagDeletes.tags, ...(local.tagReservations?.ids ?? [])]) {
+    const tag = local.tags.get(id)
+    if (tag) protectedNames.add(foldKey(tag.label))
+  }
   const newLabels = new Map<string, string>()
   const added = new Set<string>()
   const reused = new Set<string>()
@@ -400,15 +512,16 @@ export function planArchivedConflicts(
     return outcome
   }
 
-  function decide(pair: BackupOpenConflict, side: 'local' | 'remote'): ArchivedOutcome {
+  function decide(pair: Comparison, side: 'local' | 'remote'): ArchivedOutcome {
     if (side === 'local' ? pair.localDeleted : pair.remoteDeleted) return 'deleted'
     const id = pair.entityId
     switch (pair.entityType) {
       case 'setlistEntry':
       case 'songTag':
-        return 'relationship'
+        return pair[side] ? 'relationship' : 'unavailable'
       case 'song': {
         const body = pair[side]
+        if (!body) return 'unavailable'
         const key = songKey(body)
         const source = songs.get(id)
         const target = plan.songIdMap.get(id)
@@ -426,7 +539,7 @@ export function planArchivedConflicts(
             ...body,
             kind: 'create',
             expectedLocalRev: null,
-            id: allocate(),
+            id: copyId('song', body),
             alternateTitle: body.alternateTitle ?? null,
             notes: body.notes ?? null,
             sourceReference: body.sourceReference ?? null,
@@ -435,6 +548,7 @@ export function planArchivedConflicts(
       }
       case 'setlist': {
         const body = pair[side]
+        if (!body) return 'unavailable'
         const key = setlistKey(body)
         const source = setlists.get(id)
         const target = plan.setlistIdMap.get(id)
@@ -451,7 +565,7 @@ export function planArchivedConflicts(
           plan.setlists.push({
             kind: 'create',
             expectedLocalRev: null,
-            id: allocate(),
+            id: copyId('setlist', body),
             name: body.name,
             date: body.date ?? null,
             notes: body.notes ?? null,
@@ -461,6 +575,7 @@ export function planArchivedConflicts(
       }
       case 'arrangement': {
         const body = pair[side]
+        if (!body) return 'unavailable'
         const key = arrangementKey(body)
         const source = arrangements.get(id)
         const target = plan.arrIdMap.get(id)
@@ -513,13 +628,16 @@ export function planArchivedConflicts(
         })
       }
       case 'tag': {
-        const { label } = pair[side]
+        const body = pair[side]
+        if (!body) return 'unavailable'
+        const { label } = body
         const norm = foldKey(label)
         if (blockedLabels.has(norm)) return 'reserved'
         if (exactLabels.has(label)) return 'included'
         if (liveLabels.has(norm)) return 'spelling'
         if (tags.get(id)?.label === label) return 'keptExisting'
         if (reserved.has(norm)) return 'reserved'
+        if (protectedNames.has(norm) || local.tagDeletes.awaitingPull) return 'protected'
         if (newLabels.has(norm) && newLabels.get(norm) !== label)
           return plan.include ? 'spelling' : 'skipped'
         newLabels.set(norm, label)
@@ -530,13 +648,16 @@ export function planArchivedConflicts(
     }
   }
 
-  const archived = manifest.openConflicts.map((conflict): ArchivedPair => ({
-    conflict,
-    known: active.has(`${conflict.entityType}:${conflict.entityId}`)
+  const archived = comparisons.map((conflict): ArchivedPair => {
+    const known = active.has(`${conflict.entityType}:${conflict.entityId}`)
       ? 'open'
-      : history.get(conflict.id)?.status,
-    local: decide(conflict, 'local'),
-    remote: decide(conflict, 'remote'),
-  }))
+      : history.get(conflict.id)?.status
+    return {
+      conflict,
+      ...(known ? { known } : {}),
+      local: decide(conflict, 'local'),
+      remote: decide(conflict, 'remote'),
+    }
+  })
   return { archived, recoverableArchivedCount, blockedByTagConflict }
 }

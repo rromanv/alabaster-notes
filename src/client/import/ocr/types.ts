@@ -5,6 +5,13 @@ export const MAX_SCAN_BATCH_FILES = 15
 export const MAX_PDF_PAGES = 20
 export const MAX_OCR_IMAGE_DIM = 2_200
 export const MAX_PREVIEW_IMAGE_DIM = 1_200
+export const MAX_SOURCE_DIM = 8_192
+export const MAX_SOURCE_PIXELS = 36_000_000
+export const MAX_PREVIEW_BYTES = 80 * 1024 * 1024
+// Leave room for one full PDF and every other file, regardless of admission order.
+export const PREVIEW_SHARE = Math.floor(
+  MAX_PREVIEW_BYTES / (MAX_PDF_PAGES + MAX_SCAN_BATCH_FILES - 1),
+)
 
 export interface BoundingBox {
   readonly x0: number
@@ -57,6 +64,16 @@ export type ScanErrorReason =
   | 'tooLarge'
   | 'tooMany'
   | 'tooManyPages'
+  | 'dimensions'
+  | 'header'
+  | 'previewFull'
+  | 'pdfLoad'
+  | 'pdfSupport'
+  | 'pdfDimensions'
+  | 'pdfEmpty'
+  | 'timeout'
+  | 'previousImage'
+  | 'fileAccess'
   | 'unreadable'
   | 'empty'
   | 'cancelled'

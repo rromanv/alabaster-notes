@@ -20,3 +20,6 @@ allowBuilds:
   esbuild: false
   workerd: false
   tesseract.js: false
+
+patchedDependencies:
+  tesseract.js@7.0.0: patches/tesseract.js@7.0.0.patch

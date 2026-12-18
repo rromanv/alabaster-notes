@@ -14,6 +14,38 @@ import {
   type PushResponse,
 } from '../../shared/api/sync'
 import { apiRequest, type ApiOutcome, type HttpDeps } from './http'
+import {
+  V2PageSchema,
+  V2ResponseSchema,
+  V2StatusSchema,
+  type V2Push,
+  type V2Read,
+} from '../../shared/api/sync-v2'
+
+export function getReplicaPage(deps: HttpDeps, body: V2Read, signal: AbortSignal) {
+  return apiRequest(deps, '/api/sync/v2/page', V2PageSchema, {
+    method: 'POST',
+    body,
+    signal,
+    portable: true,
+  })
+}
+export function pushCommands(deps: HttpDeps, body: V2Push, signal: AbortSignal) {
+  return apiRequest(deps, '/api/sync/v2/push', V2ResponseSchema, {
+    method: 'POST',
+    body,
+    signal,
+    portable: true,
+  })
+}
+export function commandStatus(deps: HttpDeps, body: V2Push, signal: AbortSignal) {
+  return apiRequest(deps, '/api/sync/v2/status', V2StatusSchema, {
+    method: 'POST',
+    body,
+    signal,
+    portable: true,
+  })
+}
 
 export function getMe(deps: HttpDeps, signal?: AbortSignal): Promise<ApiOutcome<MeResponse>> {
   return apiRequest(deps, '/api/me', MeResponseSchema, { signal })

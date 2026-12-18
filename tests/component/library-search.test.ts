@@ -6,13 +6,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { emptyRecords } from '@/bootstrap/project'
 import { format, setActiveLocale, t } from '@/copy'
 import { commitBootstrap } from '@/db/bootstrap-commit'
+import { BootstrapRecordSchema } from '@/db/library-status'
 import * as live from '@/db/library/live'
 import { libraryTables } from '@/db/records'
 import { SongIndex } from '@/library/song-index'
 
-import { totalsOf } from '../support/fake-api'
+import { BOB, totalsOf } from '../support/fake-api'
 import { deferred, rawDelete, rawOpen } from '../support/idb'
-import { libraryApp, song, songId, type LibraryApp } from './library-harness'
+import { chart, libraryApp, song, songId, type LibraryApp } from './library-harness'
 
 let app: LibraryApp
 afterEach(() => {
@@ -50,6 +51,14 @@ function tables() {
 }
 
 const get = (id: string) => app.wrapper.get(`[data-testid="${id}"]`)
+async function searchFor(text: string): Promise<void> {
+  await get('library-search').setValue(text)
+  await vi.waitFor(() => {
+    expect(get('song-results-status').text()).toContain(t('library.sort.relevance'))
+  })
+  expect(app.router.currentRoute.value.query).not.toHaveProperty('q')
+}
+
 const rows = () => app.wrapper.findAll('[data-song]').map((row) => row.attributes('data-song'))
 const samples = [
   song(1, { title: 'Box', isFavorite: true }),
@@ -80,10 +89,8 @@ describe.each(['en', 'es'] as const)('Library ordering and announcements (%s)', 
     await app.settle()
     expect(status.text()).toBe(format('library.count.other', { count: 4 }))
     const input = get('library-search')
-    await input.setValue('box ')
-    await vi.waitFor(() => {
-      expect(app.router.currentRoute.value.query.q).toBe('box ')
-    })
+    await searchFor('box ')
+    expect(app.router.currentRoute.value.query).toEqual({ sort: 'recent', fav: '1' })
     expect((input.element as HTMLInputElement).value).toBe('box ')
     await get('filters-trigger').trigger('click')
     await app.settle()
@@ -126,8 +133,9 @@ describe.each(['en', 'es'] as const)('Library ordering and announcements (%s)', 
     const gate = holdBuild()
     app = await libraryApp(
       [song(1, { title: 'Envelope', language: 'es', isFavorite: true })],
-      '/library?q=spanish&fav=1',
+      '/library?fav=1',
     )
+    await searchFor('spanish')
     const status = get('song-results-status')
     expect(rows()).toEqual([])
     expect(get('song-count').attributes('aria-live')).toBeUndefined()
@@ -143,8 +151,10 @@ describe.each(['en', 'es'] as const)('Library ordering and announcements (%s)', 
     expect(get('song-results-status').element).toBe(status.element)
     expect(status.text()).toContain(t('library.count.one'))
     expect(status.text()).toContain(t('library.sort.relevance'))
-    await app.router.push('/library?q=paper')
-    expect(app.wrapper.text()).toContain(format('empty.search.headline', { query: 'paper' }))
+    await get('library-search').setValue('paper')
+    await vi.waitFor(() => {
+      expect(app.wrapper.text()).toContain(format('empty.search.headline', { query: 'paper' }))
+    })
   })
 
   it('recovers after an indexing failure without losing title matches or keyboard focus', async () => {
@@ -152,12 +162,22 @@ describe.each(['en', 'es'] as const)('Library ordering and announcements (%s)', 
     vi.spyOn(SongIndex.prototype, 'upsert').mockImplementationOnce(() => {
       throw new Error('index unavailable')
     })
-    app = await libraryApp(samples, '/library?q=box&sort=title&fav=1&browse=recent')
+    app = await libraryApp(samples, '/library?sort=recent&fav=1')
+    await searchFor('box')
+    await get('filters-trigger').trigger('click')
+    await app.settle()
+    const order = document.querySelector<HTMLSelectElement>('#library-sort')
+    if (!order) throw new Error('Missing sort control')
+    order.value = 'title'
+    order.dispatchEvent(new Event('change', { bubbles: true }))
+    await get('filters-trigger').trigger('click')
+    await app.settle()
     expect(rows()).toEqual([3, 1, 2].map(songId))
     const status = get('song-results-status')
     expect(status.text()).toContain(t('library.search.titlesOnly'))
     expect(get('song-count').text()).toBe(t('library.search.titlesOnly'))
-    await app.router.push('/library?q=english&fav=1&browse=recent')
+    await get('clear-search-button').trigger('click')
+    await searchFor('english')
     expect(rows()).toEqual([])
     expect(status.text()).not.toContain(t('library.search.preparing'))
     expect(app.wrapper.text()).not.toContain(format('empty.search.headline', { query: 'english' }))
@@ -183,6 +203,103 @@ describe.each(['en', 'es'] as const)('Library ordering and announcements (%s)', 
 })
 
 describe('index refreshes', () => {
+  it('scopes the initial and incremental indexes and follows sync isolation across a replacement handle', async () => {
+    const build = holdBuild()
+    const item = song(1, { title: 'Desk' })
+    const record = chart(1, 1, '{artist: Restrictedmarker}')
+    app = await libraryApp([item, record, chart(2, 1, '{artist: Verifiedmarker}')])
+    const { arrangements, outbox } = tables()
+    const original = await arrangements.get(record.id)
+    if (!original) throw new Error('Missing synthetic record')
+    await arrangements.update(record.id, { libraryId: BOB.library })
+    build.resolve(undefined)
+    await vi.waitFor(() => {
+      expect(app.library.indexReady).toBe(true)
+    })
+    expect(app.library.search('restrictedmarker')).toEqual([])
+    expect(app.library.search('verifiedmarker')).toEqual([item.id])
+    expect(app.library.summaryOf(item.id)?.arrangements).toBe(1)
+
+    const replacement = await app.enrolled.connection()
+    app.library.connect(replacement.access)
+    const current = tables()
+    const restricted = { ...original, userId: BOB.id }
+    await current.arrangements.put(restricted)
+    const retryFloor = Date.now() + 60_000
+    app.account.syncRetryAfterAt = retryFloor
+    const seq = await current.outbox.add({
+      ...app.enrolled.session,
+      userId: BOB.id,
+      opId: crypto.randomUUID(),
+      entityType: 'arrangement',
+      entityId: record.id,
+      baseRevision: 1,
+      status: 'pending',
+      attempts: 0,
+      createdAt: 1,
+      mutation: { op: 'delete' },
+    })
+    await current.songs.update(item.id, { touchRev: 1, language: 'es' })
+    await vi.waitFor(() => {
+      expect(app.library.search('spanish')).toEqual([item.id])
+      expect(app.account.isolatedWork).toBe(true)
+    })
+    expect(app.account.outbox).toBe(0)
+    expect(app.account.syncRetryAfterAt).toBe(retryFloor)
+    expect(app.library.search('restrictedmarker')).toEqual([])
+    expect(app.library.search('verifiedmarker')).toEqual([item.id])
+    expect(await app.library.arrangementsOf([item.id])).toHaveLength(1)
+    expect(await outbox.get(seq)).toMatchObject({ userId: BOB.id, attempts: 0 })
+    await current.arrangements.put(original)
+    await current.outbox.update(seq, { userId: app.enrolled.session.userId })
+    await current.songs.update(item.id, { touchRev: 2 })
+    await vi.waitFor(() => {
+      expect(app.library.search('restrictedmarker')).toEqual([item.id])
+      expect(app.account.isolatedWork).toBe(false)
+      expect(app.account.outbox).toBe(1)
+    })
+    expect(replacement.handle.state).toBe('open')
+  })
+
+  it('withdraws lists on a mismatched enrollment without closing storage or losing pending work', async () => {
+    app = await libraryApp([song(1, { title: 'Desk' })])
+    const handle = app.library.access()?.library()
+    const db = handle?.db
+    if (!db) throw new Error('Missing library')
+    const { meta, outbox } = tables()
+    const bootstrap = BootstrapRecordSchema.parse(await meta.get('bootstrap'))
+    await app.wrapper.get('[data-song] [aria-pressed]').trigger('click')
+    await vi.waitFor(() => {
+      expect(app.account.outbox).toBe(1)
+    })
+    const before = await outbox.toArray()
+    expect(before).toHaveLength(1)
+    const mismatch = await live.readListSnapshot(db, { ...app.enrolled.session, userId: BOB.id })
+    expect(mismatch.record).toBeNull()
+    expect(mismatch.lists).toEqual({ songs: [], tags: [], songTags: [] })
+    await meta.update('bootstrap', { value: { ...bootstrap.value, userId: BOB.id } })
+    await vi.waitFor(() => {
+      expect(app.library.index()).toBeNull()
+      expect(app.library.lists).toBeNull()
+      expect(app.account.isolatedWork).toBe(true)
+    })
+    expect(handle.db).toBe(db)
+    expect(app.account.outbox).toBe(0)
+    expect(app.library.search('Desk')).toEqual([])
+    expect(rows()).toEqual([])
+    expect(app.wrapper.text()).toContain(t('perform.notReady'))
+    expect(await outbox.toArray()).toEqual(before)
+    await meta.put(bootstrap)
+    await vi.waitFor(() => {
+      expect(app.library.indexReady).toBe(true)
+      expect(app.library.search('Desk')).toEqual([songId(1)])
+      expect(app.account.isolatedWork).toBe(false)
+      expect(app.account.outbox).toBe(1)
+    })
+    expect(await outbox.toArray()).toEqual(before)
+    expect(app.wrapper.text()).not.toContain(t('perform.notReady'))
+  })
+
   it('keeps the live region silent when the whole library is empty', async () => {
     app = await libraryApp([], '/library?q=envelope')
     expect(app.wrapper.text()).toContain(t('empty.library.headline'))
@@ -195,8 +312,9 @@ describe('index refreshes', () => {
     const prefix = 'a'.repeat(199)
     await input.setValue(`${prefix}\u{10400}b`)
     await vi.waitFor(() => {
-      expect(app.router.currentRoute.value.query).toEqual({ q: prefix, browse: 'recent' })
+      expect(app.wrapper.text()).toContain(format('empty.search.headline', { query: prefix }))
     })
+    expect(app.router.currentRoute.value.query).toEqual({ sort: 'recent' })
     expect((input.element as HTMLInputElement).value).toBe(prefix)
     await get('clear-search-button').trigger('click')
     await app.settle()
@@ -205,10 +323,11 @@ describe('index refreshes', () => {
 
   it('keeps focus when completion moves a provisional title hit', async () => {
     const gate = holdBuild()
-    app = await libraryApp(
-      [song(1, { title: 'Box plus several extra words' }), song(2, { title: 'Small box' })],
-      '/library?q=box',
-    )
+    app = await libraryApp([
+      song(1, { title: 'Box plus several extra words' }),
+      song(2, { title: 'Small box' }),
+    ])
+    await searchFor('box')
     expect(rows()).toEqual([1, 2].map(songId))
     const link = app.wrapper.get(`[data-song="${songId(2)}"] a`).element as HTMLElement
     link.focus()
@@ -221,7 +340,8 @@ describe('index refreshes', () => {
   })
 
   it('returns focus to the heading when a live deletion empties the library', async () => {
-    app = await libraryApp([song(1, { title: 'Box' })], '/library?q=box')
+    app = await libraryApp([song(1, { title: 'Box' })])
+    await searchFor('box')
     const link = app.wrapper.get('[data-song] a').element as HTMLElement
     link.focus()
     expect(document.activeElement).toBe(link)
@@ -233,7 +353,8 @@ describe('index refreshes', () => {
   })
 
   it('keeps a language-only result, star focus and selection through incremental refreshes', async () => {
-    app = await libraryApp([song(1, { title: 'Desk' })], '/library?q=english')
+    app = await libraryApp([song(1, { title: 'Desk' })])
+    await searchFor('english')
     const held = holdUpdate()
     const star = app.wrapper.get('[data-song] [aria-pressed]')
     ;(star.element as HTMLElement).focus()
@@ -266,7 +387,8 @@ describe('index refreshes', () => {
   })
 
   it('keeps a settled positive count through both parts of a quick favorite update', async () => {
-    app = await libraryApp([song(1, { title: 'Desk' })], '/library?q=english')
+    app = await libraryApp([song(1, { title: 'Desk' })])
+    await searchFor('english')
     const status = get('song-results-status')
     const announcements = vi.fn()
     const observer = new MutationObserver(announcements)
@@ -287,7 +409,8 @@ describe('index refreshes', () => {
   it.each(['delete', 'archive', 'add-tag', 'add-to-setlist'])(
     'blocks a stale bulk %s snapshot',
     async (action) => {
-      app = await libraryApp([song(1, { title: 'Folder' })], '/library?q=english')
+      app = await libraryApp([song(1, { title: 'Folder' })])
+      await searchFor('english')
       await selectFirst()
       await get(`bulk-${action}`).trigger('click')
       await app.settle()
@@ -341,7 +464,8 @@ describe('index refreshes', () => {
 
   it('builds on a reopened handle without waiting for the obsolete read', async () => {
     const old = holdBuild()
-    app = await libraryApp([song(1, { title: 'Card' })], '/library?q=english')
+    app = await libraryApp([song(1, { title: 'Card' })])
+    await searchFor('english')
     const handle = app.library.access()?.library()
     if (!handle) throw new Error('Missing handle')
     handle.suspend()
@@ -376,7 +500,8 @@ describe('index refreshes', () => {
         }
         vi.useRealTimers()
       })
-    app = await libraryApp([song(1, { title: 'Box' })], '/library?q=spanish')
+    app = await libraryApp([song(1, { title: 'Box' })])
+    await searchFor('spanish')
     await tables().songs.update(songId(1), { language: 'es', touchRev: 1 })
     await app.settle()
     start.resolve(undefined)
@@ -390,7 +515,8 @@ describe('index refreshes', () => {
   it.each(['Error', 'AbortError', 'DatabaseClosedError', 'other reader', 'suspend'])(
     'withdraws a definitive zero until fresh lists reconcile after storage loss (%s)',
     async (cause) => {
-      app = await libraryApp([song(1, { title: 'Envelope' })], '/library?q=spanish')
+      app = await libraryApp([song(1, { title: 'Envelope' })])
+      await searchFor('spanish')
       const miss = format('empty.search.headline', { query: 'spanish' })
       expect(app.wrapper.text()).toContain(miss)
       const index = app.library.index()
@@ -448,7 +574,8 @@ describe('index refreshes', () => {
 
   it('reads fresh rows and tags on resume after a missed peer broadcast', async () => {
     const item = song(1, { title: 'Envelope' })
-    app = await libraryApp([item], '/library?q=spanish')
+    app = await libraryApp([item])
+    await searchFor('spanish')
     const handle = app.library.access()?.library()
     const original = await tables().songs.get(item.id)
     if (!handle || !original) throw new Error('Missing initial snapshot')
@@ -502,7 +629,8 @@ describe('index refreshes', () => {
   })
 
   it('follows a replacement manager for the same library and detaches the old one', async () => {
-    app = await libraryApp([song(1, { title: 'Box' })], '/library?q=spanish')
+    app = await libraryApp([song(1, { title: 'Box' })])
+    await searchFor('spanish')
     const old = app.library.access()?.library()
     if (!old) throw new Error('Missing handle')
     const replacement = await app.enrolled.connection()
@@ -528,7 +656,8 @@ describe('index refreshes', () => {
     'rebuilds equal-token hits after re-enrollment ($cursor, $completedAt)',
     async ({ cursor, completedAt }) => {
       const item = song(1, { title: 'Envelope' })
-      app = await libraryApp([item], '/library?q=spanish')
+      app = await libraryApp([item])
+      await searchFor('spanish')
       const handle = app.library.access()?.library()
       const original = await tables().songs.get(item.id)
       if (!handle || !original) throw new Error('Missing initial snapshot')
@@ -573,7 +702,8 @@ describe('index refreshes', () => {
       const read = vi.spyOn(live, 'readListSnapshot')
       if (stage === 'initial') read.mockImplementationOnce(() => stalled.promise)
       const language = stage === 'refresh' ? 'en' : 'es'
-      app = await libraryApp([song(1, { title: 'Box', language })], '/library?q=spanish')
+      app = await libraryApp([song(1, { title: 'Box', language })])
+      if (stage !== 'initial') await searchFor('spanish')
       const handle = app.library.access()?.library()
       if (!handle) throw new Error('Missing handle')
       const miss = format('empty.search.headline', { query: 'spanish' })
@@ -612,6 +742,7 @@ describe('index refreshes', () => {
       await vi.waitFor(() => {
         expect(rows()).toEqual([songId(1)])
       })
+      if (stage === 'initial') await searchFor('spanish')
       stalled.resolve({ lists: { songs: [], tags: [], songTags: [] }, record: null })
       await app.settle()
       expect(app.library.indexReady).toBe(true)
@@ -621,7 +752,8 @@ describe('index refreshes', () => {
 
   it('does not announce a completed build while a newer list read is pending', async () => {
     const build = holdBuild()
-    app = await libraryApp([song(1, { title: 'Box' })], '/library?q=spanish')
+    app = await libraryApp([song(1, { title: 'Box' })])
+    await searchFor('spanish')
     const read = live.readListSnapshot
     const release = deferred<undefined>()
     const lists = vi.spyOn(live, 'readListSnapshot').mockImplementationOnce(async (...args) => {
@@ -647,7 +779,8 @@ describe('index refreshes', () => {
   })
 
   it('never serves old results if a complete library loses its enrollment record', async () => {
-    app = await libraryApp([song(1, { title: 'Box' })], '/library?q=english')
+    app = await libraryApp([song(1, { title: 'Box' })])
+    await searchFor('english')
     const handle = app.library.access()?.library()
     if (!handle) throw new Error('Missing handle')
     expect(rows()).toEqual([songId(1)])
@@ -662,7 +795,8 @@ describe('index refreshes', () => {
   })
 
   it('ignores a list read aborted after the connection has been replaced', async () => {
-    app = await libraryApp([song(1, { title: 'Box' })], '/library?q=spanish')
+    app = await libraryApp([song(1, { title: 'Box' })])
+    await searchFor('spanish')
     const handle = app.library.access()?.library()
     if (!handle) throw new Error('Missing handle')
     const stale = deferred<live.LibraryListSnapshot>()
@@ -684,7 +818,8 @@ describe('index refreshes', () => {
   })
 
   it('keeps incremental read failures limited until storage recovers', async () => {
-    app = await libraryApp([song(1, { title: 'Box' })], '/library?q=spanish')
+    app = await libraryApp([song(1, { title: 'Box' })])
+    await searchFor('spanish')
     vi.spyOn(live, 'readArrangements').mockRejectedValueOnce(new Error('read failed'))
     await tables().songs.update(songId(1), { language: 'es', touchRev: 1 })
     await vi.waitFor(() => {
@@ -704,7 +839,8 @@ describe('index refreshes', () => {
 
   it('allows a stalled build to recover and ignores late failures after retry', async () => {
     const gate = holdBuild()
-    app = await libraryApp([song(1, { title: 'Box' })], '/library?q=english')
+    app = await libraryApp([song(1, { title: 'Box' })])
+    await searchFor('english')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const visibility = vi.spyOn(document, 'visibilityState', 'get')
     visibility.mockReturnValue('hidden')

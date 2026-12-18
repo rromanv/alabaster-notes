@@ -274,7 +274,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       const parsed = await parseBackupBytes(bytes)
       const { access: dstAccess, handle: dstHandle } = await dst.connection()
       const dstDb = must(dstHandle.db, 'dstDb')
-      const dstSnap = await readBackupRestoreSnapshot(dstDb, parsed.manifest)
+      const dstSnap = await readBackupRestoreSnapshot(dstDb, dst.session)
       const plan = buildBackupRestorePlan(parsed, dstSnap, DEFAULT_OPTIONS)
       expect(plan.preview.localEmpty).toBe(true)
       expect(plan.preview.backupCounts.songs).toBe(260)
@@ -371,7 +371,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       await writePreference(access, env.session, 'instrument', 'guitar')
 
       // 1. Merge with keep-both + opt-in unresolved draft: never resurrects s2 tombstone!
-      const snap1 = await readBackupRestoreSnapshot(db, parsed.manifest)
+      const snap1 = await readBackupRestoreSnapshot(db, env.session)
       const mergeKeepBoth = buildBackupRestorePlan(parsed, snap1, {
         ...DEFAULT_OPTIONS,
         mode: 'merge',
@@ -399,7 +399,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       expect(liveTags.filter((t) => t.normalizedLabel === 'worship')).toHaveLength(1)
 
       // 2. Replace mode: soft-deletes Local Only Song & copies, restores instrument='piano' atomically.
-      const snap2 = await readBackupRestoreSnapshot(db, parsed.manifest)
+      const snap2 = await readBackupRestoreSnapshot(db, env.session)
       const replacePlan = buildBackupRestorePlan(parsed, snap2, {
         ...DEFAULT_OPTIONS,
         mode: 'replace',
@@ -420,7 +420,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       expect(outboxEntries.length).toBeGreaterThan(outboxBefore)
 
       // 3. Stale-preview check: modify s1 AFTER building plan -> restoreBackup rejects with 'changed' and rolls back!
-      const snap3 = await readBackupRestoreSnapshot(db, parsed.manifest)
+      const snap3 = await readBackupRestoreSnapshot(db, env.session)
       const stalePlan = buildBackupRestorePlan(parsed, snap3, {
         ...DEFAULT_OPTIONS,
         mode: 'replace',
@@ -461,7 +461,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
 
       const keepExistingPlan = buildBackupRestorePlan(
         backupWithTwoArrs,
-        await readBackupRestoreSnapshot(db, backupWithTwoArrs.manifest),
+        await readBackupRestoreSnapshot(db, env.session),
         { ...DEFAULT_OPTIONS, mode: 'merge', conflictStrategy: 'keep-existing' },
       )
       expect(keepExistingPlan.preview.conflicts.items.some((i) => i.kind === 'song')).toBe(true)
@@ -473,7 +473,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       // Merge replace-existing overwrites title in place AND catches concurrent setlist entry addition!
       const replaceExistingPlan = buildBackupRestorePlan(
         backupWithTwoArrs,
-        await readBackupRestoreSnapshot(db, backupWithTwoArrs.manifest),
+        await readBackupRestoreSnapshot(db, env.session),
         { ...DEFAULT_OPTIONS, mode: 'merge', conflictStrategy: 'replace-existing' },
       )
       // Mutate setlist concurrently AFTER preview -> MUST fail with 'changed' (Sol R1 #2)!
@@ -483,7 +483,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       // Fresh preview after concurrent setlist mutation succeeds and overwrites s1 title cleanly.
       const replaceExistingPlan2 = buildBackupRestorePlan(
         backupWithTwoArrs,
-        await readBackupRestoreSnapshot(db, backupWithTwoArrs.manifest),
+        await readBackupRestoreSnapshot(db, env.session),
         { ...DEFAULT_OPTIONS, mode: 'merge', conflictStrategy: 'replace-existing' },
       )
       expect(await restoreBackup(deps, replaceExistingPlan2)).toEqual({
@@ -500,7 +500,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       const touchRevBefore = s1Snap.touchRev ?? 0
       const replaceDropChild = buildBackupRestorePlan(
         backupWithTwoArrs,
-        await readBackupRestoreSnapshot(db, backupWithTwoArrs.manifest),
+        await readBackupRestoreSnapshot(db, env.session),
         { ...DEFAULT_OPTIONS, mode: 'replace', restorePreferences: false },
       )
       expect(replaceDropChild.preview.effect.arrangementsRemoved).toBeGreaterThanOrEqual(1)
@@ -595,7 +595,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       // Fresh restore preserves updatedAt = 1000 (not 2000)!
       const freshPlan = buildBackupRestorePlan(
         parsed,
-        await readBackupRestoreSnapshot(db, parsed.manifest),
+        await readBackupRestoreSnapshot(db, env.session),
         DEFAULT_OPTIONS,
       )
       expect(await restoreBackup(deps, freshPlan)).toEqual({ kind: 'ok', value: undefined })
@@ -635,7 +635,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       // Merge mode records linkedTargets check on identical setlist (Sol R1 #2, AM15); editing target trips 'changed'!
       const mergePlan = buildBackupRestorePlan(
         parsed,
-        await readBackupRestoreSnapshot(db, parsed.manifest),
+        await readBackupRestoreSnapshot(db, env.session),
         {
           ...DEFAULT_OPTIONS,
           mode: 'merge',
@@ -650,7 +650,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       // Replace mode marks missingArrId as 'absent-or-removed' (soft-deleted at expectedLiveRev = 2, AM16).
       const replacePlan = buildBackupRestorePlan(
         parsed,
-        await readBackupRestoreSnapshot(db, parsed.manifest),
+        await readBackupRestoreSnapshot(db, env.session),
         {
           ...DEFAULT_OPTIONS,
           mode: 'replace',
@@ -667,7 +667,19 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       ).toBe(true)
 
       // Inject a mid-transaction QuotaExceededError on preferences.put -> ENTIRE tx rolls back (entities, outbox & prefs)!
+      expect(replacePlan.preferences).toBeNull()
       await writePreference(access, env.session, 'instrument', 'guitar')
+      expect(await restoreBackup(deps, replacePlan)).toEqual({ kind: 'changed' })
+      const retry = buildBackupRestorePlan(
+        parsed,
+        await readBackupRestoreSnapshot(db, env.session),
+        {
+          ...DEFAULT_OPTIONS,
+          mode: 'replace',
+          restorePreferences: true,
+        },
+      )
+      expect(retry.preferences).toEqual({ instrument: 'piano' })
       const songsBefore = (await libraryTables(db).songs.toArray()).filter(
         (s) => s.deletedAt === null,
       )
@@ -676,7 +688,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       libraryTables(db).preferences.put = () =>
         Promise.reject(new DOMException('Quota exceeded', 'QuotaExceededError')) as never
       try {
-        const failRes = await restoreBackup(deps, replacePlan)
+        const failRes = await restoreBackup(deps, retry)
         expect(failRes).toEqual({ kind: 'storage-full' })
       } finally {
         libraryTables(db).preferences.put = origPut
@@ -692,7 +704,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
     }
   })
 
-  it('rejects setlist bundles, unsupported schemaVersion > 1, zip-slip, smuggled files & body-overflowing drafts cleanly', async () => {
+  it('rejects setlist bundles, unsupported schemaVersion > 2, zip-slip, smuggled files & body-overflowing drafts cleanly', async () => {
     const setlistZip = await buildHardenedZipBlob([
       { name: 'setlist.json', text: JSON.stringify({ format: 'alabaster-setlist', version: 1 }) },
     ])
@@ -704,7 +716,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
     const futureZip = await buildHardenedZipBlob([
       {
         name: 'backup.json',
-        text: JSON.stringify({ format: BACKUP_FORMAT, schemaVersion: 2 }),
+        text: JSON.stringify({ format: BACKUP_FORMAT, schemaVersion: 3 }),
       },
     ])
     await expect(parseBackupBytes(await blobBytes(futureZip))).rejects.toMatchObject({
@@ -772,7 +784,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       const fitParsed = await parseBackupBytes(await blobBytes(fitExport.file.blob))
       const fitPlan = buildBackupRestorePlan(
         fitParsed,
-        await readBackupRestoreSnapshot(db, fitParsed.manifest),
+        await readBackupRestoreSnapshot(db, env.session),
         {
           ...DEFAULT_OPTIONS,
           includeUnresolvedEdits: true,

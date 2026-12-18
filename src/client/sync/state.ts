@@ -42,6 +42,7 @@ export interface SyncStatusInput {
   readonly bootstrap: BootstrapState
   readonly mismatch: Mismatch | null
   readonly syncPhase: SyncPhase
+  readonly ownershipBlocked?: boolean
   readonly syncError: SyncErrorReason
   readonly retryCoolingDown?: boolean
   readonly pendingCount: number
@@ -100,12 +101,11 @@ export function deriveSyncStatus(input: SyncStatusInput): SyncStatusView {
   ) {
     return { ...base, kind: 'paused' }
   }
-  if (input.syncPhase === 'error' || input.failedCount > 0) {
-    return {
-      ...base,
-      kind: 'error',
-      errorReason: input.syncError ?? (input.failedCount > 0 ? 'failed-items' : 'server-error'),
-    }
+  if (input.ownershipBlocked === true || input.syncPhase === 'error' || input.failedCount > 0) {
+    const fallback = input.failedCount > 0 ? 'failed-items' : 'server-error'
+    const specific = input.syncError === 'locks-unavailable' || input.syncError === 'validation'
+    const reason = input.ownershipBlocked && !specific ? fallback : (input.syncError ?? fallback)
+    return { ...base, kind: 'error', errorReason: reason }
   }
   if (!input.online || input.session === 'offline') return { ...base, kind: 'offline' }
   if (input.pendingCount > 0 || input.pullIncomplete || input.resyncRequired) {

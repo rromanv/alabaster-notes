@@ -1,10 +1,10 @@
-import { DOMWrapper } from '@vue/test-utils'
+import { DOMWrapper, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { format, t } from '@/copy/en'
 import { hasDirtyForms } from '@/editor/unsaved'
 import type { runScanBatch } from '@/import/ocr/pipeline'
-import type { UncertainToken } from '@/import/ocr/types'
+import { MAX_SCAN_BATCH_FILES, type UncertainToken } from '@/import/ocr/types'
 import { MAX_CHART_CHARS, MAX_SOURCE_BYTES } from '@/import/read-files'
 
 import { BOB } from '../support/fake-api'
@@ -18,10 +18,15 @@ vi.mock('@/import/ocr/pipeline', () => ({
   classifyScanFile: classify,
   runScanBatch: async (...[items, options]: Parameters<typeof runScanBatch>) => {
     for (const [index, { id, file }] of items.entries()) {
+      if (!file) throw new Error('Missing queued file')
       options.onItemStart?.(id)
       if (index === 1) await holdSecond
       if (options.signal?.aborted) return
-      const url = options.registry.register(id, new Blob(['preview']))
+      if ((await file.text()) === 'exhausted') {
+        options.onItemError?.(id, 'previewFull')
+        continue
+      }
+      const url = options.registry.register(id, new Blob(['preview']), { width: 1, height: 1 })
       options.onItemDone?.(id, {
         source: await file.text(),
         sourceKind: 'pdf-text',
@@ -69,11 +74,15 @@ async function click(id: string) {
   await app.settle()
 }
 
-async function pick(...texts: string[]) {
-  const files = texts.map((text, index) => new File([text], `sample-${index + 1}.pdf`))
-  const picker = element('import-scan-files')
+async function selectFiles(id: string, files: File[]) {
+  const picker = element(id)
   Object.defineProperty(picker.element, 'files', { value: files, configurable: true })
   await picker.trigger('change')
+}
+
+async function pick(...texts: string[]) {
+  const files = texts.map((text, index) => new File([text], `sample-${index + 1}.pdf`))
+  await selectFiles('import-scan-files', files)
 }
 
 async function scans(...texts: string[]) {
@@ -135,6 +144,27 @@ it('keeps the original preview through partial acceptance and invalid correction
   await click('scan-review-accept')
   expect(cards()).toEqual(['sample-1.pdf (#1)', 'sample-1.pdf (#3)', 'sample-1.pdf (#2)'])
   expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:sample-1')
+})
+
+it('keeps a correction and its temporary URL when another file exceeds preview space', async () => {
+  await scans(mixed)
+  await click('scan-item-review-btn')
+  await click('scan-review-accept')
+  await element('scan-review-dialog').get('textarea').setValue('corrected inventory')
+  await app.wrapper.getComponent({ name: 'ScanReviewDialog' }).vm.$emit('update:open', false)
+  await app.settle()
+  await pick('exhausted')
+  await vi.waitFor(() => {
+    expect(element('scan-item-failed').text()).toContain(t('import.scan.error.previewFull'))
+    expect(element('scan-failure-status').text()).toContain(t('import.scan.error.previewFull'))
+  })
+  expect(revoke).not.toHaveBeenCalled()
+  await click('scan-item-review-btn')
+  expect(element('scan-review-dialog').get('textarea').element.value).toBe('corrected inventory')
+  expect(element('scan-review-image').attributes('src')).toBe('blob:sample-1')
+  await click('scan-review-accept')
+  expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:sample-1')
+  expect(cards()).toHaveLength(3)
 })
 
 it('accounts for every ready scan after an all-oversized file, including capacity and retry', async () => {
@@ -264,6 +294,180 @@ function deferred() {
   return { promise, release }
 }
 
+it.each(['import-files', 'import-scan-files'])(
+  'can discard a queued scan during a slow mixed read from %s without losing corrections',
+  async (picker) => {
+    await paste().setValue(mixed)
+    await click('review-paste')
+    await scans('previous inventory')
+    const read = deferred()
+    const text = new File(['order 41'], 'order.TXT')
+    const original = text.arrayBuffer.bind(text)
+    vi.spyOn(text, 'arrayBuffer').mockImplementationOnce(async () => {
+      await read.promise
+      return original()
+    })
+    await selectFiles(picker, [
+      new File(['photo'], 'label.JPG'),
+      text,
+      new File(['order 42'], 'order.PDF'),
+    ])
+    try {
+      await vi.waitFor(() => {
+        expect(app.wrapper.findAll('[data-testid="scan-item-queued"]')).toHaveLength(2)
+      })
+      expect(element('import-scan-notice').text()).toBe(t('import.route.mixed'))
+      expect(element('import-scan-camera-btn').element.matches(':disabled')).toBe(true)
+      await element('scan-item-queued')
+        .get('[data-testid="scan-item-discard-btn"]')
+        .trigger('click')
+      expect(element('scan-item-queued').text()).toContain('order.PDF')
+      expect(element('scan-item-ready').text()).toContain('sample-1.pdf')
+    } finally {
+      read.release()
+    }
+    await vi.waitFor(() => {
+      expect(app.wrapper.findAll('[data-testid="scan-item-ready"]')).toHaveLength(2)
+    })
+    expect(element('scan-queue').text()).not.toContain('label.JPG')
+    expect(element('scan-queue').text()).toContain('order.PDF')
+    expect(element('scan-import-panel').attributes('data-temp-url-count')).toBe('2')
+    expect(cards()).toEqual([
+      `${t('import.pastedName')} (#1)`,
+      `${t('import.pastedName')} (#3)`,
+      'order.TXT',
+    ])
+    expect(paste().element.value).toBe(large)
+    expect(revoke).not.toHaveBeenCalled()
+  },
+)
+
+it('reports a busy scan path while still admitting text and permits a deliberate retry', async () => {
+  const held = deferred()
+  classify.mockImplementationOnce(async () => {
+    await held.promise
+    return { ok: true, kind: 'pdf' }
+  })
+  await pick('first label')
+  const other = new File(['label'], 'next', { type: 'application/pdf' })
+  try {
+    await vi.waitFor(() => {
+      expect(classify).toHaveBeenCalledOnce()
+    })
+    expect(element('import-scan-camera-btn').element.matches(':disabled')).toBe(true)
+    await selectFiles('import-files', [other, new File(['packet 23'], 'packet.txt')])
+    await app.settle()
+    expect(element('import-scan-notice').text()).toBe(t('import.route.busy'))
+    expect(cards()).toEqual(['packet.txt'])
+    expect(classify).toHaveBeenCalledOnce()
+    await click('scan-cancel-btn')
+  } finally {
+    held.release()
+  }
+  await selectFiles('import-files', [other])
+  await vi.waitFor(() => {
+    expect(element('scan-item-ready').text()).toContain('next')
+  })
+  expect(element('import-scan-notice').text()).toBe(t('import.route.scans'))
+  expect(classify).toHaveBeenCalledTimes(2)
+  expect(element('scan-queue').text()).not.toContain('sample-1.pdf')
+})
+
+it('keeps the full scan queue and its edited item when adding a mixed selection', async () => {
+  await scans(...Array.from({ length: MAX_SCAN_BATCH_FILES }, (_, index) => `label ${index}`))
+  await click('scan-item-review-btn')
+  await element('scan-review-dialog').get('textarea').setValue('corrected label')
+  app.wrapper.getComponent({ name: 'ScanReviewDialog' }).vm.$emit('update:open', false)
+  await app.settle()
+  await selectFiles('import-files', [
+    new File(['overflow'], 'extra.pdf'),
+    new File(['record'], 'record.txt'),
+  ])
+  await app.settle()
+  expect(element('scan-intake-errors').text()).toContain(
+    format('import.scan.error.tooMany', { max: MAX_SCAN_BATCH_FILES }),
+  )
+  expect(cards()).toEqual(['record.txt'])
+  expect(classify).toHaveBeenCalledTimes(MAX_SCAN_BATCH_FILES)
+  expect(revoke).not.toHaveBeenCalled()
+  await click('scan-item-review-btn')
+  expect(element('scan-review-dialog').get('textarea').element.value).toBe('corrected label')
+})
+
+it.each(['session switch', 'pagehide'])(
+  'ignores stale picker returns after %s, then accepts a fresh pick',
+  async (boundary) => {
+    const inputs = ['import-scan-files', 'import-files', 'import-scan-camera'].map(
+      (id) => element(id).element,
+    )
+    await click('import-scan-files-btn')
+    if (boundary === 'session switch') await app.switchTo(BOB)
+    else {
+      window.dispatchEvent(new Event('pagehide'))
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    }
+    await app.settle()
+    const files = [new File(['old label'], 'old.txt'), new File(['old image'], 'old.png')]
+    for (const old of inputs) {
+      Object.defineProperty(old, 'files', { value: files, configurable: true })
+      old.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await app.settle()
+    expect(cards()).toEqual([])
+    expect(classify).not.toHaveBeenCalled()
+    expect(element('import-scan-notice').text()).toBe('')
+    await selectFiles('import-scan-files', [new File(['new label'], 'new.txt')])
+    await app.settle()
+    expect(cards()).toEqual(['new.txt'])
+  },
+)
+
+it('reports scans-only retry and treats text-only returns independently while scanning', async () => {
+  const held = deferred()
+  holdSecond = held.promise
+  await pick('prior label', 'processing label')
+  try {
+    await vi.waitFor(() => {
+      expect(element('scan-item-processing').text()).toContain('sample-2.pdf')
+    })
+    const picker = element('import-scan-files').element
+    for (const file of [new File(['image'], 'retry.png'), new File(['label'], 'label.txt')]) {
+      Object.defineProperty(picker, 'files', { value: [file], configurable: true })
+      picker.dispatchEvent(new Event('change', { bubbles: true }))
+      await app.settle()
+      if (file.name === 'retry.png') {
+        expect(element('import-scan-notice').text()).toBe(t('import.route.busy'))
+        expect(document.activeElement).toBe(element('import-scan-notice').element)
+        expect(classify).toHaveBeenCalledTimes(2)
+      } else {
+        expect(element('import-chart-notice').text()).toBe(t('import.route.charts'))
+        expect(cards()).toEqual(['label.txt'])
+      }
+    }
+  } finally {
+    held.release()
+  }
+  await app.settle()
+  expect(app.wrapper.findAll('[data-testid="scan-item-ready"]')).toHaveLength(2)
+  expect(classify).toHaveBeenCalledTimes(2)
+})
+
+async function expectPickerLocked() {
+  const input = element('import-scan-files').element
+  expect(input.matches(':disabled')).toBe(true)
+  const before = cards()
+  const calls = classify.mock.calls.length
+  Object.defineProperty(input, 'files', {
+    configurable: true,
+    value: [new File(['late label'], 'late.txt'), new File(['late image'], 'late.jpg')],
+  })
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+  await app.settle()
+  expect(cards()).toEqual(before)
+  expect(classify).toHaveBeenCalledTimes(calls)
+  expect(element('import-scan-notice').text()).toBe('')
+}
+
 it.each([false, true])(
   'holds inputs during delayed navigation and restores on abort (dirty=%s)',
   async (dirty) => {
@@ -284,6 +488,7 @@ it.each([false, true])(
     try {
       if (dirty) {
         await app.settle()
+        await expectPickerLocked()
         const confirm = element('confirm-dialog')
           .findAll('button')
           .find((button) => button.text() === t('action.leave'))
@@ -292,7 +497,7 @@ it.each([false, true])(
       }
       await entered.promise
       expect(paste().element.matches(':disabled')).toBe(true)
-      expect(element('import-scan-files').element.matches(':disabled')).toBe(true)
+      await expectPickerLocked()
       if (dirty) {
         expect(element('import-title').element.matches(':disabled')).toBe(true)
         expect(element('scan-review-textarea').element.hasAttribute('readonly')).toBe(true)
@@ -338,6 +543,41 @@ it('processes a scan classified during a slow paste check without another file p
   expect(cards()).toHaveLength(2)
   expect(revoke).toHaveBeenCalledOnce()
 })
+
+it.each(['close', 'switch'])(
+  'defers a later failure while reviewing and handles %s without stale speech',
+  async (action) => {
+    const later = deferred()
+    holdSecond = later.promise
+    await pick('office inventory', 'exhausted')
+    await vi.waitFor(() => {
+      expect(element('scan-item-processing').exists()).toBe(true)
+    })
+    await click('scan-item-review-btn')
+    expect(element('scan-review-dialog').exists()).toBe(true)
+    // The account switch also waits on zero-delay timers between database reads.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    try {
+      later.release()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(150)
+      expect(element('scan-item-failed').text()).toContain(t('import.scan.error.previewFull'))
+      expect(element('scan-failure-status').text()).toBe('')
+      if (action === 'close') {
+        app.wrapper.getComponent({ name: 'ScanReviewDialog' }).vm.$emit('update:open', false)
+        await vi.advanceTimersByTimeAsync(150)
+        expect(element('scan-failure-status').text()).toContain(t('import.scan.error.previewFull'))
+      } else {
+        await app.switchTo(BOB)
+        await vi.advanceTimersByTimeAsync(150)
+        expect(element('scan-failure-status').text()).toBe('')
+        expect(app.wrapper.text()).not.toContain('sample-2.pdf')
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
 
 it('keeps early scans editable and individually actionable while a later scan is processing', async () => {
   const later = deferred()

@@ -1,14 +1,12 @@
+import { scanHint } from '@/import/file-types'
 import type { ScanLanguageChoice } from '@/pwa/ocr-assets'
 
 import { alignPagesToChordPro } from './align'
-import {
-  buildImagePreviewBlob,
-  createLocalOcrSession,
-  normalizeImageForOcr,
-  type LocalOcrSession,
-  type OcrProgressEvent,
-} from './ocr-worker'
+import { checkAbort } from './guard'
+import { imageSize, readHeaderSlice } from './image-header'
+import { createLocalOcrSession, type LocalOcrSession, type OcrProgressEvent } from './ocr-worker'
 import { extractPdfFile } from './pdf-extract'
+import { prepareImage } from './raster'
 import type { TempAssetRegistry } from './temp-registry'
 import {
   MAX_SCAN_FILE_BYTES,
@@ -19,13 +17,6 @@ import {
   type ScanSourceKind,
   type UncertainToken,
 } from './types'
-
-const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif'])
-
-function extensionOf(name: string): string {
-  const dot = name.lastIndexOf('.')
-  return dot <= 0 ? '' : name.slice(dot).toLowerCase()
-}
 
 function hasPdfMagic(head: Uint8Array): boolean {
   return (
@@ -67,28 +58,48 @@ function hasImageMagic(head: Uint8Array): boolean {
 
 export type ClassifiedScanFile =
   | { readonly ok: true; readonly kind: ScanInputKind }
-  | { readonly ok: false; readonly reason: 'type' | 'tooLarge' }
+  | {
+      readonly ok: false
+      readonly reason:
+        'type' | 'tooLarge' | 'dimensions' | 'header' | 'unreadable' | 'timeout' | 'cancelled'
+    }
 
 /** Validates file size, extension, and header magic bytes before admitting into the scan queue. */
-export async function classifyScanFile(file: File): Promise<ClassifiedScanFile> {
+export async function classifyScanFile(
+  file: File,
+  signal?: AbortSignal,
+): Promise<ClassifiedScanFile> {
   if (file.size <= 0) return { ok: false, reason: 'type' }
   if (file.size > MAX_SCAN_FILE_BYTES) return { ok: false, reason: 'tooLarge' }
-  const ext = extensionOf(file.name)
-  const head = new Uint8Array(await file.slice(0, 16).arrayBuffer())
-
-  if (ext === '.pdf' || file.type === 'application/pdf') {
-    return hasPdfMagic(head) ? { ok: true, kind: 'pdf' } : { ok: false, reason: 'type' }
+  const hint = scanHint(file)
+  const started = performance.now()
+  try {
+    const head = new Uint8Array(await readHeaderSlice(file, 0, 16, started, signal))
+    if (hint === 'pdf') {
+      return hasPdfMagic(head) ? { ok: true, kind: 'pdf' } : { ok: false, reason: 'type' }
+    }
+    if (hint === 'image' && hasImageMagic(head)) {
+      await imageSize(file, signal, started)
+      return { ok: true, kind: 'image' }
+    }
+    return { ok: false, reason: 'type' }
+  } catch (error) {
+    const reason = error instanceof ScanExtractionError ? error.reason : 'unreadable'
+    if (
+      reason === 'dimensions' ||
+      reason === 'header' ||
+      reason === 'timeout' ||
+      reason === 'cancelled'
+    )
+      return { ok: false, reason }
+    return { ok: false, reason: 'unreadable' }
   }
-  if (IMAGE_EXTENSIONS.has(ext) || file.type.startsWith('image/')) {
-    return hasImageMagic(head) ? { ok: true, kind: 'image' } : { ok: false, reason: 'type' }
-  }
-  return { ok: false, reason: 'type' }
 }
 
 export interface ProcessScanInput {
   readonly id: string
   readonly kind: ScanInputKind
-  readonly file: File
+  readonly file: File | null
 }
 
 export interface ProcessScanOutcome {
@@ -118,7 +129,17 @@ export interface BatchPipelineOptions {
  * Processes a batch of temporary photos/images/PDFs sequentially (one page/file at a time for iOS
  * Safari memory safety), reusing at most one Tesseract worker per batch and destroying it in `finally`.
  */
-export async function runScanBatch(
+let draining = Promise.resolve()
+export function runScanBatch(
+  items: readonly ProcessScanInput[],
+  options: BatchPipelineOptions,
+): Promise<void> {
+  const job = draining.then(() => processBatch(items, options))
+  draining = job.catch(() => undefined)
+  return job
+}
+
+async function processBatch(
   items: readonly ProcessScanInput[],
   options: BatchPipelineOptions,
 ): Promise<void> {
@@ -128,11 +149,12 @@ export async function runScanBatch(
   const beforeScan = async (): Promise<void> => {
     if (options.signal?.aborted) throw new ScanExtractionError('cancelled')
     admitted ??= await options.ensureOcrReady()
-    if (!admitted || !(await options.canScan())) throw new ScanExtractionError('waiting-assets')
-    if (options.signal?.aborted) throw new ScanExtractionError('cancelled')
+    const allowed = admitted && (await options.canScan())
+    checkAbort(options.signal)
+    if (!allowed) throw new ScanExtractionError('waiting-assets')
   }
 
-  const getSession = async (): Promise<LocalOcrSession> => {
+  const recognize = async (blob: Blob, page: number, width: number, height: number) => {
     await beforeScan()
     if (sessionHolder.current === null) {
       sessionHolder.current = await createLocalOcrSession(options.lang, {
@@ -142,12 +164,19 @@ export async function runScanBatch(
       })
       await beforeScan()
     }
-    return sessionHolder.current
+    try {
+      return await sessionHolder.current.recognize(blob, page, width, height, options.signal)
+    } catch (error) {
+      await sessionHolder.current.dispose()
+      sessionHolder.current = null
+      throw error
+    }
   }
 
   try {
     for (const item of items) {
       if (options.signal?.aborted) break
+      if (!item.file) continue
       activeItemId = item.id
       options.onItemStart?.(item.id)
       try {
@@ -158,15 +187,13 @@ export async function runScanBatch(
             signal: options.signal,
             beforeScan,
             onPageProgress: (current, total) => options.onItemPage?.(item.id, current, total),
-            recognizeScannedPage: async (bytes, pageNumber, width, height, signal) => {
-              const session = await getSession()
-              return session.recognize(bytes, pageNumber, width, height, signal)
-            },
+            recognizeScannedPage: recognize,
           })
+          checkAbort(options.signal)
           const aligned = alignPagesToChordPro(extracted.pages)
           if (aligned.source === '') {
             options.registry.revokeItem(item.id)
-            options.onItemError?.(item.id, 'empty')
+            options.onItemError?.(item.id, 'pdfEmpty')
             continue
           }
           options.onItemDone?.(item.id, {
@@ -180,19 +207,14 @@ export async function runScanBatch(
           // Image / camera capture: confirm opt-in OCR assets before decoding/running Tesseract.
           await beforeScan()
           options.onItemPage?.(item.id, 1, 1)
-          const preview = await buildImagePreviewBlob(item.file, beforeScan)
-          if (options.signal?.aborted) throw new ScanExtractionError('cancelled')
-          const previewUrl = options.registry.register(item.id, preview.blob)
-          await beforeScan()
-          const normalized = await normalizeImageForOcr(item.file, beforeScan)
-          const session = await getSession()
-          const page = await session.recognize(
-            normalized.bytes,
-            1,
-            normalized.width,
-            normalized.height,
-            options.signal,
-          )
+          const { preview, blob, width, height } = await prepareImage(item.file, {
+            itemId: item.id,
+            registry: options.registry,
+            signal: options.signal,
+            beforeScan,
+          })
+          const page = await recognize(blob, 1, width, height)
+          checkAbort(options.signal)
           const aligned = alignPagesToChordPro([page])
           if (aligned.source === '') {
             options.registry.revokeItem(item.id)
@@ -202,16 +224,14 @@ export async function runScanBatch(
           options.onItemDone?.(item.id, {
             source: aligned.source,
             uncertainTokens: aligned.uncertainTokens,
-            previewPages: [
-              { pageNumber: 1, url: previewUrl, width: preview.width, height: preview.height },
-            ],
+            previewPages: [preview],
             sourceKind: 'ocr',
             pageCount: 1,
           })
         }
       } catch (error: unknown) {
         if (error instanceof ScanExtractionError) {
-          if (error.reason === 'cancelled') {
+          if (error.reason === 'cancelled' || options.signal?.aborted) {
             options.registry.revokeItem(item.id)
             break
           }

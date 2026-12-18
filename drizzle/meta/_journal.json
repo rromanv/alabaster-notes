@@ -22,6 +22,27 @@
       "when": 1796732628812,
       "tag": "0002_c3_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797552980129,
+      "tag": "0003_c3_fresh_sync_v2",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797573160623,
+      "tag": "0004_c3_sync_activity",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797613056263,
+      "tag": "0005_c3_logical_keys",
+      "breakpoints": true
     }
   ]
 }

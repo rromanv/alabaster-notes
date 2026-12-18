@@ -215,23 +215,26 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
       async function preview(label: string) {
         await page.getByTestId('backup-restore-open').click()
         await dialog.getByTestId('backup-file-input').setInputFiles(await tagBackup(label))
-        await expect(confirm).toBeEnabled()
+        await expect(dialog.getByTestId('backup-preview-summary')).toBeVisible()
       }
 
       const initial = await readDatabase(page, database)
       // The existing Adoración tag has a different ID and no local duplicate.
       await preview('ADORACION')
+      await expect(confirm).toHaveCount(0)
       await replace.click()
       const warning = dialog.locator('#backup-replace-cleanup')
       const guidance = localizedFormat('backup.restore.tagIdentityConflict', { tag: 'Adoración' })
       await expect(warning).toHaveText(guidance)
+      await expect(warning).toBeFocused()
       await expect(replace).toHaveAccessibleDescription(guidance)
       await expect(confirm).toHaveCount(0)
       await expect(dialog.getByTestId('backup-preview-effect')).toHaveCount(0)
       await dialog.getByTestId('backup-mode-merge').click()
-      await expect(confirm).toBeEnabled()
+      await expect(confirm).toHaveCount(0)
+      await expect(dialog.locator('#backup-no-changes')).toBeFocused()
       await expect(warning).toBeEmpty()
-      await cancel.click()
+      await dialog.getByRole('button', { name: localized('action.done') }).click()
       expect(await readDatabase(page, database)).toEqual(initial)
 
       for (const mode of ['merge', 'replace'] as const) {
@@ -281,6 +284,9 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
         await expect(alert).toHaveRole('alert')
         await expect(alert).toHaveText(localized('backup.restore.tagConflict'))
         await expect(alert).toBeFocused()
+        await expect(dialog.getByTestId(`backup-mode-${mode}`)).toHaveAccessibleDescription(
+          localized('backup.restore.tagConflict'),
+        )
         await expect(dialog.getByTestId('backup-restore-error')).toBeEmpty()
         await expect(confirm).toHaveCount(0)
         expect(await readDatabase(page, database)).toEqual(before)
@@ -496,7 +502,7 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
         await expect(confirm).toHaveCount(0)
         await expect(dialog.getByTestId('backup-preview-effect')).toHaveCount(0)
         await expect(dialog.getByTestId('backup-replace-warning')).toHaveCount(0)
-        await expect(dialog.getByTestId('backup-tag-conflict')).toHaveCount(0)
+        await expect(dialog.getByTestId('backup-tag-conflict')).toBeEmpty()
         if (kind === 'duplicateTags') {
           await expect(warning).toBeFocused()
           expect(await readDatabase(page, database)).toEqual(before)

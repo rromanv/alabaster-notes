@@ -10,6 +10,8 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { BUILD_FRESH } from './builds.ts'
+
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 const WRANGLER = join(ROOT, 'node_modules', '.bin', 'wrangler')
 const STATE = join(ROOT, '.e2e', 'wrangler')
@@ -30,6 +32,7 @@ export interface WranglerDevOptions {
 
 export interface WranglerDev {
   readonly origin: string
+  readonly persist: string
   stop(): Promise<void>
 }
 
@@ -139,8 +142,24 @@ function preparePersistDir(options: WranglerDevOptions): string {
 }
 
 export async function startWranglerDev(options: WranglerDevOptions): Promise<WranglerDev> {
+  const fresh = options.assets === BUILD_FRESH.dir
+  if (fresh && (options.env !== 'production' || options.seeds?.length))
+    throw new Error('Fresh E2E requires an empty library')
   const persist = preparePersistDir(options)
   const env = envFlag(options.env)
+  if (fresh) {
+    run([
+      'd1',
+      'execute',
+      'DB',
+      '--local',
+      env,
+      '--persist-to',
+      persist,
+      '--file',
+      'tests/fixtures/d1/fresh-local.sql',
+    ])
+  }
   const vars = { ACCESS_TEAM_DOMAIN: E2E_TEAM_DOMAIN, ACCESS_AUD: E2E_AUD, ...options.vars }
   const maxAttempts = 3
 
@@ -151,6 +170,7 @@ export async function startWranglerDev(options: WranglerDevOptions): Promise<Wra
 
     const args = [
       'dev',
+      ...(fresh ? ['src/server/fresh.ts'] : []),
       '--local',
       env,
       '--ip',
@@ -184,6 +204,7 @@ export async function startWranglerDev(options: WranglerDevOptions): Promise<Wra
       await waitUntilServing(origin, child, () => output)
       return {
         origin,
+        persist,
         async stop() {
           await killChildGroup(child)
           rmSync(persist, { recursive: true, force: true })

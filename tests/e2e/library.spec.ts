@@ -125,6 +125,186 @@ async function createTitles(page: Page, titles: readonly string[]): Promise<void
   }
 }
 
+for (const standalone of [false, true]) {
+  test(`Private Library search: offline return, reload and peer invalidation (${standalone ? 'standalone' : 'browser'}) @webkit`, async () => {
+    session = await launch(profile)
+    const { page, context } = session
+    const phrase = 'eNgLiSh'
+    const marker = 'private48'
+    const leaks = new Set<string>()
+    function check(surface: string, value: string) {
+      if (value.includes(phrase) || value.includes(marker)) leaks.add(surface)
+    }
+    context.on('request', (request) => {
+      check('request', request.url() + (request.postData() ?? ''))
+    })
+    page.on('console', (message) => {
+      check('console', message.text())
+      if (message.text() === 'Private history write') leaks.add('history')
+    })
+    page.on('framenavigated', (frame) => {
+      check('URL', frame.url())
+    })
+    await page.addInitScript(
+      ({ standalone, phrase, marker }) => {
+        if (standalone) Object.defineProperty(navigator, 'standalone', { value: true })
+        for (const method of ['pushState', 'replaceState'] as const) {
+          const write = history[method].bind(history)
+          history[method] = (...args: Parameters<History['pushState']>) => {
+            const data = JSON.stringify(args)
+            if (data.includes(phrase) || data.includes(marker))
+              console.error('Private history write')
+            write(...args)
+          }
+        }
+      },
+      { standalone, phrase, marker },
+    )
+    await enrollAlice(page, proxy.origin)
+    await context.setOffline(true)
+    const search = page.getByTestId('library-search')
+    const rows = page.getByTestId('song-row')
+    const open = async () => {
+      await rows.first().getByRole('link').first().click()
+      await expect(page.getByTestId('song-back')).toBeVisible()
+    }
+    const length = await page.evaluate(() => history.length)
+    await search.fill(marker)
+    await expect(rows).toHaveCount(0)
+    await page.getByTestId('clear-search-button').click()
+    await expect(search).toHaveValue('')
+    await search.fill(phrase)
+    await expect(page.getByTestId('song-sort-label')).toHaveText(t('library.sort.relevance'))
+    await page.getByTestId('filter-favorites').click()
+    await expect(rows).toHaveCount(10)
+    await expect(page).toHaveURL(`${proxy.origin}/library?fav=1`)
+    await open()
+    if (standalone) {
+      expect(await page.evaluate(() => history.length)).toBe(length)
+      await page.getByTestId('song-back').click()
+    } else await page.goBack()
+    await expect(search).toHaveValue(phrase)
+    await expect(rows).toHaveCount(10)
+    await expect(page).toHaveURL(`${proxy.origin}/library?fav=1`)
+    await page.getByTestId('filter-favorites').click()
+    await expect(page).toHaveURL(`${proxy.origin}/library`)
+    await open()
+    await page
+      .getByRole('link', { name: t('nav.library'), exact: true })
+      .first()
+      .click()
+    await expect(search).toHaveValue('')
+    await search.fill(marker)
+    await expect(rows).toHaveCount(0)
+    check(
+      'storage',
+      await page.evaluate(() => JSON.stringify([history.state, localStorage, sessionStorage])),
+    )
+    expect(await outboxCount(page)).toBe(0)
+    await page.reload()
+    await expect(search).toHaveValue('')
+    await expect(page.getByTestId('song-count')).toHaveText(
+      format('library.count.other', { count: ALICE_SONGS }),
+    )
+
+    await context.setOffline(false)
+    await search.fill(marker)
+    await expect(rows).toHaveCount(0)
+    expect(
+      await page.evaluate(() => {
+        const input = document.querySelector<HTMLInputElement>('#library-search')
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+        const value = input?.value
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+        return value
+      }),
+    ).toBe('')
+    await expect(search).toHaveValue('')
+    await expect(page.getByTestId('library-content')).not.toHaveAttribute('inert', '')
+    const peer = await context.newPage()
+    await search.fill(marker)
+    await expect(rows).toHaveCount(0)
+    await peer.goto(`${proxy.origin}/library`)
+    await expect(peer.getByTestId('library-search')).toHaveValue('')
+    await peer.goto(`${proxy.origin}/settings`)
+    // Settings can show the button before the peer finishes opening the enrolled library.
+    await waitForShell(peer, 'verified')
+    await expect(peer.getByTestId('app-shell')).toHaveAttribute('data-library', 'complete')
+    await expect(peer.getByTestId('account-owner')).toHaveText(
+      format('account.owner', { email: 'alice@example.test' }),
+    )
+    await peer.getByTestId('account-sign-out').click()
+    await expect(peer.getByTestId('sign-out-dialog')).toBeVisible()
+    await expect(search).toHaveValue(marker)
+    await peer.getByTestId('sign-out-confirm').click()
+    await expect(peer).toHaveURL(/\/cdn-cgi\/access\/logout/)
+    await expect(search).toHaveValue('')
+    await search.fill(marker)
+    await expect(rows).toHaveCount(0)
+    proxy.mode = signedIn('bob')
+    await peer.goto(`${proxy.origin}/settings`)
+    await peer
+      .getByTestId('account-notice')
+      .getByRole('button', {
+        name: format('account.switchAction', { current: 'bob@example.test' }),
+      })
+      .click()
+    await peer.getByTestId('switch-confirm').click()
+    await expect(peer.getByTestId('account-owner')).toHaveText(
+      format('account.owner', { email: 'bob@example.test' }),
+    )
+    await page.bringToFront()
+    await expect(page.getByTestId('song-count')).toHaveText(
+      format('library.count.other', { count: 12 }),
+    )
+    await expect(search).toHaveValue('')
+    await peer.close()
+    expect([...leaks]).toEqual([])
+  })
+}
+
+test('Private Library search: Forward and confirmed Back from offline details @webkit', async () => {
+  const page = await enrolledOffline()
+  await createTitles(page, ['Folder48'])
+  const search = page.getByTestId('library-search')
+  const row = page.getByTestId('song-row').getByRole('link', { name: 'Folder48' })
+  const label = page.getByTestId('song-sort-label')
+  await page.getByTestId('filters-trigger').click()
+  await page.locator('#library-sort').selectOption('recent')
+  await page.keyboard.press('Escape')
+  const origin = `${proxy.origin}/library?sort=recent`
+  await expect(page).toHaveURL(origin)
+  await search.fill('folder48')
+  await expect(label).toHaveText(t('library.sort.relevance'))
+  await row.click()
+  await expect(page.getByTestId('song-back')).toBeVisible()
+  await page.goBack()
+  await expect(search).toHaveValue('folder48')
+  await page.goForward()
+  await page.getByTestId('song-back').click()
+  await expect(page).toHaveURL(origin)
+  await expect(search).toHaveValue('')
+
+  await search.fill('folder48')
+  await expect(label).toHaveText(t('library.sort.relevance'))
+  await page.getByTestId('filters-trigger').click()
+  await page.locator('#library-sort').selectOption('title')
+  await page.keyboard.press('Escape')
+  await row.click()
+  await chooseSongAction(page, t('action.editDetails'))
+  await page.locator('#field-title').fill('Changed folder')
+  const edit = page.url()
+  await page.goBack()
+  const dialog = page.getByTestId('confirm-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(page).toHaveURL(edit)
+  await dialog.getByRole('button', { name: t('action.leave') }).click()
+  await expect(page).toHaveURL(origin)
+  await expect(search).toHaveValue('folder48')
+  await expect(label).toHaveText(t('library.sort.title'))
+  await expect(row).toBeVisible()
+})
+
 test('Library search: offline ordering, reload and browse restoration in both languages @webkit', async () => {
   session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
   const { page, context } = session
@@ -164,12 +344,20 @@ test('Library search: offline ordering, reload and browse restoration in both la
     await sort.selectOption('title')
     await expect(rows).toContainText(['Amber Folder53', 'Blue Folder53', 'Folder53'])
     await page.keyboard.press('Escape')
-    await page.reload()
+    await rows.first().click()
+    await page.getByTestId('song-back').click()
+    await expect(search).toHaveValue('folder53')
     await expect(label).toHaveText(copy('library.sort.title'))
     await expect(status).toContainText(copy('library.sort.title'))
     await expect(rows).toContainText(['Amber Folder53', 'Blue Folder53', 'Folder53'])
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     await page.getByTestId('clear-search-button').click()
+    await expect(label).toHaveText(copy('library.sort.recent'))
+    await expect(rows.first()).toContainText('Blue Folder53')
+    await search.fill('folder53')
+    await expect(label).toHaveText(copy('library.sort.relevance'))
+    await page.reload()
+    await expect(search).toHaveValue('')
     await expect(label).toHaveText(copy('library.sort.recent'))
     await expect(rows.first()).toContainText('Blue Folder53')
     const longQuery = 'a'.repeat(199)
@@ -215,9 +403,15 @@ test('Library search: peer edits keep keyboard focus clear of the mobile bars @w
   const titles = Array.from({ length: 16 }, (_, index) => `Folder53 ${index + 1}`)
   await createTitles(page, titles)
   const peer = await context.newPage()
-  const url = `${proxy.origin}/library?q=folder53&sort=recent`
-  await peer.goto(url)
-  await page.goto(url)
+  for (const tab of [peer, page]) {
+    await tab.goto(`${proxy.origin}/library`)
+    await tab.getByTestId('library-search').fill('folder53')
+    await expect(tab.getByTestId('song-sort-label')).toHaveText(t('library.sort.relevance'))
+    await tab.getByTestId('filters-trigger').click()
+    await tab.locator('#library-sort').selectOption('recent')
+    await tab.keyboard.press('Escape')
+    await expect(tab.getByTestId('song-sort-label')).toHaveText(t('library.sort.recent'))
+  }
   await page.bringToFront()
   const rows = page.getByTestId('song-row')
   await expect(rows).toHaveCount(titles.length)
@@ -326,7 +520,7 @@ test('B2-1. offline: create, import, search, export, archive and delete, all sav
       mimeType: 'text/plain',
       buffer: Buffer.from('Title: Alba Serena\nKey: D\n\nVerse 1:\n[D]Alba serena\n'),
     },
-    { name: 'scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') },
+    { name: 'notes.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('sample') },
     { name: 'broken.txt', mimeType: 'text/plain', buffer: Buffer.from([0xc3, 0x28]) },
   ])
   await expect(page.getByTestId('import-card')).toHaveCount(3)

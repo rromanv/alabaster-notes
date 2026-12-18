@@ -82,6 +82,8 @@ describe('decideAccount', () => {
   it('an active library that is no longer listed is no-library', () => {
     const moved = { ...me(ALICE), libraries: [{ id: BOB.library, name: 'Other' }] }
     expect(decide({ me: moved, active: profile(ALICE) })).toEqual({ kind: 'no-library' })
+    expect(decide({ me: moved, known: profile(ALICE) })).toEqual({ kind: 'no-library' })
+    expect(decide({ known: profile(BOB) })).toEqual({ kind: 'no-library' })
   })
 })
 

@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, triggerRef, watch } from 'vue'
+import { t } from '@/copy'
 
 import type { LibraryAccess, LibrarySession } from '@/db/library/access'
 import {
@@ -15,6 +16,7 @@ import {
   type SyncSummary,
 } from '@/db/library/live'
 import type { WriteDeps } from '@/db/library/operations'
+import { ownsRecord } from '@/db/library/ownership'
 import type { BootstrapRecord } from '@/db/library-status'
 import { isValidLibraryId, libraryDbName } from '@/db/names'
 import type { ManagedDatabase } from '@/db/open'
@@ -167,7 +169,7 @@ export const useLibraryStore = defineStore('library', () => {
             throw new LibraryReadError('Library list read failed.')
           }
         },
-        ({ lists: value, record }) => {
+        ({ lists: value, record, ownershipBlocked }) => {
           if (!active()) return
           if (record === null) {
             // On reconnect the enrollment gate checks this too. If already open, request a recheck.
@@ -175,7 +177,7 @@ export const useLibraryStore = defineStore('library', () => {
             indexRef.value = null
             lists.value = null
             enrollment = undefined
-            if (readiness.library === 'complete') onError()
+            if (!ownershipBlocked && readiness.library === 'complete') onError()
             return
           }
           stopListWatch()
@@ -196,18 +198,31 @@ export const useLibraryStore = defineStore('library', () => {
       ),
       observe(
         () => observedHandle,
-        (db) => readSyncSummary(db, next.libraryId),
-        (summary) => {
-          if (!active()) return
+        async (db) => ({ db, summary: await readSyncSummary(db, next) }),
+        ({ db, summary }) => {
+          if (!active() || observedHandle?.db !== db) return
+          const previous = syncSummary.value
+          if (
+            seenInitialSyncSummary &&
+            summary.verifiedResolution &&
+            previous?.pendingResolutions?.includes(summary.verifiedResolution) &&
+            !summary.ownershipBlocked
+          ) {
+            account.announceSync(t('sync.resolution.verified'))
+          }
           syncSummary.value = summary
-          const totalOutbox =
-            summary.pendingCount + summary.failedCount + summary.openConflicts.length
-          account.outbox = totalOutbox
+          account.isolatedWork = summary.ownershipBlocked
+          account.outbox = summary.unsyncedCount
           account.pendingCount = summary.pendingCount
           account.failedCount = summary.failedCount
           account.conflictCount = summary.openConflicts.length
           account.lastSyncedAt = summary.syncMeta.lastSyncedAt
-          account.syncRetryAfterAt = summary.syncMeta.nextRetryAt
+          // A quota failure may leave the current session's retry floor only in memory.
+          const floor = account.syncRetryAfterAt
+          account.syncRetryAfterAt =
+            floor !== null && floor > Date.now()
+              ? Math.max(floor, summary.syncMeta.nextRetryAt ?? 0)
+              : summary.syncMeta.nextRetryAt
           account.pullIncomplete = summary.syncMeta.pullIncomplete
           account.resyncRequired = summary.syncMeta.resyncRequired
           if (seenInitialSyncSummary && summary.pendingCount > prevPendingCount) {
@@ -223,6 +238,10 @@ export const useLibraryStore = defineStore('library', () => {
 
   /** Starts, keeps or ends the session as the account and library state change. */
   function sync(): void {
+    if (account.bootstrap === 'occupied-unverified') {
+      stop()
+      return
+    }
     const profile = account.profile
     const current = session.value
     if (
@@ -249,6 +268,7 @@ export const useLibraryStore = defineStore('library', () => {
     () => [account.profile?.userId, account.profile?.libraryId, readiness.library] as const,
     sync,
   )
+  watch(() => account.bootstrap === 'occupied-unverified', sync, { flush: 'sync' })
 
   // Failures ----------------------------------------------------------------------------------
 
@@ -395,6 +415,7 @@ export const useLibraryStore = defineStore('library', () => {
       await forEachArrangementPage(job.read.db, PAGE, async (page) => {
         progress(job)
         for (const arrangement of page) {
+          if (!ownsRecord(arrangement, job.read.libraryId)) continue
           const list = bySong.get(arrangement.songId) ?? []
           list.push(arrangement)
           bySong.set(arrangement.songId, list)
@@ -436,6 +457,7 @@ export const useLibraryStore = defineStore('library', () => {
         arrangements = await readArrangements(
           job.read.db,
           batch.map((song) => song.id),
+          job.read.libraryId,
         )
       } catch {
         throw new LibraryReadError('Index update read failed.')
@@ -494,7 +516,7 @@ export const useLibraryStore = defineStore('library', () => {
     const mine = generation
     let arrangements: ArrangementRecord[]
     try {
-      arrangements = await readArrangements(read.db, songIds)
+      arrangements = await readArrangements(read.db, songIds, read.libraryId)
     } catch {
       reportReadFailure(read, mine)
       throw new LibraryReadError('A songbook read failed.')
@@ -551,7 +573,8 @@ export const useLibraryStore = defineStore('library', () => {
     tagIdsBySong,
     connect,
     stop,
-    search,
+    // A getter returning the lookup function keeps private terms out of Pinia action traces.
+    search: computed(() => search),
     summaryOf,
     labelsOf,
     writeDeps,

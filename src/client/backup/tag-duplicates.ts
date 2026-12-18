@@ -62,24 +62,46 @@ export function findPendingDeletion(
   }
   if (deletes.songTags.size && linkWrites.length) {
     const pairs = new Map<string, string | null>()
+    const equivalents = new Map<string, string | null>()
     for (const id of deletes.songTags) {
       const link = links.get(id)
-      if (link?.libraryId === deletes.libraryId)
-        reserveDelete(pairs, `${link.songId}:${link.tagId}`, id)
+      if (link?.libraryId !== deletes.libraryId) continue
+      reserveDelete(pairs, `${link.songId}:${link.tagId}`, id)
+      const tag = tags.get(link.tagId)
+      if (tag?.libraryId === deletes.libraryId)
+        reserveDelete(equivalents, `${link.songId}:${foldKey(tag.label)}`, id)
     }
+    const projected = new Map(tagWrites.map((tag) => [tag.id, tag.label]))
     for (const write of linkWrites) {
       const owner = pairs.get(`${write.songId}:${write.tagId}`)
-      if (!deletes.songTags.has(write.id) && (owner === undefined || owner === write.tombstoneId))
-        continue
       const tag = tags.get(write.tagId)
       const label =
-        tag?.libraryId === deletes.libraryId
-          ? tag.label
-          : tagWrites.find((item) => item.id === write.tagId)?.label
-      if (label !== undefined) return { type: 'songTag', label }
+        projected.get(write.tagId) ?? (tag?.libraryId === deletes.libraryId ? tag.label : undefined)
+      if (label === undefined) continue
+      const equivalent = equivalents.get(`${write.songId}:${foldKey(label)}`)
+      if (
+        deletes.songTags.has(write.id) ||
+        (owner !== undefined && owner !== write.tombstoneId) ||
+        (equivalent !== undefined && equivalent !== write.tombstoneId)
+      )
+        return { type: 'songTag', label }
     }
   }
   return null
+}
+
+// Legacy writes lack the preimage kept by replica intents. A queued rename
+// cannot safely be coalesced into a delete, regardless of its current label.
+export function unsettledRestore(
+  work: OutstandingTagDeletes,
+  removed: readonly { id: string }[],
+  tags: readonly PlannedTagWrite[],
+  links: readonly PlannedSongTagWrite[],
+): boolean {
+  return (
+    removed.some((tag) => work.renames.has(tag.id)) ||
+    (work.awaitingPull && (tags.length > 0 || links.length > 0 || removed.length > 0))
+  )
 }
 
 // Replace must not choose a different survivor from offline catalog cleanup.

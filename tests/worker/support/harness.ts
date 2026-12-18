@@ -19,6 +19,7 @@ export const LOCAL_ORIGIN = 'http://localhost'
 
 export interface WorkerOptions {
   readonly environment: Environment
+  readonly fresh?: boolean
   /** Overrides on top of the environment's committed vars (tests only change Access values and mock flags). */
   readonly vars?: Record<string, string>
   readonly certs: CertsReply
@@ -95,7 +96,11 @@ export async function startWorker(options: WorkerOptions): Promise<TestWorker> {
   const run = currentRun()
   const dir = join(run.instancesDir, randomUUID())
   mkdirSync(run.instancesDir, { recursive: true })
-  cpSync(run.templateDirs[options.environment], dir, { recursive: true })
+  if (options.fresh && options.environment !== 'production')
+    throw new Error('No fresh preview fixture')
+  cpSync(options.fresh ? join(run.root, 'fresh-db') : run.templateDirs[options.environment], dir, {
+    recursive: true,
+  })
 
   let certs = options.certs
   let certsCount = 0
@@ -107,7 +112,7 @@ export async function startWorker(options: WorkerOptions): Promise<TestWorker> {
         {
           name: 'alabaster-notes-test',
           modules: true,
-          scriptPath: run.bundle,
+          scriptPath: options.fresh ? run.freshBundle : run.bundle,
           compatibilityDate: COMPATIBILITY_DATE,
           bindings: testVars(options.environment, options.vars),
           d1Databases: { DB: databaseId },

@@ -26,6 +26,8 @@ const outcomeKeys = {
   deleted: 'backup.archived.deleted',
   relationship: 'backup.archived.relationship',
   reserved: 'backup.archived.reserved',
+  protected: 'backup.archived.protected',
+  unavailable: 'backup.archived.unavailable',
   spelling: 'backup.archived.spelling',
   skipped: 'backup.archived.skipped',
   duplicate: 'backup.archived.duplicate',
@@ -103,6 +105,10 @@ const references = computed(() => ({
   arrangementId: new Map(props.manifest.arrangements.map((row) => [row.id, row.name])),
 }))
 
+function sourceId(id: string) {
+  return props.preview.sourceIds?.[id] ?? id
+}
+
 function display(field: Field, value: unknown): string {
   if (typeof value === 'boolean') return t(value ? 'sync.value.yes' : 'sync.value.no')
   if (typeof value === 'number') {
@@ -118,7 +124,7 @@ function display(field: Field, value: unknown): string {
     field === 'arrangementId' ||
     field === 'tagId'
   ) {
-    return references.value[field].get(value) ?? t('backup.archived.missing')
+    return references.value[field].get(sourceId(value)) ?? t('backup.archived.missing')
   }
   return field === 'date' ? formatCalendarDate(value) : value
 }
@@ -128,8 +134,8 @@ const rows = computed(() => {
   if (!pair) return []
   return fields[pair.entityType].map((key) => {
     const fallback = key === 'isArchived' ? false : null
-    const local = (pair.local as Record<string, unknown>)[key] ?? fallback
-    const remote = (pair.remote as Record<string, unknown>)[key] ?? fallback
+    const local = pair.local ? ((pair.local as Record<string, unknown>)[key] ?? fallback) : null
+    const remote = pair.remote ? ((pair.remote as Record<string, unknown>)[key] ?? fallback) : null
     return {
       key,
       differs: local !== remote,
@@ -143,8 +149,9 @@ function draftTitle(side: 'local' | 'remote'): string {
   const pair = active.value?.conflict
   if (pair?.entityType !== 'arrangement') return ''
   const body = pair[side]
+  if (!body) return ''
   return recoveredTitle(
-    references.value.songId.get(body.songId) ?? body.name,
+    references.value.songId.get(sourceId(body.songId)) ?? body.name,
     t('backup.archived.recoveredSuffix'),
   )
 }
@@ -216,11 +223,22 @@ function draftTitle(side: 'local' | 'remote'): string {
         :data-testid="`archived-${side}`"
       >
         <h4 :id="`archived-${side}`" class="font-semibold">
-          {{ t(side === 'local' ? 'backup.archived.local' : 'backup.archived.remote') }}
+          {{
+            side === 'remote'
+              ? t(active.conflict.origin ? 'backup.archived.alternative' : 'backup.archived.remote')
+              : active.conflict.origin === 'prior'
+                ? t('backup.archived.prior')
+                : t(
+                    active.conflict.origin === 'desired'
+                      ? 'backup.archived.desired'
+                      : 'backup.archived.local',
+                  )
+          }}
         </h4>
         <p class="my-1">{{ t(outcomeKeys[active[side]]) }}</p>
         <p v-if="active[side] === 'draft'" class="font-medium">{{ draftTitle(side) }}</p>
         <div
+          v-if="active.conflict[side]"
           role="region"
           :aria-labelledby="`archived-${side}`"
           tabindex="0"

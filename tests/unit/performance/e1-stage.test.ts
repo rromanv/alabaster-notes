@@ -479,6 +479,7 @@ describe('Slice E1 device-local stage preferences & backup exclusion', () => {
           tags: new Map(),
           songTags: new Map(),
           preferences: await libraryTables(db).preferences.toArray(),
+          partial: false,
           openConflicts: [],
         },
         { fallbackName: 'Untitled', appVersion: '1.2.0' },

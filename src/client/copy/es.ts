@@ -157,6 +157,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Alabaster Notes no puede comunicarse con tu cancionero en línea ahora mismo. Intenta de nuevo en un momento.',
   'enroll.serverError':
     'Algo salió mal de nuestro lado al traer tu cancionero a este dispositivo. Intenta de nuevo en un momento.',
+  'enroll.occupiedUnverified':
+    'La configuración se detuvo porque no se pudieron verificar datos locales existentes. No se borró nada; no quites los datos locales. Revisa la cuenta original y el espacio, o comunícate con la persona propietaria.',
   'enroll.failed':
     'No se pudo traer tu cancionero a este dispositivo, así que aún no se guardó nada. Intenta de nuevo.',
   'enroll.storageFull':
@@ -174,6 +176,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Iniciaste sesión como {current}. Este dispositivo empezó a preparar el cancionero de {owner}, pero aún no se ha descargado.',
   'account.switchAction': 'Cambiar a {current}',
   'account.switch.title': '¿Cambiar este dispositivo a {current}?',
+  'account.switch.backupOptional': 'Exportar respaldo (opcional)',
   'account.switch.body':
     'El cancionero de {owner} queda guardado en este dispositivo y no cambiará. Para volver a usarlo, inicia sesión como {owner} y cambia de cuenta.',
   'account.switch.bodyIncomplete':
@@ -345,8 +348,21 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'action.useSuggestion': 'Usar “{value}” como {field}',
   'import.title': 'Importar cifrados',
   'import.intro':
-    'Elige archivos de cifrado o archivos ZIP, o pega un cifrado. Revisarás cada uno antes de guardar nada.',
-  'import.filesLabel': 'Archivos de cifrado o ZIP',
+    'Elige archivos, toma una foto o pega texto. Revisa cada cifrado antes de guardarlo.',
+  'import.filesLabel': 'Archivos: texto, ChordPro, OnSong, ZIP, imágenes o PDF',
+  'import.fileHint':
+    'Puede que necesites conexión para cargar el lector de PDF la primera vez. Los archivos de escaneo para imágenes y PDF escaneados solo se descargan si lo confirmas.',
+  'import.pasteAction': 'Pegar texto',
+  'import.cameraFallback':
+    'No se agregó ninguna foto. Puedes elegir una imagen, un PDF o un archivo de cifrado.',
+  'import.route.scans':
+    'Las imágenes y los PDF pasan a la sección de escaneo de abajo. Revisa su estado ahí.',
+  'import.route.charts':
+    'En la lista de importación de abajo verás los cifrados para revisar o cualquier aviso.',
+  'import.route.mixed':
+    'Las imágenes y los PDF pasan a la sección de escaneo. Revisa más abajo los demás archivos.',
+  'import.route.busy':
+    'El escaneo está ocupado, así que no se agregaron imágenes ni PDF. Vuelve a elegirlos cuando termine. Si elegiste otros archivos, revísalos abajo.',
   'import.reading': 'Leyendo archivos…',
   'import.readyCount.one': '1 cifrado listo para revisar.',
   'import.readyCount.other': '{count} cifrados listos para revisar.',
@@ -424,7 +440,10 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.flag.tooLarge':
     'Este cifrado es demasiado grande para guardarlo así. Acorta el texto del cifrado o el nombre del arreglo.',
   'import.rejected': 'No importados',
-  'import.reject.type': '{name}: este tipo de archivo aún no se puede importar.',
+  'import.reject.type':
+    '{name}: este tipo de archivo no se puede importar aquí. Usa ChordPro, OnSong o texto sin formato, o elige una imagen o un PDF directamente.',
+  'import.reject.setlistHelper':
+    '{name}: los archivos CSV y HTML no se importan como cifrados. Si es una exportación de Setlist Helper, usa Listas → Importar lista.',
   'import.reject.unreadable':
     '{name}: este archivo no se pudo leer como texto. Guárdalo como texto UTF-8 e intenta de nuevo.',
   'import.reject.tooLarge': '{name}: este cifrado es demasiado grande para importarlo.',
@@ -465,6 +484,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.rejectMore.empty': '{name}: {count} archivos más están vacíos.',
   'import.rejectMore.other': '{name}: {count} archivos más no se importaron.',
   'import.rejectMore.loose': '{count} archivos más no se importaron.',
+  'import.rejectMore.setlistHelper':
+    '{count} archivos CSV o HTML más no se importaron como cifrados. Si son exportaciones de Setlist Helper, usa Listas → Importar lista.',
   'import.rejectMore.looseTooMany': '{count} cifrados más superan el límite de {max} cifrados.',
   'import.rejectMore.looseTooManyZips':
     '{count} archivos ZIP más superan el límite de {max} archivos ZIP.',
@@ -503,6 +524,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'export.leftOut': 'Omitidas (aún sin cifrado): {titles}',
   'export.nothing': 'Ninguna de estas canciones tiene aún un cifrado para exportar.',
   'export.failed': 'No se pudo preparar este archivo. Intenta de nuevo.',
+  'export.revalidationFailed':
+    'El cancionero o la cuenta activa cambiaron, así que este archivo no se exportó. Revisa la cuenta activa y prepáralo de nuevo.',
   'export.key': 'Tonalidad: {key}',
   'export.tempo': 'Tempo: {tempo}',
   'export.time': 'Compás: {time}',
@@ -598,7 +621,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'editor.tooLong':
     'Este cifrado es demasiado largo para guardarlo. Acórtalo o exporta una copia para conservarlo.',
   'editor.switched':
-    'Ahora hay otro cancionero abierto en este dispositivo, así que este cifrado no se puede guardar aquí. Exporta una copia para conservar tus cambios.',
+    'Hay otro cancionero activo en este dispositivo, así que este borrador no se puede guardar ni exportar aquí. Vuelve a su cuenta original para reintentar.',
   'editor.updatedElsewhere': 'Este cifrado se actualizó en otra ventana.',
   'editor.changedElsewhere':
     'Este cifrado cambió en otra ventana. Tu versión sigue aquí: guárdala como un nuevo arreglo o carga la última versión.',
@@ -798,14 +821,26 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'setlist.entry.capoFret': 'Capo {fret}',
   'setlist.entry.notes': 'Notas para tocar',
   'setlist.entry.notesPlaceholder': 'Intro, transiciones o indicaciones para esta lista',
-  'setlist.entry.performFromHere': 'Tocar “{title}”',
+  'setlist.entry.performFromHere': 'Empezar aquí',
+  'setlist.entry.control': '{action}: “{title}”, posición {n}',
+  'setlist.entry.actions': 'Mover o quitar',
+  'setlist.entry.drag': 'Arrastra para cambiar el orden o pulsa para mover o quitar',
+  'setlist.entry.up': 'Subir',
+  'setlist.entry.down': 'Bajar',
+  'setlist.entry.moved': 'Se movió “{title}” de la posición {from} a la {to}.',
+  'setlist.entry.removed': 'Se quitó “{title}” de la posición {n}.',
+  'setlist.entry.changed':
+    'Esta lista cambió y se canceló esa acción. Revisa la lista y vuelve a intentarlo.',
+  'setlist.entry.confirmTitle': '¿Quitar “{title}” (posición {n}) de esta lista?',
+  'setlist.entry.confirmBody':
+    'No se borrarán canciones ni arreglos de tu biblioteca. Solo se quitará esta entrada de la lista, incluidos sus ajustes y notas para tocar. No se puede deshacer.',
   'setlist.entry.remove': 'Quitar de la lista',
   'setlist.entry.pickAnother': 'Elegir otro arreglo',
   'setlist.entry.restoreSong': 'Restaurar canción',
   'setlist.entry.archivedNotice':
     'Esta canción está archivada en tu biblioteca. Restáurala, elige otro arreglo o déjala así.',
   'setlist.entry.saveNotes': 'Guardar notas',
-  'setlist.entry.editOverrides': 'Tono, capo y notas',
+  'setlist.entry.editOverrides': 'Editar',
   'setlist.notes.removeHold':
     'No puedes quitar esta entrada ni eliminar la lista mientras estas notas estén sin guardar.',
   'setlist.notes.conflict':
@@ -974,14 +1009,38 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'action.retryRemoval': 'Reintentar borrado',
   'backup.heading': 'Respaldo y restauración',
   'backup.exportAction': 'Exportar respaldo completo',
+  'backup.partialAction': 'Exportar respaldo parcial',
+  'backup.partialFirst': 'Exportar respaldo parcial primero',
+  'backup.partialWarning':
+    'Este respaldo parcial no incluye los elementos o cambios recientes que no se pudieron verificar. No actualizará la fecha del último respaldo completo.',
+  'backup.partialRemove':
+    'Quitar los datos locales borrará la copia de tu biblioteca en este dispositivo. El respaldo que exportes aquí no incluirá los elementos ni los cambios sin verificar. Cancela para conservarlos en este dispositivo.',
+  'backup.partialReplace':
+    'El respaldo que exportes aquí no incluirá los elementos ni los cambios sin verificar. Reemplazar tu cancionero podría sobrescribirlos o borrarlos. Cancela para conservarlos en este dispositivo.',
+  'backup.partialReady':
+    'El respaldo parcial “{name}” está listo. No incluye los elementos ni los cambios sin verificar.',
+  'backup.partialHanded':
+    'Alabaster Notes entregó el respaldo parcial “{name}” a tu navegador. La fecha del último respaldo completo no cambió.',
   'backup.exportNote':
     'Incluye todas las canciones, arreglos, listas, etiquetas y ajustes de pantalla. Nunca incluye credenciales de acceso.',
   'backup.restoreAction': 'Restaurar desde respaldo…',
   'backup.copySuffix': '(del respaldo)',
   'backup.draftSuffix': '(borrador del respaldo)',
+  'backup.error.fullUnavailable':
+    'Respaldo completo no disponible: algunos elementos superan el límite o no son compatibles. Tus cambios locales siguen intactos y la fecha del último respaldo no cambió.',
   'backup.archived.heading': 'Conflictos de sincronización en este respaldo',
   'backup.archived.guidance':
-    'Las copias recuperadas de canciones y listas solo conservan sus detalles, sin arreglos ni entradas. Los arreglos se guardan en borradores nuevos y las etiquetas por separado. Todo lo que recuperes se guarda como cambios nuevos que pueden sincronizarse.',
+    'Revisa por separado las versiones archivadas. Cuando estén disponibles, elige si quieres recuperar versiones adicionales. Las copias de canciones y listas solo conservan sus detalles, sin arreglos ni entradas. Los arreglos se guardan en borradores nuevos y las etiquetas por separado. No se vuelven a aplicar eliminaciones anteriores, cambios de vínculos ni acciones de sincronización antiguas. Lo que recuperes se guarda como trabajo nuevo y puede sincronizarse.',
+  'backup.archived.protected':
+    'Esta etiqueta opcional está protegida por cambios pendientes o un conflicto. Queda en el archivo de respaldo y los demás cambios pueden continuar.',
+  'backup.restore.protectedTags':
+    'Hay cambios de etiquetas o vínculos que requieren revisión, así que esta restauración no puede continuar ahora mismo. Selecciona Cancelar, sincroniza tus dispositivos y resuelve cualquier conflicto. Luego vuelve a abrir el respaldo (.zip) para ver una nueva vista previa y comprobar qué se puede restaurar.',
+  'backup.archived.evidence':
+    'Los registros de sincronización archivados de este respaldo se conservan por separado en este dispositivo y no se aplican como cambios de sincronización.',
+  'backup.archived.prior': 'Versión anterior',
+  'backup.archived.desired': 'Versión local prevista',
+  'backup.archived.alternative': 'Otra versión observada',
+  'backup.archived.unavailable': 'Contenido no disponible',
   'backup.archived.include.one': 'Recuperar también 1 versión en conflicto',
   'backup.archived.include.other': 'Recuperar también {count} versiones en conflicto',
   'backup.archived.none': 'No hay otras versiones para recuperar',
@@ -1122,6 +1181,52 @@ export const proposed: Record<keyof typeof enProposed, string> = {
 
   // Slice C3: sincronización incremental y conflictos.
   'sync.heading': 'Sincronización',
+  'sync.retained.label': 'Conservado en este dispositivo (inactivo, sin sincronizar)',
+  'sync.resolution.verified': 'Resolución verificada',
+  'sync.resolution.pending': 'Resolución guardada en este dispositivo — pendiente de sincronizar',
+  'sync.protected.heading': 'Versiones protegidas tras restaurar',
+  'sync.protected.body':
+    'Tras restaurar un respaldo, este dispositivo conserva estas versiones para que las revises si los cambios entrantes difieren. Los cambios posteriores también pueden requerir revisión. Esta protección no se sincroniza con otros dispositivos.',
+  'sync.protected.count.one': '1 versión protegida',
+  'sync.protected.count.other': '{count} versiones protegidas',
+  'sync.protected.scope.merge': 'Al combinar un respaldo',
+  'sync.protected.scope.replace': 'Al reemplazar tu cancionero',
+  'sync.protected.protectedAt': 'Protegido: {date}',
+  'sync.protected.status.diverged': 'Difiere de la versión actual o sincronizada',
+  'sync.protected.status.matches': 'Coincide con la versión actual en este dispositivo',
+  'sync.protected.inspectAction': 'Revisar versiones protegidas',
+  'sync.protected.inspectItem': 'Revisar versiones protegidas de “{title}”',
+  'sync.protected.listLabel': 'Versiones protegidas localmente tras restaurar',
+  'sync.protected.empty': 'No hay versiones protegidas actualmente en este dispositivo.',
+  'sync.protected.releaseAction': 'Dejar de proteger',
+  'sync.protected.releaseItemLabel': 'Dejar de proteger “{title}”',
+  'sync.protected.releaseTitle.one': '¿Dejar de proteger 1 versión en este dispositivo?',
+  'sync.protected.releaseTitle.other': '¿Dejar de proteger {count} versiones en este dispositivo?',
+  'sync.protected.releaseBody':
+    'Esto quita la protección local en este dispositivo para que futuros cambios puedan aplicarse sin esta comprobación. No elige una versión entrante, no borra ningún elemento actual, no resuelve conflictos ni cancela tus ediciones.',
+  'sync.protected.releaseCancel': 'Seguir protegiendo',
+  'sync.protected.released.one':
+    'Se quitó la protección local de 1 versión en este dispositivo. No se cambió ningún elemento actual y futuros cambios podrán aplicarse sin esta comprobación.',
+  'sync.protected.released.other':
+    'Se quitó la protección local de {count} versiones en este dispositivo. No se cambió ningún elemento actual y futuros cambios podrán aplicarse sin esta comprobación.',
+  'sync.protected.releaseChanged':
+    'Tu cancionero cambió mientras revisabas esto. Revisa la lista actualizada antes de dejar de proteger.',
+  'sync.protected.releaseFailed':
+    'No se pudo actualizar la protección local ahora mismo. Intenta de nuevo en un momento.',
+  'sync.conflict.historyHeadline': 'Se registraron varias versiones de “{title}”.',
+  'sync.conflict.historyWarning':
+    'Revisa abajo las versiones anteriores registradas antes de elegir. Nada se quita de inmediato. Una vez que tu elección se verifique en línea, estas versiones dejarán de aparecer en la comparación.',
+  'sync.conflict.historyCount.one': '1 versión anterior registrada',
+  'sync.conflict.historyCount.other': '{count} versiones anteriores registradas',
+  'sync.conflict.historyRegionLabel': 'Versiones anteriores registradas',
+  'sync.conflict.historyVersionLabel': 'Versión anterior {index}',
+  'sync.conflict.equalHeadline':
+    'Ambas versiones muestran el mismo contenido, pero las dos opciones funcionan de forma distinta.',
+  'sync.conflict.equalBody':
+    'Conservar la versión de este dispositivo pide registrar que la conservaste. Si se verifica en línea, las ediciones o eliminaciones anteriores desactualizadas no podrán aplicarse sin cambios. Elegir la versión sincronizada la acepta sin esa protección.',
+  'sync.conflict.equalKeepThisHint':
+    'Pide registrar que conservas esta versión para que ediciones o eliminaciones anteriores desactualizadas no puedan aplicarse sin cambios si se verifica en línea.',
+  'sync.conflict.equalKeepOtherHint': 'Acepta la versión sincronizada actual sin esa protección.',
   'sync.syncing': 'Sincronizando cambios…',
   'sync.pending.one': '1 cambio esperando sincronizarse.',
   'sync.pending.other': '{count} cambios esperando sincronizarse.',
@@ -1463,6 +1568,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Las apps instaladas en la pantalla de inicio de iPhone y iPad no pueden abrir el cuadro de impresión directamente. Abre esta página en Safari, o comparte o copia este enlace para imprimir o guardar un PDF.',
   'print.nonDestructiveNote':
     'Los cambios aquí son solo para imprimir. Tu arreglo guardado queda intacto.',
+  'print.incomplete':
+    'No se pudo verificar esta lista por completo en este dispositivo, así que no se puede imprimir. Vuelve a la lista e intenta de nuevo.',
   'print.unavailable':
     'La impresión no está disponible en este navegador. Prueba desde el menú Imprimir o Compartir de tu navegador.',
   'print.missingEntriesNotice.one':
@@ -1729,6 +1836,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'No se pudieron confirmar los idiomas de escaneo en este dispositivo. Intenta de nuevo.',
   'import.scan.pack.unsupported':
     'Este navegador no puede leer imágenes ni PDF escaneados. Aún puedes importar PDF con texto seleccionable.',
+  'import.scan.pack.noWorker':
+    'Este navegador no puede leer imágenes ni archivos PDF. Importa texto sin formato.',
   'import.scan.pack.detached':
     'Esta ventana aún no está conectada al escaneo sin conexión. Termina cualquier revisión primero y luego recarga: recargar borra los escaneos temporales.',
   'import.scan.pack.outdated':
@@ -1773,11 +1882,35 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.action.discard': 'Descartar',
   'import.scan.action.acceptAll': 'Agregar todo a la lista de importación',
   'import.scan.action.cancel': 'Cancelar conversión',
+  'import.scan.action.cancelSelection': 'Cancelar esta selección',
   'import.scan.action.clearAll': 'Limpiar todos los escaneos',
   'import.scan.reviewWarning':
     'Al escanear pueden leerse mal algunos acordes o palabras. Revisa cada cifrado antes de guardarlo.',
   'import.scan.error.type': '{name}: elige un archivo PNG, JPEG, WebP, BMP, GIF o PDF.',
   'import.scan.error.tooLarge': '{name}: este archivo supera los 20 MB.',
+  'import.scan.error.named': '{name}: {reason}',
+  'import.scan.error.fileAccess':
+    'No se pudo abrir este archivo. Comprueba que esté disponible en este dispositivo y vuelve a elegirlo.',
+  'import.scan.error.dimensions':
+    'Esta imagen supera los 8192 píxeles en un lado o los 36 MP en total. Elige una foto más pequeña o una captura de pantalla.',
+  'import.scan.error.header':
+    'No se pudo verificar este archivo como imagen fija. Elige una imagen fija en PNG o JPEG.',
+  'import.scan.error.previewFull':
+    'No hay espacio para esta vista previa. Tus otros escaneos y cambios siguen intactos. Acepta o descarta escaneos anteriores, o divide un PDF grande, y vuelve a elegir el archivo.',
+  'import.scan.error.pdfLoad':
+    'El lector de PDF no se pudo cargar o se detuvo. Revisa tu conexión y vuelve a elegir el archivo.',
+  'import.scan.error.pdfSupport':
+    'No se puede usar el lector de PDF aquí. Importa imágenes o texto sin formato.',
+  'import.scan.error.pdfDimensions':
+    'Una imagen de este PDF supera los 36 MP. Reduce su resolución y vuelve a elegir el PDF.',
+  'import.scan.error.pdfEmpty':
+    'No se encontró texto legible. Puede que se hayan omitido imágenes grandes. Prueba con un PDF de menor resolución o importa las páginas como imágenes.',
+  'import.scan.error.timeout':
+    'Este archivo tardó demasiado en leerse. Vuelve a elegirlo o prueba con una copia más pequeña.',
+  'import.scan.error.previousImage':
+    'No se pudo abrir este archivo porque aún se estaba cargando una imagen anterior. Espera un momento y vuelve a elegir este archivo.',
+  'import.scan.pdfWarning':
+    'Pueden faltar imágenes grandes en la vista previa y en el texto. Revisa el PDF original antes de guardar.',
   'import.scan.error.tooMany': 'Solo se pueden poner en espera {max} imágenes o PDF a la vez.',
   'import.scan.error.tooManyPages':
     'Este PDF tiene {pages} páginas. Divídelo en archivos de {max} páginas o menos.',

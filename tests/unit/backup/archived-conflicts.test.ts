@@ -79,9 +79,9 @@ async function setup(account = ALICE) {
     updatedAt: 1,
     deletedAt: null,
   })
-  const snapshot = (parsed: ParsedBackup) => readBackupRestoreSnapshot(db, parsed.manifest)
+  const snapshot = () => readBackupRestoreSnapshot(db, env.session)
   const prepare = async (parsed: ParsedBackup, changes: Partial<BackupRestoreOptions> = {}) =>
-    buildBackupRestorePlan(parsed, await snapshot(parsed), { ...options, ...changes })
+    buildBackupRestorePlan(parsed, await snapshot(), { ...options, ...changes })
   const exportPairs = async (pairs: BackupOpenConflict[]) => {
     const rows = await readFullBackupSnapshot(access, env.session)
     return exportFullBackup(
@@ -161,7 +161,7 @@ describe('archived conflict recovery', () => {
         exportOptions,
       )
       const parsed = await parseBackupBytes(new Uint8Array(await backup.file.blob.arrayBuffer()))
-      const local = await readBackupRestoreSnapshot(db, parsed.manifest)
+      const local = await readBackupRestoreSnapshot(db, session)
       const plan = buildBackupRestorePlan(parsed, local, options)
       expect((await restoreBackup({ access, session }, plan)).kind).toBe('ok')
       expect(await tables.conflicts.get(conflict.id)).toEqual(conflict)
@@ -528,7 +528,7 @@ describe('archived conflict recovery', () => {
     const plan = await target.prepare(await origin.backup([pair]))
     expect(plan.preview.archived[0]).toMatchObject({ local: 'keptExisting', remote: 'copy' })
     expect((await restoreBackup(target.deps, plan)).kind).toBe('ok')
-    const batch = await claimPushBatch(target.db, 3000)
+    const batch = await claimPushBatch(target.db, target.env.session, 3000)
     expect(batch).toHaveLength(1)
     const operation = batch[0]?.operation
     if (!operation) throw new Error('Missing recovery operation')
@@ -544,7 +544,14 @@ describe('archived conflict recovery', () => {
       updatedAt: 3001,
       deletedAt: null,
     })
-    const accepted = await applyPushReceipts(target.db, BOB.library, [receipt], 3002, uuid, batch)
+    const accepted = await applyPushReceipts(
+      target.db,
+      target.env.session,
+      [receipt],
+      3002,
+      batch,
+      uuid,
+    )
     expect(accepted.acceptedCount).toBe(1)
     const update = {
       type: 'tag',
@@ -562,7 +569,7 @@ describe('archived conflict recovery', () => {
         { ...update, id: entityId, revision: 1, seq: '3', lastOpId: opId, updatedAt: 3001 },
       ],
     })
-    expect(await applyPullPage(target.db, BOB.library, page, 3003)).toMatchObject({
+    expect(await applyPullPage(target.db, target.env.session, page, 3003)).toMatchObject({
       kind: 'ok',
       appliedCount: 2,
       conflictCount: 0,
@@ -570,7 +577,7 @@ describe('archived conflict recovery', () => {
     await expect(target.exportPairs([])).rejects.toMatchObject({ code: 'duplicateTags' })
     expect(await target.tables.tags.count()).toBe(2)
     expect(await target.tables.outbox.count()).toBe(0)
-    const audit = auditCatalog(await readCatalogAuditSnapshot(target.db, BOB.library))
+    const audit = auditCatalog(await readCatalogAuditSnapshot(target.db, target.env.session))
     const group = audit.tagGroups[0]
     if (!group) throw new Error('Missing duplicate tag group')
     expect([...group.tagIds].sort()).toEqual([entityId, pair.entityId].sort())
@@ -617,7 +624,7 @@ describe('archived conflict recovery', () => {
       const duplicate = await addLinkedTag(label, higherTagId)
       const other = await addLinkedTag(distinct, uuid())
       await expect(target.exportPairs([])).rejects.toMatchObject({ code: 'duplicateTags' })
-      const audit = auditCatalog(await readCatalogAuditSnapshot(target.db, ALICE.library))
+      const audit = auditCatalog(await readCatalogAuditSnapshot(target.db, target.env.session))
       const group = audit.tagGroups.find((item) => item.tagIds.includes(keep.tag.id))
       if (!group) throw new Error('Missing duplicate tag group')
       expect([...group.tagIds].sort()).toEqual([keep.tag.id, duplicate.tag.id].sort())
@@ -675,7 +682,7 @@ describe('archived conflict recovery', () => {
       ])
       const plan = buildBackupRestorePlan(
         parsed,
-        await readBackupRestoreSnapshot(first.db, parsed.manifest),
+        await readBackupRestoreSnapshot(first.db, first.env.session),
         options,
         () => recoveredId,
       )
@@ -694,7 +701,7 @@ describe('archived conflict recovery', () => {
       let seq = 1
       async function push(device: typeof first) {
         for (let pass = 0; pass < 2; pass++) {
-          const batch = await claimPushBatch(device.db, 100 + seq)
+          const batch = await claimPushBatch(device.db, device.env.session, 100 + seq)
           const receipts = batch.map(({ operation }) => {
             const { entityType, entityId, opId, mutation, baseRevision } = operation
             const deleted = mutation.op === 'delete'
@@ -738,7 +745,14 @@ describe('archived conflict recovery', () => {
             })
           })
           expect(
-            await applyPushReceipts(device.db, BOB.library, receipts, 200 + seq, uuid, batch),
+            await applyPushReceipts(
+              device.db,
+              device.env.session,
+              receipts,
+              200 + seq,
+              batch,
+              uuid,
+            ),
           ).toMatchObject({
             acceptedCount: batch.length,
             conflictCount: 0,
@@ -757,11 +771,13 @@ describe('archived conflict recovery', () => {
           items: [...changes.values()],
         })
         for (const device of [first, second]) {
-          expect(await applyPullPage(device.db, BOB.library, page, 300 + seq)).toMatchObject({
-            kind: 'ok',
-            appliedCount: changes.size,
-            conflictCount: 0,
-          })
+          expect(await applyPullPage(device.db, device.env.session, page, 300 + seq)).toMatchObject(
+            {
+              kind: 'ok',
+              appliedCount: changes.size,
+              conflictCount: 0,
+            },
+          )
         }
         changes.clear()
       }
@@ -789,7 +805,7 @@ describe('archived conflict recovery', () => {
         [first, firstChoice],
         [second, secondChoice],
       ] as const) {
-        const snapshot = await readCatalogAuditSnapshot(device.db, BOB.library)
+        const snapshot = await readCatalogAuditSnapshot(device.db, device.env.session)
         const group = auditCatalog(snapshot).tagGroups[0]
         if (!group?.duplicate) throw new Error('Missing folded duplicate group')
         expect(snapshot.songTags).toHaveLength(2)
@@ -854,7 +870,7 @@ describe('archived conflict recovery', () => {
       ])
       const plan = buildBackupRestorePlan(
         parsed,
-        await readBackupRestoreSnapshot(first.db, parsed.manifest),
+        await readBackupRestoreSnapshot(first.db, first.env.session),
         options,
         () => lowerTagId,
       )
@@ -869,7 +885,7 @@ describe('archived conflict recovery', () => {
       const changes: ChangeItem[] = []
       async function push(device: typeof first) {
         for (let step = 0; step < 2; step++) {
-          const batch = await claimPushBatch(device.db, 100 + seq)
+          const batch = await claimPushBatch(device.db, device.env.session, 100 + seq)
           expect(batch).toHaveLength(1)
           const operation = batch[0]?.operation
           if (!operation) throw new Error('Expected parent and child in separate batches')
@@ -908,7 +924,14 @@ describe('archived conflict recovery', () => {
             entityType,
           })
           expect(
-            await applyPushReceipts(device.db, BOB.library, [receipt], 200 + seq, uuid, batch),
+            await applyPushReceipts(
+              device.db,
+              device.env.session,
+              [receipt],
+              200 + seq,
+              batch,
+              uuid,
+            ),
           ).toMatchObject({
             acceptedCount: 1,
             conflictCount: 0,
@@ -927,11 +950,13 @@ describe('archived conflict recovery', () => {
           items: changes,
         })
         for (const device of devices) {
-          expect(await applyPullPage(device.db, BOB.library, page, 300 + seq)).toMatchObject({
-            kind: 'ok',
-            appliedCount: changes.length,
-            conflictCount: 0,
-          })
+          expect(await applyPullPage(device.db, device.env.session, page, 300 + seq)).toMatchObject(
+            {
+              kind: 'ok',
+              appliedCount: changes.length,
+              conflictCount: 0,
+            },
+          )
         }
         changes.length = 0
       }
@@ -950,7 +975,8 @@ describe('archived conflict recovery', () => {
         data: JSON.stringify({ label: 'project notes' }),
       })
       await pull()
-      const snapshot = (device: typeof first) => readCatalogAuditSnapshot(device.db, BOB.library)
+      const snapshot = (device: typeof first) =>
+        readCatalogAuditSnapshot(device.db, device.env.session)
       const duplicates = auditCatalog(await snapshot(first)).tagGroups.find(
         (group) => group.duplicate,
       )
@@ -1016,7 +1042,7 @@ describe('archived conflict recovery', () => {
         await device.tables.songs.put(recordOf('song', metadata('Folder'), device.envelope(songId)))
         const recovery = buildBackupRestorePlan(
           archive,
-          await readBackupRestoreSnapshot(device.db, archive.manifest),
+          await readBackupRestoreSnapshot(device.db, device.env.session),
           options,
           () => id,
         )
@@ -1035,7 +1061,7 @@ describe('archived conflict recovery', () => {
         recordOf('songTag', { songId, tagId: localId }, peer.envelope(localLink.id)),
       )
       const group = auditCatalog(
-        await readCatalogAuditSnapshot(peer.db, BOB.library),
+        await readCatalogAuditSnapshot(peer.db, peer.env.session),
       ).tagGroups.find((item) => item.duplicate)
       if (!group) throw new Error('Missing duplicate group')
       expect(await unifyTagSpelling(peer.deps, group, 'Beta')).toMatchObject({
@@ -1047,7 +1073,7 @@ describe('archived conflict recovery', () => {
       expect(plan.preview.replaceBlocker).toBe('tagIdentityConflict')
       const state = () =>
         Promise.all([
-          readBackupRestoreSnapshot(local.db, backup.manifest),
+          readBackupRestoreSnapshot(local.db, local.env.session),
           local.tables.outbox.toArray(),
         ])
       const before = await state()
@@ -1103,7 +1129,7 @@ describe('archived conflict recovery', () => {
       // Only the peer has pulled both identities, and cleanup picks the lower ID.
       await peer.tables.tags.put(tag)
       await peer.tables.songTags.put(link)
-      const audit = auditCatalog(await readCatalogAuditSnapshot(peer.db, BOB.library))
+      const audit = auditCatalog(await readCatalogAuditSnapshot(peer.db, peer.env.session))
       if (type === 'tag') {
         const group = audit.tagGroups.find((item) => item.duplicate)
         if (!group) throw new Error('Missing duplicate tags')
@@ -1141,7 +1167,7 @@ describe('archived conflict recovery', () => {
         ...forced,
         preconditions: { ...plan.preconditions, blockedByDeletion: false },
       }
-      expect((await restoreBackup(local.deps, bypass)).kind).toBe('changed')
+      expect((await restoreBackup(local.deps, bypass)).kind).toBe('invalid')
       const fakeCopy =
         type === 'tag'
           ? { ...bypass, tags: plan.tags.map((item) => ({ ...item, tombstoneId: lowerTagId })) }
@@ -1293,6 +1319,225 @@ describe('archived conflict recovery', () => {
     },
   )
 
+  it.each(['merge', 'replace'] as const)(
+    'protects a pending unlink across equivalent tags even without a tag write (%s)',
+    async (mode) => {
+      const local = await setup(BOB)
+      const peer = await setup(BOB)
+      const songId = uuid()
+      for (const device of [local, peer]) {
+        await device.tables.songs.add(recordOf('song', metadata('Folder'), device.envelope(songId)))
+        await device.tables.tags.add(
+          recordOf('tag', { label: 'Beta' }, device.envelope(higherTagId)),
+        )
+      }
+      await local.tables.tags.add(recordOf('tag', { label: 'Béta' }, local.envelope(lowerTagId)))
+      await local.tables.songTags.add(
+        recordOf('songTag', { songId, tagId: lowerTagId }, local.envelope(uuid())),
+      )
+      await peer.tables.songTags.add(
+        recordOf('songTag', { songId, tagId: higherTagId }, peer.envelope(uuid())),
+      )
+      const backup = await peer.backup([])
+      const earlier = await local.prepare(backup, { mode })
+      expect(
+        (
+          await updateSong(local.deps, {
+            songId,
+            songRev: 0,
+            patch: {},
+            removeTagIds: [lowerTagId],
+          })
+        ).kind,
+      ).toBe('ok')
+      const state = () => Promise.all(Object.values(local.tables).map((table) => table.toArray()))
+      const before = await state()
+      expect((await restoreBackup(local.deps, earlier)).kind).toBe('changed')
+      const plan = await local.prepare(backup, { mode })
+      expect(plan.tags).toEqual([])
+      expect(plan.songTags).toMatchObject([{ songId, tagId: higherTagId }])
+      expect(plan.preview.pendingDeletion).toEqual({ type: 'songTag', label: 'Beta' })
+      expect((await restoreBackup(local.deps, plan)).kind).toBe('invalid')
+      expect(await state()).toEqual(before)
+    },
+  )
+
+  it('never folds a pending rename of a synced tag into a Replace deletion', async () => {
+    const local = await setup(BOB)
+    const peer = await setup(BOB)
+    const label = 'Project-Notes'
+    await local.tables.tags.add(recordOf('tag', { label }, local.envelope(lowerTagId)))
+    await peer.tables.tags.add(recordOf('tag', { label }, peer.envelope(higherTagId)))
+    const backup = await peer.backup([])
+    expect((await unifyTagSpelling(local.deps, [lowerTagId], 'Project Notes')).kind).toBe('ok')
+    const pending = await local.tables.outbox.toArray()
+    expect(pending).toMatchObject([
+      {
+        entityId: lowerTagId,
+        baseRevision: 1,
+        mutation: { op: 'put', body: { label: 'Project Notes' } },
+      },
+    ])
+    const plan = await local.prepare(backup, { mode: 'replace' })
+    expect(plan.preview.replaceBlocker).toBeNull()
+    expect(plan.tagBlocked).toBe(true)
+    expect(await restoreBackup(local.deps, plan)).toMatchObject({
+      kind: 'changed',
+      reason: 'pending-child',
+    })
+    expect((await restoreBackup(local.deps, { ...plan, tagBlocked: false })).kind).toBe('invalid')
+    expect(await local.tables.outbox.toArray()).toEqual(pending)
+    expect((await local.backup([])).manifest.tags).toMatchObject([
+      { id: lowerTagId, label: 'Project Notes' },
+    ])
+  })
+
+  it.each(['merge', 'replace'] as const)(
+    'keeps an accepted unlink protected through offline reopen until pull (%s)',
+    async (mode) => {
+      const local = await setup(BOB)
+      const peer = await setup(BOB)
+      const songId = uuid()
+      const link = { songId, tagId: lowerTagId }
+      const removed = uuid()
+      const incoming = uuid()
+      for (const device of [local, peer]) {
+        await device.tables.songs.add(recordOf('song', metadata('Folder'), device.envelope(songId)))
+        await device.tables.tags.add(
+          recordOf('tag', { label: 'Beta' }, device.envelope(lowerTagId)),
+        )
+        await device.tables.songTags.add(
+          recordOf('songTag', link, device.envelope(device === local ? removed : incoming)),
+        )
+      }
+      const backup = await peer.backup([])
+      expect(
+        (
+          await updateSong(local.deps, {
+            songId,
+            songRev: 0,
+            patch: {},
+            removeTagIds: [lowerTagId],
+          })
+        ).kind,
+      ).toBe('ok')
+      const batch = await claimPushBatch(local.db, local.env.session, 100)
+      const opId = batch[0]?.operation.opId
+      const accepted = PushReceiptSchema.parse({
+        status: 'accepted',
+        opId,
+        entityType: 'songTag',
+        entityId: removed,
+        seq: '3',
+        revision: 2,
+        updatedAt: 101,
+        deletedAt: 101,
+      })
+      expect(
+        (await applyPushReceipts(local.db, local.env.session, [accepted], 102, batch))
+          .acceptedCount,
+      ).toBe(1)
+      local.handle.dispose()
+      const { access, handle } = await local.env.connection()
+      const db = handle.db
+      if (!db) throw new Error('Missing reopened library')
+      const session = local.env.session
+      const tables = libraryTables(db)
+      const prepare = async () =>
+        buildBackupRestorePlan(backup, await readBackupRestoreSnapshot(db, session), {
+          ...options,
+          mode,
+        })
+      const plan = await prepare()
+      expect(await tables.outbox.count()).toBe(0)
+      expect((await readSyncMeta(db, session))?.cursor).toBe('1')
+      expect(plan.tagBlocked).toBe(true)
+      expect(plan.songTags).toMatchObject([{ id: incoming }])
+      const state = () => Promise.all(Object.values(tables).map((table) => table.toArray()))
+      const before = await state()
+      expect(await restoreBackup({ access, session }, plan)).toMatchObject({
+        kind: 'changed',
+        reason: 'pending-child',
+      })
+      expect(await state()).toEqual(before)
+      const page = ChangesResponseSchema.parse({
+        libraryId: session.libraryId,
+        head: '3',
+        cursor: '3',
+        hasMore: false,
+        items: [
+          {
+            type: 'songTag',
+            id: incoming,
+            changeType: 'upsert',
+            data: JSON.stringify(link),
+            seq: '2',
+            revision: 1,
+            updatedAt: 100,
+            deletedAt: null,
+            lastOpId: uuid(),
+          },
+          {
+            type: 'songTag',
+            id: removed,
+            changeType: 'delete',
+            data: JSON.stringify(link),
+            seq: '3',
+            revision: 2,
+            updatedAt: 101,
+            deletedAt: 101,
+            lastOpId: opId,
+          },
+        ],
+      })
+      expect((await applyPullPage(db, session, page, 103)).kind).toBe('ok')
+      const retry = await prepare()
+      expect(retry.tagBlocked).toBeUndefined()
+      expect(retry.songTags).toEqual([])
+      expect((await readCatalogAuditSnapshot(db, session)).songTags).toMatchObject([
+        { id: incoming },
+      ])
+      expect((await tables.songTags.get(removed))?.deletedAt).not.toBeNull()
+    },
+  )
+
+  it('leaves a protected optional tag in the file while restoring an independent song', async () => {
+    const local = await setup(BOB)
+    const source = await setup()
+    await source.tables.songs.add(recordOf('song', metadata('Folder'), source.envelope(uuid())))
+    const backup = await source.backup([
+      {
+        ...identity(),
+        entityType: 'tag',
+        localDeleted: true,
+        local: { label: 'Prior' },
+        remote: { label: 'BETA' },
+      },
+    ])
+    await local.tables.tags.add(
+      recordOf('tag', { label: 'Béta' }, { ...local.envelope(lowerTagId), deletedAt: 2 }),
+    )
+    await local.tables.outbox.add({
+      ...local.env.session,
+      opId: uuid(),
+      entityId: lowerTagId,
+      entityType: 'tag',
+      baseRevision: 1,
+      status: 'pending',
+      attempts: 0,
+      createdAt: 2,
+      mutation: { op: 'delete' },
+    })
+    const pending = await local.tables.outbox.toArray()
+    const plan = await local.prepare(backup)
+    expect(plan.preview.archived).toMatchObject([{ local: 'deleted', remote: 'protected' }])
+    expect(plan.tags).toEqual([])
+    expect((await restoreBackup(local.deps, plan)).kind).toBe('ok')
+    expect(await local.tables.outbox.toArray()).toEqual(expect.arrayContaining(pending))
+    expect((await local.backup([])).manifest.songs).toMatchObject([{ title: 'Folder' }])
+    expect((await local.tables.tags.get(lowerTagId))?.deletedAt).toBe(2)
+  })
+
   it.each(['new', 'existing'] as const)(
     'rechecks a folded tag identity collision (%s backup ID)',
     async (kind) => {
@@ -1313,8 +1558,10 @@ describe('archived conflict recovery', () => {
       // Prove the write guard reads the current label, not just the preview flag or revision.
       await target.tables.tags.put(label('beta'))
       const before = await target.tables.tags.toArray()
-      expect((await restoreBackup(target.deps, clean)).kind).toBe('invalid')
-      expect((await replace()).preview.replaceBlocker).toBe('tagIdentityConflict')
+      expect((await restoreBackup(target.deps, clean)).kind).toBe('changed')
+      const blocked = await replace()
+      expect(blocked.preview.replaceBlocker).toBe('tagIdentityConflict')
+      expect((await restoreBackup(target.deps, blocked)).kind).toBe('invalid')
       expect(await target.tables.tags.toArray()).toEqual(before)
       expect(await target.tables.outbox.count()).toBe(0)
       await target.tables.tags.update(lowerTagId, { localRev: 2 })
@@ -1354,10 +1601,9 @@ describe('archived conflict recovery', () => {
     expect((await restoreBackup(target.deps, retry)).kind).toBe('changed')
     expect(await target.tables.tags.toArray()).toEqual(before)
     await target.tables.tags.update(higherTagId, { libraryId: ALICE.library })
-    const foreign = await replace()
-    expect(foreign.preview.replaceBlocker).toBe('tagIdentityConflict')
+    await expect(replace()).rejects.toThrow('Restore ownership unavailable')
     const current = await target.tables.tags.toArray()
-    expect((await restoreBackup(target.deps, foreign)).kind).toBe('invalid')
+    expect((await restoreBackup(target.deps, retry)).kind).toBe('failed')
     expect(await target.tables.tags.toArray()).toEqual(current)
     expect(await target.tables.outbox.count()).toBe(0)
   })
@@ -1381,12 +1627,12 @@ describe('archived conflict recovery', () => {
       const plan = await replace()
       expect(plan.preview.replaceBlocker).toBe(reason)
       expect(plan.deletes.songTags).toHaveLength(2)
-      const before = await readBackupRestoreSnapshot(target.db, backup.manifest)
+      const before = await readBackupRestoreSnapshot(target.db, target.env.session)
       expect((await restoreBackup(target.deps, plan)).kind).toBe('invalid')
       const merge = await target.prepare(backup)
       expect(merge.preview.replaceBlocker).toBeNull()
       expect((await restoreBackup(target.deps, merge)).kind).toBe('ok')
-      expect(await readBackupRestoreSnapshot(target.db, backup.manifest)).toEqual(before)
+      expect(await readBackupRestoreSnapshot(target.db, target.env.session)).toEqual(before)
       expect(await target.tables.outbox.count()).toBe(0)
       if (reason === 'duplicateTags') await target.tables.tags.update(other, { deletedAt: 2 })
     }
@@ -1449,7 +1695,7 @@ describe('archived conflict recovery', () => {
           await add(original === 0 ? 1 : 0)
           const state = () =>
             Promise.all([
-              readBackupRestoreSnapshot(second.db, backup.manifest),
+              readBackupRestoreSnapshot(second.db, second.env.session),
               second.tables.outbox.toArray(),
               second.tables.conflicts.toArray(),
             ])
@@ -1468,7 +1714,9 @@ describe('archived conflict recovery', () => {
 
           for (const device of devices) {
             await expect(device.exportPairs([])).rejects.toMatchObject({ code: reason })
-            const audit = auditCatalog(await readCatalogAuditSnapshot(device.db, BOB.library))
+            const audit = auditCatalog(
+              await readCatalogAuditSnapshot(device.db, device.env.session),
+            )
             if (duplicateTags) {
               const group = audit.tagGroups.find((item) => item.duplicate)
               if (!group) throw new Error('Missing duplicate tags')
@@ -1494,7 +1742,7 @@ describe('archived conflict recovery', () => {
           for (const device of reverse ? [second, first] : devices) {
             const expected = duplicateTags ? [linkIds[1], higherTagId] : [linkIds[1]]
             for (const id of expected) {
-              const batch = await claimPushBatch(device.db, 100 + seq)
+              const batch = await claimPushBatch(device.db, device.env.session, 100 + seq)
               expect(batch).toHaveLength(1)
               const op = batch[0]?.operation
               if (!op) throw new Error('Missing cleanup operation')
@@ -1532,7 +1780,14 @@ describe('archived conflict recovery', () => {
                 deletedAt: change.deletedAt,
               })
               expect(
-                await applyPushReceipts(device.db, BOB.library, [receipt], 200 + seq, uuid, batch),
+                await applyPushReceipts(
+                  device.db,
+                  device.env.session,
+                  [receipt],
+                  200 + seq,
+                  batch,
+                  uuid,
+                ),
               ).toMatchObject({
                 acceptedCount: 1,
                 rejectedCount: 0,
@@ -1549,11 +1804,11 @@ describe('archived conflict recovery', () => {
             items: [...changes.values()],
           })
           for (const device of devices) {
-            expect(await applyPullPage(device.db, BOB.library, page, 300)).toMatchObject({
+            expect(await applyPullPage(device.db, device.env.session, page, 300)).toMatchObject({
               kind: 'ok',
               conflictCount: 0,
             })
-            expect((await readSyncMeta(device.db)).cursor).toBe(page.head)
+            expect((await readSyncMeta(device.db, device.env.session))?.cursor).toBe(page.head)
             expect(await device.tables.conflicts.count()).toBe(0)
             expect(await device.tables.outbox.count()).toBe(0)
             const { manifest } = await device.backup([])
@@ -1608,12 +1863,12 @@ describe('archived conflict recovery', () => {
     const parsed = await origin.backup([pair])
     const restore = buildBackupRestorePlan(
       parsed,
-      await readBackupRestoreSnapshot(first.db, parsed.manifest),
+      await readBackupRestoreSnapshot(first.db, first.env.session),
       options,
       () => lowerTagId,
     )
     expect((await restoreBackup(first.deps, restore)).kind).toBe('ok')
-    const batch = await claimPushBatch(first.db, 100)
+    const batch = await claimPushBatch(first.db, first.env.session, 100)
     const recovered = batch[0]?.operation
     if (!recovered) throw new Error('Missing recovered tag')
     const receipt = PushReceiptSchema.parse({
@@ -1627,7 +1882,8 @@ describe('archived conflict recovery', () => {
       deletedAt: null,
     })
     expect(
-      (await applyPushReceipts(first.db, BOB.library, [receipt], 104, uuid, batch)).acceptedCount,
+      (await applyPushReceipts(first.db, first.env.session, [receipt], 104, batch, uuid))
+        .acceptedCount,
     ).toBe(1)
     const renamed = { label: 'Béta' }
     const update = { type: 'tag', changeType: 'upsert', deletedAt: null }
@@ -1658,8 +1914,10 @@ describe('archived conflict recovery', () => {
       ],
     })
     for (const device of devices) {
-      expect((await applyPullPage(device.db, BOB.library, page, 105)).appliedCount).toBe(2)
-      const { tagGroups } = auditCatalog(await readCatalogAuditSnapshot(device.db, BOB.library))
+      expect((await applyPullPage(device.db, device.env.session, page, 105)).appliedCount).toBe(2)
+      const { tagGroups } = auditCatalog(
+        await readCatalogAuditSnapshot(device.db, device.env.session),
+      )
       const group = tagGroups[0]
       if (!group) throw new Error('Missing synced duplicates')
       expect(await unifyTagSpelling(device.deps, group, 'Beta')).toMatchObject({
@@ -1672,7 +1930,7 @@ describe('archived conflict recovery', () => {
     const changes = new Map<string, ChangeItem>()
     for (const device of devices) {
       for (const size of [2, 1]) {
-        const claimed = await claimPushBatch(device.db, 200)
+        const claimed = await claimPushBatch(device.db, device.env.session, 200)
         expect(claimed).toHaveLength(size)
         const receipts = claimed.map(({ operation }) => {
           const { entityType, entityId, opId, mutation, baseRevision } = operation
@@ -1704,7 +1962,14 @@ describe('archived conflict recovery', () => {
             deletedAt,
           })
         })
-        const result = await applyPushReceipts(device.db, BOB.library, receipts, 210, uuid, claimed)
+        const result = await applyPushReceipts(
+          device.db,
+          device.env.session,
+          receipts,
+          210,
+          claimed,
+          uuid,
+        )
         expect(result.acceptedCount).toBe(size)
       }
     }
@@ -1717,19 +1982,19 @@ describe('archived conflict recovery', () => {
     })
     let deletion: ChangeItem | undefined
     for (const device of devices) {
-      expect(await applyPullPage(device.db, BOB.library, reconciled, 211)).toMatchObject({
+      expect(await applyPullPage(device.db, device.env.session, reconciled, 211)).toMatchObject({
         kind: 'ok',
         appliedCount: 4,
         conflictCount: 0,
       })
-      const snapshot = await readCatalogAuditSnapshot(device.db, BOB.library)
+      const snapshot = await readCatalogAuditSnapshot(device.db, device.env.session)
       expect(snapshot.tags).toHaveLength(1)
       expect(snapshot.songTags).toHaveLength(2)
       const audit = auditCatalog(snapshot)
       expect(audit.tagGroups).toEqual([])
       await expect(device.exportPairs([])).rejects.toMatchObject({ code: 'duplicateTagLinks' })
       expect(await device.tables.outbox.count()).toBe(0)
-      expect((await readCatalogAuditSnapshot(device.db, BOB.library)).songTags).toEqual(
+      expect((await readCatalogAuditSnapshot(device.db, device.env.session)).songTags).toEqual(
         snapshot.songTags,
       )
       expect(audit.duplicateTagLinks).toHaveLength(1)
@@ -1765,7 +2030,7 @@ describe('archived conflict recovery', () => {
       await expect(
         parseBackupBytes(new Uint8Array(await legacy.arrayBuffer())),
       ).rejects.toMatchObject({ code: 'invalidManifest' })
-      const cleanup = await claimPushBatch(device.db, 300)
+      const cleanup = await claimPushBatch(device.db, device.env.session, 300)
       const op = cleanup[0]?.operation
       const prior = changes.get(removed)
       if (!op || !prior) throw new Error('Expected a synced link to be removed')
@@ -1790,7 +2055,7 @@ describe('archived conflict recovery', () => {
         deletedAt: 301,
       })
       expect(
-        await applyPushReceipts(device.db, BOB.library, [acknowledged], 302, uuid, cleanup),
+        await applyPushReceipts(device.db, device.env.session, [acknowledged], 302, cleanup, uuid),
       ).toMatchObject({ acceptedCount: 1 })
     }
     const finalPage = ChangesResponseSchema.parse({
@@ -1801,7 +2066,7 @@ describe('archived conflict recovery', () => {
       items: [deletion],
     })
     for (const device of devices) {
-      expect(await applyPullPage(device.db, BOB.library, finalPage, 303)).toMatchObject({
+      expect(await applyPullPage(device.db, device.env.session, finalPage, 303)).toMatchObject({
         appliedCount: 1,
         conflictCount: 0,
       })
@@ -1833,7 +2098,7 @@ describe('archived conflict recovery', () => {
     await target.tables.tags.put(otherTag)
     await target.tables.songTags.bulkPut([first, second, removed, other])
     const review = async () => {
-      const audit = auditCatalog(await readCatalogAuditSnapshot(target.db, ALICE.library))
+      const audit = auditCatalog(await readCatalogAuditSnapshot(target.db, target.env.session))
       const group = audit.duplicateTagLinks[0]
       if (!group) throw new Error('Missing review')
       return group
@@ -1881,7 +2146,9 @@ describe('archived conflict recovery', () => {
       tag('A-B'),
       tag('A B'),
     ])
-    const { tagGroups } = auditCatalog(await readCatalogAuditSnapshot(target.db, ALICE.library))
+    const { tagGroups } = auditCatalog(
+      await readCatalogAuditSnapshot(target.db, target.env.session),
+    )
     expect(tagGroups.map((group) => group.duplicate)).toEqual([true, true, false])
     expect(new Set(tagGroups.map((group) => group.key)).size).toBe(3)
     const group = tagGroups.find((item) => item.tagIds.includes(first.id))
@@ -1911,7 +2178,7 @@ describe('archived conflict recovery', () => {
     for (const label of ['#', '#\u0301', '\u0300', '\u0301']) {
       await target.tables.tags.put(recordOf('tag', { label }, target.envelope(uuid())))
     }
-    const audit = auditCatalog(await readCatalogAuditSnapshot(target.db, ALICE.library))
+    const audit = auditCatalog(await readCatalogAuditSnapshot(target.db, target.env.session))
     expect(audit.tagGroups.map((group) => group.tagIds.length)).toEqual([2, 2])
     await expect(target.exportPairs([])).rejects.toMatchObject({ code: 'duplicateTags' })
     for (const group of audit.tagGroups) {
@@ -2222,7 +2489,7 @@ describe('archived conflict recovery', () => {
     expect(again.manifest.tags).toHaveLength(1)
     const repeated = buildBackupRestorePlan(
       parsed,
-      await readBackupRestoreSnapshot(handle.db, parsed.manifest),
+      await readBackupRestoreSnapshot(handle.db, target.env.session),
       options,
     )
     expect(repeated.preview.recoverableArchivedCount).toBe(0)
@@ -2459,7 +2726,7 @@ describe('archived conflict recovery', () => {
     for (const source of ['a\u0000b', 'a\ud800b']) {
       await target.tables.arrangements.update(arrangementId, { source })
       await expect(target.exportPairs([])).rejects.toMatchObject({ code: 'invalidChart' })
-      const detail = await readSetlistDetail(setlistId)(target.db)
+      const detail = await readSetlistDetail(setlistId, target.env.session)(target.db)
       await expect(exportSetlistBundle(detail, 'File')).rejects.toMatchObject({
         code: 'invalidText',
       })

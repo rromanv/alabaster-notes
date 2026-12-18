@@ -2,6 +2,7 @@ import { Dexie } from 'dexie'
 
 import { LIBRARY_DB_PREFIX } from './names'
 import { declareSchema, nativeVersionOf, type SchemaVersion } from './schema/types'
+import { trackLibraryWrites } from './write-generation'
 
 /**
  * The only place a Dexie instance is created (PLAN.md §5.3 step 1, §17 A4).
@@ -249,6 +250,7 @@ export function createDexie(
     autoOpen: false,
   })
   declareSchema(db, schema)
+  trackLibraryWrites(db)
   // Taken before any open: Dexie adapts its runtime schema to the native one while
   // opening (for example, an index's name), so the check compares against this.
   const declared = declaredTables(db)

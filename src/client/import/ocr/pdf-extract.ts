@@ -1,10 +1,19 @@
 import { hasSelectablePdfText, pdfItemsToPositionedPage, type PdfTextItemLike } from './align'
-import { flatFieldNormalizeCanvas } from './ocr-worker'
-import type { TempAssetRegistry } from './temp-registry'
+import { withPdf } from './pdf-lifetime'
+import {
+  normalizeCanvas,
+  previewSize,
+  registerPreview,
+  scaled,
+  waitForBitmapCleanup,
+  withCanvas,
+  type RasterOptions,
+} from './raster'
 import {
   MAX_OCR_IMAGE_DIM,
   MAX_PDF_PAGES,
   MAX_PREVIEW_IMAGE_DIM,
+  PREVIEW_SHARE,
   ScanExtractionError,
   type PositionedPage,
   type ScanPreviewPage,
@@ -18,32 +27,19 @@ export interface PdfExtractionResult {
   readonly pageCount: number
 }
 
-export interface PdfExtractOptions {
-  readonly itemId: string
-  readonly registry: TempAssetRegistry
-  readonly signal?: AbortSignal
+export interface PdfExtractOptions extends RasterOptions {
   readonly onPageProgress?: (current: number, total: number) => void
-  readonly beforeScan: () => Promise<void>
-  /** Invoked lazily only for pages lacking selectable text so selectable PDFs never load OCR. */
   readonly recognizeScannedPage: (
-    bytes: Uint8Array,
+    blob: Blob,
     pageNumber: number,
     width: number,
     height: number,
-    signal?: AbortSignal,
   ) => Promise<PositionedPage>
-}
-
-interface TextContentItemRaw {
-  readonly str?: unknown
-  readonly transform?: unknown
-  readonly width?: unknown
-  readonly height?: unknown
 }
 
 function isTextItem(value: unknown): value is PdfTextItemLike {
   if (typeof value !== 'object' || value === null) return false
-  const item = value as TextContentItemRaw
+  const item = value as Partial<PdfTextItemLike>
   return (
     typeof item.str === 'string' &&
     Array.isArray(item.transform) &&
@@ -52,175 +48,96 @@ function isTextItem(value: unknown): value is PdfTextItemLike {
   )
 }
 
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) throw new ScanExtractionError('cancelled')
-}
-
-async function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob === null) reject(new ScanExtractionError('unreadable'))
-      else resolve(blob)
-    }, 'image/png')
-  })
-}
-
-/**
- * Lazy-loads `pdfjs-dist` with same-origin worker & decoder WASMs (`/ocr/pdf-<h>/`), extracts
- * selectable text per page first, falls back to local OCR only on scanned pages, renders temporary
- * side-by-side preview blobs into `TempAssetRegistry`, and tears down every canvas & PDF handle.
- */
 export async function extractPdfFile(
   file: Blob,
   options: PdfExtractOptions,
 ): Promise<PdfExtractionResult> {
-  throwIfAborted(options.signal)
-  const pdfjs = await import('pdfjs-dist')
-  throwIfAborted(options.signal)
-
-  const pdfDir = __OCR_ASSET_MANIFEST__.pdfDir
-  pdfjs.GlobalWorkerOptions.workerSrc = `${pdfDir}/pdf.worker.min.mjs`
-
-  const rawBytes = new Uint8Array(await file.arrayBuffer())
-  throwIfAborted(options.signal)
-
-  const loadingTask = pdfjs.getDocument({
-    data: rawBytes,
-    wasmUrl: `${pdfDir}/`,
-    useSystemFonts: true,
-  })
-
-  const onAbort = (): void => {
-    void loadingTask.destroy()
-  }
-  options.signal?.addEventListener('abort', onAbort, { once: true })
-
-  let pdf: Awaited<typeof loadingTask.promise> | null = null
   try {
-    pdf = await loadingTask.promise
-    throwIfAborted(options.signal)
-    if (pdf.numPages <= 0) throw new ScanExtractionError('empty')
-    if (pdf.numPages > MAX_PDF_PAGES) {
-      throw new ScanExtractionError('tooManyPages', pdf.numPages)
-    }
-
-    const pages: PositionedPage[] = []
-    const previewPages: ScanPreviewPage[] = []
-    let selectableCount = 0
-    let scannedCount = 0
-
-    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
-      throwIfAborted(options.signal)
-      options.onPageProgress?.(pageNumber, pdf.numPages)
-      const page = await pdf.getPage(pageNumber)
-      try {
-        const baseViewport = page.getViewport({ scale: 1 })
-        const content = await page.getTextContent()
-        const rawItems: PdfTextItemLike[] = []
-        for (const item of content.items) {
-          if (isTextItem(item)) rawItems.push(item)
-        }
-        const textPage = pdfItemsToPositionedPage(
-          pageNumber,
-          baseViewport.width,
-          baseViewport.height,
-          rawItems,
-        )
-
-        const selectable = hasSelectablePdfText(textPage.tokens)
-        if (!selectable) await options.beforeScan()
-        // Render temporary preview for side-by-side review (revoked on accept/cancel/unmount).
-        const previewScale = Math.min(
-          1.5,
-          MAX_PREVIEW_IMAGE_DIM / Math.max(1, baseViewport.width, baseViewport.height),
-        )
-        const previewViewport = page.getViewport({ scale: previewScale })
-        const previewCanvas = document.createElement('canvas')
-        previewCanvas.width = Math.max(1, Math.round(previewViewport.width))
-        previewCanvas.height = Math.max(1, Math.round(previewViewport.height))
+    await waitForBitmapCleanup(options.signal)
+    return await withPdf(file, options.signal, async ({ doc, run, check }) => {
+      const total = doc.numPages
+      if (total <= 0) throw new ScanExtractionError('pdfEmpty')
+      if (total > MAX_PDF_PAGES) throw new ScanExtractionError('tooManyPages', total)
+      const pages: PositionedPage[] = []
+      const previewPages: ScanPreviewPage[] = []
+      const plans = []
+      let reserved = 0
+      // Reserve a readable minimum for later pages before spending on the first.
+      for (let number = 1; number <= total; number++) {
+        check()
+        const page = await run(doc.getPage(number))
+        const base = page.getViewport({ scale: 1 })
+        const max = scaled(base, MAX_PREVIEW_IMAGE_DIM, 1.5)
+        const floor = scaled(max, 700)
+        const minimum = Math.min(PREVIEW_SHARE, 5 * floor.width * floor.height + 1024)
+        reserved += minimum
+        plans.push({ page, number, base, max, minimum })
+      }
+      if (reserved > options.registry.remainingBytes()) throw new ScanExtractionError('previewFull')
+      let selectable = 0
+      for (const { page, number, base, max, minimum } of plans) {
+        check()
+        options.onPageProgress?.(number, total)
+        reserved -= minimum
+        const budget = Math.min(PREVIEW_SHARE, options.registry.remainingBytes() - reserved)
         try {
-          const ctx = previewCanvas.getContext('2d')
-          if (ctx !== null) {
-            await page.render({
-              canvas: previewCanvas,
-              canvasContext: ctx,
-              viewport: previewViewport,
-            }).promise
-            const previewBlob = await canvasToBlob(previewCanvas)
-            throwIfAborted(options.signal)
-            const previewUrl = options.registry.register(options.itemId, previewBlob)
-            previewPages.push({
-              pageNumber,
-              url: previewUrl,
-              width: previewCanvas.width,
-              height: previewCanvas.height,
-            })
+          const content = await run(page.getTextContent())
+          const items: PdfTextItemLike[] = []
+          for (const item of content.items) if (isTextItem(item)) items.push(item)
+          const textPage = pdfItemsToPositionedPage(number, base.width, base.height, items)
+          const hasText = hasSelectablePdfText(textPage.tokens)
+          const preview = previewSize(max, budget)
+          if (!hasText) await options.beforeScan()
+          check()
+          const raster = hasText ? preview : scaled(base, MAX_OCR_IMAGE_DIM, 2)
+          const scale = Math.min(raster.width / base.width, raster.height / base.height)
+          const viewport = page.getViewport({ scale })
+          if (
+            !Number.isFinite(scale) ||
+            scale <= 0 ||
+            !Number.isFinite(viewport.width) ||
+            !Number.isFinite(viewport.height) ||
+            Math.min(viewport.width, viewport.height) <= 0 ||
+            viewport.width > raster.width + 1 ||
+            viewport.height > raster.height + 1
+          )
+            throw new ScanExtractionError('unreadable')
+          const blob = await withCanvas(raster, async (ctx, canvas) => {
+            const render = page.render({ canvas, canvasContext: ctx, viewport })
+            try {
+              await run(render.promise)
+            } catch (error) {
+              render.cancel()
+              throw error
+            }
+            check()
+            previewPages.push(await registerPreview(canvas, number, options, budget, preview))
+            check()
+            if (hasText) return null
+            return normalizeCanvas(ctx, canvas, options)
+          })
+          check()
+          if (blob === null) {
+            selectable++
+            pages.push(textPage)
+          } else {
+            pages.push(
+              await options.recognizeScannedPage(blob, number, raster.width, raster.height),
+            )
           }
         } finally {
-          previewCanvas.width = 0
-          previewCanvas.height = 0
+          page.cleanup()
         }
-
-        if (selectable) {
-          selectableCount += 1
-          pages.push(textPage)
-          continue
-        }
-
-        // Scanned PDF page: rasterize at bounded OCR resolution and hand Uint8Array to local OCR.
-        await options.beforeScan()
-        scannedCount += 1
-        const ocrScale = Math.min(
-          2.0,
-          MAX_OCR_IMAGE_DIM / Math.max(1, baseViewport.width, baseViewport.height),
-        )
-        const ocrViewport = page.getViewport({ scale: ocrScale })
-        const ocrCanvas = document.createElement('canvas')
-        ocrCanvas.width = Math.max(1, Math.round(ocrViewport.width))
-        ocrCanvas.height = Math.max(1, Math.round(ocrViewport.height))
-        let ocrBytes: Uint8Array
-        const ocrWidth = ocrCanvas.width
-        const ocrHeight = ocrCanvas.height
-        try {
-          const ctx = ocrCanvas.getContext('2d')
-          if (ctx === null) throw new ScanExtractionError('unreadable')
-          await page.render({ canvas: ocrCanvas, canvasContext: ctx, viewport: ocrViewport })
-            .promise
-          await options.beforeScan()
-          flatFieldNormalizeCanvas(ctx, ocrWidth, ocrHeight)
-          const ocrBlob = await canvasToBlob(ocrCanvas)
-          ocrBytes = new Uint8Array(await ocrBlob.arrayBuffer())
-        } finally {
-          ocrCanvas.width = 0
-          ocrCanvas.height = 0
-        }
-
-        throwIfAborted(options.signal)
-        const ocrPage = await options.recognizeScannedPage(
-          ocrBytes,
-          pageNumber,
-          ocrWidth,
-          ocrHeight,
-          options.signal,
-        )
-        pages.push(ocrPage)
-      } finally {
-        page.cleanup()
       }
-    }
-
-    const sourceKind: ScanSourceKind =
-      scannedCount === 0 ? 'pdf-text' : selectableCount === 0 ? 'ocr' : 'mixed'
-
-    return { pages, previewPages, sourceKind, pageCount: pdf.numPages }
-  } catch (error: unknown) {
+      return {
+        pages,
+        previewPages,
+        pageCount: total,
+        sourceKind: selectable === total ? 'pdf-text' : selectable === 0 ? 'ocr' : 'mixed',
+      }
+    })
+  } catch (error) {
     options.registry.revokeItem(options.itemId)
-    if (error instanceof ScanExtractionError) throw error
-    if (options.signal?.aborted) throw new ScanExtractionError('cancelled')
-    throw new ScanExtractionError('unreadable')
-  } finally {
-    options.signal?.removeEventListener('abort', onAbort)
-    if (pdf !== null) await pdf.cleanup().catch(() => undefined)
-    await loadingTask.destroy().catch(() => undefined)
+    throw error
   }
 }
