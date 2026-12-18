@@ -424,113 +424,140 @@ test.describe('Slice C2: backup, restore, sign-out & guarded local removal', () 
       }
     })
 
-    test(`Replace requires explicit catalog cleanup and a fresh preview (${locale}) @webkit`, async () => {
-      session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
-      const { page, context } = session
-      await enrollAlice(page, proxy.origin)
-      await context.setOffline(true)
-      await page
-        .getByRole('link', { name: t('nav.settings'), exact: true })
-        .first()
-        .click()
-      if (locale === 'es') await page.getByTestId('settings-language-es').click()
-      await expect(page.locator('html')).toHaveAttribute('lang', locale)
+    for (const rename of [false, true]) {
+      const scenario = rename
+        ? 'Replace protects a pending cleanup rename'
+        : 'Replace requires explicit catalog cleanup and a fresh preview'
+      test(`${scenario} (${locale}) @webkit`, async () => {
+        session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
+        const { page, context } = session
+        await enrollAlice(page, proxy.origin)
+        await context.setOffline(true)
+        await page
+          .getByRole('link', { name: t('nav.settings'), exact: true })
+          .first()
+          .click()
+        if (locale === 'es') await page.getByTestId('settings-language-es').click()
+        await expect(page.locator('html')).toHaveAttribute('lang', locale)
 
-      // The file itself is clean and would discard every duplicate on this device.
-      const file = await tagBackup('Rehearsal')
-      const dialog = page.getByTestId('backup-restore-dialog')
-      const replace = dialog.getByTestId('backup-mode-replace')
-      const confirm = dialog.getByTestId('backup-restore-confirm')
-      const warning = dialog.locator('#backup-replace-cleanup')
-      async function preview() {
-        await page.getByTestId('backup-restore-open').click()
-        await dialog.getByTestId('backup-file-input').setInputFiles(file)
-        await expect(confirm).toBeEnabled()
-        await replace.click()
-      }
-      await preview()
-      await expect(dialog.getByTestId('backup-replace-warning')).toBeVisible()
-      const database = 'alabaster-library-20000000-0000-4000-8000-000000000001'
-      // A peer adds an independent duplicate group and a duplicate of a seeded link.
-      await page.evaluate(async (name) => {
-        await new Promise<void>((resolve, reject) => {
-          const request = indexedDB.open(name)
-          request.onerror = () => {
-            reject(request.error ?? new Error('open'))
-          }
-          request.onsuccess = () => {
-            const db = request.result
-            const tx = db.transaction(['tags', 'songTags'], 'readwrite')
-            const links = tx.objectStore('songTags')
-            const cursor = links.openCursor()
-            cursor.onsuccess = () => {
-              if (!cursor.result) {
-                tx.abort()
-                return
-              }
-              const row = cursor.result.value as { libraryId: string }
-              links.add({ ...row, id: crypto.randomUUID() })
-              for (const label of ['Tour', 'tour']) {
-                tx.objectStore('tags').add({
-                  id: crypto.randomUUID(),
-                  libraryId: row.libraryId,
-                  label,
-                  normalizedLabel: 'tour',
-                  revision: 1,
-                  updatedAt: 1,
-                  deletedAt: null,
-                })
-              }
-            }
-            tx.oncomplete = () => {
-              resolve()
-            }
-            tx.onabort = () => {
-              reject(tx.error ?? new Error('Missing seeded association'))
-            }
-            db.close()
-          }
-        })
-      }, database)
-      const before = await readDatabase(page, database)
-      await confirm.click()
-      for (const kind of ['duplicateTags', 'duplicateTagLinks'] as const) {
-        const guidance = localized(`backup.restore.${kind}`)
-        await expect(warning).toHaveRole('alert')
-        await expect(warning).toHaveText(guidance)
-        await expect(replace).toHaveAccessibleDescription(guidance)
-        await expect(confirm).toHaveCount(0)
-        await expect(dialog.getByTestId('backup-preview-effect')).toHaveCount(0)
-        await expect(dialog.getByTestId('backup-replace-warning')).toHaveCount(0)
-        await expect(dialog.getByTestId('backup-tag-conflict')).toBeEmpty()
-        if (kind === 'duplicateTags') {
-          await expect(warning).toBeFocused()
-          expect(await readDatabase(page, database)).toEqual(before)
+        // The file itself is clean and would discard every duplicate on this device.
+        const file = await tagBackup('Rehearsal')
+        const dialog = page.getByTestId('backup-restore-dialog')
+        const replace = dialog.getByTestId('backup-mode-replace')
+        const confirm = dialog.getByTestId('backup-restore-confirm')
+        const warning = dialog.locator('#backup-replace-cleanup')
+        async function preview() {
+          await page.getByTestId('backup-restore-open').click()
+          await dialog.getByTestId('backup-file-input').setInputFiles(file)
+          await expect(confirm).toBeEnabled()
+          await replace.click()
         }
-        await dialog.getByTestId('backup-mode-merge').click()
-        await expect(warning).toBeEmpty()
-        await expect(confirm).toBeEnabled()
-        await replace.click()
-        await expect(warning).toHaveText(guidance)
-        await dialog.getByRole('button', { name: localized('action.cancel') }).click()
-        await page.getByTestId('settings-open-catalog-audit').click()
-        const action =
-          kind === 'duplicateTags'
-            ? page
-                .getByTestId('audit-tag-group')
-                .filter({ has: page.getByTestId('audit-duplicate-tags') })
-                .getByTestId('audit-tag-unify')
-            : page.getByTestId('audit-keep-one-link')
-        await action.click()
-        await expect(action).toHaveCount(0)
-        await page.getByTestId('audit-back-settings').click()
         await preview()
-      }
-      await expect(warning).toBeEmpty()
-      await expect(confirm).toHaveText(localized('backup.restore.confirmReplace'))
-      await expect(confirm).toBeEnabled()
-      await dialog.getByRole('button', { name: localized('action.cancel') }).click()
-    })
+        await expect(dialog.getByTestId('backup-replace-warning')).toBeVisible()
+        const database = 'alabaster-library-20000000-0000-4000-8000-000000000001'
+        // A peer adds an independent duplicate group and a duplicate of a seeded link.
+        await page.evaluate(async (name) => {
+          await new Promise<void>((resolve, reject) => {
+            const request = indexedDB.open(name)
+            request.onerror = () => {
+              reject(request.error ?? new Error('open'))
+            }
+            request.onsuccess = () => {
+              const db = request.result
+              const tx = db.transaction(['tags', 'songTags'], 'readwrite')
+              const links = tx.objectStore('songTags')
+              const cursor = links.openCursor()
+              cursor.onsuccess = () => {
+                if (!cursor.result) {
+                  tx.abort()
+                  return
+                }
+                const row = cursor.result.value as { libraryId: string }
+                links.add({ ...row, id: crypto.randomUUID() })
+                // Cleanup keeps the lowest ID regardless of the chosen spelling.
+                for (const [id, label] of [
+                  ['90000002-0000-4000-8000-000000000001', 'Tour'],
+                  ['90000002-0000-4000-8000-000000000002', 'tour'],
+                ] as const) {
+                  tx.objectStore('tags').add({
+                    id,
+                    libraryId: row.libraryId,
+                    label,
+                    normalizedLabel: 'tour',
+                    revision: 1,
+                    updatedAt: 1,
+                    deletedAt: null,
+                  })
+                }
+              }
+              tx.oncomplete = () => {
+                resolve()
+              }
+              tx.onabort = () => {
+                reject(tx.error ?? new Error('Missing seeded association'))
+              }
+              db.close()
+            }
+          })
+        }, database)
+        const before = await readDatabase(page, database)
+        await confirm.click()
+        for (const kind of ['duplicateTags', 'duplicateTagLinks'] as const) {
+          const guidance = localized(`backup.restore.${kind}`)
+          await expect(warning).toHaveRole('alert')
+          await expect(warning).toHaveText(guidance)
+          await expect(replace).toHaveAccessibleDescription(guidance)
+          await expect(confirm).toHaveCount(0)
+          await expect(dialog.getByTestId('backup-preview-effect')).toHaveCount(0)
+          await expect(dialog.getByTestId('backup-replace-warning')).toHaveCount(0)
+          await expect(dialog.getByTestId('backup-tag-conflict')).toBeEmpty()
+          if (kind === 'duplicateTags') {
+            await expect(warning).toBeFocused()
+            expect(await readDatabase(page, database)).toEqual(before)
+          }
+          await dialog.getByTestId('backup-mode-merge').click()
+          await expect(warning).toBeEmpty()
+          await expect(confirm).toBeEnabled()
+          await replace.click()
+          await expect(warning).toHaveText(guidance)
+          await dialog.getByRole('button', { name: localized('action.cancel') }).click()
+          await page.getByTestId('settings-open-catalog-audit').click()
+          const duplicateGroup = page
+            .getByTestId('audit-tag-group')
+            .filter({ has: page.getByTestId('audit-duplicate-tags') })
+          if (kind === 'duplicateTags')
+            await duplicateGroup.getByTestId('audit-tag-input').fill(rename ? 'tour' : 'Tour')
+          const action =
+            kind === 'duplicateTags'
+              ? duplicateGroup.getByTestId('audit-tag-unify')
+              : page.getByTestId('audit-keep-one-link')
+          await action.click()
+          await expect(action).toHaveCount(0)
+          await page.getByTestId('audit-back-settings').click()
+          await preview()
+        }
+        await expect(warning).toBeEmpty()
+        const afterCleanup = await readDatabase(page, database)
+        if (rename) {
+          const alert = dialog.getByTestId('backup-tag-conflict')
+          await expect(alert).toHaveText(localized('backup.restore.protectedTags'))
+          await expect(replace).toHaveAccessibleDescription(
+            localized('backup.restore.protectedTags'),
+          )
+          await expect(alert).toBeFocused()
+          await expect(confirm).toHaveCount(0)
+          await expect(dialog.getByTestId('backup-replace-warning')).toHaveCount(0)
+          await dialog.getByTestId('backup-mode-merge').click()
+          await expect(alert).toBeEmpty()
+          await expect(confirm).toBeEnabled()
+        } else {
+          await expect(confirm).toHaveText(localized('backup.restore.confirmReplace'))
+          await expect(confirm).toBeEnabled()
+        }
+        await dialog.getByRole('button', { name: localized('action.cancel') }).click()
+        expect(await readDatabase(page, database)).toEqual(afterCleanup)
+      })
+    }
 
     for (const width of [320, 390, 1280]) {
       test(`backup tag cleanup reflows at ${width}px with empty, visible and cleared alerts (${locale}) @webkit`, async () => {

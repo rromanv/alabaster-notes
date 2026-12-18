@@ -526,7 +526,7 @@ async function onCommit(): Promise<void> {
             "
           />
           <Alert
-            v-if="isReplaceDestructive && !cleanupMessage"
+            v-if="isReplaceDestructive && !blocked"
             role="alert"
             class="flex flex-col gap-3 border-destructive/50"
             data-testid="backup-replace-warning"
