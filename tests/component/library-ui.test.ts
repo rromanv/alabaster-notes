@@ -544,15 +544,20 @@ describe('a real storage close and reopen (AM8)', () => {
 })
 
 describe('Library search focus and a switch mid-build', () => {
-  it('keeps focus in the search box while the query reaches the URL', async () => {
-    app = await libraryApp(LIBRARY, '/library', { shell: true })
+  it('keeps focus in the search box without changing the URL', async () => {
+    app = await libraryApp(
+      [song(1, { title: 'Red Box' }), song(2, { title: 'Paper' })],
+      '/library',
+      { shell: true },
+    )
     const input = app.wrapper.get('[data-testid="library-search"]')
     ;(input.element as HTMLInputElement).focus()
-    await input.setValue('luz')
+    await input.setValue('box')
     await vi.waitFor(() => {
-      expect(app?.router.currentRoute.value.query.q).toBe('luz')
+      expect(app?.wrapper.findAll('[data-song]')).toHaveLength(1)
     })
     await app.settle()
+    expect(app.router.currentRoute.value.fullPath).toBe('/library')
     expect(document.activeElement).toBe(input.element)
   })
 
@@ -722,6 +727,69 @@ describe('the switch dialog after a B2 write (PLAN §11, AM16)', () => {
 })
 
 describe('notices and edited text after a later change', () => {
+  it.each(['single', 'form', 'cached'])(
+    'refuses disputed %s output, retaining the original draft (I8-6)',
+    async (surface) => {
+      const item = chart(1, 1, 'Private contents')
+      const id = songId(1)
+      app = await libraryApp(
+        [song(1, { title: 'Inventory' }), item],
+        `/songs/${id}${surface === 'form' ? '/edit' : ''}`,
+      )
+      const download = await import('@/export/download')
+      const save = vi.spyOn(download, 'saveFile').mockImplementation(() => undefined)
+      const panel = () => document.querySelector<HTMLElement>('[data-testid="export-panel"]')
+      try {
+        if (surface === 'form') await type('input[name="alternateTitle"]', 'Keep this')
+        if (surface === 'cached') {
+          await chooseSongAction(t('export.plainText'))
+          await vi.waitFor(() => {
+            expect(panel()?.dataset.state).toBe('ready')
+          })
+        }
+        const { outbox } = tables()
+        const seq = await outbox.add({
+          ...app.enrolled.session,
+          userId: BOB.id,
+          opId: crypto.randomUUID(),
+          entityType: 'arrangement',
+          entityId: item.id,
+          mutation: { op: 'delete' },
+          baseRevision: 1,
+          attempts: 0,
+          createdAt: 1,
+          status: 'pending',
+        })
+        if (surface === 'form') {
+          await button(t('action.exportCopy'))?.trigger('click')
+        } else if (surface === 'cached') {
+          panel()?.querySelector('button')?.click()
+        } else await chooseSongAction(t('export.chordpro'))
+        await vi.waitFor(() => {
+          expect(text()).toContain(
+            t(surface === 'cached' ? 'export.revalidationFailed' : 'export.failed'),
+          )
+        })
+        expect(save).not.toHaveBeenCalled()
+        await outbox.update(seq, { userId: ALICE.id })
+        if (surface === 'form') {
+          await button(t('action.exportCopy'))?.trigger('click')
+          await vi.waitFor(() => {
+            expect(save).toHaveBeenCalledOnce()
+          })
+          expect(await save.mock.calls[0]?.[0].blob.text()).toContain('Keep this')
+        } else {
+          await chooseSongAction(t('export.chordpro'))
+          await vi.waitFor(() => {
+            expect(panel()?.dataset.state).toBe('ready')
+          })
+        }
+      } finally {
+        save.mockRestore()
+      }
+    },
+  )
+
   it('shows only the deletion notice when a failed save is followed by a deletion', async () => {
     app = await libraryApp(LIBRARY, `/songs/${songId(1)}/edit`)
     await type('input[name="alternateTitle"]', 'Mine')
@@ -943,8 +1011,9 @@ describe('changes made while an earlier one is pending', () => {
     await new Promise((resolve) => setTimeout(resolve, 160))
     await app.settle()
     expect(value('[data-testid="library-search"]')).toBe('Morning')
-    expect(app.router.currentRoute.value.query.q).toBe('Morning')
-    expect(app.router.currentRoute.value.query.sort).toBe('recent')
+    expect(app.router.currentRoute.value.query).toEqual({})
+    expect(sortSelect.value).toBe('recent')
+    expect(app.wrapper.get('[data-testid="song-sort-label"]').text()).toBe(t('library.sort.recent'))
     expect(app.wrapper.findAll('[data-testid="song-row"]').map((r) => r.text())).toEqual([
       expect.stringContaining('Morning Song'),
     ])

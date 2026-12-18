@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -8,6 +9,11 @@ import SwitchAccountDialog from '@/components/SwitchAccountDialog.vue'
 import ConflictReviewDialog from '@/components/sync/ConflictReviewDialog.vue'
 import SyncSection from '@/components/sync/SyncSection.vue'
 import { format, t } from '@/copy/en'
+import { setActiveLocale, t as localized, format as localFormat } from '@/copy'
+import { claimCommands, pinSurvivors, settleCommands } from '@/db/library/commands'
+import { inspectPins } from '@/db/library/recovery'
+import { readGeneration } from '@/db/write-generation'
+import { nextChanges, stageChanges } from '@/db/library/replica-pages'
 import { readFullBackupSnapshot, readSyncSummary } from '@/db/library/live'
 import { updateSetlist } from '@/db/library/setlist-operations'
 import { resolveConflict } from '@/db/library/sync-operations'
@@ -17,7 +23,17 @@ import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 
+import { deferred } from '../support/idb'
 import { enrolledLibrary } from '../support/library-session'
+import {
+  changes,
+  conflictingArrangement,
+  conflictingEntry,
+  conflictingSetlist,
+  receipt,
+  freshReplica,
+  incoming,
+} from '../support/replica'
 import { mountWithApp } from './mount'
 
 const ALICE = {
@@ -143,9 +159,589 @@ function seedStores(
 }
 
 afterEach(() => {
+  setActiveLocale('en')
   vi.useRealTimers()
   document.body.innerHTML = ''
   vi.restoreAllMocks()
+})
+
+describe('fresh decision feedback', () => {
+  it('withdraws an open comparison and pending announcements on an unverified enrollment', async () => {
+    const { write } = await conflictingArrangement()
+    const { library, account, readiness } = seedStores({ online: false })
+    library.session = null
+    library.connect(write.access)
+    try {
+      await vi.waitFor(() => {
+        expect(account.conflictCount).toBe(1)
+      })
+      const pair = library.syncSummary?.openConflicts[0]
+      if (!pair) throw new Error('Missing arrangement comparison')
+      account.openConflictDialog(pair.id)
+      account.announceSync(t('sync.resolution.pending'))
+      account.bootstrap = 'occupied-unverified'
+      readiness.library = 'incomplete'
+      await flushPromises()
+      expect(library.writeDeps()).toBeNull()
+      expect(library.lists).toBeNull()
+      expect(library.syncSummary).toBeNull()
+      expect(account.conflictDialogOpen).toBe(false)
+      expect(account.focusedConflictId).toBeNull()
+      expect(account.syncAnnouncement).toBeNull()
+      readiness.library = 'complete'
+      await nextTick()
+      expect(library.session).toBeNull()
+      account.bootstrap = 'idle'
+      await vi.waitFor(() => {
+        expect(library.syncSummary?.openConflicts).toHaveLength(1)
+      })
+    } finally {
+      library.stop()
+    }
+  })
+  it.each([
+    ['en', 'live'],
+    ['es', 'live'],
+    ['en', 'missing'],
+    ['es', 'missing'],
+  ] as const)(
+    'reviews an entry note without duplicating or reordering the entry (%s, %s)',
+    async (locale, target) => {
+      setActiveLocale(locale)
+      const source = await conflictingEntry(target === 'missing' ? 'missing' : undefined)
+      const { db, owner, entryId, write, tables, claim, guardsOf } = source
+      const { pinia, library, account } = seedStores({ online: false })
+      library.session = null
+      library.connect(write.access)
+      const dialog = mount(ConflictReviewDialog, {
+        props: { open: true },
+        attachTo: document.body,
+        global: { plugins: [pinia] },
+      })
+      try {
+        await vi.waitFor(() => {
+          expect(document.body.textContent).toContain('Other note')
+        })
+        for (const text of [
+          'Schedule',
+          'Cached container',
+          'Cached box',
+          'Local note',
+          localized('sync.field.notes'),
+        ])
+          expect(document.body.textContent).toContain(text)
+        expect(document.body.textContent).not.toContain(entryId)
+        expect(document.body.textContent).not.toContain(source.arrangementId)
+        expect(document.body.textContent.includes(localized('setlist.check.missingRow'))).toBe(
+          target === 'missing',
+        )
+        for (const parent of source.parents)
+          expect(document.body.textContent).not.toContain(parent.fact.id)
+        expect(document.querySelector('[data-testid="conflict-keep-both"]')).toBeNull()
+        const remote = document.querySelector<HTMLButtonElement>(
+          '[data-testid="conflict-keep-remote"]',
+        )
+        if (!remote) throw new Error('Missing review action')
+        remote.click()
+        await vi.waitFor(() => {
+          expect(account.syncAnnouncement).toBe(localized('sync.resolution.pending'))
+        })
+        expect(await tables.setlistEntries.get(entryId)).toMatchObject({
+          position: 17,
+          notes: 'Local note',
+        })
+        const pending = await claim()
+        expect(
+          await settleCommands(db, owner, pending, [
+            { ...(await receipt(pending)), guards: guardsOf(pending) },
+          ]),
+        ).toBe(1)
+        await vi.waitFor(() => {
+          expect(account.syncAnnouncement).toBe(localized('sync.resolution.verified'))
+        })
+        expect(await tables.setlistEntries.toArray()).toMatchObject([
+          { id: entryId, position: 17, notes: 'Other note' },
+        ])
+      } finally {
+        dialog.unmount()
+        library.stop()
+      }
+    },
+  )
+  it('does not report a stale choice to a new session for the same account', async () => {
+    const { write, tables, songId, db } = await conflictingArrangement()
+    const { pinia, library, account } = seedStores({ online: false })
+    const entered = deferred<undefined>()
+    const resume = deferred<undefined>()
+    const completed = deferred<undefined>()
+    library.session = null
+    library.connect({
+      ...write.access,
+      locks: {
+        async request(name, options, work) {
+          entered.resolve(undefined)
+          await resume.promise
+          try {
+            return await write.access.locks.request(name, options, work)
+          } finally {
+            completed.resolve(undefined)
+          }
+        },
+      },
+    })
+    const dialog = mount(ConflictReviewDialog, {
+      props: { open: true },
+      attachTo: document.body,
+      global: { plugins: [pinia] },
+    })
+    try {
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain('Other text')
+      })
+      const previous = library.session
+      const button = document.querySelector<HTMLButtonElement>(
+        '[data-testid="conflict-keep-remote"]',
+      )
+      if (!button) throw new Error('Missing choice')
+      button.click()
+      await entered.promise
+      library.stop()
+      await tables.songs.update(songId, { touchRev: 12 })
+      library.connect(write.access)
+      expect(library.session).toEqual(previous)
+      expect(library.session).not.toBe(previous)
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain('Other text')
+      })
+      resume.resolve(undefined)
+      await completed.promise
+      await flushPromises()
+      expect(document.querySelector('[data-testid="conflict-feedback"]')).toBeNull()
+      expect(account.syncAnnouncement).toBeNull()
+      expect(await db.table('commands').count()).toBe(1)
+    } finally {
+      resume.resolve(undefined)
+      dialog.unmount()
+      library.stop()
+    }
+  })
+  it.each(['en', 'es'] as const)(
+    'takes fresh arrangement shortcuts through explicit review and only announces pending in %s',
+    async (locale) => {
+      setActiveLocale(locale)
+      const source = await conflictingArrangement()
+      const app = await mountWithApp(AppShell, '/settings', (store) => {
+        store.online = false
+        store.database = 'open'
+        store.library = 'complete'
+        store.libraryStorage = null
+        useAccountStore().profile = ALICE
+        useAccountStore().session = 'signed-in'
+        useLibraryStore().connect(source.write.access)
+      })
+      const library = useLibraryStore(),
+        account = useAccountStore()
+      try {
+        const button = '[data-testid="sync-conflict-keep-both"]'
+        await vi.waitFor(() => {
+          expect(app.wrapper.find(button).exists()).toBe(true)
+        })
+        await app.wrapper.get(button).trigger('click')
+        await vi.waitFor(() => {
+          expect(account.conflictDialogOpen).toBe(true)
+        })
+        expect(await source.db.table('commands').count()).toBe(1)
+        await vi.waitFor(() => {
+          expect(document.body.textContent).toContain('Local text')
+          expect(document.body.textContent).toContain('Other text')
+        })
+        const keep = document.querySelector<HTMLButtonElement>('[data-testid="conflict-keep-both"]')
+        expect(keep?.textContent).toContain(localized('action.keepBothArrangements'))
+        keep?.click()
+        await vi.waitFor(() => {
+          expect(account.syncAnnouncement).toBe(localized('sync.resolution.pending'))
+        })
+        expect(await source.tables.arrangements.count()).toBe(1)
+        const pending = await source.claim()
+        expect(pending.push.commands[0]?.members[0]).toMatchObject({
+          op: 'put',
+          body: { name: `Original ${localized('sync.conflict.copySuffix')}`, source: 'Local text' },
+        })
+        expect(pending.push.commands[0]?.guards).toHaveLength(2)
+      } finally {
+        app.wrapper.unmount()
+        library.stop()
+      }
+    },
+  )
+  it.each(['en', 'es'] as const)(
+    'describes the two conditional choices only for exactly equal versions (%s)',
+    async (locale) => {
+      setActiveLocale(locale)
+      const { write, db, owner, remote } = await conflictingSetlist(true)
+      const { pinia, library, account } = seedStores({ online: false })
+      library.session = null
+      library.connect(write.access)
+      const dialog = mount(ConflictReviewDialog, {
+        props: { open: true },
+        attachTo: document.body,
+        global: { plugins: [pinia] },
+      })
+      try {
+        await vi.waitFor(() => {
+          expect(account.conflictCount).toBe(1)
+        })
+        expect(document.body.textContent).toContain(localized('sync.conflict.equalHeadline'))
+        expect(document.body.textContent).toContain(localized('sync.conflict.equalBody'))
+        for (const side of ['local', 'remote']) {
+          const action = document.querySelector<HTMLButtonElement>(
+            `[data-testid="conflict-keep-${side}"]`,
+          )
+          const hint = action?.getAttribute('aria-describedby')
+          expect(document.getElementById(hint ?? '')?.textContent.trim()).toBe(
+            localized(
+              side === 'local'
+                ? 'sync.conflict.equalKeepThisHint'
+                : 'sync.conflict.equalKeepOtherHint',
+            ),
+          )
+        }
+        const next = {
+          ...remote,
+          opId: crypto.randomUUID(),
+          body: { name: 'Local box', date: null, isArchived: false },
+          fact: { ...remote.fact, seq: 2, revision: 2, editSeq: 2 },
+        }
+        const third = {
+          ...next,
+          opId: crypto.randomUUID(),
+          fact: { ...next.fact, seq: 3, revision: 3, editSeq: 3 },
+        }
+        await stageChanges(
+          db,
+          await nextChanges(db, owner),
+          changes(owner, 3, [next, third], 1, null, 2),
+        )
+        await vi.waitFor(() => {
+          expect(document.body.textContent).toContain(
+            localFormat('sync.conflict.historyCount.other', { count: 2 }),
+          )
+        })
+        expect(document.body.textContent).not.toContain(localized('sync.conflict.equalHeadline'))
+        expect(
+          document
+            .querySelector('[data-testid="conflict-keep-local"]')
+            ?.hasAttribute('aria-describedby'),
+        ).toBe(false)
+        expect(document.querySelectorAll('[data-testid="conflict-history"] details')).toHaveLength(
+          2,
+        )
+        expect(await db.table('commands').count()).toBe(1)
+        expect(await claimCommands(db, owner, 3)).toBeNull()
+      } finally {
+        dialog.unmount()
+        account.profile = null
+        await nextTick()
+      }
+    },
+  )
+
+  it.each(['en', 'es'] as const)(
+    'distinguishes offline review from verified settlement and resets on switch (%s)',
+    async (locale) => {
+      setActiveLocale(locale)
+      const { write, db, owner, id, remote, claim, tables } = await conflictingSetlist()
+      const { pinia, library, account } = seedStores({ online: false })
+      library.session = null
+      library.connect(write.access)
+      const announce = vi.spyOn(account, 'announceSync')
+      const section = mount(SyncSection, { global: { plugins: [pinia] } })
+      const dialog = mount(ConflictReviewDialog, {
+        props: { open: true },
+        attachTo: document.body,
+        global: { plugins: [pinia] },
+      })
+      try {
+        await vi.waitFor(() => {
+          expect(account.conflictCount).toBe(1)
+        })
+        const next = {
+          ...remote,
+          opId: crypto.randomUUID(),
+          body: { ...remote.body, name: 'Latest box' },
+          fact: { ...remote.fact, seq: 2, revision: 2, editSeq: 2, updatedAt: 30 },
+        }
+        await stageChanges(db, await nextChanges(db, owner), changes(owner, 2, [next], 1, null, 1))
+        await vi.waitFor(() => {
+          expect(
+            document.querySelector('[data-testid="conflict-side-remote"]')?.textContent,
+          ).toContain('Latest box')
+        })
+        expect(document.querySelector('[data-testid="conflict-history"]')?.textContent).toContain(
+          'Remote box',
+        )
+        const history = document.querySelector('[data-testid="conflict-history"]')
+        expect(history?.getAttribute('aria-label')).toBe(
+          localized('sync.conflict.historyRegionLabel'),
+        )
+        expect(history?.textContent).toContain(localized('sync.conflict.historyCount.one'))
+        expect(history?.textContent).not.toContain(localized('sync.conflict.otherDevice'))
+        expect(document.body.textContent).toContain(localized('sync.conflict.historyWarning'))
+        expect(section.text()).toContain(
+          localFormat('sync.conflict.historyHeadline', { title: 'Local box' }),
+        )
+        expect(document.body.textContent).not.toContain(id)
+        const take = () => {
+          const button = document.querySelector<HTMLButtonElement>(
+            '[data-testid="conflict-keep-remote"]',
+          )
+          if (!button) throw new Error('Missing decision action')
+          button.click()
+        }
+        take()
+        await vi.waitFor(() => {
+          expect(
+            document.querySelector('[data-testid="conflict-feedback"]')?.textContent,
+          ).toContain(localized('sync.conflict.changedRetry'))
+        })
+        expect(await db.table('commands').count()).toBe(1)
+        take()
+        await vi.waitFor(() => {
+          expect(section.get('[data-testid="resolution-pending"]').text()).toBe(
+            localized('sync.resolution.pending'),
+          )
+        })
+        expect(document.body.textContent).not.toContain(localized('sync.conflict.empty'))
+        expect(account.syncAnnouncement).toBe(localized('sync.resolution.pending'))
+        expect((await tables.setlists.get(id))?.name).toBe('Local box')
+        const check = await claim()
+        const accepted = { ...(await receipt(check)), guards: [next.fact] }
+        await expect(
+          settleCommands(db, owner, check, [{ ...accepted, digest: '0'.repeat(64) }]),
+        ).rejects.toThrow()
+        expect(announce).toHaveBeenCalledExactlyOnceWith(localized('sync.resolution.pending'))
+        await settleCommands(db, owner, check, [accepted])
+        await vi.waitFor(() => {
+          expect(account.syncAnnouncement).toBe(localized('sync.resolution.verified'))
+        })
+        expect(section.find('[data-testid="resolution-pending"]').exists()).toBe(false)
+        const marker = await tables.meta.get('verified-resolution')
+        if (!marker) throw new Error('Missing verified marker')
+        await tables.meta.delete('verified-resolution')
+        await vi.waitFor(() => {
+          expect(library.syncSummary?.verifiedResolution).toBeUndefined()
+        })
+        await tables.meta.put(marker)
+        await vi.waitFor(() => {
+          expect(library.syncSummary?.verifiedResolution).toBe(accepted.opId)
+        })
+        expect(announce).toHaveBeenCalledTimes(2)
+        account.profile = null
+        await nextTick()
+        expect(account.syncAnnouncement).toBeNull()
+        account.profile = ALICE
+        await vi.waitFor(() => {
+          expect(library.syncSummary?.verifiedResolution).toBe(accepted.opId)
+        })
+        expect(announce).toHaveBeenCalledTimes(2)
+      } finally {
+        dialog.unmount()
+        section.unmount()
+        account.profile = null
+        await nextTick()
+      }
+    },
+  )
+
+  it('cancels a queued screen-reader announcement when the profile changes before delivery', async () => {
+    const { account } = seedStores()
+    account.announceSync(localized('sync.resolution.verified'))
+    account.profile = null
+    await flushPromises()
+    expect(account.syncAnnouncement).toBeNull()
+  })
+})
+
+async function protectedFixture(linked: boolean) {
+  const source = await freshReplica()
+  const { db, owner } = source
+  const root = incoming(1, 'Unused')
+  root.fact.type = 'setlist'
+  root.body = { name: 'Protected box', notes: 'Protected notes' }
+  const entry = incoming(2, 'Unused')
+  entry.fact.type = 'setlistEntry'
+  entry.body = {
+    setlistId: root.fact.id,
+    arrangementId: crypto.randomUUID(),
+    position: 2,
+    keyOverride: null,
+    capoOverride: null,
+    songTitle: 'Cached label',
+  }
+  const versions = linked ? [root, entry] : [root]
+  await stageChanges(db, await nextChanges(db, owner), changes(owner, versions.length, versions))
+  const { id, type } = linked ? entry.fact : root.fact
+  await db.transaction('rw', db.tables, async () =>
+    pinSurvivors(db, owner, [{ id, type }], [], 3, linked ? 'replace' : 'merge'),
+  )
+  return { ...source, root, entry }
+}
+
+describe('protected restore versions', () => {
+  it('shows divergence without applying the incoming item, and blocks release without locks', async () => {
+    const { write, db, owner, root } = await protectedFixture(false)
+    const { library: getHandle, registry } = write.access
+    const changed = {
+      ...root,
+      opId: crypto.randomUUID(),
+      body: { name: 'New box' },
+      fact: { ...root.fact, seq: 2, revision: 2, editSeq: 2, updatedAt: 10 },
+    }
+    expect(
+      await stageChanges(
+        db,
+        await nextChanges(db, owner),
+        changes(owner, 2, [changed], 1, null, 1),
+      ),
+    ).toBe('held')
+    const { pinia, account, library } = seedStores({ online: false })
+    library.session = null
+    library.connect({ library: getHandle, registry })
+    const section = mount(SyncSection, { global: { plugins: [pinia] } })
+    try {
+      await vi.waitFor(() => {
+        expect(section.find('[data-testid="protected-inspect"]').exists()).toBe(true)
+      })
+      await section.get('[data-testid="protected-inspect"]').trigger('click')
+      await vi.waitFor(() => {
+        expect(section.text()).toContain(t('sync.protected.status.diverged'))
+      })
+      expect(section.text()).toContain(t('sync.error.locksUnavailable'))
+      expect(section.text()).not.toContain('New box')
+      expect(section.get('[data-testid="protected-release"]').attributes('disabled')).toBeDefined()
+      await db
+        .table('pins')
+        .toCollection()
+        .modify({ owner: { ...owner, userId: crypto.randomUUID() } })
+      await vi.waitFor(() => {
+        expect(section.text()).toContain(t('sync.protected.releaseFailed'))
+      })
+      expect(section.text()).not.toContain('Protected notes')
+      expect(section.text()).not.toContain(t('sync.protected.empty'))
+      expect(section.find('[data-testid="protected-release"]').exists()).toBe(false)
+      expect(await db.table('alternatives').count()).toBe(1)
+    } finally {
+      section.unmount()
+      account.profile = null
+      await nextTick()
+    }
+  })
+  it.each([
+    ['en', false],
+    ['es', false],
+    ['en', true],
+    ['es', true],
+  ] as const)(
+    'inspects, cancels, invalidates and confirms a reviewed release in %s (linked %s)',
+    async (locale, linked) => {
+      setActiveLocale(locale)
+      const { write, db, owner, root, entry, tables } = await protectedFixture(linked)
+      const { pinia, account, library } = seedStores({ online: false })
+      library.session = null
+      library.connect(write.access)
+      const section = mount(SyncSection, { attachTo: document.body, global: { plugins: [pinia] } })
+      try {
+        const before = await readGeneration(db)
+        await vi.waitFor(() => {
+          expect(section.find('[data-testid="protected-inspect"]').exists()).toBe(true)
+        })
+        await section.get('[data-testid="protected-inspect"]').trigger('click')
+        const list = '[data-testid="protected-list"]'
+        const release = '[data-testid="protected-release"]'
+        await vi.waitFor(() => {
+          expect(section.find(list).exists()).toBe(true)
+        })
+        const container = section.get(list)
+        expect(container.attributes('aria-label')).toBe(localized('sync.protected.listLabel'))
+        expect(container.text()).toContain(
+          localized(linked ? 'sync.protected.scope.replace' : 'sync.protected.scope.merge'),
+        )
+        expect(container.text()).toContain(
+          linked
+            ? localFormat('sync.protected.count.other', { count: 2 })
+            : localized('sync.protected.count.one'),
+        )
+        expect(container.text()).toContain(localized('sync.protected.status.matches'))
+        expect(container.text()).toContain('Protected box')
+        expect(container.text()).toContain('Protected notes')
+        if (linked) expect(container.text()).toContain('Cached label')
+        expect(container.text()).not.toContain(root.fact.id)
+        expect(container.text()).not.toContain(entry.fact.id)
+        const ask = async () => {
+          if (!section.get(`${list} details`).element.hasAttribute('open'))
+            await section.get(`${list} summary`).trigger('click')
+          await section.get(release).trigger('click')
+          await flushPromises()
+          const dialog = document.querySelector('[role="alertdialog"]')
+          if (!dialog) throw new Error('Missing release review')
+          expect(dialog.textContent).toContain(
+            linked
+              ? localFormat('sync.protected.releaseTitle.other', { count: 2 })
+              : localized('sync.protected.releaseTitle.one'),
+          )
+          expect(dialog.textContent).toContain(localized('sync.protected.releaseBody'))
+          expect(dialog.textContent).toContain('Protected box')
+          const buttons = [...dialog.querySelectorAll('button')]
+          const cancel = buttons.find(
+            (button) => button.textContent.trim() === localized('sync.protected.releaseCancel'),
+          )
+          const confirm = buttons.find(
+            (button) => button.textContent.trim() === localized('sync.protected.releaseAction'),
+          )
+          if (!cancel || !confirm) throw new Error('Incomplete confirmation')
+          expect(document.activeElement).toBe(cancel)
+          return { cancel, confirm }
+        }
+        const first = await ask()
+        first.cancel.click()
+        await flushPromises()
+        expect(await readGeneration(db)).toEqual(before)
+        expect(await inspectPins(write)).toHaveLength(1)
+        const stale = await ask()
+        await tables.preferences.put({
+          key: 'app.theme',
+          libraryId: owner.libraryId,
+          value: 'dark',
+          updatedAt: 5,
+        })
+        stale.confirm.click()
+        await vi.waitFor(() => {
+          expect(section.text()).toContain(localized('sync.protected.releaseChanged'))
+        })
+        expect(await inspectPins(write)).toHaveLength(1)
+        await vi.waitFor(() => {
+          expect(section.find(release).exists()).toBe(true)
+        })
+        const current = await ask()
+        current.confirm.click()
+        await vi.waitFor(() => {
+          expect(section.text()).toContain(
+            linked
+              ? localFormat('sync.protected.released.other', { count: 2 })
+              : localized('sync.protected.released.one'),
+          )
+        })
+        expect(section.text()).toContain(localized('sync.protected.empty'))
+        expect(await inspectPins(write)).toEqual([])
+        expect((await tables.setlists.get(root.fact.id))?.name).toBe('Protected box')
+        expect(await db.table('commands').count()).toBe(0)
+      } finally {
+        section.unmount()
+        account.profile = null
+        await nextTick()
+      }
+    },
+  )
 })
 
 describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & AppShell', () => {
@@ -306,9 +902,12 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
       expect(await outbox.count()).toBe(2)
       await outbox.update(seq, { userId: env.session.userId })
       const { pinia, library } = seedStores({ online: false })
-      vi.spyOn(library, 'writeDeps').mockReturnValue(deps)
+      library.session = null
+      library.connect(access)
       const summary = await readSyncSummary(db, env.session)
-      library.syncSummary = summary
+      await vi.waitFor(() => {
+        expect(library.syncSummary?.openConflicts).toEqual(summary.openConflicts)
+      })
       const wrapper = mount(ConflictReviewDialog, {
         props: { open: true },
         attachTo: document.body,
@@ -338,8 +937,9 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
             .kind,
         ).toBe('ok')
         const waiting = await outbox.toArray()
-        library.syncSummary = await readSyncSummary(db, env.session)
-        await nextTick()
+        await vi.waitFor(() => {
+          expect(localSide()).toContain('Third version')
+        })
         chooseRemote()
         await vi.waitFor(() => {
           expect(document.body.textContent).toContain(t('sync.conflict.changedRetry'))
@@ -355,6 +955,7 @@ describe('Slice C3: SyncSection, NoticeContent cooldown, ConflictReviewDialog & 
         expect(await outbox.count()).toBe(0)
       } finally {
         wrapper.unmount()
+        library.stop()
       }
     } finally {
       env.close()

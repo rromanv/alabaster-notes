@@ -200,3 +200,141 @@ export const librarySyncState = sqliteTable(
     ),
   ],
 )
+
+// Fresh namespace only. The migration cannot provision an epoch or grant any budget.
+const scope = () =>
+  text('library_id')
+    .notNull()
+    .references(() => libraries.id, { onDelete: 'restrict' })
+
+export const syncControl = sqliteTable(
+  'sync_v2_control',
+  {
+    libraryId: scope().primaryKey(),
+    epoch: text('epoch').notNull(),
+    phase: text('phase').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+    writesLeft: integer('writes_left').notNull(),
+    bytesLeft: integer('bytes_left').notNull(),
+    readsLeft: integer('reads_left').notNull(),
+    requestsLeft: integer('requests_left').notNull(),
+    assertion: integer('assertion').notNull(),
+  },
+  (table) => [
+    check('sync_v2_phase', sql`${table.phase} IN ('sealed','ready','paused')`),
+    check(
+      'sync_v2_budget',
+      sql`${table.writesLeft} BETWEEN 0 AND 50000 AND ${table.bytesLeft} >= 0 AND ${table.readsLeft} BETWEEN 0 AND 2500000 AND ${table.requestsLeft} BETWEEN 0 AND 50000`,
+    ),
+    check('sync_v2_assertion', sql`${table.assertion} = 1`),
+  ],
+)
+
+export const syncHeads = sqliteTable(
+  'sync_v2_heads',
+  {
+    libraryId: scope().primaryKey(),
+    head: integer('head').notNull(),
+    members: integer('members').notNull(),
+    outcomes: integer('outcomes').notNull(),
+  },
+  (table) => [
+    check(
+      'sync_v2_bounds',
+      sql`${table.head} >= ${table.members} AND ${table.members} >= 0 AND ${table.outcomes} >= 0`,
+    ),
+  ],
+)
+
+export const syncKeys = sqliteTable(
+  'sync_v2_keys',
+  {
+    libraryId: scope(),
+    id: text('id').notNull(),
+    type: text('type').notNull(),
+    firstSeq: integer('first_seq').notNull(),
+    latest: integer('latest').notNull(),
+    activity: integer('activity').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.libraryId, table.id] }),
+    uniqueIndex('sync_v2_first').on(table.libraryId, table.firstSeq),
+    check('sync_v2_type', sql`${table.type} ${ENTITY_TYPE_CHECK}`),
+    check('sync_v2_key_range', sql`${table.firstSeq} > 0 AND ${table.latest} >= ${table.firstSeq}`),
+  ],
+)
+
+export const syncVersions = sqliteTable(
+  'sync_v2_versions',
+  {
+    libraryId: scope(),
+    seq: integer('seq').notNull(),
+    id: text('id').notNull(),
+    firstSeq: integer('first_seq').notNull(),
+    opId: text('op_id').notNull(),
+    ordinal: integer('ordinal').notNull(),
+    size: integer('size').notNull(),
+    facts: text('facts').notNull(),
+    bytes: integer('bytes').notNull(),
+    body: text('body'),
+  },
+  (table) => [
+    primaryKey({ columns: [table.libraryId, table.seq] }),
+    index('sync_v2_history').on(table.libraryId, table.id, table.seq),
+    check(
+      'sync_v2_size',
+      sql`${table.size} BETWEEN 1 AND 25 AND ${table.ordinal} >= 0 AND ${table.ordinal} < ${table.size}`,
+    ),
+    check(
+      'sync_v2_bytes',
+      sql`${table.bytes} BETWEEN 0 AND 65536 AND ${table.bytes} = coalesce(length(CAST(${table.body} AS BLOB)),0)`,
+    ),
+  ],
+)
+
+// The directory's latest activity can move past an enrollment cut. Keep an
+// indexed child-edit history even when the child moves or becomes a tombstone.
+export const syncActivity = sqliteTable(
+  'sync_v2_activity',
+  {
+    libraryId: scope(),
+    songId: text('song_id').notNull(),
+    seq: integer('seq').notNull(),
+    editedAt: integer('edited_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.libraryId, table.songId, table.seq] }),
+    check('sync_v2_activity_range', sql`${table.seq} > 0 AND ${table.editedAt} >= 0`),
+  ],
+)
+
+export const syncEdges = sqliteTable(
+  'sync_v2_edges',
+  {
+    libraryId: scope(),
+    child: text('child').notNull(),
+    parent: text('parent').notNull(),
+    role: text('role').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.libraryId, table.child, table.parent] }),
+    index('sync_v2_children').on(table.libraryId, table.parent, table.child),
+  ],
+)
+
+export const syncLedger = sqliteTable(
+  'sync_v2_ledger',
+  {
+    libraryId: scope(),
+    opId: text('op_id').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    deviceId: text('device_id').notNull(),
+    epoch: text('epoch').notNull(),
+    digest: text('digest').notNull(),
+    outcome: text('outcome').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.libraryId, table.opId] })],
+)

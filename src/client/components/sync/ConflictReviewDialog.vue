@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
-import { format, t } from '@/copy'
+import { format, formatPlural, t } from '@/copy'
 import { resolveConflict, type ConflictResolutionChoice } from '@/db/library/sync-operations'
 import type { ConflictRecord } from '@/db/records'
 import { useAccountStore } from '@/stores/account'
@@ -42,8 +42,10 @@ const readiness = useReadinessStore()
 const resolving = ref(false)
 const feedback = ref<string | null>(null)
 const currentIndex = ref(0)
+const hintId = useId()
 
 interface ShownPrecondition {
+  readonly conditional: boolean
   readonly conflictId: string
   readonly expectedLocalRev: number | null
   readonly expectedLocalDeleted: boolean
@@ -94,6 +96,7 @@ function captureShownForActive(): void {
   }
   const snap = library.syncSummary?.openConflictSnapshots.get(c.id)
   shownPrecondition.value = {
+    conditional: !!snap?.decision,
     conflictId: c.id,
     expectedLocalRev: snap?.localRev ?? null,
     expectedLocalDeleted: snap?.localDeleted ?? c.localDeleted === true,
@@ -119,7 +122,12 @@ watch(
 const summaryCopy = computed(() =>
   active.value === null
     ? { headline: '', body: '' }
-    : conflictSummaryCopy([active.value], library.songsById, setlistsById.value),
+    : conflictSummaryCopy(
+        [active.value],
+        library.songsById,
+        setlistsById.value,
+        library.syncSummary?.openConflictSnapshots,
+      ),
 )
 
 const isLiveArr = computed(
@@ -132,6 +140,27 @@ const comparisonRows = computed(() =>
     : buildComparisonRows(active.value, library.songsById, library.tagLabels),
 )
 
+const decision = computed(() =>
+  active.value
+    ? library.syncSummary?.openConflictSnapshots.get(active.value.id)?.decision
+    : undefined,
+)
+const history = computed(
+  () =>
+    decision.value?.history.map((version) => ({
+      date: version.remoteUpdatedAt,
+      revision: version.remoteRevision,
+      rows: buildComparisonRows(version, library.songsById, library.tagLabels),
+    })) ?? [],
+)
+const emptyMessage = computed(() => {
+  const state = library.syncSummary
+  if (state?.ownershipBlocked) return t('sync.error.server')
+  if (state?.resolutionPending) return t('sync.resolution.pending')
+  if (state?.pendingResolutions && state.unsyncedCount) return t('sync.paused')
+  return t('sync.conflict.empty')
+})
+
 const actionsDisabled = computed(
   () =>
     resolving.value ||
@@ -143,6 +172,7 @@ const actionsDisabled = computed(
 const canKeepBoth = computed(() => {
   const c = active.value
   if (c === null) return false
+  if (decision.value) return decision.value.copyAllowed
   if (c.localDeleted === true || c.remoteDeleted === true) return false
   if (c.conflictReason === 'parent-deleted' || c.conflictReason === 'live-children') return false
   return (
@@ -158,6 +188,7 @@ const canKeepBoth = computed(() => {
 const canRestoreAsCopy = computed(() => {
   const c = active.value
   if (c === null || c.localDeleted === true) return false
+  if (decision.value) return decision.value.copyAllowed
   return !(c.entityType === 'songTag' && c.conflictReason === 'parent-deleted')
 })
 
@@ -207,6 +238,7 @@ async function choose(choice: ConflictResolutionChoice): Promise<void> {
       fallbackSongTitle: t('sync.entity.song'),
       fallbackSetlistName: t('sync.entity.setlist'),
     })
+    if (library.session !== deps.session) return
     if (result.kind === 'changed') {
       // Refresh captured precondition to the latest observed version so the user reviews it before choosing again.
       captureShownForActive()
@@ -218,7 +250,9 @@ async function choose(choice: ConflictResolutionChoice): Promise<void> {
         result.kind === 'storage-full' ? t('storage.full') : t('sync.conflict.failed')
       return
     }
-    account.announceSync(t('sync.conflict.resolved'))
+    account.announceSync(
+      t(shown.conditional ? 'sync.resolution.pending' : 'sync.conflict.resolved'),
+    )
     if (readiness.online) void account.syncNow()
 
     // Close and restore focus cleanly once the final conflict resolves.
@@ -257,9 +291,7 @@ function closeDialog(): void {
         class="py-4 text-sm text-muted-foreground"
         data-testid="conflict-empty"
       >
-        {{
-          library.syncSummary?.ownershipBlocked ? t('sync.error.server') : t('sync.conflict.empty')
-        }}
+        {{ emptyMessage }}
       </div>
 
       <div v-else class="flex flex-col gap-4">
@@ -270,6 +302,12 @@ function closeDialog(): void {
             </h3>
             <p class="text-sm leading-relaxed text-muted-foreground" data-testid="conflict-body">
               {{ summaryCopy.body }}
+            </p>
+            <p v-if="history.length && decision?.equal" class="text-sm">
+              {{ t('sync.conflict.equalBody') }}
+            </p>
+            <p v-if="decision?.missingArrangement" class="text-sm font-medium">
+              {{ t('setlist.check.missingRow') }}
             </p>
             <p
               v-if="active.conflictReason === 'parent-deleted' && canRestoreAsCopy"
@@ -374,6 +412,47 @@ function closeDialog(): void {
           </div>
         </div>
 
+        <section
+          v-if="history.length"
+          class="flex flex-col gap-2"
+          data-testid="conflict-history"
+          :aria-label="t('sync.conflict.historyRegionLabel')"
+        >
+          <h4 class="text-sm font-semibold">
+            {{
+              formatPlural(history.length, {
+                one: 'sync.conflict.historyCount.one',
+                other: 'sync.conflict.historyCount.other',
+              })
+            }}
+          </h4>
+          <details
+            v-for="(version, index) in history"
+            :key="version.revision ?? 0"
+            class="rounded-lg border p-3 text-sm"
+          >
+            <summary class="cursor-pointer font-medium">
+              {{ format('sync.conflict.historyVersionLabel', { index: index + 1 }) }}
+              <span v-if="version.date !== undefined" class="text-xs text-muted-foreground">
+                {{ format('sync.conflict.editedAt', { date: formatSyncTimestamp(version.date) }) }}
+              </span>
+            </summary>
+            <dl class="mt-2 grid gap-1">
+              <div v-for="row in version.rows" :key="row.label">
+                <dt class="text-xs text-muted-foreground">{{ row.label }}</dt>
+                <dd class="font-mono text-xs wrap-anywhere whitespace-pre-wrap">
+                  {{ row.remoteText }}
+                </dd>
+              </div>
+            </dl>
+          </details>
+        </section>
+
+        <div v-if="decision?.equal" class="sr-only">
+          <p :id="`${hintId}-local`">{{ t('sync.conflict.equalKeepThisHint') }}</p>
+          <p :id="`${hintId}-remote`">{{ t('sync.conflict.equalKeepOtherHint') }}</p>
+        </div>
+
         <div class="flex flex-wrap items-center gap-2 pt-2" data-testid="conflict-actions">
           <Spinner v-if="resolving" class="size-4" aria-hidden="true" />
 
@@ -446,6 +525,7 @@ function closeDialog(): void {
             <Button
               :variant="canKeepBoth ? 'outline' : 'default'"
               class="min-h-11"
+              :aria-describedby="decision?.equal ? `${hintId}-local` : undefined"
               :disabled="actionsDisabled"
               data-testid="conflict-keep-local"
               @click="choose('keep-mine')"
@@ -455,6 +535,7 @@ function closeDialog(): void {
             <Button
               variant="outline"
               class="min-h-11"
+              :aria-describedby="decision?.equal ? `${hintId}-remote` : undefined"
               :disabled="actionsDisabled"
               data-testid="conflict-keep-remote"
               @click="choose('use-server')"

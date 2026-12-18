@@ -32,6 +32,7 @@ import {
   entryNotesVersion,
   importSetlistBundle,
   removeSetlistEntry,
+  reviewRemoval,
   saveEntryNotes,
   updateSetlist,
 } from '@/db/library/setlist-operations'
@@ -1987,6 +1988,36 @@ async function collectionFixture() {
 }
 
 describe('sync ownership', () => {
+  it('does not mistake a never-attempted tail for the only parent creation', async () => {
+    const { tables, write } = await collectionFixture()
+    const parent = await createSetlist(write, { name: 'Box' })
+    if (parent.kind !== 'ok') throw new Error('Missing parent')
+    const first = await tables.outbox.orderBy('seq').first()
+    if (!first?.seq) throw new Error('Missing create')
+    await tables.outbox.update(first.seq, { attempts: 1, lastAttemptAt: 2, status: 'in-flight' })
+    const original = await tables.outbox.get(first.seq)
+    const child = await addSetlistEntry(write, { setlistId: parent.value, arrangementId: ARR_ID })
+    if (child.kind !== 'ok') throw new Error('Missing child')
+    const childRow = await tables.outbox
+      .where('[entityType+entityId]')
+      .equals(['setlistEntry', child.value])
+      .first()
+    if (!childRow?.seq) throw new Error('Missing link')
+    await tables.outbox.update(childRow.seq, { attempts: 1, lastAttemptAt: 3, status: 'in-flight' })
+    const attempted = await tables.outbox.get(childRow.seq)
+    expect(
+      (await updateSetlist(write, { setlistId: parent.value, rev: 1, patch: { name: 'Crate' } }))
+        .kind,
+    ).toBe('ok')
+    expect((await deleteSetlist(write, parent.value)).kind).toBe('ok')
+    expect(await tables.outbox.get(first.seq)).toEqual(original)
+    expect(await tables.outbox.get(childRow.seq)).toEqual(attempted)
+    expect(
+      (await tables.outbox.toArray())
+        .filter((row) => row.attempts === 0)
+        .map((row) => row.mutation),
+    ).toEqual([{ op: 'delete' }, { op: 'delete' }])
+  })
   it('preserves an offline parent prerequisite when deleting with a disputed child', async () => {
     const { tables, write, db, session, hooks, runtime, pushes } = await collectionFixture()
     const parent = await createSetlist(write, { name: 'Pending list' })
@@ -2099,15 +2130,26 @@ describe('sync ownership', () => {
   )
 
   it('protects the earlier child put even after a separate removal and ownership correction', async () => {
-    const { write, tables, session } = await collectionFixture()
+    const { write, tables, session, db } = await collectionFixture()
     const parent = await createSetlist(write, { name: 'Pending' })
     if (parent.kind !== 'ok') throw new Error('Missing parent')
     const child = await addSetlistEntry(write, { setlistId: parent.value, arrangementId: ARR_ID })
     if (child.kind !== 'ok') throw new Error('Missing entry')
     const row = (await tables.outbox.toArray()).find((entry) => entry.entityId === child.value)
     if (!row?.seq) throw new Error('Missing child operation')
+    const { entries } = await readSetlistDetail(parent.value, session)(db)
+    const first = entries[0]
+    if (!first || first.entry.id !== child.value) throw new Error('Missing removal target')
+    const reviewed = reviewRemoval(first, entries)
     await tables.outbox.update(row.seq, { userId: OTHER_USER })
-    expect((await removeSetlistEntry(write, parent.value, child.value)).kind).toBe('ok')
+    expect((await removeSetlistEntry(write, reviewed)).kind).toBe('changed')
+    expect((await tables.setlistEntries.get(child.value))?.deletedAt).toBeNull()
+    // Already persisted removal from an older client: its tombstone cannot retire the earlier put.
+    await tables.setlistEntries.update(child.value, { deletedAt: 500 })
+    await tables.outbox.add({
+      ...queued({ entityType: 'setlistEntry', entityId: child.value, mutation: { op: 'delete' } }),
+      opId: crypto.randomUUID(),
+    })
     await tables.outbox.update(row.seq, { userId: session.userId })
     const before = await tables.outbox.toArray()
     expect(before).toHaveLength(3)
@@ -2728,6 +2770,12 @@ describe('sync ownership', () => {
       },
       { ...base, ...body, id: ENTRY_ID },
     ])
+    await tables.arrangements.update(ARR_ID, { libraryId: LIBRARY })
+    const visible = await readSetlistDetail(SETLIST_ID, session)(db)
+    const first = visible.entries[0]
+    if (!first || first.entry.id !== firstId) throw new Error('Missing first entry')
+    const reviewed = reviewRemoval(first, visible.entries)
+    await tables.arrangements.update(ARR_ID, { libraryId: OTHER_LIBRARY })
     const original = queued({
       entityType: 'setlistEntry',
       entityId: ENTRY_ID,
@@ -2736,7 +2784,32 @@ describe('sync ownership', () => {
     })
     const seq = await tables.outbox.add(original)
     expect(await readOutboxCount(db, session)).toBe(0)
-    expect((await removeSetlistEntry({ access, session }, SETLIST_ID, firstId)).kind).toBe('ok')
+    expect((await removeSetlistEntry({ access, session }, reviewed)).kind).toBe('changed')
+    expect(await tables.outbox.toArray()).toEqual([{ ...original, seq }])
+    expect((await tables.setlistEntries.get(firstId))?.deletedAt).toBeNull()
+    expect((await tables.setlistEntries.get(ENTRY_ID))?.position).toBe(1)
+    await runtime.syncNow()
+    expect(pushes.flat()).toEqual([])
+    expect(JSON.stringify(bodies)).not.toContain('Private marker')
+    // An older client could already have committed this offline successor before isolation.
+    await tables.setlistEntries.update(firstId, { deletedAt: 20 })
+    await tables.setlistEntries.update(ENTRY_ID, { position: 0 })
+    await tables.outbox.bulkAdd([
+      queued({
+        opId: crypto.randomUUID(),
+        entityType: 'setlistEntry',
+        entityId: firstId,
+        baseRevision: 1,
+        mutation: { op: 'delete' },
+      }),
+      queued({
+        opId: crypto.randomUUID(),
+        entityType: 'setlistEntry',
+        entityId: ENTRY_ID,
+        baseRevision: 1,
+        mutation: { op: 'put', body: { ...body, position: 0 } },
+      }),
+    ])
     const rows = await tables.outbox
       .where('[entityType+entityId]')
       .equals(['setlistEntry', ENTRY_ID])
@@ -3370,7 +3443,8 @@ describe('sync ownership', () => {
     await expect(readFullBackupSnapshot(access, session)).rejects.toThrow(
       'Library ownership unavailable',
     )
-    expect(await runtime.readCurrentOutboxToken()).toMatchObject({ count: 1 })
+    expect(await runtime.readCurrentOutboxToken()).toBeNull()
+    expect(await tables.outbox.count()).toBe(1)
     expect(await retryFailedOutbox({ access, session })).toEqual({ kind: 'failed' })
   })
 
@@ -4007,12 +4081,90 @@ describe('sync ownership', () => {
     },
   )
 
+  it('holds an occupied library without re-entering enrollment (I8-4)', async () => {
+    const { runtime, tables, state, calls } = await ownershipFixture()
+    const saved = BootstrapRecordSchema.parse(await tables.meta.get('bootstrap'))
+    await tables.preferences.put({
+      key: 'app.theme',
+      libraryId: LIBRARY,
+      value: 'dark',
+      updatedAt: 1,
+    })
+    await tables.meta.update('bootstrap', { value: { ...saved.value, userId: OTHER_USER } })
+    const initial = calls.length
+    for (const reason of ['launch', 'online', 'try-again'] as const) await runtime.run(reason)
+    expect(calls).toHaveLength(initial)
+    expect(state).toMatchObject({
+      library: 'incomplete',
+      isolatedWork: true,
+      libraryStorage: null,
+      bootstrap: 'occupied-unverified',
+    })
+    expect(await runtime.readCurrentOutboxToken()).toBeNull()
+    expect(await tables.preferences.count()).toBe(1)
+    expect((await tables.meta.get('bootstrap'))?.value).toMatchObject({ userId: OTHER_USER })
+    await tables.meta.put(saved)
+    await runtime.syncNow()
+    expect(state).toMatchObject({
+      library: 'complete',
+      syncPhase: 'idle',
+      isolatedWork: false,
+      bootstrap: 'idle',
+    })
+    expect(calls.some((path) => path.startsWith('/api/sync/changes'))).toBe(true)
+  })
+
+  it('retains the invalid-page stop across performance and summary refresh (I8-5)', async () => {
+    const { runtime, state, calls, hooks } = await ownershipFixture()
+    await runtime.syncNow()
+    const previous = state.lastSyncedAt
+    expect(previous).not.toBeNull()
+    const healthy = hooks.changes
+    hooks.changes = () =>
+      Response.json({
+        libraryId: LIBRARY,
+        head: '6',
+        cursor: '6',
+        hasMore: false,
+        items: [
+          {
+            type: 'tag',
+            id: TAG_ID,
+            revision: 1,
+            seq: '6',
+            updatedAt: 1,
+            deletedAt: null,
+            lastOpId: null,
+            changeType: 'upsert',
+            data: '{}',
+          },
+        ],
+      })
+    await runtime.syncNow()
+    expect(state.syncPhase).toBe('error')
+    const stopped = calls.length
+    runtime.setPerformanceActive(true)
+    await runtime.refresh()
+    runtime.setPerformanceActive(false)
+    await runtime.run('online')
+    expect(calls).toHaveLength(stopped)
+    expect(state).toMatchObject({
+      syncPhase: 'error',
+      lastSyncedAt: previous,
+      syncError: 'server-error',
+    })
+    hooks.changes = healthy
+    await runtime.syncNow()
+    expect(state).toMatchObject({ syncPhase: 'idle', syncError: null })
+  })
+
   it('distinguishes an unverifiable outgoing count from an empty incomplete library', async () => {
     const { runtime, tables, session, db, state } = await ownershipFixture()
     const bootstrap = BootstrapRecordSchema.parse(await tables.meta.get('bootstrap'))
     await tables.meta.delete('bootstrap')
     await runtime.refresh()
-    expect(state).toMatchObject({ library: 'incomplete', outbox: 0, isolatedWork: false })
+    expect(state).toMatchObject({ library: 'incomplete', outbox: 0, isolatedWork: true })
+    expect(await runtime.readCurrentOutboxToken()).toBeNull()
     await tables.outbox.add(queued())
     await runtime.refresh()
     expect(await readOutboxCount(db, session)).toBeNull()

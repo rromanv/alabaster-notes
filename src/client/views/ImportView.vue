@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Camera, ClipboardPaste } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import {
   computed,
@@ -7,12 +8,14 @@ import {
   onUnmounted,
   reactive,
   ref,
+  shallowReactive,
   shallowRef,
   useTemplateRef,
   watch,
 } from 'vue'
 import { onBeforeRouteLeave, RouterLink, useRouter, type RouteLocationNormalized } from 'vue-router'
 
+import type { ReviewInput } from '@/backup/forms'
 import LibraryGate from '@/components/LibraryGate.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
@@ -29,12 +32,14 @@ import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { compareStrings, format, t, type CopyKey } from '@/copy'
 import { importBatch, type ExpectedStoredCount, type ImportItem } from '@/db/library/operations'
+import { formOrigin } from '@/editor/form-origin'
 import { registerDirtyForm } from '@/editor/unsaved'
 import {
   MAX_IMPORT_FILES,
   MAX_IMPORT_ZIPS,
   MAX_REJECTION_ITEMS,
   readFiles,
+  splitPicks,
   stemOf,
   type RejectedResult,
   type RejectReason,
@@ -72,6 +77,7 @@ const owner = useOwnerSession()
 
 const REJECT_KEYS: Record<RejectReason, CopyKey> = {
   type: 'import.reject.type',
+  setlistHelper: 'import.reject.setlistHelper',
   unreadable: 'import.reject.unreadable',
   tooLarge: 'import.reject.tooLarge',
   empty: 'import.reject.empty',
@@ -114,6 +120,19 @@ let counter = 0
 const readingFiles = ref(false)
 const readingStatus = ref<string | null>(null)
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
+const cameraInput = useTemplateRef<HTMLInputElement>('cameraInput')
+const pickerRevision = ref(0)
+const SCAN_NOTICE_KEYS = {
+  scans: 'import.route.scans',
+  mixed: 'import.route.mixed',
+  busy: 'import.route.busy',
+} as const satisfies Record<string, CopyKey>
+type RouteNotice = 'charts' | keyof typeof SCAN_NOTICE_KEYS
+const notice = ref<RouteNotice | 'camera' | null>(null)
+const scanNotice = computed(() => {
+  const key = notice.value
+  return key && key !== 'charts' && key !== 'camera' ? t(SCAN_NOTICE_KEYS[key]) : null
+})
 let viewMounted = true
 let sessionGeneration = 0
 
@@ -132,6 +151,7 @@ const sessionKey = computed(() =>
 
 watch(sessionKey, () => {
   sessionGeneration += 1
+  pickerRevision.value++
   finishLeave(false)
   paste.value = startReview()
   reviewingPaste.value = false
@@ -162,6 +182,7 @@ const admissionBusy = computed(
   () => leaving.value || reviewingPaste.value || scanPanel.value?.accepting === true,
 )
 const listLocked = computed(() => importing.value || readingFiles.value || admissionBusy.value)
+const cameraLocked = computed(() => listLocked.value || scanPanel.value?.intakeLocked !== false)
 /** True when reading the songbook to check new charts failed (other than storage closing). */
 const readFailed = ref(false)
 
@@ -212,7 +233,6 @@ onScopeDispose(
 onScopeDispose(() => {
   finishLeave(false)
 })
-onScopeDispose(registerDirtyForm(() => dirty.value))
 useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
   if (dirty.value) event.preventDefault()
 })
@@ -713,11 +733,82 @@ function mergeRejections(
   return [...base, ...head, { kind: 'rejected', name: '', reason: 'tooMany', count: omitted }]
 }
 
-async function onFiles(event: Event): Promise<void> {
+// Native capture may return no event at all on denial. The regular picker stays visible.
+function takePhoto(): void {
+  if (cameraLocked.value) return
+  try {
+    cameraInput.value?.click()
+  } catch {
+    cameraFallback()
+  }
+}
+
+function cameraFallback(event?: Event): void {
+  if (event && event.target !== cameraInput.value) return
+  if (listLocked.value || leaveOpen.value) return
+  notice.value = 'camera'
+  fileInput.value?.focus()
+}
+
+function focusPaste(): void {
+  document.getElementById('import-paste')?.focus()
+}
+
+useEventListener(window, 'pagehide', () => {
+  pickerRevision.value++
+  notice.value = null
+})
+
+function showRoute(key: RouteNotice): void {
+  const gen = sessionGeneration
+  const previous = document.activeElement
+  notice.value = key
+  void nextTick(() => {
+    if (!isSessionCurrent(gen) || notice.value !== key || leaving.value || leaveOpen.value) return
+    if (document.activeElement !== previous && document.activeElement !== document.body) return
+    document.getElementById(key === 'charts' ? 'chart-notice' : 'scan-notice')?.focus()
+  })
+}
+
+function onFiles(event: Event): void {
   const input = event.target as HTMLInputElement
-  const files = [...(input.files ?? [])]
+  const camera = input === cameraInput.value
+  if ((!camera && input !== fileInput.value) || listLocked.value || leaveOpen.value) {
+    input.value = ''
+    return
+  }
+  const { charts, scans } = splitPicks(input.files, camera ? 'scan' : 'files')
   input.value = ''
-  if (files.length === 0 || listLocked.value) return
+  if (!charts.length && !scans.length) {
+    if (camera) cameraFallback()
+    return
+  }
+
+  // Hand scans to their cancellable owner before any asynchronous text/ZIP read locks review.
+  notice.value = null
+  if (scans.length) {
+    if (scanPanel.value && !scanPanel.value.intakeLocked) {
+      void scanPanel.value.receiveScans(scans)
+      showRoute(charts.length ? 'mixed' : 'scans')
+    } else {
+      showRoute('busy')
+    }
+  }
+  if (charts.length) {
+    if (camera && !scans.length) showRoute('charts')
+    void readCharts(charts)
+  }
+}
+
+function onScanPicks(charts: File[], scans: 'none' | 'started' | 'busy'): void {
+  if (listLocked.value || leaveOpen.value) return
+  notice.value = null
+  if (scans === 'busy') showRoute('busy')
+  else if (charts.length) showRoute(scans === 'started' ? 'mixed' : 'charts')
+  if (charts.length) void readCharts(charts)
+}
+
+async function readCharts(files: File[]): Promise<void> {
   const gen = sessionGeneration
   const remaining = Math.max(0, MAX_IMPORT_FILES - candidates.length)
   readingFiles.value = true
@@ -873,6 +964,7 @@ async function clearSkipped(): Promise<void> {
 }
 
 function resetList(): void {
+  notice.value = null
   pasteComplete.value = null
   candidates.splice(0)
   checkedAt.clear()
@@ -1140,11 +1232,105 @@ function reviewedSetValid(shown: ReadonlyMap<string, Shown>): boolean {
 }
 
 // Cards hold typed chart text until a pause; Import takes it first.
-const cards = new Map<string, { flush: () => void }>()
+type ReviewCard = { flush: () => void; pendingText: () => string | null }
+const cards = shallowReactive(new Map<string, ReviewCard>())
 function cardRef(key: string, card: unknown): void {
   if (card === null) cards.delete(key)
-  else cards.set(key, card as { flush: () => void })
+  else cards.set(key, card as ReviewCard)
 }
+
+// Preserve only text already admitted to review. Neither raw scans, file handles,
+// duplicate indexes nor preconditions for an import belong in a backup.
+function reviewInput(): ReviewInput | null {
+  if (listLocked.value || scanPanel.value?.hasPending !== false || !viewMounted) return null
+  const positions = new Map(candidates.map((candidate, index) => [candidate.key, index]))
+  const groupKeys = [
+    ...new Set(
+      candidates.flatMap((candidate) =>
+        candidate.groupKey === undefined ? [] : [candidate.groupKey],
+      ),
+    ),
+  ]
+  const entries: ReviewInput['cards'] = []
+  for (const [position, candidate] of candidates.entries()) {
+    const card = cards.get(candidate.key)
+    const display = described.value[position]
+    const matches = duplicates.value[position]
+    if (
+      !card ||
+      !display ||
+      !matches ||
+      candidate.ocrFlags?.some((flag) => flag.code !== 'ocrUncertain')
+    )
+      return null
+    const { target, groupKey, suggestedArrangementName, songTitleHint, sourceName } = candidate
+    entries.push({
+      name: candidate.name,
+      extension: candidate.extension,
+      ...(sourceName === undefined ? {} : { sourceName }),
+      ...(suggestedArrangementName === undefined ? {} : { suggestedArrangementName }),
+      ...(songTitleHint === undefined ? {} : { songTitleHint }),
+      original: candidate.original,
+      edited: candidate.edited,
+      pending: card.pendingText(),
+      detected: candidate.detected,
+      format: candidate.format,
+      accepted: [...candidate.accepted],
+      uncertainLines: candidate.ocrFlags?.map((flag) => flag.line) ?? [],
+      title: candidate.title,
+      chartKey: candidate.chartKey,
+      arrangementName: candidate.arrangementName,
+      displayed: {
+        title: candidate.title ?? display.title,
+        key: candidate.chartKey ?? display.key ?? '',
+        arrangementName:
+          candidate.arrangementName ?? defaultArrangementNameFor(candidate, position),
+        source: display.source,
+      },
+      choice: candidate.choice,
+      explicit: chosen.has(candidate.key),
+      target: !target
+        ? null
+        : target.kind === 'song'
+          ? { kind: 'song', id: target.songId }
+          : { kind: 'card', index: positions.get(target.candidateKey) ?? -1 },
+      group: groupKey === undefined ? null : groupKeys.indexOf(groupKey),
+      sameChart: [...matches.sameChart],
+      sameTitle: [...matches.sameTitle],
+      sameTitleInImport: matches.sameTitleInImport.map((key) => positions.get(key) ?? -1),
+    })
+  }
+  const { current, added, remaining } = paste.value
+  return {
+    kind: 'import',
+    cards: entries,
+    drafts: drafts.value,
+    paste: {
+      current,
+      added,
+      remaining: remaining.map(({ text, position, problem }) => ({ text, position, problem })),
+    },
+    groups: groupKeys.map((key) => ({ removed: [...(removedGroupEvidence.get(key) ?? [])] })),
+  }
+}
+const reviewOrigin = formOrigin(owner.deps())
+onScopeDispose(
+  registerDirtyForm(
+    () => dirty.value || readingFiles.value || reviewingPaste.value,
+    () => [
+      paste.value,
+      candidates,
+      drafts.value,
+      scanPanel.value?.hasPending,
+      listLocked.value,
+      chosen,
+      duplicates.value,
+      planNames.value,
+      [...cards.values()].map((card) => card.pendingText()),
+    ],
+    () => (reviewOrigin ? { owns: reviewOrigin, read: reviewInput } : null),
+  ),
+)
 
 /** Applies a card's change to its candidate, found by key (MR F29). */
 function applyUpdate(key: string, patch: Partial<Candidate>): void {
@@ -1327,6 +1513,10 @@ const rejectedLines = computed(() => {
           lines.push(format('import.rejectMore.looseZipLoadFailed', { count: entry.count }))
           continue
         }
+        if (entry.reason === 'setlistHelper') {
+          lines.push(format('import.rejectMore.setlistHelper', { count: entry.count }))
+          continue
+        }
         looseOtherCount += entry.count
         continue
       }
@@ -1404,20 +1594,61 @@ const importLabel = computed(() =>
         <p>{{ t('import.intro') }}</p>
         <!-- Frozen while an import runs, so nothing added or edited meanwhile is lost (F11). -->
         <FieldSet :disabled="importing || admissionBusy" class="min-w-0 gap-8">
-          <Field>
+          <Field :key="pickerRevision">
             <FieldLabel for="import-files">{{ t('import.filesLabel') }}</FieldLabel>
             <!-- Native on purpose: a file input can't take a v-model value (MR F18). -->
-            <!-- Omit accept so WebKit/Android keep .onsong selectable; readFiles validates picks. -->
+            <!-- Omit accept so WebKit/Android keep .onsong selectable. -->
             <input
               id="import-files"
               ref="fileInput"
               type="file"
               multiple
               :disabled="readingFiles || importing"
+              :aria-describedby="notice === 'camera' ? 'file-hint camera-fallback' : 'file-hint'"
               :aria-busy="readingFiles ? 'true' : undefined"
               data-testid="import-files"
               class="min-h-11 w-full rounded-md border border-input bg-background text-base disabled:opacity-50 file:mr-3 file:min-h-11 file:border-0 file:border-r file:border-input file:bg-secondary file:px-4 file:font-medium file:text-secondary-foreground"
               @change="onFiles"
+            />
+            <p id="file-hint" class="text-sm text-muted-foreground">{{ t('import.fileHint') }}</p>
+            <input
+              ref="cameraInput"
+              type="file"
+              accept="image/*"
+              capture="environment"
+              tabindex="-1"
+              :aria-label="t('import.scan.takePhoto')"
+              class="sr-only"
+              :disabled="cameraLocked"
+              data-testid="import-scan-camera"
+              @change="onFiles"
+              @cancel="cameraFallback"
+            />
+            <div class="flex flex-wrap gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                class="max-w-full whitespace-normal"
+                :disabled="cameraLocked"
+                data-testid="import-scan-camera-btn"
+                @click="takePhoto"
+              >
+                <Camera aria-hidden="true" />{{ t('import.scan.takePhoto') }}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                class="max-w-full whitespace-normal"
+                data-testid="import-paste-btn"
+                @click="focusPaste"
+              >
+                <ClipboardPaste aria-hidden="true" />{{ t('import.pasteAction') }}
+              </Button>
+            </div>
+            <LiveRegion
+              id="camera-fallback"
+              :text="notice === 'camera' ? t('import.cameraFallback') : null"
+              class="text-sm"
             />
             <div
               role="status"
@@ -1473,13 +1704,28 @@ const importLabel = computed(() =>
           </Field>
         </FieldSet>
 
+        <LiveRegion
+          id="scan-notice"
+          :text="scanNotice"
+          tabindex="-1"
+          data-testid="import-scan-notice"
+          class="font-medium"
+        />
         <ScanImportPanel
           ref="scanPanel"
-          :disabled="leaving || importing || readingFiles || reviewingPaste"
+          :disabled="leaveOpen || leaving || importing || readingFiles || reviewingPaste"
           :session-key="sessionKey"
           :accept-scans="onAcceptScans"
+          @picked="onScanPicks"
         />
 
+        <LiveRegion
+          id="chart-notice"
+          :text="notice === 'charts' ? t('import.route.charts') : null"
+          tabindex="-1"
+          data-testid="import-chart-notice"
+          class="font-medium"
+        />
         <LiveRegion role="alert" :text="failureLine" data-testid="import-failure" />
 
         <section

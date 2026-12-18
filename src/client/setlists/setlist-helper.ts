@@ -9,6 +9,7 @@ import type {
 } from '@/db/library/setlist-operations'
 import type { ArrangementRecord, SongRecord } from '@/db/records'
 import { cleanupHtmlEntities } from '@/import/cleanup'
+import { isSetlistHelperFilename } from '@/import/file-types'
 import { decodeImportText, fitsLimits, MAX_FILE_BYTES, type FileLike } from '@/import/read-files'
 import { isKeyValue, isWritableValue, normalizeSolfegeKey, readHeader } from '@/music/light'
 
@@ -724,13 +725,6 @@ export function parseSetlistHelperHtml(
     rows,
     truncatedCount,
   }
-}
-
-export function isSetlistHelperFilename(name: string): 'csv' | 'html' | null {
-  const lower = name.toLowerCase()
-  if (lower.endsWith('.csv')) return 'csv'
-  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html'
-  return null
 }
 
 export async function parseSetlistHelperFile(

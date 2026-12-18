@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { HardDriveDownload } from '@lucide/vue'
-import { computed, ref, useTemplateRef } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 
-import { useBackupExport } from '@/backup/use-backup-export'
+import { backupErrorCopy, useBackupExport } from '@/backup/use-backup-export'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import { Button } from '@/components/ui/button'
@@ -22,7 +22,7 @@ const library = useLibraryStore()
 const readiness = useReadinessStore()
 const lastExported = usePreference('backup.lastExportedAt')
 const restoring = ref(false)
-const restoredAnnouncement = ref<string | null>(null)
+const restored = ref<'ordinary' | 'with-evidence' | null>(null)
 const exportPanel = useTemplateRef<{ reset: () => void }>('exportPanel')
 
 const { ownerKey, partial, prepareBackup, onBackupHanded, resetCoverage } = useBackupExport()
@@ -33,22 +33,24 @@ const lastBackupLine = computed(() => {
   return format('backup.lastBackup', { date: formatDateTime(timestamp) })
 })
 
-function backupErrorCopy(error: unknown): string {
-  if (
-    error !== null &&
-    typeof error === 'object' &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'draftTooLarge'
-  ) {
-    return t('backup.error.draftTooLarge')
-  }
-  return t('backup.creationFailed')
-}
+watch(
+  ownerKey,
+  () => {
+    restored.value = null
+  },
+  { flush: 'sync' },
+)
+const restoredAnnouncement = computed(() => {
+  if (!restored.value) return null
+  return restored.value === 'with-evidence'
+    ? `${t('backup.restored')} ${t('sync.retained.label')}`
+    : t('backup.restored')
+})
 
-function onRestored(): void {
+function onRestored(withEvidence: boolean): void {
   resetCoverage()
   exportPanel.value?.reset()
-  restoredAnnouncement.value = t('backup.restored')
+  restored.value = withEvidence ? 'with-evidence' : 'ordinary'
 }
 </script>
 
@@ -99,7 +101,7 @@ function onRestored(): void {
             @click="
               () => {
                 if (readiness.resuming) return
-                restoredAnnouncement = null
+                restored = null
                 restoring = true
               }
             "

@@ -13,3 +13,14 @@ export const DEVICE_SCHEMA: readonly SchemaVersion[] = [
     },
   },
 ]
+
+export const FRESH_DEVICE_SCHEMA: readonly SchemaVersion[] = [
+  ...DEVICE_SCHEMA,
+  {
+    version: 2,
+    stores: { ...DEVICE_SCHEMA[0]?.stores, enrollmentPages: 'id, libraryId, [libraryId+after]' },
+    upgrade() {
+      throw new Error('Existing registry cannot enter a fresh installation')
+    },
+  },
+]

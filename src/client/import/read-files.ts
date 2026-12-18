@@ -6,6 +6,7 @@ import {
 } from '../../shared/charts-manifest'
 import { LIMITS } from '../../shared/limits'
 
+import { isSetlistHelperFilename, scanHint } from './file-types'
 import { splitMultiSong } from './split'
 
 /**
@@ -39,6 +40,7 @@ export const IMPORT_ZIP_MAX_EXPANDED_BYTES = 20 * 1024 * 1024
 
 export type RejectReason =
   | 'type'
+  | 'setlistHelper'
   | 'unreadable'
   | 'tooLarge'
   | 'empty'
@@ -92,6 +94,19 @@ export function extensionOf(name: string): ImportExtension | null {
 
 export function isZipFile(name: string): boolean {
   return name.toLowerCase().endsWith('.zip')
+}
+
+/** Only route loose picks. Archive members and all validation stay with their original readers. */
+export function splitPicks(files: FileList | null, source: 'files' | 'scan') {
+  const charts: File[] = []
+  const scans: File[] = []
+  for (const file of files ?? []) {
+    const name = file.name
+    if (isZipFile(name) || extensionOf(name) || isSetlistHelperFilename(name)) charts.push(file)
+    else if (source === 'scan' || scanHint(file)) scans.push(file)
+    else charts.push(file)
+  }
+  return { charts, scans }
 }
 
 /** True for macOS / Windows OS metadata files inside ZIPs that should be ignored silently. */
@@ -742,7 +757,7 @@ export async function readFiles(
     const extension = extensionOf(file.name)
     if (extension === null) {
       processed += 1
-      pushLooseRejection(file.name, 'type')
+      pushLooseRejection(file.name, isSetlistHelperFilename(file.name) ? 'setlistHelper' : 'type')
       continue
     }
     // Checked before reading, so a huge file is never loaded.

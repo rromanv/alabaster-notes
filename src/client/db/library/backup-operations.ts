@@ -1,15 +1,26 @@
-import type { BackupRestoreCommitPlan, PlannedDelete, PlannedEntityRevCheck } from '@/backup/plan'
+import type { Dexie } from 'dexie'
+
+import {
+  reviewedRestore,
+  type BackupRestoreCommitPlan,
+  type PlannedDelete,
+  type PlannedEntityRevCheck,
+} from '@/backup/plan'
+import { remapEvidence } from '@/backup/evidence'
+import { applyPresence } from '@/backup/schema'
 import { utf8Bytes } from '@/bootstrap/snapshot'
 
 import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityType } from '../../../shared/entities'
 import { libraryTables, type SongRecord } from '../records'
 
-import { ACCOUNT_LOCK } from './access'
+import { commitRecovery } from './recovery'
+import { isReplica, pinSurvivors, queueRestore, replicaOwner, type ReplicaEdit } from './commands'
+import { readBackupRestoreSnapshot } from './live'
 import type { WriteDeps } from './operations'
 import { entityKey, ownsRecord, readEditableWork, requireEnrollment } from './ownership'
 import { BACKUP_PREFERENCE_KEYS, PREFERENCE_SCHEMAS } from './preferences'
 import { bodyOf, localRevOf, recordOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
-import { checkIdentity, failureOf, writeQueuedEdit, type WriteResult } from './writes'
+import { failureOf, writeQueuedEdit, type WriteResult } from './writes'
 
 class RestoreChanged extends Error {
   override readonly name = 'Changed'
@@ -81,21 +92,42 @@ function verifyTombstoned<T extends { readonly deletedAt: number | null }>(
  */
 export async function restoreBackup(
   deps: WriteDeps,
-  plan: BackupRestoreCommitPlan,
+  reviewed: BackupRestoreCommitPlan,
 ): Promise<RestoreResult> {
   const now = (deps.now ?? Date.now)()
   const newId = deps.newId ?? (() => crypto.randomUUID())
 
-  const work = async (): Promise<WriteResult<void>> => {
-    const db = await checkIdentity(deps.access, deps.session)
+  const work = async (db: Dexie): Promise<WriteResult<void>> => {
     const tables = libraryTables(db)
     const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
+    const fresh = isReplica(db)
+    const edits: ReplicaEdit[] = []
 
     await db.transaction(
       'rw',
-      [...entityTables, tables.outbox, tables.preferences, tables.conflicts, tables.meta],
+      fresh
+        ? db.tables
+        : [...entityTables, tables.outbox, tables.preferences, tables.conflicts, tables.meta],
       async (transaction) => {
         await requireEnrollment(db, deps.session)
+        const plan = fresh
+          ? reviewedRestore(reviewed, await readBackupRestoreSnapshot(db, deps.session))
+          : reviewed
+        if (!plan || deps.access.library()?.db !== db) throw new RestoreChanged('Preview changed')
+        if (plan.tagBlocked) throw new PendingChild('Pending tag or association')
+        if ((plan.additiveOnly && plan.mode === 'replace') || (plan.evidence && !fresh))
+          throw new RestoreInvalid('Unsupported recovery target')
+        if (plan.evidence?.length) {
+          const records = remapEvidence(plan.evidence)
+          const group = crypto.randomUUID()
+          await db.table('archiveEvidence').add({
+            id: group,
+            group,
+            libraryId: deps.session.libraryId,
+            owner: await replicaOwner(db, deps.session),
+            records,
+          })
+        }
         // 1. Read current state of all 6 entity tables inside the transaction.
         const [songsAll, arrsAll, setlistsAll, entriesAll, tagsAll, songTagsAll] =
           await Promise.all([
@@ -267,8 +299,10 @@ export async function restoreBackup(
         if (plan.mode === 'replace' && editable.partialBackup !== pre.partialBackup) {
           throw new RestoreChanged('Backup coverage changed')
         }
-        if (editable.losesPrerequisite) throw new PendingChild('Pending child work')
+        if (!fresh && editable.losesPrerequisite) throw new PendingChild('Pending child work')
 
+        const presence = plan.presence
+        const activity = plan.activity
         async function commitEntity<T extends EntityType>(
           type: T,
           base: RecordOfType[T],
@@ -290,10 +324,11 @@ export async function restoreBackup(
             record = {
               ...song,
               touchRev: touchRevOf(song) + 1,
-              touchedAt:
-                kind === 'put' && preserveUpdatedAt !== undefined ? preserveUpdatedAt : now,
+              touchedAt: kind === 'put' ? (activity?.[base.id] ?? preserveUpdatedAt ?? now) : now,
             } as RecordOfType[T]
           }
+          const included = presence?.[base.id]
+          if (kind === 'put' && included) applyPresence(type, record, included)
           if (kind !== 'touch') {
             const body = bodyOf(type, record as never)
             const parsed = ENTITY_BODY_SCHEMAS[type].safeParse(body)
@@ -301,7 +336,16 @@ export async function restoreBackup(
               throw new RestoreInvalid(`${type} body`)
             }
           }
+          if (fresh && kind !== 'touch')
+            edits.push({
+              id: record.id,
+              type,
+              prior: await db.table<RecordOfType[T], string>(TABLE_OF[type]).get(record.id),
+              desired: record,
+              kind,
+            })
           await db.table(TABLE_OF[type]).put(record)
+          if (fresh) return
           if (kind === 'touch') return
           await writeQueuedEdit(tables, deps.session, editable, type, record, kind, now, newId)
         }
@@ -532,6 +576,10 @@ export async function restoreBackup(
           )
         }
 
+        if (fresh && edits.length) {
+          await pinSurvivors(db, deps.session, plan.survivors ?? [], edits, now, plan.mode)
+          await queueRestore(db, deps.session, edits, now)
+        }
         // 6. Write selected portable preferences atomically inside the SAME transaction (AM3; zero outbox).
         if (plan.preferences !== null) {
           for (const key of BACKUP_PREFERENCE_KEYS) {
@@ -557,10 +605,7 @@ export async function restoreBackup(
   }
 
   try {
-    const locks = deps.access.locks
-    return await (locks === undefined
-      ? work()
-      : locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work))
+    return await commitRecovery(deps, work)
   } catch (error: unknown) {
     const inner = (error as { inner?: unknown } | null)?.inner
     if (error instanceof PendingChild || inner instanceof PendingChild) {

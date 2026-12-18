@@ -32,6 +32,7 @@ export interface AccountServices {
     shownFrom: string | null,
     shownLibrary: string | null,
     stillAsShown: () => Promise<boolean>,
+    token: string,
   ): Promise<SwitchOutcome>
   /** Destructive local device removal guarded by Web Locks and outbox-token verification. */
   removeLocalData(
@@ -54,6 +55,26 @@ export interface AccountServices {
 export const useAccountStore = defineStore('account', () => {
   const profile = ref<ProfileSummary | null>(null)
   const session = ref<Session>('unknown')
+  watch(
+    [() => profile.value?.userId, () => profile.value?.libraryId],
+    (_next, [oldUser, oldLibrary]) => {
+      if (oldUser !== undefined || oldLibrary !== undefined) resetSongListOrigin()
+    },
+    { flush: 'sync' },
+  )
+  // A background check can report the same expired session after every offline edit.
+  let authenticated = false
+  watch(
+    session,
+    (next) => {
+      if (next === 'signed-in') authenticated = true
+      if (next === 'signed-out' && authenticated) {
+        authenticated = false
+        resetSongListOrigin()
+      }
+    },
+    { flush: 'sync' },
+  )
   const bootstrap = ref<BootstrapState>('idle')
   const progress = ref<{ readonly received: number; readonly total: number } | null>(null)
   const mismatch = ref<Mismatch | null>(null)
@@ -84,6 +105,20 @@ export const useAccountStore = defineStore('account', () => {
   const focusedConflictId = ref<string | null>(null)
   /** Always-mounted global status announcement for completed conflict resolution (Neon R1 NB). */
   const syncAnnouncement = ref<string | null>(null)
+  let announcementGeneration = 0
+  watch(
+    [
+      () => profile.value?.userId,
+      () => profile.value?.libraryId,
+      () => bootstrap.value === 'occupied-unverified',
+    ],
+    () => {
+      announcementGeneration++
+      syncAnnouncement.value = null
+      closeConflictDialog()
+    },
+    { flush: 'sync' },
+  )
 
   let cooldownTimer: ReturnType<typeof setTimeout> | null = null
   let services: AccountServices | null = null
@@ -167,8 +202,9 @@ export const useAccountStore = defineStore('account', () => {
   function announceSync(message: string): void {
     // Clear first so consecutive resolutions with the same text reliably re-announce to screen readers.
     syncAnnouncement.value = null
+    const generation = ++announcementGeneration
     queueMicrotask(() => {
-      syncAnnouncement.value = message
+      if (generation === announcementGeneration) syncAnnouncement.value = message
     })
   }
 
@@ -183,6 +219,7 @@ export const useAccountStore = defineStore('account', () => {
     shownFrom: string | null,
     shownLibrary: string | null,
     stillAsShown: () => Promise<boolean>,
+    token: string,
   ): Promise<SwitchOutcome> {
     const outcome =
       (await services?.switchAccount(
@@ -191,6 +228,7 @@ export const useAccountStore = defineStore('account', () => {
         shownFrom,
         shownLibrary,
         stillAsShown,
+        token,
       )) ?? 'not-switched'
     if (outcome === 'switched') resetSongListOrigin()
     return outcome

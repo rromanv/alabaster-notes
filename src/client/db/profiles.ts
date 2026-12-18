@@ -2,7 +2,9 @@ import type { Dexie } from 'dexie'
 import { z } from 'zod'
 
 import { IdSchema } from '../../shared/ids'
+import { canonicalJson } from '../../shared/lossless-json'
 import { activeUserIdRecord, deviceTables } from './records'
+import type { WriteGeneration } from './write-generation'
 
 /**
  * Enrollment records in the device registry (A3 PLAN.md §4.2). A profile is keyed by the server's
@@ -37,6 +39,27 @@ const PendingLibraryDeletionsRecord = z.object({
   libraryIds: z.array(IdSchema),
 })
 
+/** Unlike a display lookup, a malformed pointer must never authorize new enrollment. */
+export async function registryConsistent(db: Dexie): Promise<boolean> {
+  const { profiles, deviceState } = deviceTables(db)
+  return db.transaction('r', profiles, deviceState, async () => {
+    const [pointer, paused, pending, rows] = await Promise.all([
+      deviceState.get('activeUserId'),
+      deviceState.get('enrollmentPaused'),
+      deviceState.get('pendingLibraryDeletions'),
+      profiles.toArray(),
+    ])
+    if (paused !== undefined && !EnrollmentPausedRecord.safeParse(paused).success) return false
+    if (pending !== undefined && !PendingLibraryDeletionsRecord.safeParse(pending).success)
+      return false
+    if (rows.some((row) => !ProfileSchema.safeParse(row).success)) return false
+    if (pointer === undefined) return rows.length === 0
+    const parsed = activeUserIdRecord.safeParse(pointer)
+    if (!parsed.success) return false
+    return parsed.data.userId === null || rows.some((row) => row.userId === parsed.data.userId)
+  })
+}
+
 export async function readActiveUserId(db: Dexie): Promise<string | null> {
   const raw: unknown = await deviceTables(db).deviceState.get('activeUserId')
   const parsed = activeUserIdRecord.safeParse(raw)
@@ -59,13 +82,46 @@ export async function readPendingLibraryDeletions(db: Dexie): Promise<string[]> 
   return parsed.success ? parsed.data.libraryIds : []
 }
 
-export async function removePendingLibraryDeletion(db: Dexie, libraryId: string): Promise<void> {
-  const { deviceState } = deviceTables(db)
-  await db.transaction('rw', deviceState, async () => {
+const removalKey = (libraryId: string) => `removal:${libraryId}`
+const RemovalIntentSchema = z.strictObject({
+  key: z.string(),
+  id: z.uuid(),
+  libraryId: IdSchema,
+  userId: IdSchema,
+  deviceId: IdSchema,
+  generation: z.strictObject({ incarnation: z.uuid(), sequence: Time }).nullable(),
+})
+export type RemovalIntent = z.infer<typeof RemovalIntentSchema>
+
+export async function readRemovalIntent(
+  db: Dexie,
+  libraryId: string,
+): Promise<RemovalIntent | null> {
+  const row = RemovalIntentSchema.safeParse(
+    await deviceTables(db).deviceState.get(removalKey(libraryId)),
+  )
+  return row.success && row.data.libraryId === libraryId ? row.data : null
+}
+
+export async function removePendingLibraryDeletion(
+  db: Dexie,
+  intent: RemovalIntent,
+): Promise<boolean> {
+  const { libraryId } = intent
+  const { deviceState, profiles } = deviceTables(db)
+  return db.transaction('rw', deviceState, profiles, async () => {
+    if (
+      !(await registryConsistent(db)) ||
+      (await readAllProfileLibraryIds(db)).has(libraryId) ||
+      (await readRemovalIntent(db, libraryId))?.id !== intent.id
+    )
+      return false
     const current = await readPendingLibraryDeletions(db)
     const next = current.filter((id) => id !== libraryId)
-    if (next.length === current.length) return
+    if (next.length === current.length) return false
+    await deviceState.delete(removalKey(libraryId))
     await deviceState.put({ key: 'pendingLibraryDeletions', libraryIds: next })
+    return true
   })
 }
 
@@ -76,25 +132,45 @@ export async function removePendingLibraryDeletion(db: Dexie, libraryId: string)
  */
 export async function commitRemovalIntent(
   db: Dexie,
-  expectedUserId: string,
-  expectedLibraryId: string,
-): Promise<boolean> {
+  expected: Profile,
+  generation: WriteGeneration | null,
+  valid: () => boolean,
+): Promise<RemovalIntent | null> {
+  const { userId: expectedUserId, libraryId: expectedLibraryId, deviceId } = expected
+  const intent = RemovalIntentSchema.parse({
+    key: removalKey(expectedLibraryId),
+    id: crypto.randomUUID(),
+    libraryId: expectedLibraryId,
+    userId: expectedUserId,
+    deviceId,
+    generation,
+  })
   const { profiles, deviceState } = deviceTables(db)
   return db.transaction('rw', profiles, deviceState, async () => {
-    if ((await readActiveUserId(db)) !== expectedUserId) return false
+    if (!(await registryConsistent(db))) return null
+    if ((await readActiveUserId(db)) !== expectedUserId) return null
     const active = await readProfile(db, expectedUserId)
-    if (active?.libraryId !== expectedLibraryId) return false
+    const pending = await readPendingLibraryDeletions(db)
+    if (
+      active?.libraryId !== expectedLibraryId ||
+      active.deviceId !== deviceId ||
+      active.enrolledAt !== expected.enrolledAt ||
+      active.deviceRegisteredAt !== expected.deviceRegisteredAt ||
+      pending.includes(expectedLibraryId) ||
+      (await deviceState.get(intent.key)) ||
+      !valid()
+    )
+      return null
+    await deviceState.add(intent)
     await profiles.delete(expectedUserId)
     await deviceState.put({ key: 'activeUserId', userId: null })
     await deviceState.put({ key: 'enrollmentPaused', paused: true })
-    const pending = await readPendingLibraryDeletions(db)
-    if (!pending.includes(expectedLibraryId)) {
-      await deviceState.put({
-        key: 'pendingLibraryDeletions',
-        libraryIds: [...pending, expectedLibraryId],
-      })
-    }
-    return true
+    await deviceState.put({
+      key: 'pendingLibraryDeletions',
+      libraryIds: [...pending, expectedLibraryId],
+    })
+    if (!valid()) throw new Error('Removal consent changed')
+    return intent
   })
 }
 
@@ -131,14 +207,29 @@ export async function activateProfile(
   db: Dexie,
   profile: Profile,
   expectedActive?: string | null,
+  reviewed?: { outgoing: Profile | null; destination: Profile | null; valid: () => boolean },
 ): Promise<boolean> {
   const { profiles, deviceState } = deviceTables(db)
   return db.transaction('rw', profiles, deviceState, async () => {
+    if (!(await registryConsistent(db))) return false
+    if (await deviceState.get(removalKey(profile.libraryId))) return false
     if (expectedActive !== undefined && (await readActiveUserId(db)) !== expectedActive) {
       return false
     }
     const pending = await readPendingLibraryDeletions(db)
     if (pending.includes(profile.libraryId)) return false
+    if (reviewed) {
+      // The pointer alone cannot detect re-enrollment under the same user ID,
+      // or a destination which appeared after the empty check.
+      const current = await readActiveProfile(db)
+      const destination = await readProfile(db, profile.userId)
+      if (
+        canonicalJson(current) !== canonicalJson(reviewed.outgoing) ||
+        canonicalJson(destination) !== canonicalJson(reviewed.destination) ||
+        !reviewed.valid()
+      )
+        return false
+    }
     await profiles.put(ProfileSchema.parse(profile))
     await deviceState.put({ key: 'activeUserId', userId: profile.userId })
     await deviceState.put({ key: 'enrollmentPaused', paused: false })

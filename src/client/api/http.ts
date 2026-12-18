@@ -1,6 +1,7 @@
 import type { z } from 'zod'
 
 import { ErrorEnvelopeSchema, type ErrorCode } from '../../shared/errors'
+import { canonicalJson, parsePortableJson } from '../../shared/lossless-json'
 
 /**
  * The app's only network calls (A3 PLAN.md §4.1). Same-origin, `redirect: 'manual'` (so an Access
@@ -33,6 +34,7 @@ export interface HttpDeps {
 }
 
 export interface RequestOptions {
+  readonly portable?: boolean
   readonly method?: 'GET' | 'POST'
   readonly body?: unknown
   readonly signal?: AbortSignal
@@ -60,8 +62,32 @@ function isJson(response: Pick<Response, 'headers'>): boolean {
  * fails to arrive (a dropped connection, the timeout) rejects, so it is classified like a request
  * that produced no response (rules 1–3), never as invalid data.
  */
-async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response, portable = false): Promise<unknown> {
   if (!isJson(response)) return undefined
+  if (portable) {
+    const reader = response.body?.getReader()
+    if (!reader) return undefined
+    const bytes = new Uint8Array(512_000)
+    let offset = 0
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      if (offset + chunk.value.length > bytes.length) {
+        await reader.cancel()
+        return undefined
+      }
+      bytes.set(chunk.value, offset)
+      offset += chunk.value.length
+    }
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+        bytes.subarray(0, offset),
+      )
+      return parsePortableJson(text, bytes.length)
+    } catch {
+      return undefined
+    }
+  }
   const text = await response.text()
   try {
     return JSON.parse(text) as unknown
@@ -80,6 +106,7 @@ async function classifyResponse<T>(
   response: Response,
   schema: z.ZodType<T>,
   now: number,
+  portable = false,
 ): Promise<ApiOutcome<T>> {
   const { status } = response
   if (response.type === 'opaqueredirect' || (status >= 300 && status < 400)) {
@@ -94,7 +121,7 @@ async function classifyResponse<T>(
   if (status >= 500) return { kind: 'server-error' }
   if (status >= 200 && status < 300) {
     if (!isJson(response)) return { kind: 'auth-required' }
-    const parsed = schema.safeParse(await readJson(response))
+    const parsed = schema.safeParse(await readJson(response, portable))
     return parsed.success ? { kind: 'ok', data: parsed.data } : { kind: 'invalid' }
   }
   // Status wins over body shape (rule 8): a 401 is sign-in even if its body fails to arrive.
@@ -150,10 +177,12 @@ export async function apiRequest<T>(
       redirect: 'manual',
       cache: 'no-store',
       headers,
-      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+      ...(options.body === undefined
+        ? {}
+        : { body: options.portable ? canonicalJson(options.body) : JSON.stringify(options.body) }),
       signal: AbortSignal.any(signals),
     })
-    return await classifyResponse(response, schema, deps.now())
+    return await classifyResponse(response, schema, deps.now(), options.portable)
   } catch {
     return classifyFailure(options.signal?.aborted === true, deps.online())
   } finally {

@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import LiveRegion from '@/components/LiveRegion.vue'
+import ProtectedVersions from './ProtectedVersions.vue'
 import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -89,8 +90,12 @@ const statusLine = computed<string | null>(() => {
     case 'auth-required':
       return t('sync.authRequired')
     case 'conflict':
-      return conflictSummaryCopy(openConflicts.value, library.songsById, setlistsById.value)
-        .headline
+      return conflictSummaryCopy(
+        openConflicts.value,
+        library.songsById,
+        setlistsById.value,
+        library.syncSummary?.openConflictSnapshots,
+      ).headline
     case 'syncing':
       return t('sync.syncing')
     case 'paused':
@@ -275,6 +280,13 @@ async function confirmDiscard(): Promise<void> {
           />
           <span>{{ statusLine }}</span>
         </p>
+        <p
+          v-if="library.syncSummary?.resolutionPending"
+          class="text-sm leading-relaxed"
+          data-testid="resolution-pending"
+        >
+          {{ t('sync.resolution.pending') }}
+        </p>
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <p
             v-if="status.kind !== 'idle' || account.lastSyncedAt !== null"
@@ -336,6 +348,11 @@ async function confirmDiscard(): Promise<void> {
         </Button>
       </div>
 
+      <ProtectedVersions
+        v-if="library.syncSummary?.reviewToken"
+        :token="library.syncSummary.reviewToken"
+        :blocked="storageBlocked"
+      />
       <div
         v-if="rejectedItems.length > 0"
         class="flex flex-col gap-2 p-4"

@@ -692,7 +692,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
     }
   })
 
-  it('rejects setlist bundles, unsupported schemaVersion > 1, zip-slip, smuggled files & body-overflowing drafts cleanly', async () => {
+  it('rejects setlist bundles, unsupported schemaVersion > 2, zip-slip, smuggled files & body-overflowing drafts cleanly', async () => {
     const setlistZip = await buildHardenedZipBlob([
       { name: 'setlist.json', text: JSON.stringify({ format: 'alabaster-setlist', version: 1 }) },
     ])
@@ -704,7 +704,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
     const futureZip = await buildHardenedZipBlob([
       {
         name: 'backup.json',
-        text: JSON.stringify({ format: BACKUP_FORMAT, schemaVersion: 2 }),
+        text: JSON.stringify({ format: BACKUP_FORMAT, schemaVersion: 3 }),
       },
     ])
     await expect(parseBackupBytes(await blobBytes(futureZip))).rejects.toMatchObject({

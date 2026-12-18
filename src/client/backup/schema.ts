@@ -306,7 +306,27 @@ export type BackupUnresolvedEdit = z.infer<typeof BackupUnresolvedEditSchema>
 export type BackupOpenConflict = z.infer<typeof BackupOpenConflictSchema>
 export type BackupManifest = z.infer<typeof BackupManifestSchema>
 
+/** V1 uses null/false defaults. V2 distinguishes omitted fields from those
+ * defaults. Keep this information through alias allocation and reviewed writes. */
+export const optionalFields = {
+  song: ['alternateTitle', 'notes', 'sourceReference'],
+  setlist: ['date', 'notes', 'isArchived'],
+  setlistEntry: ['notes', 'arrangementName', 'songTitle'],
+} as const
+export type FieldPresence = Readonly<Record<string, readonly string[]>>
+
+export function applyPresence(type: string, body: object, included: readonly string[]) {
+  if (type !== 'song' && type !== 'setlist' && type !== 'setlistEntry') return
+  for (const key of optionalFields[type]) {
+    if (!included.includes(key)) Reflect.deleteProperty(body, key)
+    else if (!Object.hasOwn(body, key)) Reflect.set(body, key, null)
+  }
+}
+
 export interface ParsedBackup {
+  readonly presence?: FieldPresence
+  readonly activity?: Readonly<Record<string, number>>
+  readonly recovery?: readonly import('./evidence').Evidence[]
   readonly manifest: BackupManifest
   /** Validated UTF-8 ChordPro source text keyed by `arrangement.id`. */
   readonly chartsByArrangementId: ReadonlyMap<string, string>

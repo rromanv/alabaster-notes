@@ -843,7 +843,10 @@ describe('AccountRuntime accounts and tabs', () => {
     expect(tab.state.profile?.userId).toBe(ALICE.id)
     expect(tab.state.outbox).toBe(1)
     // Asked again with the right count, it switches.
-    expect(await tab.runtime.switchAccount(BOB.id, 1)).toBe('switched')
+    const consent = must(await tab.runtime.readCurrentOutboxToken())
+    expect(
+      await tab.runtime.switchAccount(BOB.id, 1, ALICE.id, ALICE.library, undefined, consent.token),
+    ).toBe('switched')
     expect(tab.state.profile?.userId).toBe(BOB.id)
     close(tab)
   })

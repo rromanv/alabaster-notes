@@ -1,7 +1,11 @@
-import { shallowRef } from 'vue'
+import { shallowRef, toRaw, watch } from 'vue'
 
 import type { UnresolvedDraftInput } from '@/backup/archive'
+import type { FormInput } from '@/backup/forms'
 import type { LibrarySession } from '@/db/library/access'
+import type { ReplicaOwner } from '@/db/library/commands'
+import type { WriteDeps } from '@/db/library/operations'
+import type { FormCapture } from './form-origin'
 
 export interface EditorDraftSnapshot {
   readonly owner: LibrarySession
@@ -9,6 +13,9 @@ export interface EditorDraftSnapshot {
   readonly songId: string
   readonly songTitle: string
   readonly arrangementId: string | null
+  readonly arrangementName?: string | null
+  readonly baseText?: string | null
+  readonly baseRev?: number | null
   readonly text: string
 }
 
@@ -44,7 +51,13 @@ export interface OpenEditor {
 }
 
 const editors = new Set<OpenEditor>()
-const dirtyForms = new Set<() => boolean>()
+interface DirtyForm {
+  isDirty: () => boolean
+  capture?: () => FormCapture | null
+}
+const dirtyForms = new Set<DirtyForm>()
+let draftGeneration = 0
+let editorGeneration = 0
 /** What a confirmed switch may let go of: each open editor as the warning showed it (Sol R7). */
 let consent: ReadonlyMap<OpenEditor, string> | null = null
 /** Whether an Update Ready refresh hold is active (separate from switch consent, C1 AM2). */
@@ -77,22 +90,63 @@ export function isPageSuspended(): boolean {
 
 export function registerEditor(editor: OpenEditor): () => void {
   editors.add(editor)
+  editorGeneration++
   // A chart opened while a confirmed switch or update hold runs is read-only too (Sol R2, C1 AM2).
   if (anyHoldActive()) editor.setInert(true)
-  return () => editors.delete(editor)
+  return () => {
+    if (editors.delete(editor)) editorGeneration++
+  }
 }
 
-/** Registers an editable form's dirty-state predicate so Refresh never drops unsaved form input. */
-export function registerDirtyForm(isDirty: () => boolean): () => void {
-  dirtyForms.add(isDirty)
-  return () => dirtyForms.delete(isDirty)
+/** Synchronous observation catches edits and reverts in one tick. Only a counter,
+ * never the draft itself, enters a destructive consent token. */
+export function registerDirtyForm(
+  isDirty: () => boolean,
+  content: () => unknown = isDirty,
+  capture?: () => FormCapture | null,
+): () => void {
+  const registration = { isDirty, capture }
+  dirtyForms.add(registration)
+  if (isDirty()) draftGeneration++
+  const stop = watch(
+    () => (isDirty() ? content() : null),
+    () => {
+      draftGeneration++
+    },
+    { deep: true, flush: 'sync' },
+  )
+  return () => {
+    stop()
+    if (dirtyForms.delete(registration) && isDirty()) draftGeneration++
+  }
 }
 
 export function hasDirtyForms(): boolean {
-  for (const check of dirtyForms) {
-    if (check()) return true
+  for (const form of dirtyForms) {
+    if (form.isDirty()) return true
   }
   return false
+}
+
+export async function snapshotDirtyForms(deps: WriteDeps, owner: ReplicaOwner) {
+  const generation = draftGeneration
+  const captures: FormCapture[] = []
+  for (const registration of dirtyForms) {
+    if (!registration.isDirty()) continue
+    const capture = registration.capture?.()
+    if (!capture) return null
+    captures.push(capture)
+  }
+  for (const owns of new Set(captures.map((capture) => capture.owns))) {
+    if (!(await owns(deps, owner)) || draftGeneration !== generation) return null
+  }
+  const forms: FormInput[] = []
+  for (const capture of captures) {
+    const form = capture.read()
+    if (!form) return null
+    forms.push(form)
+  }
+  return generation === draftGeneration ? forms : null
 }
 
 /** True when any unrestored draft sits only in memory (C1 AM2); exposes zero owner/content data. */
@@ -120,7 +174,7 @@ export function generations(): number[] {
  * chart can come to need the warning with nothing typed, as when another window deletes it (Sol R6).
  */
 export function checkpoint(): string {
-  return JSON.stringify([...editors].map(stateOf))
+  return JSON.stringify([editorGeneration, draftGeneration, [...editors].map(stateOf)])
 }
 
 export interface ConfirmedSwitch {
@@ -148,6 +202,7 @@ export function confirmedSwitchRunning(): boolean {
 export function beginConfirmedSwitch(): ConfirmedSwitch | null {
   if (anyHoldActive()) return null
   const shown = new Map([...editors].map((editor) => [editor, stateOf(editor)]))
+  const drafts = draftGeneration
   consent = shown
   running.value = true
   for (const editor of editors) editor.setInert(true)
@@ -161,6 +216,7 @@ export function beginConfirmedSwitch(): ConfirmedSwitch | null {
       }
     },
     async stillAsShown() {
+      if (drafts !== draftGeneration || consent !== shown) return false
       for (const editor of editors) {
         const seen = shown.get(editor)
         // A chart opened meanwhile was never shown: it may go only with nothing at risk in it.
@@ -169,7 +225,14 @@ export function beginConfirmedSwitch(): ConfirmedSwitch | null {
       // A chart with nothing at risk may have been deleted or replaced elsewhere since.
       const clean = [...editors].filter((editor) => editor.risk() === null)
       const stored = await Promise.all(clean.map((editor) => editor.stored().catch(() => false)))
-      return stored.every(Boolean)
+      return (
+        stored.every(Boolean) &&
+        drafts === draftGeneration &&
+        consent === shown &&
+        [...editors].every((editor) =>
+          shown.has(editor) ? shown.get(editor) === stateOf(editor) : editor.risk() === null,
+        )
+      )
     },
   }
 }
@@ -217,6 +280,7 @@ export interface Recovery {
   readonly title: string
   /** `null`: the song had no chart yet. */
   readonly arrangementId: string | null
+  readonly arrangementName?: string | null
   /** The `localRev` and text the unsaved text was based on (§18 AM1). */
   readonly baseRev: number | null
   readonly baseText: string | null
@@ -227,6 +291,7 @@ const recoveries = new Map<string, Recovery[]>()
 const recoveryListeners = new Set<() => void>()
 
 function notifyRecoveries(): void {
+  draftGeneration++
   for (const listener of recoveryListeners) listener()
 }
 
@@ -278,6 +343,9 @@ export function snapshotUnresolvedDrafts(owner: LibrarySession): UnresolvedDraft
         songId: snap.songId,
         songTitle: snap.songTitle,
         arrangementId: snap.arrangementId,
+        arrangementName: snap.arrangementName ?? null,
+        baseRev: snap.baseRev ?? null,
+        baseText: snap.baseText ?? null,
         text: snap.text,
       })
     }
@@ -288,6 +356,9 @@ export function snapshotUnresolvedDrafts(owner: LibrarySession): UnresolvedDraft
       songId: rec.songId,
       songTitle: rec.title,
       arrangementId: rec.arrangementId,
+      arrangementName: rec.arrangementName ?? null,
+      baseRev: rec.baseRev,
+      baseText: rec.baseText,
       text: rec.text,
     })
   }
@@ -318,15 +389,8 @@ export function forgetOwner(owner: LibrarySession): void {
 export function keep(recovery: Recovery): void {
   const key = keyOf(recovery.owner, recovery.songId, recovery.arrangementId)
   const list = recoveries.get(key) ?? []
-  const next = list.filter(
-    (entry) =>
-      !(
-        entry.text === recovery.text &&
-        entry.baseRev === recovery.baseRev &&
-        entry.baseText === recovery.baseText
-      ),
-  )
-  next.unshift(recovery)
+  const next = list.filter((entry) => toRaw(entry) !== toRaw(recovery))
+  next.unshift(toRaw(recovery))
   recoveries.set(key, next)
   notifyRecoveries()
 }
@@ -400,18 +464,9 @@ export function forget(recovery: Recovery): void {
   const key = keyOf(recovery.owner, recovery.songId, recovery.arrangementId)
   const list = recoveries.get(key)
   if (list === undefined) return
-  const index = list.indexOf(recovery)
-  const next =
-    index >= 0
-      ? [...list.slice(0, index), ...list.slice(index + 1)]
-      : list.filter(
-          (entry) =>
-            !(
-              entry.text === recovery.text &&
-              entry.baseRev === recovery.baseRev &&
-              entry.baseText === recovery.baseText
-            ),
-        )
+  const index = list.indexOf(toRaw(recovery))
+  if (index < 0) return
+  const next = [...list.slice(0, index), ...list.slice(index + 1)]
   if (next.length === 0) recoveries.delete(key)
   else recoveries.set(key, next)
   notifyRecoveries()

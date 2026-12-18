@@ -300,7 +300,7 @@ test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, a
   await page.getByTestId('import-commit').click()
   await expect(page.getByTestId('import-done')).toBeVisible()
 
-  // Navigate to filtered Library (?q=Sanctuary), open Song, go through Edit Chart -> Done, then Back.
+  // Open a search result, go through Edit Chart -> Done, then Back.
   await page
     .getByRole('link', { name: t('nav.library') })
     .first()
@@ -331,7 +331,9 @@ test('E0-3 & E0-4: SongView header, Song Map jump, Edit Chart -> Done -> Back, a
   await page.getByTestId('editor-done').click()
   await expect(page.getByTestId('song-view')).toBeVisible()
   await page.getByTestId('song-back').click()
-  await expect(page).toHaveURL(/\/library\?q=Sanctuary/)
+  await expect(page).toHaveURL(`${proxy.origin}/library`)
+  await expect(page.getByTestId('library-search')).toHaveValue('Sanctuary')
+  await expect(page.getByTestId('song-row')).toHaveCount(1)
 
   // Light and Dark axe + 44x44 audits across Library, Song View, and Setlists.
   for (const colorScheme of ['light', 'dark'] as const) {

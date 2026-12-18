@@ -1,6 +1,7 @@
 import { onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 
 import { observe, readSongDetail, type Observer, type SongDetail } from '@/db/library/live'
+import { forgetMissingResult } from '@/router'
 import { useLibraryStore } from '@/stores/library'
 
 /**
@@ -17,10 +18,13 @@ export function useSongDetail(songId: Ref<string>): Ref<SongDetail | undefined> 
     detail.value = undefined
     const access = library.access()
     if (access === null || library.session === null) return
+    const id = songId.value
     observer = observe(
       () => access.library(),
-      readSongDetail(songId.value, library.session),
+      readSongDetail(id, library.session),
       (value) => {
+        // Only a completed read confirms deletion, including while editing or printing.
+        if (value.song === null) forgetMissingResult(id)
         detail.value = value
       },
       () => access.library()?.markUnavailable(),

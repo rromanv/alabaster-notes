@@ -61,6 +61,7 @@ export function ownsConflict(conflict: ConflictRecord, owner: LibrarySession): b
 export const entityKey = (type: string, id: string): string => `${type}:${id}`
 
 export function ownershipTables(db: Dexie) {
+  if (db.tables.some((table) => table.name === 'commands')) return db.tables
   const { meta, outbox, conflicts } = libraryTables(db)
   return [meta, outbox, conflicts, ...Object.values(TABLE_OF).map((name) => db.table(name))]
 }
@@ -216,6 +217,29 @@ export function isParentType(type: string): boolean {
   return type === 'song' || type === 'setlist' || type === 'tag'
 }
 
+/** A parent comparison may have no queued mutation. Pair each failed head at most once;
+ * pending successors are independent work even when they refer to the same record. */
+export function unsyncedWork(
+  rows: readonly OutboxEntry[],
+  conflicts: readonly ConflictRecord[],
+  isolated?: ReadonlySet<string>,
+): number {
+  const paired = new Set<string>()
+  let count = 0
+  for (const row of rows) {
+    const key = entityKey(row.entityType, row.entityId)
+    if (isolated?.has(key)) continue
+    count++
+    if (row.status === 'failed' && row.lastErrorCode === 'CONFLICT') paired.add(key)
+  }
+  for (const comparison of conflicts) {
+    if (comparison.status !== 'open') continue
+    const key = entityKey(comparison.entityType, comparison.entityId)
+    if (!isolated?.has(key) && !paired.delete(key)) count++
+  }
+  return count
+}
+
 /** Earlier clients could fail an operation as conflicted without a usable comparison. */
 export function strandedConflictKeys(
   rows: readonly OutboxEntry[],
@@ -256,6 +280,24 @@ async function wouldLosePrerequisite(
 ): Promise<boolean> {
   const creates = new Set<string>()
   const parents = new Set<string>()
+  const preserved = new Map<string, number>()
+  for (const row of rows) {
+    if (!isParentType(row.entityType) || row.seq === undefined) continue
+    const key = entityKey(row.entityType, row.entityId)
+    const tail = pending.get(key)
+    if (tail === undefined || row.seq >= tail || isolated.has(key) || !deleting.has(key)) continue
+    // Replacing an unsent tail does not remove an earlier attempted creation.
+    // An intervening delete, failure or malformed predecessor cannot prove that.
+    if (
+      row.attempts > 0 &&
+      row.status !== 'failed' &&
+      row.baseRevision === null &&
+      ownsEntry(row, owner) &&
+      MutationSchema.safeParse(row.mutation).data?.op === 'put'
+    )
+      preserved.set(key, row.seq)
+    else preserved.delete(key)
+  }
   for (const row of rows) {
     // The arrangement referenced by a setlist entry is not a server prerequisite.
     if (!isParentType(row.entityType) || row.baseRevision !== null) continue
@@ -291,7 +333,12 @@ async function wouldLosePrerequisite(
         typeof source === 'object' && source !== null
           ? (source as Record<string, unknown>)[field]
           : null
-      if (typeof id !== 'string' || id === '' || creates.has(entityKey(parent, id))) return true
+      if (typeof id !== 'string' || id === '') return true
+      const parentKey = entityKey(parent, id)
+      if (!creates.has(parentKey)) continue
+      const earlier = preserved.get(parentKey)
+      if (earlier === undefined || row.seq === undefined || earlier >= row.seq || isolated.has(key))
+        return true
     }
   }
   return false

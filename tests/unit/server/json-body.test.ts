@@ -33,6 +33,18 @@ function requestOf(
 const json = { 'Content-Type': 'application/json' }
 
 describe('readJsonBody', () => {
+  it('refuses duplicate decoded keys, unsafe wire numbers and malformed UTF-8 before v2 admission', async () => {
+    for (const body of [
+      '{"name":"a","\\u006eame":"b"}',
+      '{"count":1e309}',
+      Uint8Array.of(34, 255, 34),
+    ]) {
+      await expect(
+        readJsonBody(requestOf([body], json), z.unknown(), 64, true),
+      ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' })
+    }
+  })
+
   it('parses a valid body', async () => {
     await expect(readJsonBody(requestOf(['{"name":"Ñ"}'], json), Schema, 64)).resolves.toEqual({
       name: 'Ñ',

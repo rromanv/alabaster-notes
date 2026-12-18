@@ -31,7 +31,9 @@ import { INSTRUMENT_LABELS, INSTRUMENT_OPTIONS } from '@/library/instrument-opti
 import { NOTATION_OPTIONS, notationShortName } from '@/library/notation-options'
 import { usePreference } from '@/library/use-preference'
 import { useRouteHeading } from '@/library/use-route-heading'
-import { useSongDetail } from '@/library/use-song'
+import { observe, readOutput } from '@/db/library/live'
+import { forgetMissingResult } from '@/router'
+import { useLibraryStore } from '@/stores/library'
 import { isChunkLoadError } from '@/lib/chunk-error'
 import { cn } from '@/lib/utils'
 import type { ChartNotice } from '@/music'
@@ -61,7 +63,6 @@ import {
 } from '@/print/layout'
 import type { ChartParseCache } from '@/print/prepare'
 import { summarizeSetlistDuration } from '@/setlists/duration'
-import { useSetlistDetail } from '@/setlists/use-setlists'
 import { useReadinessStore } from '@/stores/readiness'
 
 type PrepareModule = typeof import('@/print/prepare')
@@ -74,8 +75,47 @@ const isSetlistRoute = computed(() => route.name === 'setlist-print')
 const songId = computed(() => (isSetlistRoute.value ? '' : String(route.params.songId ?? '')))
 const setlistId = computed(() => (isSetlistRoute.value ? String(route.params.setlistId ?? '') : ''))
 
-const songDetail = useSongDetail(songId)
-const setlistDetail = useSetlistDetail(setlistId)
+const library = useLibraryStore()
+const output = shallowRef<Awaited<ReturnType<typeof readOutput>>>()
+const songDetail = computed(() => output.value?.song)
+const setlistDetail = computed(() => output.value?.setlist ?? null)
+watch(
+  [
+    songId,
+    setlistId,
+    () => library.session,
+    () => readiness.resuming,
+    () => readiness.libraryStorage,
+  ],
+  (_, __, cleanup) => {
+    output.value = undefined
+    const deps = library.writeDeps()
+    if (!deps || readiness.resuming || readiness.libraryStorage !== null) return
+    const { access, session } = deps
+    const selection = isSetlistRoute.value
+      ? { setlistId: setlistId.value }
+      : { songId: songId.value }
+    const subscription = observe(
+      () => access.library(),
+      async (db) => {
+        if (access.library()?.db !== db) return null
+        return readOutput(access, session, selection)
+      },
+      (next) => {
+        if (next?.song?.song === null && selection.songId !== undefined)
+          forgetMissingResult(selection.songId)
+        output.value = next
+      },
+      () => {
+        output.value = null
+      },
+    )
+    cleanup(() => {
+      subscription.stop()
+    })
+  },
+  { immediate: true, flush: 'sync' },
+)
 
 const headingEl = useTemplateRef<HTMLElement>('headingEl')
 useRouteHeading(headingEl)
@@ -194,7 +234,7 @@ const activeArrangement = computed(() => {
   if (list.length === 0) return null
   if (selectedArrangementId.value !== null) {
     const matched = list.find((a) => a.id === selectedArrangementId.value)
-    if (matched !== undefined) return matched
+    return matched ?? null
   }
   return list[0] ?? null
 })
@@ -231,7 +271,12 @@ const preparedSingle = computed(() => {
 })
 
 const setlist = computed(() => setlistDetail.value?.setlist ?? null)
-const setlistEntries = computed(() => setlistDetail.value?.entries ?? [])
+const incomplete = computed(
+  () => output.value === null || (isSetlistRoute.value && setlistDetail.value?.incomplete === true),
+)
+const setlistEntries = computed(() =>
+  incomplete.value ? [] : (setlistDetail.value?.entries ?? []),
+)
 
 const setlistRuntimeLabel = computed(() =>
   formatSetlistRuntimeSummary(summarizeSetlistDuration(setlistEntries.value)),
@@ -562,8 +607,51 @@ const safariPrintHref = computed(() => {
 
 const safariLaunchHref = computed(() => toIosSafariHref(safariPrintHref.value))
 
+const paper = useTemplateRef<HTMLElement>('paper')
+let printing = false
+let verifying = false
+// A native menu print cannot wait for an IDB ownership read. Only the verified
+// toolbar action may expose the preview to the browser's print snapshot.
+function beforePrint() {
+  if (!printing && paper.value) {
+    paper.value.hidden = true
+    printError.value = t('print.unavailable')
+  }
+}
+function afterPrint() {
+  if (paper.value) paper.value.hidden = false
+}
+onMounted(() => {
+  window.addEventListener('beforeprint', beforePrint)
+  window.addEventListener('afterprint', afterPrint)
+})
+onUnmounted(() => {
+  window.removeEventListener('beforeprint', beforePrint)
+  window.removeEventListener('afterprint', afterPrint)
+})
+
+async function readyForOutput() {
+  const preview = output.value
+  if (!preview || verifying || !canPrint.value) return false
+  const url = safariPrintHref.value
+  const stillCurrent = () =>
+    !unmounted && preview === output.value && url === safariPrintHref.value && canPrint.value
+  verifying = true
+  try {
+    if ((await preview.verify().catch(() => false)) && stillCurrent()) return true
+    if (!unmounted) printError.value = t('print.unavailable')
+    return false
+  } finally {
+    verifying = false
+  }
+}
+
+async function openSafari() {
+  if (await readyForOutput()) window.location.assign(safariLaunchHref.value)
+}
+
 async function onSharePrintLink(): Promise<void> {
-  if (!canWebShare || !canPrint.value) return
+  if (!canWebShare || !(await readyForOutput())) return
   try {
     await navigator.share({
       title: pageTitle.value,
@@ -575,7 +663,7 @@ async function onSharePrintLink(): Promise<void> {
 }
 
 async function onCopyPrintLink(): Promise<void> {
-  if (!canPrint.value) return
+  if (!(await readyForOutput())) return
   try {
     await navigator.clipboard.writeText(safariPrintHref.value)
     if (unmounted) return
@@ -589,17 +677,20 @@ async function onCopyPrintLink(): Promise<void> {
   }
 }
 
-function onPrintNow(): void {
+async function onPrintNow(): Promise<void> {
   printError.value = null
-  if (!canPrint.value) return
+  if (!(await readyForOutput())) return
   if (typeof window === 'undefined' || typeof window.print !== 'function') {
     printError.value = t('print.unavailable')
     return
   }
   try {
+    printing = true
     window.print()
   } catch {
     printError.value = t('print.unavailable')
+  } finally {
+    printing = false
   }
 }
 </script>
@@ -645,6 +736,7 @@ function onPrintNow(): void {
               :href="safariLaunchHref"
               :class="cn(buttonVariants(), 'min-h-11 shrink-0 px-3 sm:px-4')"
               data-testid="print-open-safari"
+              @click.prevent="openSafari"
             >
               <ExternalLink class="size-4" aria-hidden="true" />
               <span>{{ t('print.action.openInSafari') }}</span>
@@ -1199,11 +1291,7 @@ function onPrintNow(): void {
 
       <!-- Loading state -->
       <div
-        v-if="
-          loadingEngine ||
-          (!isSetlistRoute && songDetail === undefined) ||
-          (isSetlistRoute && setlistDetail === null)
-        "
+        v-if="loadingEngine || output === undefined"
         class="flex items-center justify-center gap-2 rounded-xl border bg-card p-8 text-sm text-muted-foreground print:hidden"
         data-testid="print-loading"
       >
@@ -1237,6 +1325,14 @@ function onPrintNow(): void {
       </Alert>
 
       <!-- Not found / Empty states -->
+      <Alert
+        v-else-if="incomplete"
+        role="alert"
+        class="print:hidden"
+        data-testid="print-incomplete"
+      >
+        {{ t(isSetlistRoute ? 'print.incomplete' : 'print.unavailable') }}
+      </Alert>
       <div
         v-else-if="!isSetlistRoute && song === null"
         class="flex flex-col gap-3 rounded-xl border bg-card p-6 print:hidden"
@@ -1272,6 +1368,7 @@ function onPrintNow(): void {
       <!-- WYSIWYG Printable Paper Container -->
       <div
         v-else-if="hasPrintableContent"
+        ref="paper"
         class="mx-auto w-full max-w-[8.5in] rounded-xl border border-border p-4 sm:p-8"
         data-print-paper=""
         data-testid="print-paper"

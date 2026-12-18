@@ -3,14 +3,12 @@ import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from
 
 import {
   buildBackupRestorePlan,
-  previewBackupRestore,
   type BackupConflictStrategy,
   type BackupRestoreMode,
   type BackupRestoreOptions,
-  type BackupRestorePreview,
 } from '@/backup/plan'
 import type { ParsedBackup } from '@/backup/schema'
-import { useBackupExport } from '@/backup/use-backup-export'
+import { backupErrorCopy, useBackupExport } from '@/backup/use-backup-export'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
 import { Alert } from '@/components/ui/alert'
@@ -41,7 +39,7 @@ import { useReadinessStore } from '@/stores/readiness'
 const MAX_CONFLICT_ITEMS_SHOWN = 5
 
 const open = defineModel<boolean>('open', { required: true })
-const emit = defineEmits<{ restored: [] }>()
+const emit = defineEmits<{ restored: [withEvidence: boolean] }>()
 
 const { ownerKey, partial, prepareBackup, onBackupHanded, resetCoverage } = useBackupExport()
 const account = useAccountStore()
@@ -71,10 +69,11 @@ const options = computed<BackupRestoreOptions>(() => ({
   draftSuffix: t('backup.draftSuffix'),
 }))
 
-const preview = computed<BackupRestorePreview | null>(() => {
+const reviewed = computed(() => {
   if (parsed.value === null || snapshot.value === null) return null
-  return previewBackupRestore(parsed.value, snapshot.value, options.value)
+  return buildBackupRestorePlan(parsed.value, snapshot.value, options.value)
 })
+const preview = computed(() => reviewed.value?.preview ?? null)
 
 const formattedExportDate = computed(() => {
   const raw = preview.value?.exportedAt
@@ -118,6 +117,13 @@ const effectTotals = computed(() => {
 const visibleConflictItems = computed(() => {
   const all = preview.value?.conflicts.items ?? []
   return showAllConflicts.value ? all : all.slice(0, MAX_CONFLICT_ITEMS_SHOWN)
+})
+const noChanges = computed(() => {
+  const { added, updated, removed } = effectTotals.value
+  const plan = reviewed.value
+  return (
+    plan !== null && !added && !updated && !removed && !plan.preferences && !plan.evidence?.length
+  )
 })
 const totalConflictItems = computed(() => preview.value?.conflicts.items.length ?? 0)
 const hasOverflowConflicts = computed(() => totalConflictItems.value > MAX_CONFLICT_ITEMS_SHOWN)
@@ -182,18 +188,6 @@ function mapBackupError(error: unknown): string {
   return t('backup.restoreRejected')
 }
 
-function backupErrorCopy(error: unknown): string {
-  if (
-    error !== null &&
-    typeof error === 'object' &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'draftTooLarge'
-  ) {
-    return t('backup.error.draftTooLarge')
-  }
-  return t('backup.creationFailed')
-}
-
 async function readLocalSnapshot(gen: number): Promise<boolean> {
   const originOwner = ownerKey.value
   const deps = owner.deps()
@@ -250,6 +244,7 @@ async function onFileChange(event: Event): Promise<void> {
 
 function onModeChange(value: unknown): void {
   if (readiness.resuming) return
+  if (value === 'replace' && snapshot.value?.fresh && !parsed.value?.recovery) return
   if (value === 'merge' || value === 'replace') {
     mode.value = value
   }
@@ -274,15 +269,26 @@ async function onCommit(): Promise<void> {
   committing.value = true
   errorText.value = null
   try {
-    const plan = buildBackupRestorePlan(parsed.value, snapshot.value, options.value)
+    const plan = reviewed.value
+    if (!plan || plan.tagBlocked) return
+    if (noChanges.value) {
+      open.value = false
+      return
+    }
     const result = await restoreBackup(deps, plan)
     if (gen !== readGeneration) return
     if (result.kind === 'ok') {
-      emit('restored')
+      emit('restored', !!plan.evidence?.length)
       open.value = false
       return
     }
     if (result.kind === 'changed') {
+      if (result.reason !== 'pending-child') {
+        mode.value = 'merge'
+        conflictStrategy.value = 'keep-both'
+        restorePreferences.value = false
+        includeUnresolvedEdits.value = false
+      }
       if (await readLocalSnapshot(gen)) {
         errorText.value = t(
           result.reason === 'pending-child'
@@ -347,7 +353,7 @@ async function onCommit(): Promise<void> {
 
         <LiveRegion
           role="alert"
-          :text="errorText"
+          :text="errorText ?? (reviewed?.tagBlocked ? t('backup.restoreRejected') : null)"
           :class="
             errorText
               ? 'rounded-lg border border-destructive/50 bg-card p-3 text-sm leading-relaxed'
@@ -392,7 +398,11 @@ async function onCommit(): Promise<void> {
               <ToggleGroupItem value="merge" data-testid="backup-mode-merge">
                 {{ t('backup.restore.mode.merge') }}
               </ToggleGroupItem>
-              <ToggleGroupItem value="replace" data-testid="backup-mode-replace">
+              <ToggleGroupItem
+                v-if="!snapshot?.fresh || parsed?.recovery"
+                value="replace"
+                data-testid="backup-mode-replace"
+              >
                 {{ t('backup.restore.mode.replace') }}
               </ToggleGroupItem>
             </ToggleGroup>
@@ -578,14 +588,18 @@ async function onCommit(): Promise<void> {
         <Button
           v-if="preview !== null"
           :variant="isReplaceDestructive ? 'destructive' : 'default'"
-          :disabled="committing || reading || readiness.resuming"
+          :disabled="committing || reading || readiness.resuming || reviewed?.tagBlocked"
           :aria-busy="committing ? 'true' : undefined"
           data-testid="backup-restore-confirm"
           @click="onCommit"
         >
           <Spinner v-if="committing" />
           {{
-            isReplaceDestructive ? t('backup.restore.confirmReplace') : t('backup.restore.confirm')
+            noChanges
+              ? t('action.done')
+              : isReplaceDestructive
+                ? t('backup.restore.confirmReplace')
+                : t('backup.restore.confirm')
           }}
         </Button>
       </DialogFooter>

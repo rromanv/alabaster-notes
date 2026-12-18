@@ -13,6 +13,7 @@ import {
 } from 'vue'
 import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
 
+import type { SongFormInput } from '@/backup/forms'
 import LibraryGate from '@/components/LibraryGate.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ConfirmDialog from '@/components/library/ConfirmDialog.vue'
@@ -33,8 +34,10 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { documentTitle, documentTitleFor, format, t, type CopyKey } from '@/copy'
 import { createSong, updateSong } from '@/db/library/operations'
-import { localRevOf } from '@/db/library/records'
+import { canExportDraft } from '@/db/library/live'
+import { bodyOf, localRevOf } from '@/db/library/records'
 import type { WriteFailure } from '@/db/library/writes'
+import { formOrigin } from '@/editor/form-origin'
 import { registerDirtyForm } from '@/editor/unsaved'
 import { failureKey } from '@/library/messages'
 import { useSongDetail } from '@/library/use-song'
@@ -61,23 +64,7 @@ const isNew = computed(() => route.name === 'song-new')
 const songId = computed(() => String(route.params.songId ?? ''))
 const detail = useSongDetail(songId)
 
-interface FormState {
-  title: string
-  alternateTitle: string
-  language: string
-  notes: string
-  sourceReference: string
-  draft: boolean
-  tags: string[]
-  newTags: string
-  artists: string[]
-  composers: string[]
-  key: string
-  tempo: string
-  time: string
-  duration: string
-  copyright: string
-}
+type FormState = SongFormInput['entered']
 
 type SongField = Exclude<keyof FormState, 'newTags'>
 
@@ -112,6 +99,11 @@ const tokens = ref<{ song: number; arrangement: number | null; arrangementId: st
 const loaded = ref(false)
 /** The chart as it was when the form loaded, so Export a Copy works even after a deletion. */
 const loadedChart = ref('')
+const contributors = new Set<string>()
+const loadedArrangements = new Set<string>()
+const sources: SongFormInput['sources'] = []
+let originCheck: ReturnType<typeof formOrigin> = null
+let loadedSong = ''
 
 // Once loaded, the form belongs to the chart it loaded: if that chart goes, the form never moves
 // its edits onto another one (LIB-05, §17 AM10).
@@ -156,7 +148,44 @@ function adopt(state: FormState): void {
 }
 
 function takeTokens(): void {
-  const song = detail.value?.song
+  const current = detail.value
+  const song = current?.song
+  const selected = arrangement.value
+  if (originCheck && current && song) {
+    const tags: SongFormInput['sources'][number]['tags'] = []
+    for (const [index, tag] of current.tags.entries()) {
+      const link = current.tagLinks?.[index]
+      if (!link || link.tagId !== tag.id || link.songId !== song.id) {
+        originCheck = null
+        break
+      }
+      tags.push({
+        id: tag.id,
+        version: localRevOf(tag),
+        label: tag.label,
+        link: link.id,
+        linkVersion: localRevOf(link),
+      })
+    }
+    sources.push({
+      id: song.id,
+      version: localRevOf(song),
+      body: bodyOf('song', song),
+      tags,
+      arrangement: selected
+        ? {
+            id: selected.id,
+            version: localRevOf(selected),
+            name: selected.name,
+            text: selected.source,
+            ...(selected.createdAt === undefined ? {} : { createdAt: selected.createdAt }),
+          }
+        : null,
+    })
+  }
+  if (song) loadedSong = song.id
+  if (arrangement.value) loadedArrangements.add(arrangement.value.id)
+  for (const tag of detail.value?.tags ?? []) contributors.add(tag.id)
   tokens.value = {
     song: song === null || song === undefined ? 0 : localRevOf(song),
     arrangement: arrangement.value === null ? null : localRevOf(arrangement.value),
@@ -169,6 +198,7 @@ watch(
   [isNew, detail],
   () => {
     if (loaded.value) return
+    originCheck = formOrigin(owner.deps())
     if (isNew.value) {
       adopt(empty())
       loaded.value = true
@@ -496,7 +526,39 @@ function labelOf(field: SongField): string {
   return t(keys[field])
 }
 
+const exportError = ref(false)
+let exportRun = 0
+onScopeDispose(() => {
+  exportRun++
+})
 async function exportCopy(): Promise<void> {
+  const current = ++exportRun
+  exportError.value = false
+  const origin = owner.deps()
+  const stamp = JSON.stringify(form)
+  try {
+    if (!origin || readiness.resuming) throw new Error('Export unavailable')
+    await prepareCopy(async () => {
+      for (const id of loadedArrangements.size ? loadedArrangements : [null]) {
+        if (
+          !(await canExportDraft(origin.access, origin.session, loadedSong, id, [...contributors]))
+        )
+          return false
+      }
+      return (
+        current === exportRun &&
+        !readiness.resuming &&
+        owner.deps()?.session === origin.session &&
+        loadedSong === songId.value &&
+        stamp === JSON.stringify(form)
+      )
+    })
+  } catch {
+    if (current === exportRun) exportError.value = true
+  }
+}
+
+async function prepareCopy(verify: () => Promise<boolean>): Promise<void> {
   const [{ unsavedCopy }, { textFile, saveFile }, { sanitizeFilename }] = await Promise.all([
     import('@/export/unsaved'),
     import('@/export/download'),
@@ -510,13 +572,14 @@ async function exportCopy(): Promise<void> {
   fields.push({ label: labelOf('tags'), value: [...form.tags, ...newTagLabels()].join(', ') })
   if (form.draft) fields.push({ label: labelOf('draft'), value: t('song.draft') })
   // The chart with the form's chart changes applied, or as it was if that can't be done (AM6).
-  const base = arrangement.value?.source ?? loadedChart.value
+  const base = loadedChart.value
   const applied = updateDirectives(base, chartChanges())
   const chart = applied.ok ? applied.source : base
   const name = sanitizeFilename(
     form.title.trim() === '' ? t('name.untitled') : form.title,
     t('name.untitled'),
   )
+  if (!(await verify())) throw new Error('Export changed')
   saveFile(
     textFile(
       `${name}.txt`,
@@ -541,7 +604,35 @@ onBeforeRouteLeave((to) => {
 useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
   if (!leaving && dirty.value) event.preventDefault()
 })
-const unregisterDirtyForm = registerDirtyForm(() => !leaving && dirty.value)
+const unregisterDirtyForm = registerDirtyForm(
+  () => !leaving && dirty.value,
+  () => [
+    form,
+    initial.value,
+    tokens.value,
+    loadedChart.value,
+    frozen.value,
+    songId.value,
+    isNew.value,
+  ],
+  () =>
+    originCheck
+      ? {
+          owns: originCheck,
+          read: () => {
+            if (
+              !loaded.value ||
+              frozen.value ||
+              (isNew.value ? sources.length !== 0 : !sources.length || songId.value !== loadedSong)
+            )
+              return null
+            const latestChart = sources.findLast((source) => source.arrangement)?.arrangement
+            if (loadedChart.value !== (latestChart?.text ?? '')) return null
+            return { kind: 'song', sources, original: plain(initial.value), entered: plain(form) }
+          },
+        }
+      : null,
+)
 onScopeDispose(unregisterDirtyForm)
 
 function removeTag(label: string): void {
@@ -833,6 +924,7 @@ const failureLine = computed(() => {
 
         <div class="flex flex-col gap-3" data-testid="save-status" :data-state="status.kind">
           <LiveRegion role="alert" :text="failureLine" data-testid="save-failure" />
+          <LiveRegion role="alert" :text="exportError ? t('export.failed') : null" />
           <div v-if="deleted" class="flex flex-wrap gap-2" data-testid="deleted-elsewhere">
             <Button type="button" variant="outline" @click="exportCopy">{{
               t('action.exportCopy')

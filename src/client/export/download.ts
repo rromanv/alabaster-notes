@@ -7,6 +7,8 @@ export interface PreparedFile {
   readonly name: string
   readonly blob: Blob
   readonly partialBackup?: true
+  /** Prepared bytes may no longer be eligible by the time Save or Share is pressed. */
+  readonly verify?: () => Promise<boolean>
 }
 
 const TEXT = 'text/plain;charset=utf-8'

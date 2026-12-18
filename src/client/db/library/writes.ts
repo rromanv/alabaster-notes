@@ -5,12 +5,13 @@ import { utf8Bytes } from '@/bootstrap/snapshot'
 import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityType } from '../../../shared/entities'
 import type { Mutation } from '../../../shared/mutations'
 import { isQuotaError } from '../bootstrap-commit'
-import { readBootstrapRecord } from '../library-status'
+import { readBootstrapRecord, readProfileBootstrap } from '../library-status'
 import { libraryDbName } from '../names'
-import { readActiveProfile } from '../profiles'
+import { readActiveProfile, registryConsistent, readPendingLibraryDeletions } from '../profiles'
 import { libraryTables, type SongRecord } from '../records'
 
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
+import { isReplica, queueReplica, type ReplicaEdit } from './commands'
 import { entityKey, ownsRecord, readEditableWork, readIsolatedKeys } from './ownership'
 import { bodyOf, localRevOf, TABLE_OF, touchRevOf, type RecordOfType } from './records'
 
@@ -78,6 +79,9 @@ export interface WriteContext {
   readonly libraryId: string
   /** Check the original records and their parents before reusing them under new identities. */
   verifySources(sources: readonly { type: EntityType; id: string }[]): Promise<void>
+  /** A spelling correction can depend on associations that did not need local writes. */
+  protectTagKeeper(id: string): void
+  protectEntryOrder(setlistId: string, entries: readonly string[]): void
   /** Raw lookup for existence checks (including tombstones). Check ownership before using data. */
   get<T extends EntityType>(type: T, id: string): Promise<RecordOfType[T] | undefined>
   /** Live records of a type matching an indexed field. */
@@ -149,20 +153,30 @@ export async function checkIdentity(
   session: LibrarySession,
 ): Promise<Dexie> {
   const registry = access.registry()
-  if (registry !== null) {
-    // A registry that can't be read now is a brief closure, not a switch (§18 AM7).
-    const active = await readActiveProfile(registry).catch(() => {
-      throw new Stale('closed')
-    })
-    if (active?.userId !== session.userId || active.libraryId !== session.libraryId) {
-      throw new Stale('switched')
-    }
+  if (registry === null) throw new Stale('closed')
+  // A registry that can't be read now is a brief closure, not a switch (§18 AM7).
+  const active = await readActiveProfile(registry).catch(() => {
+    throw new Stale('closed')
+  })
+  if (active?.userId !== session.userId || active.libraryId !== session.libraryId) {
+    throw new Stale('switched')
   }
   const handle = access.library()
   const db = handle?.db ?? null
   if (handle === null || handle.state !== 'open' || db === null) throw new Stale('closed')
   if (db.name !== libraryDbName(session.libraryId)) throw new Stale('switched')
-  if (registry === null) throw new Stale('closed')
+  if (isReplica(db)) {
+    if (
+      !registry.tables.some((table) => table.name === 'enrollmentPages') ||
+      !(await registryConsistent(registry)) ||
+      (await readPendingLibraryDeletions(registry)).includes(session.libraryId) ||
+      !(await readProfileBootstrap(db, active)) ||
+      access.registry() !== registry ||
+      access.library() !== handle ||
+      handle.db !== db
+    )
+      throw new Stale('switched')
+  }
   return db
 }
 
@@ -177,10 +191,15 @@ export async function runWrite<T>(
     const db = await checkIdentity(access, session)
     const tables = libraryTables(db)
     const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
+    const fresh = isReplica(db)
+    const edits: ReplicaEdit[] = []
+    const verified: { type: EntityType; id: string }[] = []
+    let tagKeeper: string | undefined
+    let order: { setlistId: string; entries: string[] } | undefined
     let value: T | undefined
     await db.transaction(
       'rw',
-      [...entityTables, tables.outbox, tables.conflicts, tables.meta],
+      fresh ? db.tables : [...entityTables, tables.outbox, tables.conflicts, tables.meta],
       async (transaction) => {
         // Every write is queued and only flushed at the end, so an operation that awaits anything
         // but this transaction (AM9) can only fail the whole write, never save part of it. This
@@ -208,6 +227,16 @@ export async function runWrite<T>(
         const context: WriteContext = {
           now,
           libraryId: session.libraryId,
+          protectEntryOrder(setlistId, entries) {
+            inside()
+            if (order) throw new Invalid('Multiple entry orders')
+            order = { setlistId, entries: [...entries] }
+          },
+          protectTagKeeper(id) {
+            inside()
+            if (tagKeeper !== undefined) throw new Invalid('Multiple tag keepers')
+            tagKeeper = id
+          },
           async verifySources(sources) {
             inside()
             if (!(await readBootstrapRecord(db, session))) throw new Changed('Enrollment changed')
@@ -221,6 +250,7 @@ export async function runWrite<T>(
             if (sources.some(({ type, id }) => isolated.has(entityKey(type, id)))) {
               throw new Changed('Source unavailable')
             }
+            if (fresh) verified.push(...sources)
           },
           async get(type, id) {
             inside()
@@ -280,8 +310,10 @@ export async function runWrite<T>(
           if (entry.kind === 'delete') deleting.add(key)
         }
         const editable = await readEditableWork(transaction, session, targets, deleting)
-        if (editable.losesPrerequisite) throw new Changed('Pending child work')
+        if (!fresh && editable.losesPrerequisite) throw new Changed('Pending child work')
         for (const entry of queue.values()) await flush(entry)
+        if (fresh)
+          await queueReplica(db, session, edits, verified, now, undefined, tagKeeper, order)
 
         async function flush(entry: Queued): Promise<void> {
           const { type, kind } = entry
@@ -303,7 +335,16 @@ export async function runWrite<T>(
               throw new Invalid(`${type} body`)
             }
           }
+          if (fresh && kind !== 'touch')
+            edits.push({
+              id: record.id,
+              type,
+              prior: await table(type).get(record.id),
+              desired: record,
+              kind,
+            })
           await table(type).put(record)
+          if (fresh) return
           if (kind === 'touch') return
           await writeQueuedEdit(tables, session, editable, type, record, kind, now, newId)
         }

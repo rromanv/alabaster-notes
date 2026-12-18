@@ -10,7 +10,7 @@ import {
 } from '@/db/library/operations'
 import { readLocalImportSnapshot, readSetlistDetail, readSetlists } from '@/db/library/live'
 import { PREFERENCE_DEFAULTS, readPreference, writePreference } from '@/db/library/preferences'
-import { localRevOf } from '@/db/library/records'
+import { bodyOf, localRevOf } from '@/db/library/records'
 import {
   addSetlistEntry,
   createSetlist,
@@ -20,6 +20,7 @@ import {
   importSetlistBundle,
   removeSetlistEntry,
   reorderSetlistEntries,
+  reviewRemoval,
   saveEntryNotes,
   setSetlistArchived,
   updateSetlist,
@@ -181,7 +182,14 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
       saveEntryNotes(deps, { ...target, base: expected, text })
     expect(await write('  First draft ')).toEqual({
       kind: 'ok',
-      value: { version: { notes: 'First draft', rev: base.rev + 1 }, writtenFrom: base.rev },
+      value: {
+        version: {
+          notes: 'First draft',
+          rev: base.rev + 1,
+          body: { ...bodyOf('setlistEntry', entry), notes: 'First draft' },
+        },
+        writtenFrom: base.rev,
+      },
     })
     const original = await outbox.toArray()
     expect(original).toMatchObject([
@@ -208,9 +216,153 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
       value: { writtenFrom: latest.rev + 1, version: { notes: null } },
     })
     expect(await setlistEntries.get(entry.id)).toMatchObject({ notes: null, capoOverride: null })
-    await removeSetlistEntry(deps, target.setlistId, entry.id)
+    const { entries } = await readSetlistDetail(target.setlistId, deps.session)(db)
+    await removeSetlistEntry(deps, reviewRemoval(must(entries[0]), entries))
     expect(await write('No restoration')).toEqual({ kind: 'changed' })
     expect((await setlistEntries.get(entry.id))?.deletedAt).not.toBeNull()
+  })
+
+  it('#65 refuses stale consent and only compacts live siblings from current records', async () => {
+    const { deps, db } = await setup(sampleItems(0))
+    const { setlistEntries, outbox } = libraryTables(db)
+    const first = must(await setlistEntries.toCollection().first())
+    const second = { ...first, id: nextId(), position: 1 }
+    const third = { ...first, id: nextId(), position: 2 }
+    const tombstone = { ...first, id: nextId(), position: 1, deletedAt: 123 }
+    await setlistEntries.bulkAdd([second, third, tombstone])
+    const read = readSetlistDetail(first.setlistId, deps.session)
+    const { entries } = await read(db)
+    const reviewed = reviewRemoval(must(entries[0]), entries)
+    expect(
+      await reorderSetlistEntries(deps, {
+        setlistId: first.setlistId,
+        movedEntryId: third.id,
+        expectedOrder: reviewed.expectedOrder,
+        orderedIds: [first.id, third.id, second.id],
+      }),
+    ).toMatchObject({ kind: 'ok' })
+    const afterMove = await outbox.toArray()
+    expect(await removeSetlistEntry(deps, reviewed)).toEqual({ kind: 'changed' })
+    expect(await outbox.toArray()).toEqual(afterMove)
+
+    const moved = (await read(db)).entries
+    const beforeEdit = reviewRemoval(must(moved[0]), moved)
+    await saveEntryNotes(deps, {
+      setlistId: first.setlistId,
+      entryId: first.id,
+      base: entryNotesVersion(first),
+      text: 'Updated',
+    })
+    const afterEdit = await outbox.toArray()
+    expect(await removeSetlistEntry(deps, beforeEdit)).toEqual({ kind: 'changed' })
+    expect(await outbox.toArray()).toEqual(afterEdit)
+    const edited = (await read(db)).entries
+    const consent = reviewRemoval(must(edited[0]), edited)
+    const other = { ...deps, session: { ...deps.session, userId: nextId() } }
+    expect(await removeSetlistEntry(other, consent)).toEqual({ kind: 'stale', reason: 'switched' })
+    await saveEntryNotes(deps, {
+      setlistId: first.setlistId,
+      entryId: third.id,
+      base: entryNotesVersion(must(edited[1]).entry),
+      text: 'Keep this',
+    })
+    expect(await removeSetlistEntry(deps, consent)).toMatchObject({ kind: 'ok' })
+    expect((await read(db)).entries.map(({ entry }) => entry)).toMatchObject([
+      { id: third.id, position: 0, notes: 'Keep this' },
+      { id: second.id, position: 1 },
+    ])
+    expect(await setlistEntries.get(tombstone.id)).toEqual(tombstone)
+    expect(await setlistEntries.get(first.id)).toMatchObject({
+      deletedAt: 10_000,
+      notes: 'Updated',
+    })
+    const committed = await outbox.toArray()
+    expect(committed.find((op) => op.entityId === first.id)?.mutation).toEqual({ op: 'delete' })
+    expect(await removeSetlistEntry(deps, consent)).toEqual({ kind: 'changed' })
+    expect(await outbox.toArray()).toEqual(committed)
+  })
+
+  it('#65 reports the current move title, preserves sibling edits and rejects foreign references', async () => {
+    const { deps, db } = await setup(sampleItems(0))
+    const { setlistEntries, songs, arrangements, outbox } = libraryTables(db)
+    const entry = must(await setlistEntries.toCollection().first())
+    const sibling = { ...entry, id: nextId(), position: 1 }
+    await setlistEntries.add(sibling)
+    const move = {
+      setlistId: entry.setlistId,
+      movedEntryId: entry.id,
+      expectedOrder: [entry.id, sibling.id],
+      orderedIds: [sibling.id, entry.id],
+    }
+    const songId = nextId()
+    const arrangementId = nextId()
+    const envelope = { libraryId: entry.libraryId, revision: 1, deletedAt: null, updatedAt: 1 }
+    await songs.add({
+      ...envelope,
+      id: songId,
+      title: 'New location',
+      titleSort: 'new location',
+      language: null,
+      isFavorite: 0,
+      isDraft: 0,
+      isArchived: 0,
+    })
+    await arrangements.add({ ...envelope, id: arrangementId, songId, name: 'Desk', source: '' })
+    await setlistEntries.update(entry.id, { arrangementId, songTitle: 'Old location' })
+    await setlistEntries.update(sibling.id, { notes: 'Keep this note' })
+    await songs.update(songId, { libraryId: nextId() })
+    expect(await reorderSetlistEntries(deps, move)).toEqual({ kind: 'changed' })
+    expect(await outbox.count()).toBe(0)
+    await songs.update(songId, { libraryId: entry.libraryId })
+    expect(await reorderSetlistEntries(deps, move)).toEqual({
+      kind: 'ok',
+      value: { title: 'New location' },
+    })
+    expect(await setlistEntries.get(entry.id)).toMatchObject({ position: 1, arrangementId })
+    expect(await setlistEntries.get(sibling.id)).toMatchObject({
+      position: 0,
+      notes: 'Keep this note',
+    })
+  })
+
+  it('#65 checks the displayed song title and rolls back a failed outbox write', async () => {
+    const { deps, db } = await setup(sampleItems(0))
+    const { setlistEntries, outbox, songs, arrangements } = libraryTables(db)
+    const entry = must(await setlistEntries.toCollection().first())
+    const songId = nextId()
+    const envelope = { libraryId: entry.libraryId, revision: 1, deletedAt: null, updatedAt: 1 }
+    await songs.add({
+      ...envelope,
+      id: songId,
+      title: 'Test',
+      titleSort: 'test',
+      language: null,
+      isFavorite: 0,
+      isDraft: 0,
+      isArchived: 0,
+    })
+    await arrangements.add({
+      ...envelope,
+      id: entry.arrangementId,
+      songId,
+      name: 'Default',
+      source: '',
+    })
+    const read = readSetlistDetail(entry.setlistId, deps.session)
+    const { entries } = await read(db)
+    const reviewed = reviewRemoval(must(entries[0]), entries)
+    await songs.update(songId, { title: 'New title' })
+    expect(await removeSetlistEntry(deps, reviewed)).toEqual({ kind: 'changed' })
+    expect(await outbox.count()).toBe(0)
+    const current = (await read(db)).entries
+    outbox.hook('creating', () => {
+      throw new Error('Outbox unavailable')
+    })
+    expect(await removeSetlistEntry(deps, reviewRemoval(must(current[0]), current))).toEqual({
+      kind: 'failed',
+    })
+    expect(await setlistEntries.get(entry.id)).toEqual(entry)
+    expect(await outbox.count()).toBe(0)
   })
 
   it('rolls back the note on outbox failure and refuses another user', async () => {
@@ -385,6 +537,7 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
     // Reorder checks expectedOrder to prevent silently undoing another tab's reorder
     const staleReorder = await reorderSetlistEntries(deps, {
       setlistId,
+      movedEntryId: e1.value,
       expectedOrder: [e2.value, e1.value],
       orderedIds: [e1.value, e2.value],
     })
@@ -392,6 +545,7 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
 
     const okReorder = await reorderSetlistEntries(deps, {
       setlistId,
+      movedEntryId: e1.value,
       expectedOrder: [e1.value, e2.value],
       orderedIds: [e2.value, e1.value],
     })
@@ -413,7 +567,10 @@ describe('setlist CRUD, entries, reorder, and SET-04 resolution', () => {
     expect(missingArrangementName(must(missingDetail.entries[0]), 'Fallback')).toBe('Original')
 
     // Remove one entry and confirm positions normalize
-    await removeSetlistEntry(deps, setlistId, e2.value)
+    await removeSetlistEntry(
+      deps,
+      reviewRemoval(must(missingDetail.entries[0]), missingDetail.entries),
+    )
     const afterRemove = await readSetlistDetail(setlistId, deps.session)(db)
     expect(afterRemove.entries).toHaveLength(1)
     expect(afterRemove.entries[0]?.entry.position).toBe(0)

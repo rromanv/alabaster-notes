@@ -255,6 +255,85 @@ async function openSwitchDialog() {
 }
 
 describe('the chart editor', () => {
+  it.each(['name', 'pending'])(
+    'keeps recovery separate from the sibling %s during a copy (I8-1/2)',
+    async (scenario) => {
+      app = await libraryApp(
+        [
+          song(1, { title: 'Inventory' }),
+          chart(1, 1, ''),
+          chart(2, 1, 'Sibling contents', 'Sibling label'),
+        ],
+        '/library',
+        { shell: true },
+      )
+      const owner = app.enrolled.session
+      const { arrangements, outbox } = tables()
+      await arrangements.update(ARRANGEMENT, { deletedAt: 20 })
+      keep({
+        owner,
+        songId: songId(1),
+        arrangementId: ARRANGEMENT,
+        title: 'Inventory',
+        baseRev: 1,
+        baseText: '',
+        text: 'Recovered inventory',
+      })
+      await app.router.push(`/songs/${songId(1)}/chart?arrangement=${SECOND}`)
+      const restore = () =>
+        document.querySelector<HTMLButtonElement>('[data-testid="restore-recovery"]')
+      await vi.waitFor(() => {
+        expect(restore()).not.toBeNull()
+      })
+      if (scenario === 'pending') {
+        const copy = holdNext('addArrangementFrom')
+        try {
+          await saveAsNew()
+          await vi.waitFor(() => {
+            expect(copy.spy).toHaveBeenCalledOnce()
+          })
+          expect(restore()?.disabled).toBe(true)
+          restore()?.click()
+          expect(recoveriesOf(owner, songId(1))).toHaveLength(1)
+        } finally {
+          copy.release()
+        }
+        await vi.waitFor(async () => {
+          expect(await arrangements.count()).toBe(3)
+        })
+        await waitPast(1200)
+        expect(JSON.stringify(await outbox.toArray())).not.toContain('Recovered inventory')
+        return
+      }
+      await outbox.add({
+        ...owner,
+        userId: BOB.id,
+        opId: crypto.randomUUID(),
+        entityId: SECOND,
+        entityType: 'arrangement',
+        status: 'pending',
+        mutation: { op: 'delete' },
+        baseRevision: 1,
+        attempts: 0,
+        createdAt: 2,
+      })
+      restore()?.click()
+      await app.settle()
+      const undo = document.querySelector<HTMLButtonElement>('[data-testid="editor-undo"]')
+      expect(undo?.disabled).toBe(true)
+      const banner = document.querySelector('[data-testid="editor-conflict"]')
+      if (!banner) throw new Error('Recovery not retained')
+      buttonNamed(t('action.saveAsArrangement'), banner).click()
+      await vi.waitFor(async () => {
+        expect(await arrangements.count()).toBe(3)
+      })
+      const copies = JSON.stringify(await outbox.toArray())
+      expect(copies).toContain('Recovered inventory')
+      expect(copies).not.toContain('Sibling label')
+      expect(copies).not.toContain('Sibling contents')
+    },
+  )
+
   it('keeps a disputed recovery bound to its original source, not the open sibling', async () => {
     app = await libraryApp(
       [song(1, { title: 'Local item' }), chart(1, 1, ''), chart(2, 1, '')],
@@ -284,6 +363,7 @@ describe('the chart editor', () => {
       title: 'Local item',
       baseRev: 1,
       baseText: '',
+      arrangementName: 'Original label',
       text: '{title: Recovery marker}',
     })
     await app.router.push(`/songs/${songId(1)}/chart?arrangement=${SECOND}`)
@@ -295,6 +375,13 @@ describe('the chart editor', () => {
     const banner = document.querySelector('[data-testid="editor-conflict"]')
     if (!banner) throw new Error('Expected a pending recovery')
     const draft = snapshotUnresolvedDrafts(owner)[0]
+    expect(draft).toMatchObject({
+      arrangementId: ARRANGEMENT,
+      arrangementName: 'Original label',
+      songTitle: 'Local item',
+      baseRev: 1,
+      baseText: '',
+    })
     expect(draft?.text).toContain('Recovery marker')
     const downloadCopy = vi.spyOn(download, 'saveFile').mockImplementation(() => undefined)
     buttonNamed(t('action.exportCopy'), banner).click()
@@ -1043,7 +1130,7 @@ describe('the chart editor, round 2 regressions', () => {
     typeAt(editor, LYRIC, 'stuck ')
     app.account.mismatch = { email: BOB.email, userId: BOB.id }
     // The fresh count can't be read: the count is unknown, never the one from before the save.
-    vi.spyOn(live, 'readOutboxCount').mockRejectedValueOnce(new Error('read failed'))
+    vi.spyOn(live, 'readConsent').mockRejectedValueOnce(new Error('read failed'))
     const pinia = getActivePinia()
     if (pinia === undefined) throw new Error('no pinia')
     const dialog = mount(SwitchAccountDialog, {
@@ -2752,6 +2839,11 @@ describe('editor parts', () => {
     for (const [state, online, line] of cases) {
       const wrapper = mount(SaveStatus, { props: { state, online } })
       expect(wrapper.text()).toContain(line)
+      if (state.kind === 'switched') {
+        expect(wrapper.find('button').exists()).toBe(false)
+        expect(wrapper.text()).toContain('original account')
+      }
+      if (state.kind === 'failed') expect(wrapper.text()).toContain(t('action.exportCopy'))
     }
   })
 

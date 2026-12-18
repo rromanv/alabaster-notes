@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
  * order (PR Council Round 1: activation must never use BUILD_ID order).
  */
 export interface E2eBuild {
-  readonly name: 'a' | 'b' | 'c'
+  readonly name: 'a' | 'b' | 'c' | 'fresh'
   readonly id: string
   readonly dir: string
 }
@@ -32,3 +32,9 @@ export const BUILD_C: E2eBuild = {
 }
 
 export const E2E_BUILDS: readonly E2eBuild[] = [BUILD_A, BUILD_B, BUILD_C]
+
+export const BUILD_FRESH: E2eBuild = {
+  name: 'fresh',
+  id: '20260101000002-ffffffff',
+  dir: fileURLToPath(new URL('dist-fresh', root)),
+}

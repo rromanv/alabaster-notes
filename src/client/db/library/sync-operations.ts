@@ -32,6 +32,15 @@ import {
   type SongTagRecord,
 } from '../records'
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
+import {
+  isReplica,
+  receiptFloor,
+  replicaOwner,
+  verifiedReplicaMeta,
+  matchesReplica,
+  type ReplicaOwner,
+} from './commands'
+import { resolveReviewedConflict } from './recovery'
 import { fitArrangementNameForBody } from './fit-name'
 import {
   entityKey,
@@ -172,7 +181,18 @@ export async function readSyncMetaInTx(db: Dexie, owner: LibrarySession): Promis
   ])
   if (bootstrap === null || (syncRow !== undefined && !ownsRecord(syncRow, owner.libraryId)))
     return null
-  return normalizeSyncMeta(syncRow?.value, bootstrap.value.cursor)
+  if (!isReplica(db)) return normalizeSyncMeta(syncRow?.value, bootstrap.value.cursor)
+  const principal = await replicaOwner(db, owner)
+  const value = syncRow
+    ? verifiedReplicaMeta(syncRow.value, principal)
+    : { ...DEFAULT_SYNC_META, cursor: bootstrap.value.cursor }
+  if (!value || Number(value.cursor) < Number(bootstrap.value.cursor)) return null
+  const normalized = normalizeSyncMeta(value, bootstrap.value.cursor)
+  const floor = await receiptFloor(db, principal)
+  if (floor === null) return null
+  if (floor > Number(normalized.cursor) || (await tables.meta.get('replica-progress')))
+    return { ...normalized, pullIncomplete: true }
+  return normalized
 }
 
 async function writeSyncMetaInTx(
@@ -189,13 +209,37 @@ async function writeSyncMetaInTx(
     discardedKeys:
       patch.discardedKeys !== undefined ? [...new Set(patch.discardedKeys)] : current.discardedKeys,
   }
-  await tables.meta.put({ key: SYNC_META_KEY, libraryId: owner.libraryId, value: next })
+  const value = isReplica(db) ? { ...next, replica: await replicaOwner(db, owner) } : next
+  await tables.meta.put({ key: SYNC_META_KEY, libraryId: owner.libraryId, value })
   return next
 }
 
 export async function readSyncMeta(db: Dexie, owner: LibrarySession): Promise<SyncMeta | null> {
   const tables = libraryTables(db)
-  return db.transaction('r', tables.meta, () => readSyncMetaInTx(db, owner))
+  return db.transaction('r', tables.meta, async () => readSyncMetaInTx(db, owner))
+}
+
+/** Retry accounting may only increase the saved floors. A verified complete
+ * turn is the sole operation that clears them. */
+export function recordReplicaRetry(db: Dexie, owner: ReplicaOwner, now: number, until: number) {
+  const { meta } = libraryTables(db)
+  return db.transaction('rw', meta, async () => {
+    const current = await readSyncMetaInTx(db, owner)
+    if (!current || !matchesReplica(await replicaOwner(db, owner), owner)) return null
+    const next = verifiedReplicaMeta(
+      {
+        ...current,
+        replica: owner,
+        lastAttemptAt: Math.max(current.lastAttemptAt ?? 0, now),
+        consecutiveFailures: current.consecutiveFailures + 1,
+        nextRetryAt: Math.max(current.nextRetryAt ?? 0, until),
+      },
+      owner,
+    )
+    if (!next) return null
+    await meta.put({ key: SYNC_META_KEY, libraryId: owner.libraryId, value: next })
+    return next
+  })
 }
 
 export async function writeSyncMeta(
@@ -204,8 +248,9 @@ export async function writeSyncMeta(
   patch: Partial<SyncMeta>,
 ): Promise<SyncMeta | null> {
   const tables = libraryTables(db)
+  if (isReplica(db)) return null
   if (patch.lastSyncedAt === undefined)
-    return db.transaction('rw', tables.meta, () => writeSyncMetaInTx(db, owner, patch))
+    return db.transaction('rw', tables.meta, async () => writeSyncMetaInTx(db, owner, patch))
   return db.transaction('rw', ownershipTables(db), async () => {
     if ((await pullBarrier(db, await tables.outbox.toArray(), owner)) !== null) return null
     return writeSyncMetaInTx(db, owner, patch)
@@ -289,6 +334,7 @@ export async function claimPushBatch(
   maxOps: number = PUSH_MAX_OPERATIONS,
   maxBytes: number = PUSH_TARGET_PAYLOAD_BYTES,
 ): Promise<ClaimedPushOperation[]> {
+  if (isReplica(db)) return []
   const tables = libraryTables(db)
   return db.transaction('rw', ownershipTables(db), async () => {
     const [rawOutbox, allConflicts, meta, arrangements, setlistEntries, songTags] =
@@ -511,6 +557,7 @@ export async function checkPushReplay(
   owner: LibrarySession,
   claimed: readonly ClaimedPushOperation[],
 ): Promise<'ok' | 'stale' | 'blocked-owner'> {
+  if (isReplica(db)) return 'blocked-owner'
   const tables = libraryTables(db)
   return db.transaction('r', ownershipTables(db), async () => {
     if ((await readSyncMetaInTx(db, owner)) === null) return 'blocked-owner'
@@ -539,7 +586,7 @@ export async function releasePushBatch(
   claimed: readonly ClaimedPushOperation[],
   mode: 'retryable' | 'failed' | 'unsent' = 'retryable',
 ): Promise<void> {
-  if (claimed.length === 0) return
+  if (isReplica(db) || claimed.length === 0) return
   const tables = libraryTables(db)
   await db.transaction('rw', ownershipTables(db), async () => {
     if ((await readSyncMetaInTx(db, owner)) === null) return
@@ -748,7 +795,8 @@ export async function applyPushReceipts(
     hasPending: false,
   }
   const remaining = new Map(claimed.map((claim) => [claim.operation.opId, claim]))
-  if (remaining.size !== claimed.length || receipts.length !== claimed.length) return invalid
+  if (isReplica(db) || remaining.size !== claimed.length || receipts.length !== claimed.length)
+    return invalid
 
   const tables = libraryTables(db)
   const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
@@ -1037,6 +1085,8 @@ export async function applyPullPage(
   now: number,
   newId: () => string = () => crypto.randomUUID(),
 ): Promise<PullApplyResult> {
+  if (isReplica(db))
+    return { kind: 'blocked-owner', appliedCount: 0, conflictCount: 0, rebasedCount: 0 }
   const { libraryId } = owner
   const tables = libraryTables(db)
   const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
@@ -1467,6 +1517,8 @@ export async function reconcileFullSnapshot(
   now: number,
   newId: () => string = () => crypto.randomUUID(),
 ): Promise<ReconcileResult> {
+  if (isReplica(db))
+    return { kind: 'blocked-owner', appliedCount: 0, conflictCount: 0, rebasedCount: 0 }
   const { libraryId } = owner
   const tables = libraryTables(db)
   const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
@@ -1813,8 +1865,7 @@ export async function resolveConflict(
   const newId = deps.newId ?? (() => crypto.randomUUID())
   const suffix = input.copySuffix ?? '(copy)'
 
-  const work = async (): Promise<WriteResult<void>> => {
-    const db = await checkIdentity(deps.access, deps.session)
+  const legacy = async (db: Dexie): Promise<WriteResult<void>> => {
     const tables = libraryTables(db)
     const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
 
@@ -2326,10 +2377,7 @@ export async function resolveConflict(
   }
 
   try {
-    const locks = deps.access.locks
-    return locks === undefined
-      ? await work()
-      : await locks.request(ACCOUNT_LOCK, { mode: 'shared' }, work)
+    return await resolveReviewedConflict(deps, { ...input, copySuffix: suffix }, now, legacy)
   } catch (error: unknown) {
     if (error instanceof ResolutionChanged) return { kind: 'changed' }
     if (error instanceof ResolutionInvalid) return { kind: 'invalid' }
@@ -2348,6 +2396,7 @@ export async function retryFailedOutbox(
   const newId = deps.newId ?? (() => crypto.randomUUID())
   const work = async (): Promise<WriteResult<number>> => {
     const db = await checkIdentity(deps.access, deps.session)
+    if (isReplica(db)) return { kind: 'changed' }
     const tables = libraryTables(db)
     const targetSet = opIds !== undefined ? new Set(opIds) : null
     const count = await db.transaction('rw', ownershipTables(db), async () => {
@@ -2396,6 +2445,7 @@ export async function discardFailedOutbox(
   const now = (deps.now ?? Date.now)()
   const work = async (): Promise<WriteResult<number>> => {
     const db = await checkIdentity(deps.access, deps.session)
+    if (isReplica(db)) return { kind: 'changed' }
     const tables = libraryTables(db)
     const entityTables = Object.values(TABLE_OF).map((name) => db.table(name))
     const count = await db.transaction(

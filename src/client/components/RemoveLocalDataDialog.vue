@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 
-import { useBackupExport } from '@/backup/use-backup-export'
+import { backupErrorCopy, useBackupExport } from '@/backup/use-backup-export'
 import type { RemoveLocalOutcome } from '@/bootstrap/runner'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
@@ -187,17 +187,30 @@ watch(showRetryPending, (pending, wasPending) => {
   }
 })
 
-function backupErrorCopy(error: unknown): string {
+async function handed(file: Parameters<typeof onBackupHanded>[0]) {
+  const original = shown.value
+  const update = await onBackupHanded(file)
   if (
-    error !== null &&
-    typeof error === 'object' &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'draftTooLarge'
-  ) {
-    draftTooLargeHit.value = true
-    return t('backup.error.draftTooLarge')
-  }
-  return t('backup.creationFailed')
+    !update ||
+    !open.value ||
+    removing.value ||
+    original !== shown.value ||
+    checked !== checkpoint()
+  )
+    return
+  if (original.outboxToken === update.previous)
+    shown.value = { ...original, outboxToken: update.next }
+}
+
+async function exportEditor(editor: OpenEditor): Promise<void> {
+  const attempt = prepareGen
+  const exported = await editor.exportCopy().catch(() => false)
+  if (attempt === prepareGen && open.value) errorText.value = exported ? null : t('export.failed')
+}
+
+function onBackupFailed(error: unknown): void {
+  draftTooLargeHit.value =
+    error !== null && typeof error === 'object' && 'code' in error && error.code === 'draftTooLarge'
 }
 
 async function onRetryStorage(): Promise<void> {
@@ -386,7 +399,8 @@ async function onConfirm(): Promise<void> {
         :owner-key="ownerKey"
         :error-copy="backupErrorCopy"
         :disabled="readiness.resuming"
-        @handed="onBackupHanded"
+        @failed="onBackupFailed"
+        @handed="handed"
       />
 
       <div v-if="!checking && !incompleteBackup && unsaved.length > 0" class="flex flex-col gap-2">
@@ -400,7 +414,7 @@ async function onConfirm(): Promise<void> {
             variant="outline"
             :disabled="readiness.resuming"
             data-testid="remove-export-chart"
-            @click="entry.editor.exportCopy()"
+            @click="exportEditor(entry.editor)"
           >
             {{ t('action.exportCopy') }}
           </Button>

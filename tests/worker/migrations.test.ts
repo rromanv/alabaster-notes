@@ -54,9 +54,22 @@ describe('migrations applied by the Wrangler CLI (PLAN.md §10.4)', () => {
       'libraries',
       'library_sync_state',
       'sync_changes',
+      'sync_v2_activity',
+      'sync_v2_control',
+      'sync_v2_edges',
+      'sync_v2_heads',
+      'sync_v2_keys',
+      'sync_v2_ledger',
+      'sync_v2_versions',
       'user_identities',
       'users',
     ])
+  })
+
+  it('never provisions a sync epoch, write budget or replica in the migration', () => {
+    for (const table of ['activity', 'control', 'edges', 'heads', 'keys', 'ledger', 'versions']) {
+      expect(query(dir, `SELECT * FROM sync_v2_${table}`)).toEqual([])
+    }
   })
 
   it('gives the A3 tables the columns, keys and foreign keys A3 PLAN.md §3.1 lists', () => {

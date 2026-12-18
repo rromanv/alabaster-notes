@@ -11,6 +11,7 @@ import { reloadApp } from '@/lib/reload'
 import { applyWaitingUpdate } from '@/pwa/apply-update'
 import { parseCheckPerforming, performingStatusMessage } from '@/pwa/protocol'
 import { registerServiceWorker } from '@/pwa/register'
+import { resetSongListOrigin } from '@/router'
 import type { AccountStore } from '@/stores/account'
 import type { ReadinessStore } from '@/stores/readiness'
 
@@ -28,6 +29,8 @@ export interface ReadinessRuntime {
 }
 
 export interface ReadinessEnvironment {
+  /** Only a separately selected, verified empty origin may use this build path. */
+  readonly freshReplica?: boolean
   readonly window: Window
   readonly deps: IndexedDbDeps
   /** False in dev builds, where no worker is built (shell reads `unsupported`). */
@@ -193,7 +196,7 @@ export function startReadiness(
   accountStore: AccountStore,
 ): ReadinessRuntime {
   const { window: win } = env
-  const registry = createDeviceRegistry(env.deps)
+  const registry = createDeviceRegistry(env.deps, {}, env.freshReplica)
   // Web Locks are missing in some older browsers; the commit precondition covers them (§4.5).
   const locks = (win.navigator as Partial<Pick<Navigator, 'locks'>>).locks
   const initialPerformance = env.initialPerformance ?? false
@@ -211,6 +214,7 @@ export function startReadiness(
 
   const account = new AccountRuntime({
     state: accountState(store, accountStore),
+    freshReplica: env.freshReplica,
     registry,
     indexedDb: env.deps,
     http: browserHttp(win),
@@ -220,6 +224,7 @@ export function startReadiness(
       win.location.assign(path)
     },
     initialPerformance,
+    onIdentityInvalidated: resetSongListOrigin,
     onOwnershipVerified: () => {
       if (pageHidden) return
       if (store.resuming) clearResumeGate()
@@ -378,6 +383,7 @@ export function startReadiness(
   }
   const onPageHide = (event: PageTransitionEvent): void => {
     if (!event.persisted) return
+    resetSongListOrigin()
     // Keep mounted forms, dialogs, and editors gated until `pageshow` explicitly verifies ownership.
     resumeEpoch += 1
     pageHidden = true
@@ -389,6 +395,7 @@ export function startReadiness(
   const onPageShow = (event: PageTransitionEvent): void => {
     // A restored page re-acquires open locks and resumes a run the pagehide stopped (A3 §4.5, C2 AUTH-06).
     if (!event.persisted) return
+    resetSongListOrigin()
     resumeEpoch += 1
     pageHidden = false
     store.resuming = true
@@ -447,8 +454,7 @@ export function startReadiness(
     signOut: () => {
       account.signOut()
     },
-    switchAccount: (targetUserId, shownOutbox, shownFrom, shownLibrary, stillAsShown) =>
-      account.switchAccount(targetUserId, shownOutbox, shownFrom, shownLibrary, stillAsShown),
+    switchAccount: (...args) => account.switchAccount(...args),
     removeLocalData: (shownFrom, shownLibrary, shownOutboxToken, shownOutboxCount, stillAsShown) =>
       account.removeLocalData(
         shownFrom,

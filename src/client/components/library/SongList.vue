@@ -1,13 +1,7 @@
 <script setup lang="ts">
 import { Check, LibraryBig, NotebookPen, Search, SlidersHorizontal, Star, X } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import {
-  onBeforeRouteLeave,
-  onBeforeRouteUpdate,
-  RouterLink,
-  useRoute,
-  useRouter,
-} from 'vue-router'
+import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
@@ -32,9 +26,11 @@ import {
   type ListQuery,
 } from '@/library/filters'
 import { failureKey, languageName } from '@/library/messages'
+import { applySearch, currentSearch, forgetSearch, searchReset } from '@/library/private-search'
 import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
 import { cn } from '@/lib/utils'
+import { navigateList } from '@/router'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
 
@@ -58,16 +54,14 @@ const owner = useOwnerSession()
 const route = useRoute()
 const router = useRouter()
 
-const query = computed<ListQuery>(() => readQuery(route.query))
+const filters = computed(() => readQuery(route.query))
+const query = computed(() => {
+  const applied = currentSearch(library.session)
+  return { ...filters.value, q: applied?.text ?? '', searchSort: applied?.order ?? 'relevance' }
+})
 const search = ref(query.value.q)
 const searching = computed(() => query.value.q.trim() !== '')
 const sort = computed(() => (searching.value ? query.value.searchSort : query.value.sort))
-watch(
-  () => query.value.q,
-  (value) => {
-    if (value !== search.value) search.value = value
-  },
-)
 
 let typing: ReturnType<typeof setTimeout> | undefined
 function clearTyping(): void {
@@ -77,32 +71,47 @@ function clearTyping(): void {
   }
 }
 
-function update(patch: Partial<ListQuery>, order?: string): void {
-  const pending = typing !== undefined ? { q: search.value } : {}
+function commitSearch(order?: string): void {
   clearTyping()
-  const next = { ...query.value, ...pending, ...patch }
+  if (library.session === null) return
+  const next =
+    search.value.trim() === ''
+      ? 'relevance'
+      : (SORTS.find((item) => item === order) ?? query.value.searchSort)
+  if (search.value !== query.value.q || next !== query.value.searchSort)
+    applySearch(library.session, search.value, next)
+}
+
+function update(patch: Partial<ListQuery>, order?: string): void {
   // A sort change can land while the first (or last) keystroke is still debouncing.
-  if (order !== undefined) {
-    if (next.q.trim() !== '') next.searchSort = SORTS.find((item) => item === order) ?? 'relevance'
-    else next.sort = order === 'recent' ? 'recent' : 'title'
-  }
-  void router.replace({ query: writeQuery(next) })
+  commitSearch(order)
+  if (searching.value && Object.keys(patch).length === 0) return
+  const next = { ...filters.value, ...patch }
+  if (!searching.value && order !== undefined) next.sort = order === 'recent' ? 'recent' : 'title'
+  navigateList(router, { query: writeQuery(next) })
 }
 
 function onSearch(value: string): void {
-  // Keep the URL valid even for programmatic input or a paste split at a surrogate pair.
+  // A paste can be split at a surrogate pair.
   search.value = value.slice(0, MAX_SEARCH_LENGTH).replace(/[\uD800-\uDBFF]$/, '')
   clearTyping()
-  typing = setTimeout(() => {
-    typing = undefined
-    update({ q: search.value })
-  }, 120)
+  typing = setTimeout(commitSearch, 120)
 }
-onBeforeRouteUpdate((to) => {
-  clearTyping()
-  const nextQ = readQuery(to.query).q
-  if (nextQ !== search.value) search.value = nextQ
-})
+watch(
+  searchReset,
+  () => {
+    clearTyping()
+    search.value = ''
+    // The page may freeze or navigate away before Vue flushes Input's passive model.
+    const input = document.querySelector<HTMLInputElement>('#library-search')
+    if (input) input.value = ''
+    const miss = document.querySelector<HTMLElement>(
+      '[data-private-search] [data-slot="empty-title"]',
+    )
+    if (miss) miss.textContent = ''
+  },
+  { flush: 'sync' },
+)
 onBeforeRouteLeave(clearTyping)
 onBeforeUnmount(clearTyping)
 
@@ -126,7 +135,9 @@ const tags = computed(() =>
 const tagIdsOf = (songId: string): readonly string[] => library.tagIdsBySong.get(songId) ?? []
 
 const hits = computed(() => (searching.value ? library.search(query.value.q) : null))
-const results = computed(() => applyQuery(library.listSongs, query.value, tagIdsOf, hits.value))
+const results = computed(() =>
+  applyQuery(library.listSongs, query.value, tagIdsOf, hits.value, query.value.searchSort),
+)
 // Preserve membership across the live read and index update so the same results share one grace period.
 const matchingIds = computed<ReadonlySet<string>>((previous) => {
   const rows = results.value
@@ -746,7 +757,7 @@ async function prepareBatch(kind: 'chordpro' | 'text') {
     import('@/export/batch'),
     import('@/export/download'),
   ])
-  const { songs, arrangements } = await readSongExport(deps.access, deps.session, ids)
+  const { songs, arrangements, verify } = await readSongExport(deps.access, deps.session, ids)
   const batch = await batchFiles(songs, arrangements, kind, t('name.untitled'))
   if (round !== selectionRound) return null
   if (!owner.deps()) throw new Error('Export unavailable')
@@ -755,12 +766,15 @@ async function prepareBatch(kind: 'chordpro' | 'text') {
   const file = await zipFile(batchName(new Date()), batchZipFiles(batch))
   if (round !== selectionRound) return null
   if (!owner.deps()) throw new Error('Export unavailable')
-  return file
+  return {
+    ...file,
+    verify: async () =>
+      (await verify()) && round === selectionRound && owner.deps()?.session === deps.session,
+  }
 }
 
 function clearSearch(): void {
-  search.value = ''
-  update({ q: '' })
+  forgetSearch()
 }
 </script>
 
@@ -815,7 +829,10 @@ function clearSearch(): void {
             />
             <Input
               id="library-search"
+              :key="searchReset"
               type="search"
+              autocomplete="off"
+              :spellcheck="false"
               data-testid="library-search"
               :maxlength="MAX_SEARCH_LENGTH"
               :placeholder="t('library.search.placeholder')"
@@ -1082,6 +1099,7 @@ function clearSearch(): void {
 
       <EmptyState
         v-if="results.length === 0 && searching && library.indexReady"
+        data-private-search
         class="wrap-anywhere"
         headline="empty.search.headline"
         body="empty.search.body"

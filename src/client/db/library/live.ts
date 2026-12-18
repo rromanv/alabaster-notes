@@ -1,6 +1,8 @@
 import { liveQuery, type Collection, type Dexie } from 'dexie'
 
 import { readBootstrapRecord, type BootstrapRecord } from '../library-status'
+import { readGeneration, sameGeneration, type WriteGeneration } from '../write-generation'
+import { captureCut, type ConsentCut } from './consent'
 import type { ManagedDatabase } from '../open'
 import {
   libraryTables,
@@ -27,14 +29,28 @@ import {
   entityKey,
   ownershipTables,
   ownsDatabase,
-  ownsEntry,
   ownsRecord,
   readIsolatedKeys,
   requireEnrollment,
   strandedConflictKeys,
+  unsyncedWork,
 } from './ownership'
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
 import { checkIdentity } from './writes'
+import { decisionPairs, reviewToken, validDecision } from './decisions'
+import { V2ReceiptSchema } from '../../../shared/api/sync-v2'
+import { canonicalJson } from '../../../shared/lossless-json'
+import {
+  captureIntents,
+  matchesReplica,
+  isReplica,
+  replicaOwner,
+  replicaWork,
+  restoreTagReservations,
+  outputIsolation,
+  type Intent,
+  type ReplicaOwner,
+} from './commands'
 
 /**
  * Live reads for library screens (B2 PLAN.md §4.5, §17 AM8). A query follows its handle: while
@@ -138,24 +154,44 @@ export interface LibraryListSnapshot {
  * connection. Read the rows and their enrollment together even if a peer notification was missed. */
 export function readListSnapshot(db: Dexie, session: LibrarySession): Promise<LibraryListSnapshot> {
   const { songs, tags, songTags, meta } = libraryTables(db)
-  return db.transaction('r', [songs, tags, songTags, meta], async () => {
-    const empty = { songs: [], tags: [], songTags: [] }
-    if (!ownsDatabase(db, session)) return { lists: empty, record: null, ownershipBlocked: true }
-    const record = await readBootstrapRecord(db, session)
-    if (record === null) {
-      // Missing enrollment needs the normal reopen check. A contradictory stamp is not a
-      // storage failure: keep observing the enrollment key so a correction can recover.
-      const ownershipBlocked = (await meta.get('bootstrap')) !== undefined
-      return { lists: empty, record, ownershipBlocked }
-    }
-    return { lists: await readLists(db, session.libraryId), record }
-  })
+  return db.transaction(
+    'r',
+    isReplica(db) ? db.tables : [songs, tags, songTags, meta],
+    async () => {
+      const empty = { songs: [], tags: [], songTags: [] }
+      if (!ownsDatabase(db, session)) return { lists: empty, record: null, ownershipBlocked: true }
+      const record = await readBootstrapRecord(db, session)
+      if (record === null) {
+        // Missing enrollment needs the normal reopen check. A contradictory stamp is not a
+        // storage failure: keep observing the enrollment key so a correction can recover.
+        const ownershipBlocked = (await meta.get('bootstrap')) !== undefined
+        return { lists: empty, record, ownershipBlocked }
+      }
+      const lists = await readLists(db, session.libraryId)
+      if (!isReplica(db)) return { lists, record }
+      const isolated = await outputIsolation(db, session)
+      return {
+        record,
+        lists: {
+          songs: lists.songs.filter((row) => !isolated.has(entityKey('song', row.id))),
+          tags: lists.tags.filter((row) => !isolated.has(entityKey('tag', row.id))),
+          songTags: lists.songTags.filter(
+            (row) =>
+              !isolated.has(entityKey('songTag', row.id)) &&
+              !isolated.has(entityKey('song', row.songId)) &&
+              !isolated.has(entityKey('tag', row.tagId)),
+          ),
+        },
+      }
+    },
+  )
 }
 
 export interface SongDetail {
   readonly song: SongRecord | null
   readonly arrangements: readonly ArrangementRecord[]
   readonly tags: readonly TagRecord[]
+  readonly tagLinks?: readonly SongTagRecord[]
 }
 
 /** Arrangement order: by `createdAt`, then those without one by id (B2 PLAN.md §3.1). */
@@ -171,20 +207,44 @@ export function readSongDetail(
   owner: LibrarySession,
 ): (db: Dexie) => Promise<SongDetail> {
   return async (db) => {
+    if (!isReplica(db)) return detail(db, new Set())
+    return db.transaction('r', db.tables, async () => {
+      if (!ownsDatabase(db, owner) || !(await readBootstrapRecord(db, owner)))
+        return { song: null, arrangements: [], tags: [] }
+      return detail(db, await outputIsolation(db, owner))
+    })
+  }
+  async function detail(db: Dexie, isolated: ReadonlySet<string>): Promise<SongDetail> {
     const tables = libraryTables(db)
     const song = await readSong(db, songId, owner)
-    if (song === null) return { song: null, arrangements: [], tags: [] }
+    if (song === null || isolated.has(entityKey('song', songId)))
+      return { song: null, arrangements: [], tags: [] }
     const [arrangements, links] = await Promise.all([
       readArrangements(db, [songId], owner.libraryId),
       tables.songTags.where('songId').equals(songId).toArray(),
     ])
-    const tagIds = links
-      .filter((link) => link.deletedAt === null && ownsRecord(link, owner.libraryId))
-      .map((link) => link.tagId)
-    const tags = (await tables.tags.bulkGet(tagIds)).filter(
-      (tag): tag is TagRecord => tag?.deletedAt === null && ownsRecord(tag, owner.libraryId),
+    const active = links.filter(
+      (link) =>
+        link.deletedAt === null &&
+        ownsRecord(link, owner.libraryId) &&
+        !isolated.has(entityKey('songTag', link.id)) &&
+        !isolated.has(entityKey('tag', link.tagId)),
     )
-    return { song, arrangements, tags }
+    const rows = await tables.tags.bulkGet(active.map((link) => link.tagId))
+    const tags: TagRecord[] = [],
+      tagLinks: SongTagRecord[] = []
+    for (const [index, link] of active.entries()) {
+      const tag = rows[index]
+      if (tag?.deletedAt !== null || !ownsRecord(tag, owner.libraryId)) continue
+      tags.push(tag)
+      tagLinks.push(link)
+    }
+    return {
+      song,
+      arrangements: arrangements.filter((row) => !isolated.has(entityKey('arrangement', row.id))),
+      tags,
+      tagLinks,
+    }
   }
 }
 
@@ -259,6 +319,15 @@ export interface SetlistListItem {
 
 export async function readSetlists(db: Dexie, owner: LibrarySession): Promise<SetlistListItem[]> {
   if (!ownsDatabase(db, owner)) return []
+  if (isReplica(db))
+    return db.transaction('r', db.tables, async () => {
+      if (!(await readBootstrapRecord(db, owner))) return []
+      return listSetlists(db, owner, await outputIsolation(db, owner))
+    })
+  return listSetlists(db, owner, new Set())
+}
+
+async function listSetlists(db: Dexie, owner: LibrarySession, isolated: Set<string>) {
   const tables = libraryTables(db)
   const [setlists, entries] = await Promise.all([
     tables.setlists.toArray(),
@@ -266,11 +335,21 @@ export async function readSetlists(db: Dexie, owner: LibrarySession): Promise<Se
   ])
   const counts = new Map<string, number>()
   for (const entry of entries) {
-    if (entry.deletedAt !== null || !ownsRecord(entry, owner.libraryId)) continue
+    if (
+      entry.deletedAt !== null ||
+      !ownsRecord(entry, owner.libraryId) ||
+      !exportableEntry(entry, isolated)
+    )
+      continue
     counts.set(entry.setlistId, (counts.get(entry.setlistId) ?? 0) + 1)
   }
   return setlists
-    .filter((setlist) => setlist.deletedAt === null && ownsRecord(setlist, owner.libraryId))
+    .filter(
+      (setlist) =>
+        setlist.deletedAt === null &&
+        ownsRecord(setlist, owner.libraryId) &&
+        !isolated.has(entityKey('setlist', setlist.id)),
+    )
     .map((setlist) => ({ setlist, entryCount: counts.get(setlist.id) ?? 0 }))
 }
 
@@ -294,6 +373,14 @@ export interface SetlistDetail {
   readonly incomplete?: boolean
 }
 
+export function entryTitle({
+  entry,
+  arrangement,
+  song,
+}: Pick<ResolvedSetlistEntry, 'entry' | 'arrangement' | 'song'>): string | null {
+  return song?.title ?? entry.songTitle ?? arrangement?.name ?? entry.arrangementName ?? null
+}
+
 export function readSetlistDetail(
   setlistId: string,
   owner: LibrarySession,
@@ -302,12 +389,12 @@ export function readSetlistDetail(
     const unavailable = { setlist: null, entries: [], incomplete: true }
     if (!ownsDatabase(db, owner)) return unavailable
     const tables = libraryTables(db)
-    return db.transaction('r', ownershipTables(db), async (transaction) => {
+    return db.transaction('r', ownershipTables(db), async () => {
       if ((await readBootstrapRecord(db, owner)) === null) return unavailable
       const setlist = await tables.setlists.get(setlistId)
       if (setlist?.deletedAt !== null) return { setlist: null, entries: [] }
       if (!ownsRecord(setlist, owner.libraryId)) return unavailable
-      const isolated = await readIsolatedKeys(transaction, owner)
+      const isolated = await outputIsolation(db, owner)
       if (isolated.has(entityKey('setlist', setlistId))) return unavailable
       const liveEntries = (
         await tables.setlistEntries.where('setlistId').equals(setlistId).toArray()
@@ -474,6 +561,7 @@ export async function canExportDraft(
   session: LibrarySession,
   songId: string,
   arrangementId: string | null,
+  tagIds: readonly string[] = [],
 ): Promise<boolean> {
   const read = async () => {
     const db = await checkIdentity(access, session)
@@ -482,7 +570,19 @@ export async function canExportDraft(
       const sources = [
         { type: 'song' as const, id: songId },
         ...(arrangementId === null ? [] : [{ type: 'arrangement' as const, id: arrangementId }]),
+        ...tagIds.map((id) => ({ type: 'tag' as const, id })),
       ]
+      if (tagIds.length) {
+        const links = await libraryTables(db).songTags.where('songId').equals(songId).toArray()
+        const targets = links.filter((link) => tagIds.includes(link.tagId))
+        const checks = targets.map(({ id }) => ({
+          type: 'songTag' as const,
+          id,
+          checkSourceLinks: true,
+        }))
+        const held = await readIsolatedKeys(transaction, session, undefined, undefined, checks)
+        if (checks.some(({ id }) => held.has(entityKey('songTag', id)))) return false
+      }
       const isolated = await readIsolatedKeys(transaction, session, undefined, undefined, sources)
       if (sources.some(({ type, id }) => isolated.has(entityKey(type, id)))) return false
       const record =
@@ -491,6 +591,62 @@ export async function canExportDraft(
     })
   }
   return access.locks ? access.locks.request(ACCOUNT_LOCK, { mode: 'shared' }, read) : read()
+}
+
+/** Print and bundle output must stay bound to the exact storage and profile which
+ * supplied the preview, including when a peer changes only the outbox. */
+export async function readOutput(
+  access: LibraryAccess,
+  session: LibrarySession,
+  selection: { songId: string } | { setlistId: string },
+) {
+  const registry = access.registry()
+  const handle = access.library()
+  if (!registry || !handle) return null
+  const db = await checkIdentity(access, session).catch(() => null)
+  if (!db || db !== handle.db) return null
+  const snapshot = await db.transaction('r', ownershipTables(db), async () => {
+    const generation = await readGeneration(db)
+    if (!generation || !(await readBootstrapRecord(db, session))) return null
+    if ('setlistId' in selection) {
+      const detail = await readSetlistDetail(selection.setlistId, session)(db)
+      return { generation, setlist: detail, song: undefined }
+    }
+    const { songId } = selection
+    const isolated = await outputIsolation(db, session)
+    if (isolated.has(entityKey('song', songId))) return null
+    const raw = await libraryTables(db).arrangements.where('songId').equals(songId).toArray()
+    if (
+      raw.some(
+        (row) =>
+          row.deletedAt === null &&
+          (!ownsRecord(row, session.libraryId) || isolated.has(entityKey('arrangement', row.id))),
+      )
+    )
+      return null
+    const detail = await readSongDetail(songId, session)(db)
+    return { generation, song: detail, setlist: undefined }
+  })
+  const current = () =>
+    access.registry() === registry &&
+    access.library() === handle &&
+    handle.state === 'open' &&
+    handle.db === db
+  if (!snapshot || !current()) return null
+  return {
+    ...snapshot,
+    verify: async () => {
+      if (!current() || (await checkIdentity(access, session)) !== db) return false
+      const valid = await db.transaction(
+        'r',
+        libraryTables(db).meta,
+        async () =>
+          !!(await readBootstrapRecord(db, session)) &&
+          sameGeneration(await readGeneration(db), snapshot.generation),
+      )
+      return valid && current()
+    },
+  }
 }
 
 /** Titles and files must come from the same verified read, not a cached selection. */
@@ -502,10 +658,12 @@ export async function readSongExport(
   const read = async () => {
     const db = await checkIdentity(access, session)
     const selected = ids === undefined ? undefined : new Set(ids)
-    const snapshot = await db.transaction('r', ownershipTables(db), async (transaction) => {
+    const snapshot = await db.transaction('r', ownershipTables(db), async () => {
       await requireEnrollment(db, session)
-      const isolated = await readIsolatedKeys(transaction, session)
-      return readCatalogSongs(db, session, isolated, selected)
+      const generation = await readGeneration(db)
+      if (!generation) throw new Error('Export unavailable')
+      const isolated = await outputIsolation(db, session)
+      return { ...(await readCatalogSongs(db, session, isolated, selected)), generation }
     })
     if (access.library()?.db !== db) throw new Error('Export unavailable')
     const { songs, arrangements, chartless, withheld } = snapshot
@@ -523,6 +681,18 @@ export async function readSongExport(
         ? [...selected].map((id) => byId.get(id)).filter((song) => song !== undefined)
         : [...byId.values()],
       arrangements: arrangements.sort(byCreation),
+      verify: async () => {
+        const current = await checkIdentity(access, session)
+        if (current !== db) return false
+        const valid = await db.transaction(
+          'r',
+          libraryTables(db).meta,
+          async () =>
+            !!(await readBootstrapRecord(db, session)) &&
+            sameGeneration(await readGeneration(db), snapshot.generation),
+        )
+        return valid && access.library()?.db === db
+      },
     }
   }
   return access.locks ? access.locks.request(ACCOUNT_LOCK, { mode: 'shared' }, read) : read()
@@ -568,59 +738,52 @@ export interface OutboxToken {
   readonly token: string
 }
 
+export async function readConsent(
+  db: Dexie,
+  owner: LibrarySession,
+): Promise<{ cut: ConsentCut; removal: OutboxToken; owned: number } | null> {
+  if (!ownsDatabase(db, owner)) return null
+  const consent = await db.transaction('r', ownershipTables(db), async (transaction) => {
+    const generation = await readGeneration(db)
+    if (!generation || !(await readBootstrapRecord(db, owner))) return null
+    const tables = libraryTables(db)
+    const rows = await tables.outbox.orderBy('seq').toArray()
+    const comparisons = await tables.conflicts.toArray()
+    const isolated = await readIsolatedKeys(transaction, owner, rows, comparisons)
+    const work = await replicaWork(db, owner, isolated, rows, comparisons)
+    const stranded = strandedConflictKeys(rows, comparisons, isolated)
+    return {
+      generation,
+      count: unsyncedWork(rows, comparisons) + work.physical,
+      owned: unsyncedWork(rows, comparisons, isolated) + work.extra,
+      partial: isolated.size > 0 || stranded.size > 0,
+    }
+  })
+  if (consent === null) return null
+  const cut = await captureCut(db, owner, consent.generation)
+  if (cut === null) return null
+  return {
+    cut,
+    owned: consent.owned,
+    removal: {
+      count: consent.count,
+      ...(consent.partial || cut.partial ? { partialBackup: true as const } : {}),
+      token: cut.token,
+    },
+  }
+}
+
 export async function readOutboxToken(
   db: Dexie,
   owner: LibrarySession,
 ): Promise<OutboxToken | null> {
-  if (!ownsDatabase(db, owner)) return null
-  // Consent covers every physical row, even without valid bootstrap or sync metadata.
-  const consent = await db.transaction(
-    'r',
-    [...ownershipTables(db), libraryTables(db).preferences],
-    async (transaction) => {
-      const tables = libraryTables(db)
-      const rows = await tables.outbox.orderBy('seq').toArray()
-      const comparisons = await tables.conflicts.toArray()
-      const isolated = await readIsolatedKeys(transaction, owner, rows, comparisons)
-      const stranded = strandedConflictKeys(rows, comparisons, isolated)
-      const stamps = rows.map((row) => [
-        row.seq,
-        row.opId,
-        row.userId,
-        row.libraryId,
-        ownsEntry(row, owner),
-        isolated.has(entityKey(row.entityType, row.entityId)),
-        stranded.has(entityKey(row.entityType, row.entityId)),
-      ])
-      // Unqueued records can also be omitted from a backup. Check only at destructive
-      // preflight/confirmation, not on every reactive sync summary or claim.
-      let partial = isolated.size > 0 || stranded.size > 0
-      for (const table of [...Object.values(TABLE_OF), 'preferences']) {
-        if (partial) break
-        const mismatch = await transaction
-          .table<{ libraryId: string }, string>(table)
-          .filter((row) => !ownsRecord(row, owner.libraryId))
-          .first()
-        partial = mismatch !== undefined
-      }
-      return { stamps, partial }
-    },
-  )
-  if (!consent.partial && consent.stamps.length === 0) return { count: 0, token: '' }
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(JSON.stringify(consent)),
-  )
-  return {
-    count: consent.stamps.length,
-    ...(consent.partial ? { partialBackup: true as const } : {}),
-    token: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(
-      '',
-    ),
-  }
+  return (await readConsent(db, owner))?.removal ?? null
 }
 
 export interface BackupRestoreSnapshot {
+  readonly fresh?: boolean
+  readonly tagReservations?: Awaited<ReturnType<typeof restoreTagReservations>>
+  readonly binding?: { db: Dexie; owner: ReplicaOwner; generation: WriteGeneration }
   readonly partialBackup?: boolean
   readonly songs: ReadonlyMap<string, SongRecord>
   readonly arrangements: ReadonlyMap<string, ArrangementRecord>
@@ -632,6 +795,7 @@ export interface BackupRestoreSnapshot {
 }
 
 export interface FullBackupSnapshot extends BackupRestoreSnapshot {
+  readonly recovery?: Awaited<ReturnType<typeof captureIntents>>
   readonly partial: boolean
   /** Recheck in-memory references against the same snapshot without exposing isolated IDs. */
   readonly excludesDraft?: (songId: string, arrangementId: string | null) => boolean
@@ -646,18 +810,20 @@ export async function readBackupRestoreSnapshot(
   const tables = libraryTables(db)
   return db.transaction(
     'r',
-    [
-      tables.songs,
-      tables.arrangements,
-      tables.setlists,
-      tables.setlistEntries,
-      tables.tags,
-      tables.songTags,
-      tables.preferences,
-      tables.meta,
-      tables.outbox,
-      tables.conflicts,
-    ],
+    isReplica(db)
+      ? db.tables
+      : [
+          tables.songs,
+          tables.arrangements,
+          tables.setlists,
+          tables.setlistEntries,
+          tables.tags,
+          tables.songTags,
+          tables.preferences,
+          tables.meta,
+          tables.outbox,
+          tables.conflicts,
+        ],
     async (transaction) => {
       await requireEnrollment(db, owner)
       const [songs, arrangements, setlists, setlistEntries, tags, songTags, preferences] =
@@ -688,7 +854,24 @@ export async function readBackupRestoreSnapshot(
         tables.conflicts.toArray(),
       ])
       const isolated = await readIsolatedKeys(transaction, owner, rows, comparisons)
+      await replicaWork(db, owner, isolated, rows, comparisons)
+      const fresh = isReplica(db)
+      const generation = fresh ? await readGeneration(db) : null
+      if (
+        fresh &&
+        (!generation || isolated.size || strandedConflictKeys(rows, comparisons, isolated).size)
+      )
+        throw new Error('Unverified restore destination')
+      const principal = generation ? await replicaOwner(db, owner) : null
+      const sync = principal ? await readSyncMetaInTx(db, owner) : null
+      const tagReservations = principal
+        ? await restoreTagReservations(db, principal, Number(sync?.cursor ?? 0), comparisons)
+        : undefined
       return {
+        fresh,
+        ...(generation && principal
+          ? { binding: { db, owner: principal, generation }, tagReservations }
+          : {}),
         partialBackup:
           isolated.size > 0 || strandedConflictKeys(rows, comparisons, isolated).size > 0,
         songs: new Map(songs.map((row) => [row.id, row])),
@@ -716,18 +899,20 @@ export async function readFullBackupSnapshot(
     const tables = libraryTables(db)
     return db.transaction(
       'r',
-      [
-        tables.songs,
-        tables.arrangements,
-        tables.setlists,
-        tables.setlistEntries,
-        tables.tags,
-        tables.songTags,
-        tables.preferences,
-        tables.conflicts,
-        tables.meta,
-        tables.outbox,
-      ],
+      isReplica(db)
+        ? db.tables
+        : [
+            tables.songs,
+            tables.arrangements,
+            tables.setlists,
+            tables.setlistEntries,
+            tables.tags,
+            tables.songTags,
+            tables.preferences,
+            tables.conflicts,
+            tables.meta,
+            tables.outbox,
+          ],
       async (transaction) => {
         await requireEnrollment(db, session)
         const [
@@ -796,7 +981,13 @@ export async function readFullBackupSnapshot(
           if (record === undefined) return conflict
           return { ...conflict, local: bodyOf(parsed.data, record) }
         })
-        const isolated = await readIsolatedKeys(transaction, session, outbox, projected)
+        const fresh = isReplica(db)
+        const isolated = await readIsolatedKeys(
+          transaction,
+          session,
+          outbox,
+          fresh ? conflicts : projected,
+        )
         const stranded = strandedConflictKeys(outbox, projected, isolated)
         // Include records which have no operation of their own but depend on a barred key.
         for (const [id, arr] of entities.arrangements) {
@@ -817,7 +1008,10 @@ export async function readFullBackupSnapshot(
           const records = entities[TABLE_OF[type]]
           for (const id of records.keys()) if (isolated.has(entityKey(type, id))) records.delete(id)
         }
+        if (fresh && (isolated.size || stranded.size))
+          throw new Error('Recovery evidence cannot be exported')
         return {
+          ...(fresh ? { fresh: true, recovery: await captureIntents(db, session) } : {}),
           ...entities,
           excludesDraft: (songId, arrangementId) =>
             foreignSongs.has(songId) ||
@@ -854,6 +1048,12 @@ export async function readFullBackupSnapshot(
 }
 
 export interface ConflictLocalSnapshot {
+  readonly decision?: {
+    copyAllowed: boolean
+    equal: boolean
+    missingArrangement?: boolean
+    history: readonly ConflictRecord[]
+  }
   readonly localRev: number | null
   readonly localDeleted: boolean
   /** Deterministic child-state fingerprint for parent conflicts (empty string for leaf entities). */
@@ -861,6 +1061,10 @@ export interface ConflictLocalSnapshot {
 }
 
 export interface SyncSummary {
+  readonly reviewToken?: string
+  readonly resolutionPending?: boolean
+  readonly pendingResolutions?: readonly string[]
+  readonly verifiedResolution?: string
   readonly ownershipBlocked: boolean
   readonly partialBackup?: boolean
   /** Includes owned failures without a reviewable comparison, but never counts a comparison twice. */
@@ -882,17 +1086,19 @@ export async function readSyncSummary(db: Dexie, owner: LibrarySession): Promise
   const tables = libraryTables(db)
   return db.transaction(
     'r',
-    [
-      tables.outbox,
-      tables.conflicts,
-      tables.meta,
-      tables.songs,
-      tables.arrangements,
-      tables.setlists,
-      tables.setlistEntries,
-      tables.tags,
-      tables.songTags,
-    ],
+    isReplica(db)
+      ? db.tables
+      : [
+          tables.outbox,
+          tables.conflicts,
+          tables.meta,
+          tables.songs,
+          tables.arrangements,
+          tables.setlists,
+          tables.setlistEntries,
+          tables.tags,
+          tables.songTags,
+        ],
     async (transaction) => {
       const [outbox, conflicts, syncMeta, setlists] = await Promise.all([
         tables.outbox.orderBy('seq').toArray(),
@@ -908,19 +1114,17 @@ export async function readSyncSummary(db: Dexie, owner: LibrarySession): Promise
       const isolated = validDb
         ? await readIsolatedKeys(transaction, owner, outbox, conflicts)
         : new Set<string>()
+      const work = validDb ? await replicaWork(db, owner, isolated, outbox, conflicts) : null
       const stranded = validDb
         ? strandedConflictKeys(outbox, conflicts, isolated)
         : new Set<string>()
       const ownershipBlocked = syncMeta === null || isolated.size > 0 || stranded.size > 0
-      let strandedCount = 0
       const failedEntries: OutboxEntry[] = []
       const discardFingerprints = new Map<string, string>()
       for (const row of outbox) {
         if (!validDb || isolated.has(entityKey(row.entityType, row.entityId))) continue
         if (row.status === 'failed') {
-          if (row.lastErrorCode === 'CONFLICT') {
-            if (stranded.has(entityKey(row.entityType, row.entityId))) strandedCount += 1
-          } else {
+          if (row.lastErrorCode !== 'CONFLICT') {
             failedEntries.push(row)
             discardFingerprints.set(
               row.opId,
@@ -943,6 +1147,62 @@ export async function readSyncSummary(db: Dexie, owner: LibrarySession): Promise
         .sort((a, b) => a.createdAt - b.createdAt)
       const openConflictSnapshots = new Map<string, ConflictLocalSnapshot>()
       const openConflicts: ConflictRecord[] = []
+      let resolutionPending = false
+      let token: string | undefined
+      let verifiedResolution: string | undefined
+      if (validDb && isReplica(db)) {
+        const principal = await replicaOwner(db, owner)
+        token = (await reviewToken(db)) ?? undefined
+        if (token && syncMeta) {
+          for (const pair of await decisionPairs(db, principal, isolated)) {
+            openConflicts.push(pair.conflict)
+            openConflictSnapshots.set(pair.conflict.id, {
+              localRev: localRevOf(pair.local),
+              localDeleted: pair.local.deletedAt !== null,
+              dependentToken: token,
+              decision: {
+                copyAllowed: pair.copyAllowed,
+                missingArrangement: pair.endpoints.some((endpoint) => endpoint.local === null),
+                equal:
+                  !!pair.remote.body &&
+                  pair.local.deletedAt === null &&
+                  canonicalJson(pair.conflict.local) === canonicalJson(pair.remote.body),
+                history: pair.history.map((version) => ({
+                  ...pair.conflict,
+                  remote: version.body,
+                  remoteRevision: version.fact.revision,
+                  remoteUpdatedAt: version.fact.updatedAt ?? undefined,
+                  remoteDeleted: version.fact.state === 'tombstone',
+                })),
+              },
+            })
+          }
+        }
+        resolutionPending = !!work?.pendingResolutions.length
+        pendingCount = work?.pendingCount ?? 0
+        const last = await tables.meta.get('verified-resolution')
+        if (
+          last &&
+          ownsRecord(last, libraryId) &&
+          last.value &&
+          typeof last.value === 'object' &&
+          'owner' in last.value &&
+          canonicalJson(last.value.owner) === canonicalJson(principal) &&
+          'opId' in last.value &&
+          typeof last.value.opId === 'string'
+        ) {
+          const intent = await db.table<Intent, string>('intents').get(last.value.opId)
+          if (
+            intent?.resolution &&
+            matchesReplica(intent, principal) &&
+            validDecision(principal, intent.resolution, intent.desired, intent.before) &&
+            V2ReceiptSchema.safeParse(intent.outcome).success &&
+            intent.outcome?.reason === null &&
+            intent.id === intent.outcome.opId
+          )
+            verifiedResolution = intent.id
+        }
+      }
       for (const conflict of visible) {
         const parsed = EntityTypeSchema.safeParse(conflict.entityType)
         if (!parsed.success) continue
@@ -984,8 +1244,16 @@ export async function readSyncSummary(db: Dexie, owner: LibrarySession): Promise
       )
       return {
         ownershipBlocked,
+        ...(isReplica(db)
+          ? {
+              reviewToken: token,
+              resolutionPending,
+              pendingResolutions: work?.pendingResolutions,
+              verifiedResolution,
+            }
+          : {}),
         partialBackup: isolated.size > 0 || stranded.size > 0,
-        unsyncedCount: pendingCount + failedEntries.length + openConflicts.length + strandedCount,
+        unsyncedCount: work ? unsyncedWork(outbox, conflicts, isolated) + work.extra : 0,
         pendingCount,
         failedCount: failedEntries.length,
         failedEntries,

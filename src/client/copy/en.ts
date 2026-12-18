@@ -162,6 +162,8 @@ export const proposed = {
     'Alabaster Notes can’t reach your songbook online right now. Try again in a moment.',
   'enroll.serverError':
     'Something went wrong on our side while bringing your songbook to this device. Try again in a moment.',
+  'enroll.occupiedUnverified':
+    'Setup stopped because existing local data couldn’t be verified. Nothing was removed—don’t erase local data. Recheck the original account and device storage, or contact the songbook owner.',
   'enroll.failed':
     'Your songbook couldn’t be brought to this device, so nothing was saved yet. Try again.',
   'enroll.storageFull':
@@ -179,6 +181,7 @@ export const proposed = {
     'You’re signed in as {current}. This device started setting up {owner}’s songbook, but it isn’t downloaded yet.',
   'account.switchAction': 'Switch to {current}',
   'account.switch.title': 'Switch this device to {current}?',
+  'account.switch.backupOptional': 'Export Backup (Optional)',
   'account.switch.body':
     '{owner}’s songbook stays saved on this device and won’t change. To use it again, sign in as {owner} and switch back.',
   'account.switch.bodyIncomplete':
@@ -345,9 +348,19 @@ export const proposed = {
   'action.editChartText': 'Edit Chart Text',
   'action.useSuggestion': 'Use “{value}” as the {field}',
   'import.title': 'Import Charts',
-  'import.intro':
-    'Choose chart files or ZIP files, or paste a chart. You’ll review each one before anything is saved.',
-  'import.filesLabel': 'Chart files or ZIP files',
+  'import.intro': 'Choose files, take a photo, or paste text. Review each chart before saving.',
+  'import.filesLabel': 'Files: text, ChordPro, OnSong, ZIP, images, or PDFs',
+  'import.fileHint':
+    'You may need a connection to load the PDF reader the first time. Scan support for images and scanned PDFs downloads only if you confirm.',
+  'import.pasteAction': 'Paste text',
+  'import.cameraFallback':
+    'No photo was added. You can choose an existing image, PDF, or chart file instead.',
+  'import.route.scans': 'Images and PDFs go to the scan section below. Check their status there.',
+  'import.route.charts': 'Check the chart import list below for files to review or any notices.',
+  'import.route.mixed':
+    'Images and PDFs go to the scan section here. Check below it for the other files.',
+  'import.route.busy':
+    'Scanning is busy, so images and PDFs weren’t added. Choose them again when it finishes. If you chose other files, check below for them.',
   'import.reading': 'Reading files…',
   'import.readyCount.one': '1 chart ready to review.',
   'import.readyCount.other': '{count} charts ready to review.',
@@ -421,7 +434,10 @@ export const proposed = {
   'import.flag.tooLarge':
     'This chart is too large to save as shown. Shorten the chart text or arrangement name.',
   'import.rejected': 'Not imported',
-  'import.reject.type': '{name}: this kind of file can’t be imported yet.',
+  'import.reject.type':
+    '{name}: this file type can’t be imported here. Use ChordPro, OnSong, or plain text, or choose an image or PDF directly.',
+  'import.reject.setlistHelper':
+    '{name}: CSV and HTML files aren’t imported as charts. For a Setlist Helper export, use Setlists → Import Setlist.',
   'import.reject.unreadable':
     '{name}: this file couldn’t be read as text. Save it as UTF-8 text and try again.',
   'import.reject.tooLarge': '{name}: this chart is too large to import.',
@@ -459,6 +475,8 @@ export const proposed = {
   'import.rejectMore.empty': '{name}: {count} more files are empty.',
   'import.rejectMore.other': '{name}: {count} more files weren’t imported.',
   'import.rejectMore.loose': '{count} more files weren’t imported.',
+  'import.rejectMore.setlistHelper':
+    '{count} more CSV or HTML files weren’t imported as charts. For Setlist Helper exports, use Setlists → Import Setlist.',
   'import.rejectMore.looseTooMany': '{count} more charts are over the {max}-chart limit.',
   'import.rejectMore.looseTooManyZips': '{count} more ZIP files are over the {max}-ZIP limit.',
   'import.rejectMore.looseZipLoadFailed':
@@ -495,6 +513,8 @@ export const proposed = {
   'export.leftOut': 'Left out (no chart yet): {titles}',
   'export.nothing': 'None of these songs has a chart to export yet.',
   'export.failed': 'This file couldn’t be prepared. Try again.',
+  'export.revalidationFailed':
+    'The songbook or active account changed, so this file wasn’t exported. Recheck the active account and prepare it again.',
   'export.key': 'Key: {key}',
   'export.tempo': 'Tempo: {tempo}',
   'export.time': 'Time: {time}',
@@ -588,7 +608,7 @@ export const proposed = {
   'action.switchToVisual': 'Switch to Visual',
   'editor.tooLong': 'This chart is too long to save. Shorten it, or export a copy to keep it.',
   'editor.switched':
-    'Another songbook is open on this device now, so this chart can’t be saved here. Export a copy to keep your changes.',
+    'Another songbook is active on this device, so this draft can’t be saved or exported here. Return to its original account to retry export.',
   'editor.updatedElsewhere': 'This chart was updated in another window.',
   'editor.changedElsewhere':
     'This chart changed in another window. Your version is still here — save it as a new arrangement or load the latest version.',
@@ -778,14 +798,26 @@ export const proposed = {
   'setlist.entry.capoFret': 'Capo {fret}',
   'setlist.entry.notes': 'Performance notes',
   'setlist.entry.notesPlaceholder': 'Intro, transitions, or cues for this setlist',
-  'setlist.entry.performFromHere': 'Perform “{title}”',
+  'setlist.entry.performFromHere': 'Start from Here',
+  'setlist.entry.control': '{action}: “{title}”, position {n}',
+  'setlist.entry.actions': 'Move or remove',
+  'setlist.entry.drag': 'Drag to reorder, or press to move or remove',
+  'setlist.entry.up': 'Move Up',
+  'setlist.entry.down': 'Move Down',
+  'setlist.entry.moved': 'Moved “{title}” from position {from} to {to}.',
+  'setlist.entry.removed': 'Removed “{title}” from position {n}.',
+  'setlist.entry.changed':
+    'This setlist changed, so that action was canceled. Review the setlist and try again.',
+  'setlist.entry.confirmTitle': 'Remove “{title}” (position {n}) from this setlist?',
+  'setlist.entry.confirmBody':
+    'No songs or arrangements will be deleted from your library. This removes only this entry, including its settings and performance notes. This can’t be undone.',
   'setlist.entry.remove': 'Remove from Setlist',
   'setlist.entry.pickAnother': 'Pick Another Arrangement',
   'setlist.entry.restoreSong': 'Restore Song',
   'setlist.entry.archivedNotice':
     'This song is archived in your library. Restore it, pick another arrangement, or keep it as is.',
   'setlist.entry.saveNotes': 'Save Notes',
-  'setlist.entry.editOverrides': 'Key, Capo & Notes',
+  'setlist.entry.editOverrides': 'Edit',
   'setlist.notes.removeHold':
     'Removing this entry and deleting this setlist are unavailable while these notes are unsaved.',
   'setlist.notes.conflict':
@@ -969,6 +1001,8 @@ export const proposed = {
   'backup.restoreAction': 'Restore From Backup…',
   'backup.copySuffix': '(from backup)',
   'backup.draftSuffix': '(backup draft)',
+  'backup.error.fullUnavailable':
+    'Full backup unavailable—some items exceed limits or aren’t supported. Local edits stay untouched and your last backup date didn’t change.',
   'backup.error.draftTooLarge':
     'One unsaved draft is too large for a full backup. Save or trim it first, or export a copy of that chart.',
   'backup.restore.title': 'Restore From Backup',
@@ -1053,6 +1087,52 @@ export const proposed = {
 
   // Slice C3: incremental sync & conflict recovery (C3 PLAN.md §3.4).
   'sync.heading': 'Sync',
+  'sync.retained.label': 'Retained on this device (inactive, not synced)',
+  'sync.resolution.verified': 'Resolution verified',
+  'sync.resolution.pending': 'Resolution saved on this device — pending sync',
+  'sync.protected.heading': 'Protected versions after restore',
+  'sync.protected.body':
+    'After a restore, this device keeps these versions for review if incoming changes differ. Later edits can also need review. This protection isn’t synced to other devices.',
+  'sync.protected.count.one': '1 protected version',
+  'sync.protected.count.other': '{count} protected versions',
+  'sync.protected.scope.merge': 'From merging a backup',
+  'sync.protected.scope.replace': 'From replacing your songbook',
+  'sync.protected.protectedAt': 'Protected {date}',
+  'sync.protected.status.diverged': 'Differs from the current or synced version',
+  'sync.protected.status.matches': 'Matches the current version on this device',
+  'sync.protected.inspectAction': 'Inspect Protected Versions',
+  'sync.protected.inspectItem': 'Inspect protected versions for “{title}”',
+  'sync.protected.listLabel': 'Locally protected versions after restore',
+  'sync.protected.empty': 'No versions are currently protected on this device.',
+  'sync.protected.releaseAction': 'Stop Protecting',
+  'sync.protected.releaseItemLabel': 'Stop protecting “{title}”',
+  'sync.protected.releaseTitle.one': 'Stop protecting 1 version on this device?',
+  'sync.protected.releaseTitle.other': 'Stop protecting {count} versions on this device?',
+  'sync.protected.releaseBody':
+    'This releases the local safeguard on this device so future changes can apply without this check. It won’t choose an incoming version, erase any current item, resolve conflicts, or cancel your edits.',
+  'sync.protected.releaseCancel': 'Keep Protecting',
+  'sync.protected.released.one':
+    'Local protection was removed for 1 version on this device. No current item was changed, and future changes can apply without this check.',
+  'sync.protected.released.other':
+    'Local protection was removed for {count} versions on this device. No current items were changed, and future changes can apply without this check.',
+  'sync.protected.releaseChanged':
+    'Your songbook changed while you were reviewing this. Look over the updated list before stopping protection.',
+  'sync.protected.releaseFailed':
+    'Couldn’t update local protection right now. Try again in a moment.',
+  'sync.conflict.historyHeadline': 'Multiple versions of “{title}” were recorded.',
+  'sync.conflict.historyWarning':
+    'Review the earlier recorded versions below before choosing. Nothing is removed right away. Once your choice is verified online, these versions will no longer be listed for comparison.',
+  'sync.conflict.historyCount.one': '1 earlier recorded version',
+  'sync.conflict.historyCount.other': '{count} earlier recorded versions',
+  'sync.conflict.historyRegionLabel': 'Earlier recorded versions',
+  'sync.conflict.historyVersionLabel': 'Earlier version {index}',
+  'sync.conflict.equalHeadline':
+    'Both versions show the same content, but the two choices work differently.',
+  'sync.conflict.equalBody':
+    'Keeping this device’s version asks to record that you kept it. If verified online, earlier out-of-date edits or deletions can’t apply unchanged. Choosing the synced version accepts it without that protection.',
+  'sync.conflict.equalKeepThisHint':
+    'Asks to record keeping this version so earlier out-of-date edits or deletions can’t apply unchanged if verified online.',
+  'sync.conflict.equalKeepOtherHint': 'Accepts the current synced version without that protection.',
   'sync.syncing': 'Syncing changes…',
   'sync.pending.one': '1 change waiting to sync.',
   'sync.pending.other': '{count} changes waiting to sync.',
@@ -1388,6 +1468,8 @@ export const proposed = {
     'iPhone and iPad Home Screen apps can’t open the print dialog directly. Open in Safari, or share or copy this link to print or save a PDF.',
   'print.nonDestructiveNote':
     'Changes here are for printing only. Your saved arrangement stays untouched.',
+  'print.incomplete':
+    'This setlist couldn’t be verified in full on this device, so printing isn’t available. Return to the setlist and try again.',
   'print.unavailable':
     'Printing isn’t available in this browser. Try using your browser’s Print or Share menu instead.',
   'print.missingEntriesNotice.one':

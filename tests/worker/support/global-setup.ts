@@ -11,7 +11,7 @@ import type { TestProject } from 'vitest/node'
 
 import { RUNS_DIR, runPaths, wranglerAsync } from './paths'
 
-async function prepareTemplate(environment: string, dir: string): Promise<void> {
+async function prepareTemplate(environment: string, dir: string, fresh = false): Promise<void> {
   const env = environment === 'preview' ? '--env=preview' : '--env='
   await wranglerAsync(['d1', 'migrations', 'apply', 'DB', '--local', env, '--persist-to', dir])
   await wranglerAsync([
@@ -25,6 +25,7 @@ async function prepareTemplate(environment: string, dir: string): Promise<void> 
     '--file',
     'tests/fixtures/d1/seed-local.sql',
   ])
+  if (fresh) return
   // Songbook content for the snapshot suites (A3 PLAN.md §9.2).
   await wranglerAsync([
     'd1',
@@ -54,6 +55,16 @@ export default async function setup(project: TestProject): Promise<() => void> {
       '--outdir',
       buildDir,
     ]),
+    wranglerAsync([
+      'deploy',
+      'src/server/fresh.ts',
+      '--dry-run',
+      '--env=',
+      '--assets',
+      emptyAssetsDir,
+      '--outdir',
+      join(run.root, 'fresh'),
+    ]),
     // The deny-all bootstrap Worker, bundled exactly as the owner's first deploy would be (§12 B).
     wranglerAsync([
       'deploy',
@@ -65,6 +76,7 @@ export default async function setup(project: TestProject): Promise<() => void> {
       bootstrapBuildDir,
     ]),
     ...Object.entries(templateDirs).map(([environment, dir]) => prepareTemplate(environment, dir)),
+    prepareTemplate('production', join(run.root, 'fresh-db'), true),
   ])
   project.provide('a2TestRoot', run.root)
   // Only this run's directory is removed; a concurrent run keeps its own.

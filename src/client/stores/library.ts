@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, triggerRef, watch } from 'vue'
+import { t } from '@/copy'
 
 import type { LibraryAccess, LibrarySession } from '@/db/library/access'
 import {
@@ -197,9 +198,18 @@ export const useLibraryStore = defineStore('library', () => {
       ),
       observe(
         () => observedHandle,
-        (db) => readSyncSummary(db, next),
-        (summary) => {
-          if (!active()) return
+        async (db) => ({ db, summary: await readSyncSummary(db, next) }),
+        ({ db, summary }) => {
+          if (!active() || observedHandle?.db !== db) return
+          const previous = syncSummary.value
+          if (
+            seenInitialSyncSummary &&
+            summary.verifiedResolution &&
+            previous?.pendingResolutions?.includes(summary.verifiedResolution) &&
+            !summary.ownershipBlocked
+          ) {
+            account.announceSync(t('sync.resolution.verified'))
+          }
           syncSummary.value = summary
           account.isolatedWork = summary.ownershipBlocked
           account.outbox = summary.unsyncedCount
@@ -228,6 +238,10 @@ export const useLibraryStore = defineStore('library', () => {
 
   /** Starts, keeps or ends the session as the account and library state change. */
   function sync(): void {
+    if (account.bootstrap === 'occupied-unverified') {
+      stop()
+      return
+    }
     const profile = account.profile
     const current = session.value
     if (
@@ -254,6 +268,7 @@ export const useLibraryStore = defineStore('library', () => {
     () => [account.profile?.userId, account.profile?.libraryId, readiness.library] as const,
     sync,
   )
+  watch(() => account.bootstrap === 'occupied-unverified', sync, { flush: 'sync' })
 
   // Failures ----------------------------------------------------------------------------------
 
@@ -558,7 +573,8 @@ export const useLibraryStore = defineStore('library', () => {
     tagIdsBySong,
     connect,
     stop,
-    search,
+    // A getter returning the lookup function keeps private terms out of Pinia action traces.
+    search: computed(() => search),
     summaryOf,
     labelsOf,
     writeDeps,

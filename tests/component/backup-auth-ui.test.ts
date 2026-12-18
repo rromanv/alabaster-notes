@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { exportFullBackup } from '@/backup/archive'
 import { BackupError } from '@/backup/schema'
+import { backupErrorCopy } from '@/backup/use-backup-export'
 import AccountSection from '@/components/AccountSection.vue'
 import BackupRestoreDialog from '@/components/backup/BackupRestoreDialog.vue'
 import BackupSection from '@/components/backup/BackupSection.vue'
@@ -409,13 +410,28 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
         await flushPromises()
         expect(wrapper.find('[data-testid="backup-partial"]').exists()).toBe(true)
         await panel.get('button').trigger('click')
-        await flushPromises()
-        expect(panel.attributes('data-state')).toBe('handed')
+        await vi.waitFor(() => {
+          expect(panel.attributes('data-state')).toBe('failed')
+        })
+        expect(panel.emitted('handed')).toBeUndefined()
+        expect(panel.get('[role="alert"]').text()).toBe(localized('export.revalidationFailed'))
+        expect((await preferences.get(key))?.value).toBe(1234)
+        // Even the same population after an intervening correction needs a newly prepared file.
+        await outbox.update(seq, { userId: crypto.randomUUID() })
+        await panel.get('button').trigger('click')
+        await vi.waitFor(() => {
+          expect(panel.attributes('data-state')).toBe('ready')
+        })
+        await panel.get('button').trigger('click')
+        await vi.waitFor(() => {
+          expect(panel.attributes('data-state')).toBe('handed')
+        })
         expect(panel.get('[role="status"]').text()).toBe(
           localizedFormat('backup.partialHanded', { name }),
         )
         expect((await preferences.get(key))?.value).toBe(1234)
         expect(wrapper.find('[data-testid="backup-partial"]').exists()).toBe(true)
+        await outbox.update(seq, { userId: env.session.userId })
         wrapper.unmount()
         const verified = mount(BackupSection)
         try {
@@ -574,8 +590,9 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
             )
             expect(await preferences.get(key)).toEqual(previous)
             panel.querySelector('button')?.click()
-            await flushPromises()
-            expect(panel.dataset.state).toBe('handed')
+            await vi.waitFor(() => {
+              expect(panel.dataset.state).toBe('handed')
+            })
             expect(status()).toBe(
               localizedFormat(partial ? 'backup.partialHanded' : 'export.handed', { name }),
             )
@@ -634,6 +651,36 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
     unregister()
     dialog.unmount()
   })
+
+  it.each(['en', 'es'] as const)(
+    'distinguishes an unsupported full backup from read failures and revalidation in %s',
+    async (locale) => {
+      setActiveLocale(locale)
+      const panel = mount(ExportPanel, {
+        props: {
+          label: localized('backup.exportAction'),
+          errorCopy: backupErrorCopy,
+          prepare: () => Promise.reject(new BackupError('tooLarge', 'Private detail')),
+        },
+      })
+      try {
+        await panel.get('button').trigger('click')
+        await flushPromises()
+        expect(panel.get('[role="alert"]').text()).toBe(localized('backup.error.fullUnavailable'))
+        expect(panel.text()).not.toContain('Private detail')
+        setActiveLocale(locale === 'en' ? 'es' : 'en')
+        await flushPromises()
+        expect(panel.get('[role="alert"]').text()).toBe(localized('backup.error.fullUnavailable'))
+        await panel.setProps({ prepare: () => Promise.reject(new Error('Unverified read')) })
+        await panel.get('button').trigger('click')
+        await flushPromises()
+        expect(panel.get('[role="alert"]').text()).toBe(localized('backup.creationFailed'))
+        expect(panel.emitted('handed')).toBeUndefined()
+      } finally {
+        panel.unmount()
+      }
+    },
+  )
 
   it('ExportPanel resets when ownerKey changes, fires handed only on Save/Share, and displays custom errorCopy', async () => {
     const handed = vi.fn()
@@ -801,9 +848,19 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
       '[data-testid="remove-export-chart"]',
     )
     expect(exportCopyBtn).not.toBeNull()
+    exportCopySpy.mockResolvedValueOnce(false)
     exportCopyBtn?.click()
     await flushPromises()
     expect(exportCopySpy).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-testid="remove-local-error"]')?.textContent).toContain(
+      t('export.failed'),
+    )
+    exportCopyBtn?.click()
+    await flushPromises()
+    expect(exportCopySpy).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('[data-testid="remove-local-error"]')?.textContent).not.toContain(
+      t('export.failed'),
+    )
 
     // 1. other-tabs-open -> stays open with inline alert
     document.body.querySelector<HTMLButtonElement>('[data-testid="remove-local-confirm"]')?.click()

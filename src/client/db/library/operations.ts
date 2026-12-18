@@ -1021,6 +1021,7 @@ export function unifyTagSpelling(
       return { updatedSongCount: 0, mergedTagCount: 0, keeperTagId: null }
     }
     const losers = mergeList.slice(1)
+    context.protectTagKeeper(keeper.id)
 
     const liveSongs = await context.liveAll('song')
     const liveSongById = new Map(liveSongs.map((song) => [song.id, song]))

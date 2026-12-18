@@ -29,7 +29,14 @@ export function profileFor(
   now: number,
   newDeviceId: () => string,
 ): { readonly profile: Profile; readonly created: boolean } | null {
-  if (known !== null) return { profile: { ...known, lastActiveAt: now }, created: false }
+  if (known !== null) {
+    if (
+      known.userId !== me.user.id ||
+      !me.libraries.some((library) => library.id === known.libraryId)
+    )
+      return null
+    return { profile: { ...known, lastActiveAt: now }, created: false }
+  }
   const library = me.libraries[0]
   if (library === undefined) return null
   return {
