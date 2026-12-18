@@ -229,7 +229,7 @@ const sortLabel = computed(() => t(`library.sort.${sort.value}`))
 
 const listEl = ref<HTMLElement | null>(null)
 const songCountEl = ref<HTMLElement | null>(null)
-const { limit, showMore, highlight, restoring } = useListReturn({
+const { limit, showMore, highlight, restoring, skipScroll } = useListReturn({
   results,
   query,
   searching,
@@ -343,7 +343,14 @@ function takeNextTitle(control: HTMLElement, rows: ListSong[], previous: ListSon
   if (!traversal || traversal.control !== control || rows === previous) return
   const { favoriteId } = traversal
   // Index updates can precede the live read that actually removes the favorite.
-  if (favoriteId !== null && rows.some((song) => song.id === favoriteId)) return
+  if (favoriteId !== null) {
+    const retained = rows.find((song) => song.id === favoriteId)
+    if (retained) {
+      if (retained.isFavorite !== previous.find((song) => song.id === favoriteId)?.isFavorite)
+        cancelTraversal()
+      return
+    }
+  }
   cancelTraversal()
   if (favoriteId === null) return rows[previous.length]
   const index = previous.findIndex((song) => song.id === favoriteId)
@@ -359,9 +366,12 @@ watch(
     const list = listEl.value
     const control = document.activeElement
     if (!list || !(control instanceof HTMLElement) || !list.contains(control)) return
+    const keyboardFavorite = traversal?.control === control && traversal.favoriteId !== null
     const nextTitle = takeNextTitle(control, rows, previous)
     const before =
-      rows !== previous && searching.value && control.closest('[data-song]')
+      rows !== previous &&
+      (keyboardFavorite || (searching.value && !skipScroll(control))) &&
+      control.closest('[data-song]')
         ? control.getBoundingClientRect()
         : null
     const wasVisible = before && before.bottom > 0 && before.top < visibleBottom(before)
@@ -421,8 +431,7 @@ async function onFavorite(songId: string, value: boolean): Promise<void> {
   }
   const control = document.activeElement
   if (
-    !value &&
-    query.value.favorites &&
+    ((!value && query.value.favorites) || (!searching.value && sort.value === 'recent')) &&
     control instanceof HTMLElement &&
     control.matches('button[aria-pressed]:focus-visible') &&
     control.closest<HTMLElement>('[data-song]')?.dataset.song === songId

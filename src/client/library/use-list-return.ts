@@ -52,6 +52,7 @@ export function useListReturn(options: {
   const limit = ref(anchor?.limit ?? PAGE)
   const highlight = ref<string | null>(null)
   const restoring = ref(anchor !== null)
+  let scrolledDuringRefresh: HTMLElement | null = null
   let clearingMissing = false
   const showMore = () => {
     limit.value += PAGE
@@ -174,7 +175,20 @@ export function useListReturn(options: {
     }
     onMounted(() => {
       const listen = { capture: true, signal: events.signal }
-      for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'input']) {
+      window.addEventListener(
+        'wheel',
+        () => {
+          if (
+            focused &&
+            document.activeElement === focused &&
+            (library.listReadPending || waitingForIndex())
+          )
+            scrolledDuringRefresh = focused
+          cancel()
+        },
+        listen,
+      )
+      for (const type of ['pointerdown', 'keydown', 'touchstart', 'input']) {
         window.addEventListener(type, cancel, listen)
       }
       window.addEventListener(
@@ -194,6 +208,7 @@ export function useListReturn(options: {
     watch(
       [searchReset, options.query, () => library.session, router.currentRoute],
       () => {
+        scrolledDuringRefresh = null
         if (clearingMissing) return
         pendingSnapshot = false
         cancel()
@@ -205,6 +220,7 @@ export function useListReturn(options: {
     watch(
       () => library.listReadPending,
       (pending) => {
+        if (pending) scrolledDuringRefresh = null
         if (finishingRefresh && (pending || document.activeElement !== focused)) cancel()
       },
       { flush: 'sync' },
@@ -255,6 +271,9 @@ export function useListReturn(options: {
     watch(
       refresh,
       () => {
+        // The list's pre-render guard still repairs focus after a keyed move. Let it
+        // observe the wheel cancellation until this read and its index update settle.
+        if (!library.listReadPending && !waitingForIndex()) scrolledDuringRefresh = null
         if (!restoring.value) return
         if (finishingRefresh) {
           if (library.listReadPending) return
@@ -285,5 +304,11 @@ export function useListReturn(options: {
     )
     onBeforeUnmount(cancel)
   }
-  return { limit, showMore, highlight, restoring }
+  return {
+    limit,
+    showMore,
+    highlight,
+    restoring,
+    skipScroll: (control: HTMLElement) => control === scrolledDuringRefresh,
+  }
 }

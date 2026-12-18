@@ -8,7 +8,6 @@ import { format, setActiveLocale, t } from '@/copy'
 import { commitBootstrap } from '@/db/bootstrap-commit'
 import { BootstrapRecordSchema } from '@/db/library-status'
 import * as live from '@/db/library/live'
-import { BootstrapRecordSchema } from '@/db/library-status'
 import { libraryTables } from '@/db/records'
 import { currentSearch } from '@/library/private-search'
 import { SongIndex } from '@/library/song-index'
@@ -1169,15 +1168,17 @@ describe('Library result returns', () => {
     app = await libraryApp(samples, '/library?fav=1', { history: createStandaloneWebHistory() })
     await searchFor('box')
     await open(1)
-    const detail = live.readSongDetail
+    const read = live.readOutput
     const release = deferred<undefined>()
-    vi.spyOn(live, 'readSongDetail').mockImplementationOnce((id) => async (db) => {
+    const pending = vi.spyOn(live, 'readOutput').mockImplementationOnce(async (...args) => {
+      const output = await read(...args)
       await release.promise
-      return detail(id)(db)
+      return output
     })
     try {
       await app.router.replace(`/songs/${songId(1)}/print`)
       await app.settle()
+      expect(pending).toHaveBeenCalledOnce()
       expect(get('print-back').attributes('href')).toBe(`/songs/${songId(1)}`)
       await get('print-back').trigger('click')
       await vi.waitFor(() => {
@@ -1186,6 +1187,7 @@ describe('Library result returns', () => {
       })
     } finally {
       release.resolve(undefined)
+      await pending.mock.results[0]?.value
     }
     await back()
     await vi.waitFor(() => {
@@ -1251,16 +1253,19 @@ describe('Library result returns', () => {
   function holdMissingDetail() {
     const detail = live.readSongDetail
     const release = deferred<undefined>()
-    const missing = deferred<undefined>()
-    vi.spyOn(live, 'readSongDetail').mockImplementation((id) => async (db) => {
-      const row = await detail(id)(db)
-      if (!row.song) {
-        missing.resolve(undefined)
-        await release.promise
-      }
-      return row
-    })
-    return { release, missing: missing.promise }
+    const missing = vi.fn()
+    vi.spyOn(live, 'readSongDetail').mockImplementation(
+      (id, owner) => (db) =>
+        detail(
+          id,
+          owner,
+        )(db).then((row) => {
+          if (row.song) return row
+          missing()
+          return release.promise.then(() => row)
+        }),
+    )
+    return { release, missing }
   }
 
   it.each([
@@ -1282,16 +1287,12 @@ describe('Library result returns', () => {
       await searchFor('folder')
       await get('show-more-songs').trigger('click')
       await open(1)
-      const lists = deferred<undefined>()
-      const read = live.readListSnapshot
-      vi.spyOn(live, 'readListSnapshot').mockImplementationOnce(async (...args) => {
-        await lists.promise
-        return read(...args)
-      })
+      const { release: lists } = holdListRead()
       try {
         await tables().songs.update(songId(1), { deletedAt: 9000, touchRev: 1 })
-        await detail.missing
+        // Do not resume the test inside Dexie's read-only liveQuery context.
         await vi.waitFor(() => {
+          expect(detail.missing).toHaveBeenCalled()
           expect(app.library.listsCurrent).toBe(false)
         })
         if (timing === 'before Back') {

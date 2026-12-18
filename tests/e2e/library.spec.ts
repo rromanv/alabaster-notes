@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import JSZip from 'jszip'
 
 import { format, t } from '../../src/client/copy/en.ts'
@@ -263,9 +263,9 @@ for (const standalone of [false, true]) {
   })
 }
 
-async function seedFolders(page: Page, count = 425): Promise<void> {
+async function seedFolders(page: Page, count = 425, language = 'en'): Promise<void> {
   await page.evaluate(
-    async ({ libraryId, count }) => {
+    async ({ libraryId, count, language }) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const open = indexedDB.open(`alabaster-library-${libraryId}`)
         open.onsuccess = () => {
@@ -287,7 +287,7 @@ async function seedFolders(page: Page, count = 425): Promise<void> {
             title,
             titleSort: title.toLowerCase(),
             updatedAt: 1000 + number,
-            language: 'en',
+            language,
             isDraft: 1,
             isArchived: 0,
             isFavorite: 1,
@@ -315,7 +315,7 @@ async function seedFolders(page: Page, count = 425): Promise<void> {
         db.close()
       }
     },
-    { libraryId: ALICE_LIBRARY, count },
+    { libraryId: ALICE_LIBRARY, count, language },
   )
 }
 
@@ -470,6 +470,93 @@ for (const standalone of [false, true]) {
   })
 }
 
+for (const action of ['keyboard favorite', 'peer with wheel', 'peer without wheel']) {
+  test(`Library return: 500 songs, ${action} @webkit`, async () => {
+    const page = await enrolledOffline()
+    // Isolate exactly 500 results from the enrollment fixtures, without a Favorites filter.
+    await seedFolders(page, 500, 'en-GB')
+    const peer = action === 'keyboard favorite' ? null : await page.context().newPage()
+    for (const tab of peer ? [peer, page] : [page]) {
+      await tab.goto(`${proxy.origin}/library?sort=recent&lang=en-GB`)
+      if (peer) {
+        await tab.getByTestId('library-search').fill('Folder54')
+        await expect(tab.getByTestId('song-sort-label')).toHaveText(t('library.sort.relevance'))
+        await tab.getByTestId('filters-trigger').click()
+        await tab.locator('#library-sort').selectOption('recent')
+        await tab.keyboard.press('Escape')
+      }
+      await expect(tab.getByTestId('song-sort-label')).toHaveText(t('library.sort.recent'))
+      await expect(tab.getByTestId('song-count')).toHaveText(
+        format('library.count.other', { count: 500 }),
+      )
+      for (const count of [200, 300, 400]) {
+        await tab.getByTestId('show-more-songs').click()
+        await expect(tab.getByTestId('song-row')).toHaveCount(count)
+      }
+    }
+    await page.bringToFront()
+    const rows = page.getByTestId('song-row')
+    const id = await rows.nth(349).getAttribute('data-song')
+    if (!id) throw new Error('Missing row 350')
+    const selector = `[data-song="${id}"]`
+    const link = page.locator(selector).getByRole('link')
+    const toggle = (tab: Page) => tab.locator(selector).locator('button[aria-pressed]')
+    if (peer) await expect(toggle(peer)).toBeAttached()
+    await link.focus()
+    await link.evaluate((element) => {
+      element.scrollIntoView({ block: 'center', behavior: 'instant' })
+    })
+    const top = () => link.evaluate((element) => element.getBoundingClientRect().top)
+    const before = await top()
+    await page.keyboard.press('Enter')
+    await page.getByTestId('song-back').click()
+    await expect(link).toBeFocused()
+    await expect(rows).toHaveCount(400)
+    await expect(rows.nth(349)).toHaveAttribute('data-song', id)
+    expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2)
+
+    if (!peer) {
+      await page.keyboard.press('Tab')
+      await expect(toggle(page)).toBeFocused()
+      await page.keyboard.press('Space')
+      await expect(rows.first()).toHaveAttribute('data-song', id)
+      await expect(toggle(page)).toBeFocused()
+      await expect(toggle(page)).toBeInViewport({ ratio: 1, timeout: 3000 })
+      return
+    }
+
+    const trace = action === 'peer with wheel' ? await wheelDuringRead(link, 30) : null
+    await toggle(peer).evaluate((button: HTMLButtonElement) => {
+      button.click()
+    })
+    await expect(rows.first()).toHaveAttribute('data-song', id)
+    await expect(link).toBeFocused()
+    await expect(page.getByTestId('library-search')).toHaveValue('Folder54')
+    if (trace) {
+      await expect(page.locator('[data-return-highlight]')).toHaveCount(0)
+      const state = await trace.evaluate(({ result }) => ({ ...result, scroll: window.scrollY }))
+      expect(state.gesture).toBe(true)
+      expect(state.afterWheel).toBe(state.top + 30)
+      // Browser scroll anchoring may compensate for one row moving above the viewport.
+      expect(Math.abs(state.scroll - state.afterWheel)).toBeLessThan(100)
+
+      // A later independent keyboard edit in the same search still follows its row.
+      const later = rows.nth(349)
+      const laterId = await later.getAttribute('data-song')
+      if (!laterId) throw new Error('Missing later result')
+      const star = page.locator(`[data-song="${laterId}"] button[aria-pressed]`)
+      await star.focus()
+      await page.keyboard.press('Space')
+      await expect(rows.first()).toHaveAttribute('data-song', laterId)
+      await expect(star).toBeFocused()
+      await expect(star).toBeInViewport({ ratio: 1 })
+    } else {
+      await expect(link).toBeInViewport({ ratio: 1 })
+    }
+    await peer.close()
+  })
+}
+
 test('Library return: a peer reorder retains keyboard focus after a wheel gesture @webkit', async () => {
   const page = await enrolledOffline()
   const titles = ['Tray54 A', 'Tray54 B', 'Tray54 C']
@@ -494,7 +581,34 @@ test('Library return: a peer reorder retains keyboard focus after a wheel gestur
   await expect(title).toBeFocused()
   await expect(links.nth(2)).toHaveText('Tray54 A')
 
-  const trace = await title.evaluateHandle((link) => {
+  const trace = await wheelDuringRead(title)
+  await toggle.evaluate((button: HTMLButtonElement) => {
+    button.click()
+  })
+  await expect(links.first()).toHaveText('Tray54 A')
+  await expect(links.nth(1)).toHaveText('Tray54 C')
+  await expect(page.locator('[data-return-highlight]')).toHaveCount(0)
+  const state = await trace.evaluate(({ link, result }) => ({
+    ...result,
+    connected: link.isConnected,
+    focused: document.activeElement === link,
+    scroll: window.scrollY,
+  }))
+  expect(state).toMatchObject({
+    gesture: true,
+    removed: true,
+    reinserted: true,
+    connected: true,
+    scroll: state.top,
+  })
+  expect(state.focused).toBe(true)
+  expect(state.focusEvents).toBe(1)
+  await expect(title).toBeFocused()
+  await peer.close()
+})
+
+function wheelDuringRead(title: Locator, distance = 0) {
+  return title.evaluateHandle((link, distance) => {
     const row = link.closest('[data-song]')
     if (!row?.parentElement || !row.querySelector('[data-return-highlight]'))
       throw new Error('Expected the highlighted return row')
@@ -504,6 +618,7 @@ test('Library return: a peer reorder retains keyboard focus after a wheel gestur
       reinserted: false,
       focusEvents: 0,
       top: window.scrollY,
+      afterWheel: window.scrollY,
     }
     link.addEventListener('focus', () => {
       result.focusEvents++
@@ -530,37 +645,16 @@ test('Library return: a peer reorder retains keyboard focus after a wheel gestur
           IDBTransaction.prototype.objectStore = open
           result.gesture =
             document.activeElement === link && !!row.querySelector('[data-return-highlight]')
-          link.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 60 }))
+          link.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: distance || 60 }))
+          if (distance) window.scrollBy({ top: distance, behavior: 'instant' })
+          result.afterWheel = window.scrollY
         }
         return store
       },
     })
     return { link, result }
-  })
-  await toggle.evaluate((button: HTMLButtonElement) => {
-    button.click()
-  })
-  await expect(links.first()).toHaveText('Tray54 A')
-  await expect(links.nth(1)).toHaveText('Tray54 C')
-  await expect(page.locator('[data-return-highlight]')).toHaveCount(0)
-  const state = await trace.evaluate(({ link, result }) => ({
-    ...result,
-    connected: link.isConnected,
-    focused: document.activeElement === link,
-    scroll: window.scrollY,
-  }))
-  expect(state).toMatchObject({
-    gesture: true,
-    removed: true,
-    reinserted: true,
-    connected: true,
-    scroll: state.top,
-  })
-  expect(state.focused).toBe(true)
-  expect(state.focusEvents).toBe(1)
-  await expect(title).toBeFocused()
-  await peer.close()
-})
+  }, distance)
+}
 
 test('Private Library search: Forward and confirmed Back from offline details @webkit', async () => {
   const page = await enrolledOffline()
