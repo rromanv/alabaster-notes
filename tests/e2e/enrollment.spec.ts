@@ -93,6 +93,41 @@ async function libraryStores(
   return (await readDatabase(page, `alabaster-library-${libraryId}`))?.counts ?? null
 }
 
+async function expectEnrollment(page: Page, libraryId: string, userId: string): Promise<void> {
+  const name = `alabaster-library-${libraryId}`
+  const bootstrap = await readDatabase(page, name, { store: 'meta', key: 'bootstrap' })
+  const generation = await readDatabase(page, name, { store: 'meta', key: 'writeGeneration' })
+  expect(bootstrap?.counts.meta).toBe(2)
+  expect(bootstrap?.record).toEqual({
+    key: 'bootstrap',
+    libraryId,
+    value: {
+      status: 'complete',
+      userId,
+      cursor: expect.stringMatching(/^(0|[1-9][0-9]{0,15})$/),
+      completedAt: expect.any(Number),
+      totals: {
+        song: bootstrap?.counts.songs,
+        arrangement: bootstrap?.counts.arrangements,
+        setlist: bootstrap?.counts.setlists,
+        setlistEntry: bootstrap?.counts.setlistEntries,
+        tag: bootstrap?.counts.tags,
+        songTag: bootstrap?.counts.songTags,
+      },
+    },
+  })
+  expect(generation?.record).toEqual({
+    key: 'writeGeneration',
+    libraryId,
+    value: {
+      incarnation: expect.stringMatching(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      ),
+      sequence: 0,
+    },
+  })
+}
+
 async function expectReadyOffline(page: Page): Promise<void> {
   await openSettings(page)
   await expect(page.getByTestId('overall-line')).toContainText(t('readiness.readyOffline.title'))
@@ -144,10 +179,11 @@ test('E1. enrollment: progress, saved counts, Ready offline, one device, the who
     setlistEntries: 6,
     tags: 4,
     songTags: 8,
-    meta: 1,
+    meta: 2,
     outbox: 0,
     conflicts: 0,
   })
+  await expectEnrollment(page, ALICE_LIBRARY, '10000000-0000-4000-8000-000000000001')
   const song = await readDatabase(page, `alabaster-library-${ALICE_LIBRARY}`, {
     store: 'songs',
     key: '50000001-0000-4000-8000-000000000003',
@@ -378,7 +414,8 @@ test('E6. account switch: nothing changes until confirmed; each account keeps it
   await expect(page.getByTestId('song-count')).toHaveText(
     format('library.count.other', { count: 12 }),
   )
-  expect(await libraryStores(page, BOB_LIBRARY)).toMatchObject({ songs: 12, meta: 1 })
+  expect(await libraryStores(page, BOB_LIBRARY)).toMatchObject({ songs: 12, meta: 2 })
+  await expectEnrollment(page, BOB_LIBRARY, '10000000-0000-4000-8000-000000000002')
   expect(await libraryStores(page, ALICE_LIBRARY)).toEqual(aliceStores)
 
   // Back to alice: her songbook returns without a download.

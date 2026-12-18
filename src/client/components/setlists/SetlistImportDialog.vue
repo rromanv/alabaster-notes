@@ -19,6 +19,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { format, formatPlural, t } from '@/copy'
 import type { LocalImportSnapshot } from '@/db/library/live'
 import { importSetlistBundle } from '@/db/library/setlist-operations'
+import { isSetlistHelperFilename } from '@/import/file-types'
 import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
 import {
@@ -32,7 +33,6 @@ import {
 } from '@/setlists/bundle'
 import {
   buildSetlistHelperCommitPlan,
-  isSetlistHelperFilename,
   parseSetlistHelperFile,
   previewSetlistHelperImport,
   SetlistHelperError,
@@ -90,6 +90,8 @@ function reset(): void {
   helperChoices.value = {}
 }
 
+watch(() => library.session, reset, { flush: 'sync' })
+
 watch(
   () => props.open,
   (isOpen) => {
@@ -115,9 +117,15 @@ function errorMessageFor(error: unknown): string {
 
 async function refreshPreview(gen: number): Promise<boolean> {
   if (parsed.value === null && helperParsed.value === null) return false
-  const local = await readImportSnapshot(library)
+  const deps = owner.deps()
+  snapshot.value = null
+  preview.value = null
+  helperPreview.value = null
+  const local = deps && (await readImportSnapshot(deps))
   if (gen !== readGeneration) return false
-  if (local === null) {
+  if (!local || owner.deps()?.session !== deps.session) {
+    choices.value = {}
+    helperChoices.value = {}
     errorText.value = t(failureKey('failed'))
     return false
   }
@@ -221,6 +229,7 @@ async function onCommit(): Promise<void> {
   if (!canCommit.value || snapshot.value === null) return
   const deps = owner.deps()
   if (deps === null) {
+    reset()
     errorText.value = t(failureKey('stale'))
     return
   }
@@ -253,20 +262,20 @@ async function onCommit(): Promise<void> {
     if (plan === null) return
 
     const result = await importSetlistBundle(deps, plan)
+    if (gen !== readGeneration || owner.deps()?.session !== deps.session) return
     if (result.kind === 'ok') {
       emit('imported', result.value)
       emit('update:open', false)
       return
     }
-    if (gen !== readGeneration) return
     if (result.kind === 'changed') {
-      await refreshPreview(gen)
-      if (gen === readGeneration) errorText.value = t('setlist.import.stale')
+      if (await refreshPreview(gen)) errorText.value = t('setlist.import.stale')
       return
     }
+    if (result.kind === 'stale') reset()
     errorText.value = t(failureKey(result.kind))
   } finally {
-    committing.value = false
+    if (gen === readGeneration) committing.value = false
   }
 }
 

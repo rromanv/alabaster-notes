@@ -21,6 +21,7 @@ export type ZipErrorCode =
   | 'duplicatePath'
   | 'encrypted'
   | 'symlink'
+  | 'invalidText'
   | 'corrupted'
 
 export class ZipError extends Error {
@@ -728,16 +729,23 @@ export async function buildHardenedZipBlob(
     throw new ZipError('tooManyEntries', 'Export exceeds maximum archive entry count.')
   }
   let expandedBytes = 0
-  for (const file of files) {
-    expandedBytes += utf8Encoder.encode(file.text).byteLength
+  const members = files.map(({ name, text }) => {
+    // The strict text reader also rejects NUL, even in otherwise valid UTF-8.
+    if (text.includes('\0') || /\p{Cs}/u.test(text)) {
+      throw new ZipError('invalidText', 'Unreadable text member.')
+    }
+    // JSZip splits string inputs at UTF-16 chunk boundaries, even inside a surrogate pair.
+    const data = utf8Encoder.encode(text)
+    expandedBytes += data.byteLength
     if (expandedBytes > maxExpandedBytes) {
       throw new ZipError('tooLarge', 'Export exceeds maximum expanded archive size.')
     }
-  }
+    return { name, data }
+  })
   const { default: JSZip } = await import('jszip')
   const zip = new JSZip()
-  for (const file of files) {
-    zip.file(file.name, file.text, { createFolders: false })
+  for (const file of members) {
+    zip.file(file.name, file.data, { createFolders: false })
   }
   const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })
   if (bytes.byteLength > maxArchiveBytes) {

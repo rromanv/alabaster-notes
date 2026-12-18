@@ -528,7 +528,7 @@ describe('PERF-08 non-disruptive SW updates, Web-Lock guard, and AccountRuntime 
       hasUnsaved: () => editorUnsaved,
       risk: () => (editorUnsaved ? 'changes' : null),
       title: () => 'Test',
-      exportCopy: () => Promise.resolve(),
+      exportCopy: () => Promise.resolve(true),
       setInert: (v) => {
         inertStates.push(v)
       },

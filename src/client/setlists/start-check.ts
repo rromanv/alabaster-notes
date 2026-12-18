@@ -1,7 +1,7 @@
 import { readSetlistDetail, type SetlistDetail } from '@/db/library/live'
+import { ACCOUNT_LOCK } from '@/db/library/access'
 import type { WriteDeps } from '@/db/library/operations'
 import { checkIdentity } from '@/db/library/writes'
-import { libraryTables } from '@/db/records'
 
 /** Capture before the notes hold. A reconnect can replace the DB without replacing the owner. */
 export function prepareStartCheck(owner: () => WriteDeps | null, setlistId: string) {
@@ -18,13 +18,13 @@ export function prepareStartCheck(owner: () => WriteDeps | null, setlistId: stri
     try {
       // Resolve the same lazy module as the router before the final local snapshot.
       await import('@/views/PerformanceView.vue')
-      if (!current() || (await checkIdentity(deps.access, deps.session)) !== db) return null
-      const tables = libraryTables(db)
-      const detail = await db.transaction(
-        'r',
-        [tables.setlists, tables.setlistEntries, tables.arrangements, tables.songs],
-        () => readSetlistDetail(setlistId)(db),
-      )
+      const read = async () => {
+        if (!current() || (await checkIdentity(deps.access, deps.session)) !== db) return null
+        const detail = await readSetlistDetail(setlistId, deps.session)(db)
+        return current() && !detail.incomplete ? detail : null
+      }
+      const locks = deps.access.locks
+      const detail = await (locks ? locks.request(ACCOUNT_LOCK, { mode: 'shared' }, read) : read())
       return current() ? detail : null
     } catch {
       return null

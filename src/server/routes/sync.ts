@@ -1,4 +1,4 @@
-import { Hono } from 'hono'
+import { Hono, type Handler } from 'hono'
 
 import { SnapshotQuerySchema, type SnapshotPage } from '../../shared/api/snapshot'
 import {
@@ -8,11 +8,14 @@ import {
   type ChangesResponse,
   type PushResponse,
 } from '../../shared/api/sync'
+import { V2_HARD_LIMIT, V2PushSchema, V2ReadSchema } from '../../shared/api/sync-v2'
 import type { ApiEnv } from '../auth/middleware'
 import { requireOwnedLibrary } from '../authz/library'
 import { readFirstPage, readLaterPage } from '../db/snapshot'
 import { pushSyncOperations, readSyncChanges } from '../db/sync'
-import { ApiError } from '../http/errors'
+import { pushV2, readV2, statusV2 } from '../db/sync-v2'
+import { ApiError, errorResponse } from '../http/errors'
+import { d1 } from '../db/client'
 import { readJsonBody } from '../http/json-body'
 
 /** Each query parameter at most once; a repeated one is refused rather than silently picked. */
@@ -26,10 +29,44 @@ function singleValues(queries: Record<string, string[]>): Record<string, string>
   return out
 }
 
-/** `GET /api/sync/snapshot`, `GET /api/sync/changes`, `POST /api/sync/push` (A3 §3.3, C3 §2.2). */
-export function syncRoutes(now: () => number): Hono<ApiEnv> {
+export function freshSyncRoutes(now: () => number): Hono<ApiEnv> {
   const routes = new Hono<ApiEnv>()
 
+  const retired: Handler<ApiEnv> = async (c) => {
+    const eligible = await d1(() =>
+      c.env.DB.prepare(
+        'SELECT 1 FROM libraries WHERE owner_user_id=? AND deleted_at IS NULL LIMIT 1',
+      )
+        .bind(c.var.user.id)
+        .first(),
+    )
+    return errorResponse(eligible ? 'SERVICE_UNAVAILABLE' : 'ACCESS_DENIED')
+  }
+  routes.get('/snapshot', retired)
+  routes.get('/changes', retired)
+  routes.post('/push', retired)
+
+  routes.post('/v2/push', async (c) => {
+    const request = await readJsonBody(c.req.raw, V2PushSchema, V2_HARD_LIMIT, true)
+    await requireOwnedLibrary(c.var.db, c.var.user.id, request.libraryId)
+    return c.json(await pushV2(c.var.db, c.var.user.id, request, now()))
+  })
+  routes.post('/v2/status', async (c) => {
+    const request = await readJsonBody(c.req.raw, V2PushSchema, V2_HARD_LIMIT, true)
+    await requireOwnedLibrary(c.var.db, c.var.user.id, request.libraryId)
+    return c.json(await statusV2(c.var.db, c.var.user.id, request))
+  })
+  routes.post('/v2/page', async (c) => {
+    const request = await readJsonBody(c.req.raw, V2ReadSchema, 1024, true)
+    await requireOwnedLibrary(c.var.db, c.var.user.id, request.libraryId)
+    return c.json(await readV2(c.var.db, c.var.user.id, request, now()))
+  })
+  return routes
+}
+
+/** Existing installations remain on their own entry point and have no access to v2. */
+export function syncRoutes(now: () => number): Hono<ApiEnv> {
+  const routes = new Hono<ApiEnv>()
   routes.get('/snapshot', async (c) => {
     const values = singleValues(c.req.queries())
     const query = values === null ? null : SnapshotQuerySchema.safeParse(values)

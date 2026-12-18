@@ -1,6 +1,8 @@
 import type { Dexie } from 'dexie'
 
 import type { SnapshotTotals } from '../../shared/api/snapshot'
+import type { V2Version } from '../../shared/api/sync-v2'
+import { shadowRow } from './library/shadow'
 import { BOOTSTRAP_LIBRARY_CREATION, type IndexedDbDeps } from './factory'
 import { BootstrapRecordSchema, readBootstrapRecord, type BootstrapRecord } from './library-status'
 import { libraryDbName } from './names'
@@ -14,7 +16,8 @@ import {
   type SongTagRecord,
   type TagRecord,
 } from './records'
-import { LIBRARY_SCHEMA } from './schema/library'
+import { LIBRARY_SCHEMA, FRESH_LIBRARY_SCHEMA } from './schema/library'
+import { GENERATION } from './write-generation'
 
 /**
  * The enrollment commit (A3 PLAN.md §4.4): the only runtime code that creates a library database.
@@ -37,6 +40,13 @@ export interface BootstrapPayload {
   readonly cursor: string
   readonly totals: SnapshotTotals
   readonly records: BootstrapRecords
+  readonly replica?: {
+    epoch: string
+    deviceId: string
+    enrolledAt: number
+    deviceRegisteredAt: number
+    versions: readonly V2Version[]
+  }
 }
 
 export type CommitResult =
@@ -73,7 +83,7 @@ export async function commitBootstrap(
 ): Promise<CommitResult> {
   const handle = new ManagedDatabase({
     name: libraryDbName(payload.libraryId),
-    schema: LIBRARY_SCHEMA,
+    schema: payload.replica ? FRESH_LIBRARY_SCHEMA : LIBRARY_SCHEMA,
     mode: 'create-or-open',
     deps,
     capability: BOOTSTRAP_LIBRARY_CREATION,
@@ -86,10 +96,11 @@ export async function commitBootstrap(
     opened = db
     if (state !== 'open' || db === null) return { kind: 'failed' }
 
-    // Another tab may have committed first: that is success, not an error.
-    if ((await readBootstrapRecord(db, payload)) !== null) return { kind: 'already-complete' }
+    // A concurrent completion must belong to the same enrollment.
+    if (await alreadyEnrolled(db, payload)) return { kind: 'already-complete' }
 
     const tables = libraryTables(db)
+    const incarnation = crypto.randomUUID()
     const record = BootstrapRecordSchema.parse({
       key: 'bootstrap',
       libraryId: payload.libraryId,
@@ -99,47 +110,78 @@ export async function commitBootstrap(
         cursor: payload.cursor,
         totals: payload.totals,
         completedAt: now,
+        ...(payload.replica
+          ? {
+              replica: {
+                epoch: payload.replica.epoch,
+                deviceId: payload.replica.deviceId,
+                enrolledAt: payload.replica.enrolledAt,
+                deviceRegisteredAt: payload.replica.deviceRegisteredAt,
+                incarnation,
+              },
+            }
+          : {}),
       },
     })
-    const entityTables = Object.keys(STORES).map((store) => db.table(store))
-    await db.transaction(
-      'rw',
-      [...entityTables, tables.meta, tables.outbox, tables.conflicts],
-      async () => {
-        const occupied = await Promise.all(
-          [...entityTables, tables.meta, tables.outbox, tables.conflicts].map((table) =>
-            table.count(),
-          ),
-        )
-        // A fresh database only: this never merges into, or overwrites, existing records.
-        if (occupied.some((count) => count > 0)) throw new CommitRefused('not empty')
-        for (const [store, type] of Object.entries(STORES) as [
-          keyof BootstrapRecords,
-          keyof SnapshotTotals,
-        ][]) {
-          const rows = payload.records[store]
-          if (rows.some((row) => row.libraryId !== payload.libraryId)) {
-            throw new CommitRefused('library mismatch')
-          }
-          await db.table(store).bulkAdd([...rows])
-          // Read back inside the transaction: every expected record is there, no more.
-          if ((await db.table(store).count()) !== payload.totals[type]) {
-            throw new CommitRefused(`count mismatch in ${store}`)
-          }
+    await db.transaction('rw', db.tables, async () => {
+      const occupied = await Promise.all(db.tables.map((table) => table.count()))
+      // A fresh database only: this never merges into, or overwrites, existing records.
+      if (occupied.some((count) => count > 0)) throw new CommitRefused('not empty')
+      for (const [store, type] of Object.entries(STORES) as [
+        keyof BootstrapRecords,
+        keyof SnapshotTotals,
+      ][]) {
+        const rows = payload.records[store]
+        if (rows.some((row) => row.libraryId !== payload.libraryId)) {
+          throw new CommitRefused('library mismatch')
         }
-        await tables.meta.put(record)
-      },
-    )
+        await db.table(store).bulkAdd([...rows])
+        // Read back inside the transaction: every expected record is there, no more.
+        if ((await db.table(store).count()) !== payload.totals[type]) {
+          throw new CommitRefused(`count mismatch in ${store}`)
+        }
+      }
+      if (payload.replica) {
+        const { versions } = payload.replica
+        if (!record.value.replica) throw new CommitRefused('missing enrollment')
+        const owner = {
+          libraryId: payload.libraryId,
+          userId: payload.userId,
+          ...record.value.replica,
+        }
+        await db.table('shadow').bulkAdd(versions.map((version) => shadowRow(owner, version)))
+      }
+      await tables.meta.add({
+        key: GENERATION,
+        libraryId: payload.libraryId,
+        value: { incarnation, sequence: 0 },
+      })
+      await tables.meta.put(record)
+    })
     return { kind: 'committed', record }
   } catch (error: unknown) {
     if (isQuotaError(error)) return { kind: 'storage-full' }
     // Without Web Locks a second tab can commit between our check and our transaction.
     if (error instanceof CommitRefused && opened !== null) {
-      const existing = await readBootstrapRecord(opened, payload).catch(() => null)
-      if (existing !== null) return { kind: 'already-complete' }
+      if (await alreadyEnrolled(opened, payload).catch(() => false))
+        return { kind: 'already-complete' }
     }
     return { kind: 'failed' }
   } finally {
     handle.dispose()
   }
+}
+
+async function alreadyEnrolled(db: Dexie, payload: BootstrapPayload) {
+  const record = await readBootstrapRecord(db, payload)
+  if (!record) return false
+  const saved = record.value.replica,
+    expected = payload.replica
+  if (!expected) return !saved
+  return (
+    saved?.deviceId === expected.deviceId &&
+    saved.epoch === expected.epoch &&
+    saved.enrolledAt === expected.enrolledAt &&
+    saved.deviceRegisteredAt === expected.deviceRegisteredAt
+  )
 }

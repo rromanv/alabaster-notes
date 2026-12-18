@@ -49,7 +49,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { documentTitle, documentTitleFor, format, t, type CopyKey } from '@/copy'
 import type { LibrarySession } from '@/db/library/access'
 import { addArrangementFrom, saveChart, type ChartTarget } from '@/db/library/operations'
-import { readArrangement, readSong } from '@/db/library/live'
+import { canExportDraft, readArrangement, readSong } from '@/db/library/live'
 import { localRevOf } from '@/db/library/records'
 import { Autosave, type AutosaveState, type Timers } from '@/editor/autosave'
 import { EDITOR_TIMERS } from '@/editor/timers'
@@ -153,6 +153,7 @@ interface Binding {
   /** The song's title as last read, kept if the song is deleted elsewhere. */
   title: string
   arrangementId: string | null
+  arrangementName: string
   readonly owner: LibrarySession
   readonly session: EditorSession
   readonly autosave: Autosave
@@ -162,7 +163,10 @@ interface Binding {
    * Restored text still waiting on a conflict keeps the chart and version it was written against:
    * a later switch keeps it on those, never on the newer chart it was shown beside (Astra R12).
    */
-  restoredBase: Pick<Recovery, 'arrangementId' | 'baseRev' | 'baseText'> | null
+  restoredBase: Pick<
+    Recovery,
+    'arrangementId' | 'arrangementName' | 'baseRev' | 'baseText' | 'title'
+  > | null
   /** Read-only while a confirmed switch runs (§18 AM2), and from an approved leave to unmount. */
   holds: { switching: boolean; leaving: boolean }
   dispose(): void
@@ -181,6 +185,7 @@ const assertive = ref<string | null>(null)
 const recovery = ref<Recovery | null>(null)
 /** Kept text for a song deleted since: the missing-song screen still offers it (Sol R7). */
 const orphan = ref<Recovery | null>(null)
+const exportFailed = ref(false)
 const inert = ref(false)
 /**
  * The sessions whose copy is being saved: a second press makes no second copy (Neon R2), and only
@@ -328,10 +333,57 @@ function unavailableReason(source: string): CopyKey {
     : 'editor.visualUnavailable'
 }
 
-function exportCopy(): Promise<void> {
-  // The title as last read: a song deleted elsewhere still exports under its name.
-  saveFile(chartCopy(binding.value?.title ?? '', binding.value?.session.text ?? text.value))
-  return Promise.resolve()
+// A kept draft can be restored onto a sibling after the original disappears. Its source
+// stays the original (including a first draft with no ID) until the conflict is resolved.
+function draftSource(bound: Binding): string | null {
+  return conflict.value !== null && bound.restoredBase !== null
+    ? bound.restoredBase.arrangementId
+    : bound.arrangementId
+}
+
+function draftBase(bound: Binding) {
+  if (conflict.value !== null && bound.restoredBase) return bound.restoredBase
+  const saved = bound.autosave.target
+  return {
+    arrangementId: bound.arrangementId,
+    arrangementName: bound.arrangementName,
+    title: bound.title,
+    baseRev: saved.kind === 'arrangement' ? saved.rev : null,
+    baseText: bound.autosave.savedText,
+  }
+}
+
+async function exportDraft(draft: Binding | Recovery): Promise<boolean> {
+  const deps = library.writeDepsFor(draft.owner)
+  const id = 'session' in draft ? draftSource(draft) : draft.arrangementId
+  const source = 'session' in draft ? draft.session.text : draft.text
+  const title = draft.title
+  const stamp = generation.value
+  exportFailed.value = false
+  const allowed =
+    deps !== null &&
+    (await canExportDraft(deps.access, deps.session, draft.songId, id).catch(() => false))
+  if (draft !== binding.value && draft !== orphan.value) return false
+  if (
+    !allowed ||
+    !library.writeDepsFor(draft.owner) ||
+    title !== draft.title ||
+    ('session' in draft && (stamp !== generation.value || draftSource(draft) !== id))
+  ) {
+    exportFailed.value = true
+    return false
+  }
+  try {
+    saveFile(chartCopy(title, source))
+    return true
+  } catch {
+    exportFailed.value = true
+    return false
+  }
+}
+
+function exportCopy(): void {
+  if (binding.value !== null) void exportDraft(binding.value)
 }
 
 /** The session takes changes only while nothing holds it. */
@@ -370,6 +422,7 @@ function bind(): void {
     songId: id,
     title: current.song.title,
     arrangementId: arrangement?.id ?? null,
+    arrangementName: arrangement?.name ?? t('name.original'),
     owner: session,
     session: editorSession,
     autosave: new Autosave(
@@ -382,8 +435,10 @@ function bind(): void {
         isOpen: storesOpen,
         reread: async (arrangementId) => {
           const db = handle()?.db ?? null
-          const record = db === null ? null : await readArrangement(db, arrangementId)
-          return record === null ? null : { localRev: localRevOf(record), source: record.source }
+          const record = db === null ? null : await readArrangement(db, arrangementId, session)
+          return record?.songId !== id
+            ? null
+            : { localRev: localRevOf(record), source: record.source }
         },
         onOpen: (listener) => {
           const notify = (): void => {
@@ -434,7 +489,7 @@ function bind(): void {
     hasUnsaved: () => atRisk(bound),
     risk: () => riskOf(bound),
     title: () => bound.title,
-    exportCopy,
+    exportCopy: () => (binding.value === bound ? exportDraft(bound) : Promise.resolve(false)),
     setInert: (value) => {
       bound.holds.switching = value
       applyHolds(bound)
@@ -443,12 +498,16 @@ function bind(): void {
     draftSnapshot: () => {
       const r = riskOf(bound)
       if (r === null) return null
+      const base = draftBase(bound)
       return {
         owner: bound.owner,
         kind: r === 'conflict' ? 'conflict' : 'unsaved',
         songId: bound.songId,
-        songTitle: bound.title,
-        arrangementId: bound.arrangementId,
+        songTitle: base.title,
+        arrangementId: base.arrangementId,
+        arrangementName: base.arrangementName ?? null,
+        baseRev: base.baseRev,
+        baseText: base.baseText,
         text: text.value,
       }
     },
@@ -458,9 +517,12 @@ function bind(): void {
       if (saved.kind !== 'arrangement') return true
       const db = handle()?.db ?? null
       if (db === null) return false
-      const [song, record] = await Promise.all([readSong(db, id), readArrangement(db, saved.id)])
+      const [song, record] = await Promise.all([
+        readSong(db, id, session),
+        readArrangement(db, saved.id, session),
+      ])
       // A clean chart replaced elsewhere just takes the newer one; only a deletion puts it at risk.
-      if (song !== null && record !== null) return true
+      if (song !== null && record?.songId === id) return true
       // What the live view will say once it hears, said now so the warning can name it.
       if (binding.value === bound && conflict.value === null) {
         conflict.value = song === null ? 'songDeleted' : 'arrangementDeleted'
@@ -515,6 +577,8 @@ function arrangementFor(query: unknown): string | null {
 
 function unbind(): void {
   cancelParse()
+  exportFailed.value = false
+  orphan.value = null
   heldFor = null
   deferredCopy = null
   binding.value?.dispose()
@@ -613,6 +677,7 @@ function checkLive(): void {
   if (verdict === 'own' || verdict === 'older') return
   if (verdict === 'same') {
     // A save refused for this revision alone carries on from the new one (§18 AM9).
+    bound.arrangementName = record.name
     bound.autosave.advance(record.id, localRevOf(record))
     return
   }
@@ -629,6 +694,7 @@ function checkLive(): void {
 function adoptLatest(bound: Binding, id: string): void {
   const record = arrangements.value.find((entry) => entry.id === id)
   if (record === undefined) return
+  bound.arrangementName = record.name
   bound.session.replaceAll(record.source)
   refreshHistory()
   bound.autosave.rebase(
@@ -646,6 +712,7 @@ function adoptLatest(bound: Binding, id: string): void {
 
 const loadLatestOpen = ref(false)
 function loadLatest(): void {
+  if (savingCopy.value || inert.value) return
   const bound = binding.value
   const id = bound?.arrangementId ?? arrangements.value[0]?.id
   loadLatestOpen.value = false
@@ -654,14 +721,9 @@ function loadLatest(): void {
   adoptLatest(bound, id)
 }
 
-const currentName = computed(() => {
-  const id = binding.value?.arrangementId
-  return arrangements.value.find((entry) => entry.id === id)?.name ?? t('name.original')
-})
-
 async function saveAsArrangement(): Promise<void> {
   const bound = binding.value
-  if (bound === null || copying.has(bound)) return
+  if (bound === null || copying.has(bound) || inert.value) return
   copying.add(bound)
   try {
     await saveCopy(bound)
@@ -676,15 +738,25 @@ async function saveCopy(bound: Binding): Promise<void> {
     bound.autosave.switched()
     return
   }
-  const name = fitUtf16(format('name.copy', { name: currentName.value }), LIMITS.arrangementName)
   // Nothing typed from here reaches the original chart (Sol R1): its saves wait for the outcome.
   const wasPaused = bound.autosave.paused
   await bound.autosave.hold()
   if (binding.value !== bound) return
+  const sourceId = draftSource(bound)
+  // Restoring a deleted source may leave another arrangement selected. Its name and
+  // history must never contribute to a new key for the recovered draft.
+  const original =
+    arrangements.value.find((entry) => entry.id === sourceId)?.name ?? t('name.original')
+  const name = fitUtf16(format('name.copy', { name: original }), LIMITS.arrangementName)
   const source = bound.session.text
-  const result = await addArrangementFrom(deps, { songId: bound.songId, name, source })
+  const result = await addArrangementFrom(deps, {
+    songId: bound.songId,
+    sourceId,
+    name,
+    source,
+  })
   // The musician moved to another chart while the copy was written: it's saved, and that's all.
-  if (binding.value !== bound) {
+  if (binding.value !== bound || draftSource(bound) !== sourceId || !owner.deps()) {
     if (result.kind === 'ok') polite.value = format('editor.savedAsArrangement', { name })
     else assertive.value = t(failureKey(result.kind, 'form'))
     return
@@ -699,6 +771,7 @@ async function saveCopy(bound: Binding): Promise<void> {
     return
   }
   bound.arrangementId = result.value.arrangementId
+  bound.arrangementName = name
   panelVersion.value += 1
   bound.session.history.barrier()
   refreshHistory()
@@ -723,7 +796,15 @@ async function saveCopy(bound: Binding): Promise<void> {
 function restoreRecovery(): void {
   const kept = recovery.value
   const bound = binding.value
-  if (kept === null || bound === null) return
+  if (kept === null || bound === null || inert.value || copying.has(bound) || !owner.deps()) return
+  if (atRisk(bound)) {
+    keep({
+      owner: bound.owner,
+      songId: bound.songId,
+      ...draftBase(bound),
+      text: bound.session.text,
+    })
+  }
   forget(kept)
   // Hide the banner until the restored draft settles (saved, copied, or loaded latest), so a
   // second click on the same button cannot overwrite the draft just restored (Astra, Opus R14).
@@ -741,16 +822,20 @@ function restoreRecovery(): void {
     conflict.value = outcome === 'deleted' ? 'arrangementDeleted' : 'changed'
     bound.autosave.pause()
     bound.restoredBase = {
+      title: kept.title,
+      arrangementName: kept.arrangementName ?? null,
       arrangementId: kept.arrangementId,
       baseRev: kept.baseRev,
       baseText: kept.baseText,
     }
   }
-  bound.session.apply(kept.text)
+  bound.session.replaceAll(kept.text)
+  refreshHistory()
   if (!atRisk(bound)) recovery.value = nextRecovery(bound)
 }
 
 function discardRecovery(): void {
+  if (savingCopy.value || inert.value || !owner.deps()) return
   if (recovery.value !== null) forget(recovery.value)
   const bound = binding.value
   recovery.value = bound === null || atRisk(bound) ? null : nextRecovery(bound)
@@ -762,11 +847,8 @@ function findOrphan(): void {
   const gone = detail.value !== undefined && detail.value.song === null
   orphan.value = !gone || session === null ? null : (recoveriesOf(session, songId.value)[0] ?? null)
 }
-function exportOrphan(): void {
-  const kept = orphan.value
-  if (kept !== null) saveFile(chartCopy(kept.title, kept.text))
-}
 function discardOrphan(): void {
+  exportFailed.value = false
   if (orphan.value !== null) forget(orphan.value)
   findOrphan()
 }
@@ -1188,18 +1270,11 @@ onBeforeUnmount(() => {
     !(shown !== null && lettingGo(shown)) &&
     owner.deps() === null
   ) {
-    const saved = bound.autosave.target
     // Restored text whose conflict is still open is kept against what it was written on.
-    const base = (conflict.value !== null ? bound.restoredBase : null) ?? {
-      arrangementId: bound.arrangementId,
-      baseRev: saved.kind === 'arrangement' ? saved.rev : null,
-      baseText: bound.autosave.savedText,
-    }
     keep({
       owner: bound.owner,
       songId: bound.songId,
-      title: bound.title,
-      ...base,
+      ...draftBase(bound),
       text: bound.session.text,
     })
   }
@@ -1234,6 +1309,7 @@ async function chooseArrangement(id: string): Promise<void> {
     class="mx-auto max-w-6xl"
   >
     <LibraryGate>
+      <Alert v-if="exportFailed" role="alert" variant="destructive">{{ t('export.failed') }}</Alert>
       <template v-if="detail !== undefined">
         <div v-if="song === null && binding === null" class="flex flex-col gap-4">
           <h1
@@ -1248,7 +1324,7 @@ async function chooseArrangement(id: string): Promise<void> {
             <div class="col-start-2 flex flex-col gap-2">
               <span>{{ format('editor.recoveryDeleted', { title: orphan.title }) }}</span>
               <span class="flex flex-wrap gap-2">
-                <Button data-testid="export-orphan" @click="exportOrphan">{{
+                <Button data-testid="export-orphan" @click="exportDraft(orphan)">{{
                   t('action.exportCopy')
                 }}</Button>
                 <Button variant="outline" data-testid="discard-orphan" @click="discardOrphan">{{
@@ -1480,20 +1556,33 @@ async function chooseArrangement(id: string): Promise<void> {
             data-testid="editor-account-notice"
             @action="onSongbookAction"
           />
-          <Alert v-if="recovery !== null" data-testid="editor-recovery">
+          <Alert
+            v-if="recovery !== null && saveState.kind !== 'switched'"
+            data-testid="editor-recovery"
+          >
             <div class="col-start-2 flex flex-col gap-2">
               <span>{{ t('editor.recovery') }}</span>
               <span class="flex flex-wrap gap-2">
-                <Button :disabled="inert" data-testid="restore-recovery" @click="restoreRecovery">{{
-                  t('action.restoreThem')
-                }}</Button>
-                <Button variant="outline" :disabled="inert" @click="discardRecovery">{{
-                  t('action.discard')
-                }}</Button>
+                <Button
+                  :disabled="inert || savingCopy"
+                  data-testid="restore-recovery"
+                  @click="restoreRecovery"
+                  >{{ t('action.restoreThem') }}</Button
+                >
+                <Button
+                  variant="outline"
+                  :disabled="inert || savingCopy"
+                  @click="discardRecovery"
+                  >{{ t('action.discard') }}</Button
+                >
               </span>
             </div>
           </Alert>
-          <Alert v-if="conflict !== null" variant="destructive" data-testid="editor-conflict">
+          <Alert
+            v-if="conflict !== null && saveState.kind !== 'switched'"
+            variant="destructive"
+            data-testid="editor-conflict"
+          >
             <div class="col-start-2 flex flex-col gap-2">
               <span>{{ t(conflictKey(conflict)) }}</span>
               <span class="flex flex-wrap gap-2">

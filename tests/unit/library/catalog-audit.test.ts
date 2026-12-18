@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 
 import { readCatalogAuditSnapshot } from '@/db/library/live'
 import {
@@ -8,7 +8,7 @@ import {
   unifyTagSpelling,
   type WriteDeps,
 } from '@/db/library/operations'
-import { localRevOf, touchRevOf } from '@/db/library/records'
+import { localRevOf, recordOf, touchRevOf } from '@/db/library/records'
 import { applyPullPage, claimPushBatch } from '@/db/library/sync-operations'
 import { libraryTables } from '@/db/records'
 import { auditCatalog, spellingAuditKey } from '@/library/catalog-audit'
@@ -64,6 +64,69 @@ async function seedSong(
 }
 
 describe('catalog-audit & atomic unifier (E7)', () => {
+  it.each(['artist', 'tag'])(
+    'rejects disputed catalog %s participants in suggestions and writes',
+    async (kind) => {
+      const { deps, tables, db, library } = await setup()
+      try {
+        const first = await seedSong(deps, 'First', '{artist: Example Group}')
+        const second = await seedSong(deps, 'Second', '{artist: EXAMPLE GROUP}')
+        const arr = await tables.arrangements.where('songId').equals(first).first()
+        const other = await tables.arrangements.where('songId').equals(second).first()
+        if (!arr || !other) throw new Error('Expected metadata records')
+        const base = {
+          libraryId: deps.session.libraryId,
+          revision: 1,
+          updatedAt: 1,
+          deletedAt: null,
+        }
+        const keeper = nextId(),
+          loser = nextId(),
+          link = nextId()
+        await tables.tags.bulkAdd([
+          { ...base, id: keeper, label: 'Example Group', normalizedLabel: 'example group' },
+          { ...base, id: loser, label: 'Example-Group', normalizedLabel: 'example-group' },
+        ])
+        await tables.songTags.add({ ...base, id: link, tagId: loser, songId: first })
+        const read = () => readCatalogAuditSnapshot(db, deps.session)
+        const initial = auditCatalog(await read())
+        expect(initial.artistGroups[0]?.suggested).toBe('Example Group')
+        const unify = () =>
+          kind === 'artist'
+            ? unifyArtistSpelling(deps, ['Example Group', 'EXAMPLE GROUP'], 'Example Group')
+            : unifyTagSpelling(deps, [keeper, loser], 'Example Group')
+        const seq = await tables.outbox.add({
+          ...deps.session,
+          userId: nextId(),
+          entityId: kind === 'artist' ? arr.id : link,
+          entityType: kind === 'artist' ? 'arrangement' : 'songTag',
+          opId: nextId(),
+          createdAt: 1,
+          mutation: { op: 'delete' },
+          status: 'pending',
+          attempts: 0,
+          baseRevision: 1,
+        })
+        const before = await tables.outbox.toArray()
+        const snapshot = await read()
+        const result = await unify()
+        expect(result.kind).not.toBe('ok')
+        if (kind === 'artist') expect(auditCatalog(snapshot).artistGroups).toEqual([])
+        else expect(snapshot.songTags.some((row) => row.id === link)).toBe(false)
+        expect(await tables.outbox.toArray()).toEqual(before)
+        expect(await tables.arrangements.get(other.id)).toEqual(other)
+        expect(await tables.songTags.count()).toBe(1)
+        await tables.outbox.update(seq, { userId: deps.session.userId })
+        expect((await unify()).kind).toBe('ok')
+        if (kind === 'artist')
+          expect((await tables.arrangements.get(other.id))?.source).toContain('Example Group')
+        else expect(await tables.songTags.where('tagId').equals(keeper).count()).toBe(1)
+      } finally {
+        library.close()
+      }
+    },
+  )
+
   it('groups artist/tag casing, spacing, punctuation, and accent variants and lists missing details', async () => {
     const { deps, tables, db, library } = await setup()
     await seedSong(deps, 'Grace Song', '{title: Grace Song}\n{artist: Hillsong}\n{key: G}\n[G]La')
@@ -118,7 +181,7 @@ describe('catalog-audit & atomic unifier (E7)', () => {
     expect(spellingAuditKey('Miel San-Marcos')).toBe(spellingAuditKey('Miel  San Marcos'))
     expect(spellingAuditKey('---')).toBe('---')
 
-    const snapshot = await readCatalogAuditSnapshot(db, library.session.libraryId)
+    const snapshot = await readCatalogAuditSnapshot(db, library.session)
     const report = auditCatalog(snapshot)
 
     expect(report.artistGroups.map((g) => g.suggested)).toEqual([
@@ -228,6 +291,68 @@ describe('catalog-audit & atomic unifier (E7)', () => {
     expect(await tables.outbox.count()).toBe(outboxAfterFirst)
   })
 
+  async function ordinaryTagSelection() {
+    const { deps, tables, db, library } = await setup()
+    onTestFinished(() => {
+      library.close()
+    })
+    const { libraryId } = library.session
+    const tag = (label: string, id = nextId()) =>
+      recordOf('tag', { label }, { id, libraryId, revision: 1, updatedAt: 1, deletedAt: null })
+    const slash = tag('Project/Notes')
+    const outside = tag('Folder')
+    await tables.tags.bulkPut([tag('Project-Notes'), slash, outside])
+    const snapshot = () => readCatalogAuditSnapshot(db, library.session)
+    const group = auditCatalog(await snapshot()).tagGroups[0]
+    if (!group || group.duplicate) throw new Error('Expected an ordinary spelling group')
+    return { deps, tables, tag, slash, outside, snapshot, group }
+  }
+
+  it.each(['renamed', 'deleted', 'duplicate source', 'duplicate target'])(
+    'refuses a stale ordinary tag selection before writes (%s)',
+    async (change) => {
+      const { deps, tables, tag, slash, group } = await ordinaryTagSelection()
+      if (change === 'renamed') await tables.tags.put(tag('Project/NOTES', slash.id))
+      if (change === 'deleted') await tables.tags.update(slash.id, { deletedAt: 2 })
+      if (change === 'duplicate source') await tables.tags.put(tag('PRÓJECT/NOTES'))
+      if (change === 'duplicate target') await tables.tags.put(tag('FÓLDER'))
+      const before = await tables.tags.toArray()
+      expect((await unifyTagSpelling(deps, group, '  fólder  ')).kind).toBe('changed')
+      expect(await tables.tags.toArray()).toEqual(before)
+      expect(await tables.outbox.count()).toBe(0)
+    },
+  )
+
+  it('allows a single live outside target for an ordinary tag group, ignoring tombstones', async () => {
+    const { deps, tables, tag, outside, snapshot, group } = await ordinaryTagSelection()
+    const removed = { ...tag('FÓLDER'), deletedAt: 2 }
+    await tables.tags.put(removed)
+    expect(await unifyTagSpelling(deps, group, '  fólder  ')).toMatchObject({
+      kind: 'ok',
+      value: { keeperTagId: outside.id, mergedTagCount: 2 },
+    })
+    expect(await tables.tags.get(removed.id)).toEqual(removed)
+    expect((await snapshot()).tags).toMatchObject([{ id: outside.id, label: 'fólder' }])
+  })
+
+  it('keeps ID-only cleanup scoped to the complete duplicate pair and its stable keeper', async () => {
+    const { deps, tables, tag, outside, group } = await ordinaryTagSelection()
+    const duplicate = tag('FÓLDER')
+    await tables.tags.put(duplicate)
+    const before = await tables.tags.toArray()
+    for (const ids of [group.tagIds, [...group.tagIds, outside.id], [outside.id]]) {
+      expect((await unifyTagSpelling(deps, ids, duplicate.label)).kind).toBe('changed')
+    }
+    expect(await tables.tags.toArray()).toEqual(before)
+    expect(await tables.outbox.count()).toBe(0)
+    expect(await unifyTagSpelling(deps, [duplicate.id, outside.id], duplicate.label)).toMatchObject(
+      {
+        kind: 'ok',
+        value: { keeperTagId: outside.id, mergedTagCount: 1 },
+      },
+    )
+  })
+
   it('unifyTagSpelling merges outside colliding foldKey tags, keeps localRev/unknown fields, stages safe sync order, and refreshes MiniSearch on pulled tag renames', async () => {
     const { deps, tables, db, library } = await setup()
     const s1 = await seedSong(deps, 'Alpha', '{title: Alpha}\n[G]A')
@@ -326,7 +451,7 @@ describe('catalog-audit & atomic unifier (E7)', () => {
     )
 
     // Verify claimPushBatch never sends loser tag deletes before their songTag deletes settle.
-    const batch = await claimPushBatch(db, 99_999)
+    const batch = await claimPushBatch(db, deps.session, 99_999)
     const deletedLoserTags = batch.filter(
       (op) => op.operation.entityType === 'tag' && op.operation.mutation.op === 'delete',
     )
@@ -345,7 +470,7 @@ describe('catalog-audit & atomic unifier (E7)', () => {
 
     const pulled = await applyPullPage(
       fresh.db,
-      fresh.library.session.libraryId,
+      fresh.library.session,
       {
         libraryId: fresh.library.session.libraryId,
         cursor: '10',

@@ -1,5 +1,7 @@
 import { format, formatCalendarDate, formatDateTime, t, type CopyKey } from '@/copy'
 import type { ConflictRecord, OutboxEntry, SetlistRecord, SongRecord } from '@/db/records'
+import type { ConflictLocalSnapshot } from '@/db/library/live'
+import type { PinReview } from '@/db/library/recovery'
 import { languageName } from '@/library/messages'
 
 const PARENT_ORDER: Readonly<Record<string, number>> = {
@@ -138,15 +140,26 @@ export function conflictSummaryCopy(
   conflicts: readonly ConflictRecord[],
   songsById: ReadonlyMap<string, SongRecord>,
   setlistsById: ReadonlyMap<string, SetlistRecord>,
+  snapshots?: ReadonlyMap<string, ConflictLocalSnapshot>,
 ): { readonly headline: string; readonly body: string } {
   const first = conflicts[0]
   if (conflicts.length !== 1 || first === undefined) {
+    if (conflicts.some((item) => snapshots?.get(item.id)?.decision?.history.length))
+      return { headline: t('sync.conflict.dialogTitle'), body: t('action.compareVersions') }
     return {
       headline: format('sync.conflict.multipleHeadline', { count: conflicts.length }),
       body: t('sync.conflict.multipleBody'),
     }
   }
   const title = conflictDisplayTitle(first, songsById, setlistsById)
+  const decision = snapshots?.get(first.id)?.decision
+  if (decision?.history.length)
+    return {
+      headline: format('sync.conflict.historyHeadline', { title }),
+      body: t('sync.conflict.historyWarning'),
+    }
+  if (decision?.equal)
+    return { headline: t('sync.conflict.equalHeadline'), body: t('sync.conflict.equalBody') }
   if (first.conflictReason === 'live-children') {
     return {
       headline: format('sync.conflict.liveChildrenHeadline', { title }),
@@ -274,6 +287,63 @@ function formatVal(
   return JSON.stringify(val)
 }
 
+const fieldsByType: Readonly<Record<string, readonly [string, CopyKey][]>> = {
+  song: [
+    ['title', 'sync.field.title'],
+    ['alternateTitle', 'sync.field.alternateTitle'],
+    ['language', 'sync.field.language'],
+    ['sourceReference', 'sync.field.sourceReference'],
+    ['notes', 'sync.field.notes'],
+    ['isFavorite', 'sync.field.isFavorite'],
+    ['isDraft', 'sync.field.isDraft'],
+    ['isArchived', 'sync.field.isArchived'],
+  ],
+  arrangement: [
+    ['name', 'sync.field.arrangement'],
+    ['source', 'sync.field.chart'],
+  ],
+  setlist: [
+    ['name', 'sync.field.name'],
+    ['date', 'sync.field.date'],
+    ['notes', 'sync.field.notes'],
+    ['isArchived', 'sync.field.isArchived'],
+  ],
+  setlistEntry: [
+    ['songTitle', 'sync.field.title'],
+    ['arrangementName', 'sync.field.arrangement'],
+    ['position', 'sync.field.order'],
+    ['keyOverride', 'sync.field.keyOverride'],
+    ['capoOverride', 'sync.field.capoOverride'],
+    ['notes', 'sync.field.notes'],
+  ],
+  tag: [['label', 'sync.field.tag']],
+  songTag: [
+    ['songId', 'sync.field.song'],
+    ['tagId', 'sync.field.tag'],
+  ],
+}
+
+/** Pins contain their own historical endpoints. Substituting today's linked labels
+ * here would show a different item on a renamed or displaced association. */
+export function protectedItem(review: PinReview) {
+  const versions = review.versions.map(({ type, body, updatedAt }) => {
+    const fields = (fieldsByType[type] ?? []).flatMap(([key, label]) => {
+      if (key === 'songId' || key === 'tagId' || body[key] == null || body[key] === '') return []
+      return [{ label: t(label), text: formatVal(key, body[key], new Map(), new Map()) }]
+    })
+    return { kind: t(entityLabelKey(type)), date: formatDateTime(updatedAt), fields }
+  })
+  const title =
+    review.versions
+      .map(
+        ({ body }) => strField(body, 'title') ?? strField(body, 'name') ?? strField(body, 'label'),
+      )
+      .find((value) => value !== null) ??
+    versions[0]?.kind ??
+    t('sync.protected.heading')
+  return { title, versions, review }
+}
+
 /** Builds structured field-by-field comparison rows with human labels (zero raw UUIDs) and diff highlighting. */
 export function buildComparisonRows(
   conflict: ConflictRecord,
@@ -282,38 +352,6 @@ export function buildComparisonRows(
 ): ComparisonRow[] {
   const local = bodyObj(conflict.local)
   const remote = bodyObj(conflict.remote)
-  const fieldsByType: Readonly<Record<string, readonly [string, CopyKey][]>> = {
-    song: [
-      ['title', 'sync.field.title'],
-      ['alternateTitle', 'sync.field.alternateTitle'],
-      ['language', 'sync.field.language'],
-      ['sourceReference', 'sync.field.sourceReference'],
-      ['notes', 'sync.field.notes'],
-      ['isFavorite', 'sync.field.isFavorite'],
-      ['isDraft', 'sync.field.isDraft'],
-      ['isArchived', 'sync.field.isArchived'],
-    ],
-    arrangement: [
-      ['name', 'sync.field.arrangement'],
-      ['source', 'sync.field.chart'],
-    ],
-    setlist: [
-      ['name', 'sync.field.name'],
-      ['date', 'sync.field.date'],
-      ['notes', 'sync.field.notes'],
-    ],
-    setlistEntry: [
-      ['position', 'sync.field.order'],
-      ['keyOverride', 'sync.field.keyOverride'],
-      ['capoOverride', 'sync.field.capoOverride'],
-      ['notes', 'sync.field.notes'],
-    ],
-    tag: [['label', 'sync.field.tag']],
-    songTag: [
-      ['songId', 'sync.field.song'],
-      ['tagId', 'sync.field.tag'],
-    ],
-  }
   const fields = fieldsByType[conflict.entityType] ?? []
   const rows: ComparisonRow[] = []
   for (const [key, labelKey] of fields) {

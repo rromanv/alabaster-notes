@@ -4,6 +4,9 @@ import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES } from '../../../shared/entities'
 import { fitUtf16, LIMITS } from '../../../shared/limits'
 
 export const DEFAULT_DRAFT_SUFFIX = '(backup draft)'
+export function arrangementCopyName(name: string, suffix: string) {
+  return `${fitUtf16(name, LIMITS.arrangementName - suffix.length - 1)} ${suffix}`
+}
 const DRAFT_BUDGET_UUID = '00000000-0000-4000-8000-000000000000'
 
 /**

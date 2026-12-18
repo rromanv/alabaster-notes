@@ -820,7 +820,7 @@ test('B2-1. offline: create, import, search, export, archive and delete, all sav
       mimeType: 'text/plain',
       buffer: Buffer.from('Title: Alba Serena\nKey: D\n\nVerse 1:\n[D]Alba serena\n'),
     },
-    { name: 'scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') },
+    { name: 'notes.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('sample') },
     { name: 'broken.txt', mimeType: 'text/plain', buffer: Buffer.from([0xc3, 0x28]) },
   ])
   await expect(page.getByTestId('import-card')).toHaveCount(3)

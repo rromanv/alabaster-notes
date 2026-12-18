@@ -1,6 +1,7 @@
 import type { SnapshotPage, SnapshotTotals } from '../../shared/api/snapshot'
 import { ENTITY_BODY_SCHEMAS, ENTITY_TYPES } from '../../shared/entities'
 import type { ApiFailure, ApiOutcome } from '@/api/http'
+import { portableBody } from '@/db/library/ownership'
 
 import type { ValidatedItem } from './project'
 
@@ -22,7 +23,7 @@ export type DownloadResult =
       readonly items: readonly ValidatedItem[]
     }
   /** The data broke a snapshot rule: never retried automatically. */
-  | { readonly kind: 'invalid'; readonly reason: string }
+  | { readonly kind: 'invalid'; readonly reason: string; readonly ownershipBlocked?: true }
   /** The library kept changing: retryable. */
   | { readonly kind: 'restarts-exhausted' }
   | { readonly kind: 'stopped'; readonly failure: ApiFailure }
@@ -64,6 +65,8 @@ class SnapshotInvalid extends Error {
   override readonly name = 'SnapshotInvalid'
 }
 
+class SnapshotOwnershipError extends SnapshotInvalid {}
+
 function fail(reason: string): never {
   throw new SnapshotInvalid(reason)
 }
@@ -77,10 +80,11 @@ function validateItem(item: SnapshotPage['items'][number]): ValidatedItem {
   try {
     body = JSON.parse(item.data) as unknown
   } catch {
-    fail(`${item.id}: data is not JSON`)
+    fail('data is not JSON')
   }
+  if (!portableBody(body)) throw new SnapshotOwnershipError('Unverified snapshot ownership')
   const parsed = ENTITY_BODY_SCHEMAS[item.type].safeParse(body)
-  if (!parsed.success) fail(`${item.id}: ${item.type} body is invalid`)
+  if (!parsed.success) fail('item body is invalid')
   return {
     type: item.type,
     id: item.id,
@@ -125,7 +129,7 @@ async function attempt(options: DownloadOptions): Promise<Attempt> {
 
     for (const item of page.items) {
       // Strictly ascending across the whole snapshot: no duplicates, no going back.
-      if (item.id <= lastId) fail(`${item.id} is out of order or repeated`)
+      if (item.id <= lastId) fail('item out of order or repeated')
       lastId = item.id
       bytes += utf8Bytes(item.data)
       if (bytes > (options.maxBytes ?? MAX_SNAPSHOT_BYTES))
@@ -156,6 +160,8 @@ export async function downloadSnapshot(options: DownloadOptions): Promise<Downlo
     }
     return { kind: 'restarts-exhausted' }
   } catch (error: unknown) {
+    if (error instanceof SnapshotOwnershipError)
+      return { kind: 'invalid', reason: error.message, ownershipBlocked: true }
     if (error instanceof SnapshotInvalid) return { kind: 'invalid', reason: error.message }
     throw error
   }

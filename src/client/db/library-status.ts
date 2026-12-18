@@ -6,6 +6,15 @@ import { IdSchema } from '../../shared/ids'
 import type { DatabaseState } from './open'
 import type { Profile } from './profiles'
 import { libraryTables } from './records'
+import { readGeneration } from './write-generation'
+
+export const enrollmentSchema = z.strictObject({
+  epoch: IdSchema,
+  deviceId: IdSchema,
+  enrolledAt: z.number().int().nonnegative(),
+  deviceRegisteredAt: z.number().int().nonnegative(),
+  incarnation: z.uuid(),
+})
 
 /** The record a completed enrollment commit writes last (A3 PLAN.md §4.2). */
 export const BootstrapRecordSchema = z.object({
@@ -17,10 +26,21 @@ export const BootstrapRecordSchema = z.object({
     cursor: CursorSchema,
     totals: SnapshotTotalsSchema,
     completedAt: z.number().int().nonnegative(),
+    replica: enrollmentSchema.optional(),
   }),
 })
 
 export type BootstrapRecord = z.infer<typeof BootstrapRecordSchema>
+
+/** Missing completion is not evidence of emptiness, even when the queue is empty. */
+export function isVacant(db: Dexie): Promise<boolean> {
+  return db.transaction('r', db.tables, async () => {
+    for (const table of db.tables) {
+      if ((await table.limit(1).primaryKeys()).length !== 0) return false
+    }
+    return true
+  })
+}
 
 /** A valid completion record for this profile, or null. */
 export async function readBootstrapRecord(
@@ -31,9 +51,30 @@ export async function readBootstrapRecord(
   const parsed = BootstrapRecordSchema.safeParse(raw)
   if (!parsed.success) return null
   const record = parsed.data
+  if (db.tables.some((table) => table.name === 'commands') !== !!record.value.replica) return null
+  if (
+    record.value.replica &&
+    (await readGeneration(db))?.incarnation !== record.value.replica.incarnation
+  )
+    return null
   return record.libraryId === profile.libraryId && record.value.userId === profile.userId
     ? record
     : null
+}
+
+/** An enrolled fresh replica cannot silently re-register or adopt the registry
+ * timestamps of a different enrollment, even with the same account and IDs. */
+export async function readProfileBootstrap(db: Dexie, profile: Profile) {
+  const record = await readBootstrapRecord(db, profile)
+  const binding = record?.value.replica
+  if (
+    binding &&
+    (binding.deviceId !== profile.deviceId ||
+      binding.enrolledAt !== profile.enrolledAt ||
+      binding.deviceRegisteredAt !== profile.deviceRegisteredAt)
+  )
+    return null
+  return record
 }
 
 /** Storage errors share A1's reasons and actions (A3 PLAN.md §4.2). */

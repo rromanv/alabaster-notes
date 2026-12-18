@@ -109,6 +109,7 @@ const syncStatus = computed(() =>
     bootstrap: account.bootstrap,
     mismatch: account.mismatch,
     syncPhase: account.syncPhase,
+    ownershipBlocked: account.isolatedWork || account.ownershipStopped,
     syncError: account.syncError,
     retryCoolingDown: account.retryCoolingDown,
     pendingCount: account.pendingCount,
@@ -143,7 +144,12 @@ const singleLiveArr = computed(
 )
 
 const conflictBannerCopy = computed(() =>
-  conflictSummaryCopy(openConflicts.value, library.songsById, setlistsById.value),
+  conflictSummaryCopy(
+    openConflicts.value,
+    library.songsById,
+    setlistsById.value,
+    library.syncSummary?.openConflictSnapshots,
+  ),
 )
 
 const quickResolving = ref(false)
@@ -167,6 +173,10 @@ async function onQuickKeepBoth(): Promise<void> {
   }
   const deps = library.writeDeps()
   if (deps === null) return
+  if (snap.decision) {
+    account.openConflictDialog(conflict.id)
+    return
+  }
   quickResolving.value = true
   quickResolveError.value = null
   try {
@@ -180,6 +190,7 @@ async function onQuickKeepBoth(): Promise<void> {
       fallbackSongTitle: t('sync.entity.song'),
       fallbackSetlistName: t('sync.entity.setlist'),
     })
+    if (library.session !== deps.session) return
     if (res.kind === 'changed') {
       account.openConflictDialog(conflict.id)
       return

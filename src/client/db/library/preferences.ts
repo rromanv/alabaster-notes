@@ -27,6 +27,7 @@ import { TUNER_PRESET_IDS, type TunerPresetId } from '@/performance/tuner-preset
 import { libraryTables } from '../records'
 
 import { ACCOUNT_LOCK, type LibraryAccess, type LibrarySession } from './access'
+import { ownsRecord } from './ownership'
 import { checkIdentity, failureOf, type WriteResult } from './writes'
 
 /**
@@ -278,7 +279,7 @@ export async function readStoredPreference<K extends PreferenceKey>(
 ): Promise<PreferenceValue<K> | null> {
   const schema: z.ZodType<PreferenceValues[K]> = PREFERENCE_SCHEMAS[key]
   const record = await libraryTables(db).preferences.get(key)
-  if (record?.libraryId !== libraryId) return null
+  if (!record || !ownsRecord(record, libraryId)) return null
   const parsed = schema.safeParse(record.value)
   return parsed.success ? parsed.data : null
 }
@@ -305,11 +306,17 @@ export async function writePreference<K extends PreferenceKey>(
       : value
   const work = async (): Promise<WriteResult<void>> => {
     const db = await checkIdentity(access, session)
-    await libraryTables(db).preferences.put({
-      key,
-      libraryId: session.libraryId,
-      value: normalizedValue,
-      updatedAt: now,
+    const { preferences } = libraryTables(db)
+    await db.transaction('rw', preferences, async () => {
+      const existing = await preferences.get(key)
+      if (existing && !ownsRecord(existing, session.libraryId))
+        throw new Error('Preference ownership unavailable')
+      await preferences.put({
+        key,
+        libraryId: session.libraryId,
+        value: normalizedValue,
+        updatedAt: now,
+      })
     })
     return { kind: 'ok', value: undefined }
   }

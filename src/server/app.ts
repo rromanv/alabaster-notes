@@ -13,7 +13,7 @@ import { logEvent } from './log'
 import { deviceRoutes } from './routes/devices'
 import { libraryRoutes } from './routes/libraries'
 import { meRoutes } from './routes/me'
-import { syncRoutes } from './routes/sync'
+import { freshSyncRoutes, syncRoutes } from './routes/sync'
 
 /** The last matched route pattern (for example `/api/libraries/:libraryId`), never the raw URL. */
 function routeOf(c: Context): string {
@@ -21,7 +21,7 @@ function routeOf(c: Context): string {
   return route === '' || route.endsWith('*') ? 'unmatched' : route
 }
 
-function api(deps: AuthDeps): Hono<ApiEnv> {
+function api(deps: AuthDeps, fresh: boolean): Hono<ApiEnv> {
   const app = new Hono<ApiEnv>()
 
   app.use('*', async (c, next) => {
@@ -48,7 +48,7 @@ function api(deps: AuthDeps): Hono<ApiEnv> {
   app.route('/me', meRoutes)
   app.route('/libraries', libraryRoutes)
   app.route('/devices', deviceRoutes(deps.now))
-  app.route('/sync', syncRoutes(deps.now))
+  app.route('/sync', fresh ? freshSyncRoutes(deps.now) : syncRoutes(deps.now))
   return app
 }
 
@@ -56,7 +56,10 @@ function api(deps: AuthDeps): Hono<ApiEnv> {
  * The Worker (PLAN.md §6). Every response carries the API headers; any path that reaches the
  * Worker outside the API (for example `/cdn-cgi/*` locally) is a JSON 404, never `index.html`.
  */
-export function createApp(overrides: Partial<AuthDeps> = {}): Hono<{ Bindings: Env }> {
+export function createApp(
+  overrides: Partial<AuthDeps> = {},
+  fresh = false,
+): Hono<{ Bindings: Env }> {
   const deps: AuthDeps = {
     keySourceFor: overrides.keySourceFor ?? sharedKeySource,
     now: overrides.now ?? (() => Date.now()),
@@ -68,7 +71,7 @@ export function createApp(overrides: Partial<AuthDeps> = {}): Hono<{ Bindings: E
     applyApiHeaders(c.res.headers)
   })
 
-  app.route('/api', api(deps))
+  app.route('/api', api(deps, fresh))
 
   app.notFound(() => errorResponse('NOT_FOUND'))
 

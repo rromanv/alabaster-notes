@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 
 import { t } from '@/copy/en'
+import { libraryTables } from '@/db/records'
 
 import type { SnapshotItem } from '../../src/shared/api/snapshot'
 
@@ -66,6 +67,99 @@ async function waitForSelector(root: HTMLElement, selector: string): Promise<HTM
 }
 
 describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
+  it('withdraws single-chart paper and print controls when the source becomes disputed', async () => {
+    const source = chart(1, 1, 'Box contents')
+    app = await libraryApp(
+      [song(1, { title: 'Box' }), source],
+      `/songs/${songId(1)}/print?arrangement=${source.id}`,
+    )
+    await waitForSelector(app.wrapper.element as HTMLElement, '[data-print-paper]')
+    const db = app.library.access()?.library()?.db
+    if (!db) throw new Error('Missing db')
+    const { outbox } = libraryTables(db)
+    const seq = await outbox.add({
+      ...app.enrolled.session,
+      userId: crypto.randomUUID(),
+      opId: crypto.randomUUID(),
+      entityId: source.id,
+      entityType: 'arrangement',
+      status: 'pending',
+      attempts: 0,
+      createdAt: 2,
+      mutation: { op: 'delete' },
+      baseRevision: 1,
+    })
+    await vi.waitFor(() => {
+      expect(app?.wrapper.find('[data-print-paper]').exists()).toBe(false)
+      expect(app?.wrapper.text()).not.toContain('Box contents')
+      expect(app?.wrapper.get('[data-testid="print-trigger"]').attributes('disabled')).toBeDefined()
+    })
+    await outbox.update(seq, { userId: app.enrolled.session.userId })
+    await waitForSelector(app.wrapper.element as HTMLElement, '[data-print-paper]')
+    window.dispatchEvent(new Event('beforeprint'))
+    expect((app.wrapper.get('[data-print-paper]').element as HTMLElement).hidden).toBe(true)
+    window.dispatchEvent(new Event('afterprint'))
+    expect((app.wrapper.get('[data-print-paper]').element as HTMLElement).hidden).toBe(false)
+  })
+  it.each(['floor', 'booklet'])(
+    'blocks incomplete %s output on direct and live reads (I8-7)',
+    async (mode) => {
+      const first = chart(1, 1, 'Item A')
+      const second = chart(2, 2, 'Item B')
+      const entry = makeEntry(1, first.id, 0)
+      app = await libraryApp(
+        [
+          song(1, { title: 'Crate' }),
+          song(2, { title: 'Tray' }),
+          first,
+          second,
+          makeSetlist('Inventory'),
+          entry,
+          makeEntry(2, second.id, 1),
+        ],
+        '/library',
+      )
+      const db = app.library.access()?.library()?.db
+      if (!db) throw new Error('Library closed')
+      const { outbox } = libraryTables(db)
+      const { session } = app.enrolled
+      const seq = await outbox.add({
+        ...session,
+        userId: crypto.randomUUID(),
+        opId: crypto.randomUUID(),
+        entityType: 'setlistEntry',
+        entityId: entry.id,
+        mutation: { op: 'delete' },
+        baseRevision: 1,
+        status: 'pending',
+        attempts: 0,
+        createdAt: 1,
+      })
+      await app.router.push(`/setlists/${SETLIST_ID}/print?mode=${mode}`)
+      const check = async () => {
+        await vi.waitFor(() => {
+          expect(app?.wrapper.get('[data-testid="print-incomplete"]').text()).toBe(
+            t('print.incomplete'),
+          )
+          expect(app?.wrapper.text()).not.toContain(t('setlist.check.unavailable'))
+          expect(app?.wrapper.find('[data-print-paper]').exists()).toBe(false)
+          expect(
+            app?.wrapper.get('[data-testid="print-trigger"]').attributes('disabled'),
+          ).toBeDefined()
+        })
+      }
+      await check()
+      await outbox.update(seq, { userId: session.userId })
+      await vi.waitFor(() => {
+        const paper = app?.wrapper.get('[data-print-paper]').text()
+        expect(paper).toContain('Crate')
+        expect(paper).toContain('Tray')
+      })
+      await outbox.update(seq, { userId: crypto.randomUUID() })
+      await check()
+    },
+  )
+
   it('renders Single Transposed Chart route, transposes non-destructively, handles Piano capo hiding, updates document.title, and triggers window.print()', async () => {
     const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {})
     const source =
@@ -127,7 +221,9 @@ describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
 
     // Trigger print
     await app.wrapper.get('[data-testid="print-trigger"]').trigger('click')
-    expect(printSpy).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(printSpy).toHaveBeenCalledTimes(1)
+    })
 
     // Verify canonical Dexie arrangement is untouched (MUS-02)
     const db = app.library.writeDeps()?.access.library()?.db
@@ -199,7 +295,9 @@ describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
     expect(pagesNoToc[1]?.classes()).toContain('print-page-break')
 
     await app.wrapper.get('[data-testid="print-trigger"]').trigger('click')
-    expect(printSpy).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(printSpy).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('disables Print when a booklet has only missing entries and TOC is turned off', async () => {
@@ -269,7 +367,9 @@ describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
       expect(app.wrapper.get('[data-print-chart]').attributes('data-print-size')).toBe('compact')
 
       await app.wrapper.get('[data-testid="print-share-link"]').trigger('click')
-      expect(shareSpy).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => {
+        expect(shareSpy).toHaveBeenCalledTimes(1)
+      })
       const sharedPayload = shareSpy.mock.calls[0]?.[0] as { title?: string; url?: string }
       expect(sharedPayload.title).toBe('Grace Alone (A · Capo 2) · Alabaster Notes')
       expect(sharedPayload.url).toContain('key=A')
@@ -280,7 +380,9 @@ describe('Slice E3: Print & PDF preview UI flows (BAK-06)', () => {
 
       await app.wrapper.get('[data-testid="print-copy-link"]').trigger('click')
       await nextTick()
-      expect(writeTextSpy).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => {
+        expect(writeTextSpy).toHaveBeenCalledTimes(1)
+      })
       expect(writeTextSpy).toHaveBeenCalledWith(sharedPayload.url)
       expect(app.wrapper.get('[data-testid="print-copy-link"]').text()).toContain(
         t('print.action.linkCopied'),

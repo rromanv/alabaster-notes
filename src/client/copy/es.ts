@@ -157,6 +157,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Alabaster Notes no puede comunicarse con tu cancionero en línea ahora mismo. Intenta de nuevo en un momento.',
   'enroll.serverError':
     'Algo salió mal de nuestro lado al traer tu cancionero a este dispositivo. Intenta de nuevo en un momento.',
+  'enroll.occupiedUnverified':
+    'La configuración se detuvo porque no se pudieron verificar datos locales existentes. No se borró nada; no quites los datos locales. Revisa la cuenta original y el espacio, o comunícate con la persona propietaria.',
   'enroll.failed':
     'No se pudo traer tu cancionero a este dispositivo, así que aún no se guardó nada. Intenta de nuevo.',
   'enroll.storageFull':
@@ -174,6 +176,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Iniciaste sesión como {current}. Este dispositivo empezó a preparar el cancionero de {owner}, pero aún no se ha descargado.',
   'account.switchAction': 'Cambiar a {current}',
   'account.switch.title': '¿Cambiar este dispositivo a {current}?',
+  'account.switch.backupOptional': 'Exportar respaldo (opcional)',
   'account.switch.body':
     'El cancionero de {owner} queda guardado en este dispositivo y no cambiará. Para volver a usarlo, inicia sesión como {owner} y cambia de cuenta.',
   'account.switch.bodyIncomplete':
@@ -345,8 +348,21 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'action.useSuggestion': 'Usar “{value}” como {field}',
   'import.title': 'Importar cifrados',
   'import.intro':
-    'Elige archivos de cifrado o archivos ZIP, o pega un cifrado. Revisarás cada uno antes de guardar nada.',
-  'import.filesLabel': 'Archivos de cifrado o ZIP',
+    'Elige archivos, toma una foto o pega texto. Revisa cada cifrado antes de guardarlo.',
+  'import.filesLabel': 'Archivos: texto, ChordPro, OnSong, ZIP, imágenes o PDF',
+  'import.fileHint':
+    'Puede que necesites conexión para cargar el lector de PDF la primera vez. Los archivos de escaneo para imágenes y PDF escaneados solo se descargan si lo confirmas.',
+  'import.pasteAction': 'Pegar texto',
+  'import.cameraFallback':
+    'No se agregó ninguna foto. Puedes elegir una imagen, un PDF o un archivo de cifrado.',
+  'import.route.scans':
+    'Las imágenes y los PDF pasan a la sección de escaneo de abajo. Revisa su estado ahí.',
+  'import.route.charts':
+    'En la lista de importación de abajo verás los cifrados para revisar o cualquier aviso.',
+  'import.route.mixed':
+    'Las imágenes y los PDF pasan a la sección de escaneo. Revisa más abajo los demás archivos.',
+  'import.route.busy':
+    'El escaneo está ocupado, así que no se agregaron imágenes ni PDF. Vuelve a elegirlos cuando termine. Si elegiste otros archivos, revísalos abajo.',
   'import.reading': 'Leyendo archivos…',
   'import.readyCount.one': '1 cifrado listo para revisar.',
   'import.readyCount.other': '{count} cifrados listos para revisar.',
@@ -424,7 +440,10 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.flag.tooLarge':
     'Este cifrado es demasiado grande para guardarlo así. Acorta el texto del cifrado o el nombre del arreglo.',
   'import.rejected': 'No importados',
-  'import.reject.type': '{name}: este tipo de archivo aún no se puede importar.',
+  'import.reject.type':
+    '{name}: este tipo de archivo no se puede importar aquí. Usa ChordPro, OnSong o texto sin formato, o elige una imagen o un PDF directamente.',
+  'import.reject.setlistHelper':
+    '{name}: los archivos CSV y HTML no se importan como cifrados. Si es una exportación de Setlist Helper, usa Listas → Importar lista.',
   'import.reject.unreadable':
     '{name}: este archivo no se pudo leer como texto. Guárdalo como texto UTF-8 e intenta de nuevo.',
   'import.reject.tooLarge': '{name}: este cifrado es demasiado grande para importarlo.',
@@ -465,6 +484,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.rejectMore.empty': '{name}: {count} archivos más están vacíos.',
   'import.rejectMore.other': '{name}: {count} archivos más no se importaron.',
   'import.rejectMore.loose': '{count} archivos más no se importaron.',
+  'import.rejectMore.setlistHelper':
+    '{count} archivos CSV o HTML más no se importaron como cifrados. Si son exportaciones de Setlist Helper, usa Listas → Importar lista.',
   'import.rejectMore.looseTooMany': '{count} cifrados más superan el límite de {max} cifrados.',
   'import.rejectMore.looseTooManyZips':
     '{count} archivos ZIP más superan el límite de {max} archivos ZIP.',
@@ -503,6 +524,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'export.leftOut': 'Omitidas (aún sin cifrado): {titles}',
   'export.nothing': 'Ninguna de estas canciones tiene aún un cifrado para exportar.',
   'export.failed': 'No se pudo preparar este archivo. Intenta de nuevo.',
+  'export.revalidationFailed':
+    'El cancionero o la cuenta activa cambiaron, así que este archivo no se exportó. Revisa la cuenta activa y prepáralo de nuevo.',
   'export.key': 'Tonalidad: {key}',
   'export.tempo': 'Tempo: {tempo}',
   'export.time': 'Compás: {time}',
@@ -598,7 +621,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'editor.tooLong':
     'Este cifrado es demasiado largo para guardarlo. Acórtalo o exporta una copia para conservarlo.',
   'editor.switched':
-    'Ahora hay otro cancionero abierto en este dispositivo, así que este cifrado no se puede guardar aquí. Exporta una copia para conservar tus cambios.',
+    'Hay otro cancionero activo en este dispositivo, así que este borrador no se puede guardar ni exportar aquí. Vuelve a su cuenta original para reintentar.',
   'editor.updatedElsewhere': 'Este cifrado se actualizó en otra ventana.',
   'editor.changedElsewhere':
     'Este cifrado cambió en otra ventana. Tu versión sigue aquí: guárdala como un nuevo arreglo o carga la última versión.',
@@ -776,6 +799,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'setlist.exportNoteWithMissing.other':
     'Exporta esta lista como paquete portátil, no como respaldo completo. {count} entradas faltantes no incluyen archivo de cifrado.',
   'setlist.exportTooLarge': 'Esta lista es demasiado grande para exportarla en un solo paquete.',
+  'setlist.exportInvalidText':
+    'Se detuvo la exportación porque un cifrado de esta lista contiene texto no válido o ilegible. No se exportó ningún paquete. Corrige el cifrado y vuelve a exportar.',
   'setlist.copySuffix': '(copia)',
   'setlist.importedSuffix': '(importada)',
   'setlist.archivedBadge': 'Archivada',
@@ -796,14 +821,26 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'setlist.entry.capoFret': 'Capo {fret}',
   'setlist.entry.notes': 'Notas para tocar',
   'setlist.entry.notesPlaceholder': 'Intro, transiciones o indicaciones para esta lista',
-  'setlist.entry.performFromHere': 'Tocar “{title}”',
+  'setlist.entry.performFromHere': 'Empezar aquí',
+  'setlist.entry.control': '{action}: “{title}”, posición {n}',
+  'setlist.entry.actions': 'Mover o quitar',
+  'setlist.entry.drag': 'Arrastra para cambiar el orden o pulsa para mover o quitar',
+  'setlist.entry.up': 'Subir',
+  'setlist.entry.down': 'Bajar',
+  'setlist.entry.moved': 'Se movió “{title}” de la posición {from} a la {to}.',
+  'setlist.entry.removed': 'Se quitó “{title}” de la posición {n}.',
+  'setlist.entry.changed':
+    'Esta lista cambió y se canceló esa acción. Revisa la lista y vuelve a intentarlo.',
+  'setlist.entry.confirmTitle': '¿Quitar “{title}” (posición {n}) de esta lista?',
+  'setlist.entry.confirmBody':
+    'No se borrarán canciones ni arreglos de tu biblioteca. Solo se quitará esta entrada de la lista, incluidos sus ajustes y notas para tocar. No se puede deshacer.',
   'setlist.entry.remove': 'Quitar de la lista',
   'setlist.entry.pickAnother': 'Elegir otro arreglo',
   'setlist.entry.restoreSong': 'Restaurar canción',
   'setlist.entry.archivedNotice':
     'Esta canción está archivada en tu biblioteca. Restáurala, elige otro arreglo o déjala así.',
   'setlist.entry.saveNotes': 'Guardar notas',
-  'setlist.entry.editOverrides': 'Tono, capo y notas',
+  'setlist.entry.editOverrides': 'Editar',
   'setlist.notes.removeHold':
     'No puedes quitar esta entrada ni eliminar la lista mientras estas notas estén sin guardar.',
   'setlist.notes.conflict':
@@ -972,11 +1009,76 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'action.retryRemoval': 'Reintentar borrado',
   'backup.heading': 'Respaldo y restauración',
   'backup.exportAction': 'Exportar respaldo completo',
+  'backup.partialAction': 'Exportar respaldo parcial',
+  'backup.partialFirst': 'Exportar respaldo parcial primero',
+  'backup.partialWarning':
+    'Este respaldo parcial no incluye los elementos o cambios recientes que no se pudieron verificar. No actualizará la fecha del último respaldo completo.',
+  'backup.partialRemove':
+    'Quitar los datos locales borrará la copia de tu biblioteca en este dispositivo. El respaldo que exportes aquí no incluirá los elementos ni los cambios sin verificar. Cancela para conservarlos en este dispositivo.',
+  'backup.partialReplace':
+    'El respaldo que exportes aquí no incluirá los elementos ni los cambios sin verificar. Reemplazar tu cancionero podría sobrescribirlos o borrarlos. Cancela para conservarlos en este dispositivo.',
+  'backup.partialReady':
+    'El respaldo parcial “{name}” está listo. No incluye los elementos ni los cambios sin verificar.',
+  'backup.partialHanded':
+    'Alabaster Notes entregó el respaldo parcial “{name}” a tu navegador. La fecha del último respaldo completo no cambió.',
   'backup.exportNote':
     'Incluye todas las canciones, arreglos, listas, etiquetas y ajustes de pantalla. Nunca incluye credenciales de acceso.',
   'backup.restoreAction': 'Restaurar desde respaldo…',
   'backup.copySuffix': '(del respaldo)',
   'backup.draftSuffix': '(borrador del respaldo)',
+  'backup.error.fullUnavailable':
+    'Respaldo completo no disponible: algunos elementos superan el límite o no son compatibles. Tus cambios locales siguen intactos y la fecha del último respaldo no cambió.',
+  'backup.archived.heading': 'Conflictos de sincronización en este respaldo',
+  'backup.archived.guidance':
+    'Revisa por separado las versiones archivadas. Cuando estén disponibles, elige si quieres recuperar versiones adicionales. Las copias de canciones y listas solo conservan sus detalles, sin arreglos ni entradas. Los arreglos se guardan en borradores nuevos y las etiquetas por separado. No se vuelven a aplicar eliminaciones anteriores, cambios de vínculos ni acciones de sincronización antiguas. Lo que recuperes se guarda como trabajo nuevo y puede sincronizarse.',
+  'backup.archived.protected':
+    'Esta etiqueta opcional está protegida por cambios pendientes o un conflicto. Queda en el archivo de respaldo y los demás cambios pueden continuar.',
+  'backup.restore.protectedTags':
+    'Hay cambios de etiquetas o vínculos que requieren revisión, así que esta restauración no puede continuar ahora mismo. Selecciona Cancelar, sincroniza tus dispositivos y resuelve cualquier conflicto. Luego vuelve a abrir el respaldo (.zip) para ver una nueva vista previa y comprobar qué se puede restaurar.',
+  'backup.archived.evidence':
+    'Los registros de sincronización archivados de este respaldo se conservan por separado en este dispositivo y no se aplican como cambios de sincronización.',
+  'backup.archived.prior': 'Versión anterior',
+  'backup.archived.desired': 'Versión local prevista',
+  'backup.archived.alternative': 'Otra versión observada',
+  'backup.archived.unavailable': 'Contenido no disponible',
+  'backup.archived.include.one': 'Recuperar también 1 versión en conflicto',
+  'backup.archived.include.other': 'Recuperar también {count} versiones en conflicto',
+  'backup.archived.none': 'No hay otras versiones para recuperar',
+  'backup.archived.local': 'Dispositivo que exportó',
+  'backup.archived.remote': 'Otro dispositivo al exportar',
+  'backup.archived.previous': 'Anterior',
+  'backup.archived.next': 'Siguiente',
+  'backup.archived.different': 'Diferente',
+  'backup.archived.missing': 'Faltante',
+  'backup.archived.createdAt': 'Registrado',
+  'backup.archived.savedArrangementName': 'Nombre guardado del arreglo',
+  'backup.archived.savedSongTitle': 'Título guardado de la canción',
+  'backup.archived.recoveredSuffix': '(recuperado)',
+  'backup.archived.open': 'Sin resolver en este dispositivo',
+  'backup.archived.resolved': 'Resuelto en este dispositivo',
+  'backup.archived.noChanges': 'Sin cambios',
+  'backup.archived.exportError':
+    'Un conflicto de sincronización no se puede guardar con seguridad en un respaldo. Resuelve primero tus conflictos de sincronización e intenta exportar de nuevo.',
+  'backup.archived.textError':
+    'Un cifrado o borrador contiene texto no válido que no se puede guardar en un respaldo. Revisa y corrige el texto antes de intentarlo de nuevo.',
+  'backup.archived.included': 'En la biblioteca o restauración',
+  'backup.archived.ordinaryCopy': 'Se copia en la restauración normal',
+  'backup.archived.keptExisting': 'Se conserva la versión existente',
+  'backup.archived.skippedDeleted': 'Omitida — se mantiene eliminada',
+  'backup.archived.deleted': 'Eliminada — nada que recuperar',
+  'backup.archived.relationship': 'Los vínculos siguen solo la restauración normal',
+  'backup.archived.reserved':
+    'Un conflicto de sincronización sin resolver puede usar esta etiqueta; queda en el respaldo',
+  'backup.archived.spelling':
+    'Hay una etiqueta equivalente en tu biblioteca o en esta selección; esta escritura queda en el respaldo',
+  'backup.archived.skipped': 'Sin seleccionar',
+  'backup.archived.duplicate': 'Igual que otra versión seleccionada',
+  'backup.archived.copy': 'Nueva copia independiente',
+  'backup.archived.draft': 'Arreglo en un borrador nuevo',
+  'backup.error.duplicateTagLinks':
+    'Se detuvo la exportación del respaldo completo porque la misma etiqueta está vinculada a una canción más de una vez, algo que puede ocurrir después de sincronizar. No se exportó ningún respaldo. Abre Ajustes → Revisar catálogo → Vínculos de etiquetas duplicados, revisa cada par afectado, elige Conservar un vínculo y vuelve a intentar la exportación.',
+  'backup.error.duplicateTags':
+    'Se detuvo la exportación del respaldo completo porque tu cancionero tiene etiquetas con nombres duplicados, algo que puede ocurrir después de sincronizar. No se exportó ningún respaldo. Abre Ajustes → Revisar catálogo → Nombres de etiquetas, revisa primero los grupos marcados como “Duplicado — bloquea el respaldo completo”, luego elige Unificar solo en esos grupos y vuelve a intentarlo.',
   'backup.error.draftTooLarge':
     'Un borrador sin guardar es demasiado grande para un respaldo completo. Guárdalo o recórtalo primero, o exporta una copia de ese cifrado.',
   'backup.restore.title': 'Restaurar desde respaldo',
@@ -1016,6 +1118,20 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Canciones: +{songsAdded} / ~{songsUpdated} / -{songsRemoved} · Arreglos: +{arrAdded} / ~{arrUpdated} / -{arrRemoved} · Listas: +{setlistsAdded} / ~{setlistsUpdated} / -{setlistsRemoved} · Entradas de listas: +{entriesAdded} / ~{entriesUpdated} / -{entriesRemoved} · Etiquetas: +{tagsAdded} / ~{tagsUpdated} / -{tagsRemoved} · Vínculos de etiquetas: +{linksAdded} / -{linksRemoved}',
   'backup.restore.confirm': 'Restaurar respaldo',
   'backup.restore.confirmReplace': 'Reemplazar cancionero',
+  'backup.restore.tagConflict':
+    'Con un conflicto de etiquetas sin resolver en este dispositivo, restaurar esta selección podría provocar nombres de etiquetas duplicados (incluso si luego eliges Guardar como copia nueva). Toda esta selección de restauración está bloqueada. Resuelve primero cualquier conflicto de etiquetas y vuelve a revisar la restauración.',
+  'backup.restore.duplicateTags':
+    'Reemplazar cancionero no está disponible porque este dispositivo tiene etiquetas con nombres duplicados. Selecciona Cancelar, abre Ajustes → Revisar catálogo → Nombres de etiquetas y elige Unificar solo en los grupos marcados como “Duplicado — bloquea el respaldo completo”. Luego vuelve a abrir el respaldo para ver una nueva vista previa.',
+  'backup.restore.duplicateTagLinks':
+    'Reemplazar cancionero no está disponible porque la misma etiqueta está vinculada a una canción más de una vez en este dispositivo. Selecciona Cancelar, abre Ajustes → Revisar catálogo → Vínculos de etiquetas duplicados y elige Conservar un vínculo en cada par afectado. Luego vuelve a abrir el respaldo para ver una nueva vista previa.',
+  'backup.restore.tagIdentityConflict':
+    'Reemplazar cancionero no está disponible porque este respaldo contiene otra etiqueta con un nombre equivalente que reemplazaría la etiqueta existente “{tag}” en este dispositivo. Prueba Combinar con el cancionero para conservar la etiqueta existente, o selecciona Cancelar.',
+  'backup.restore.pendingTagDelete':
+    'Este respaldo no se puede restaurar porque una eliminación sin sincronizar de la etiqueta “{tag}” en este dispositivo entra en conflicto con la restauración. Selecciona Cancelar, sincroniza tus dispositivos y resuelve cualquier conflicto. Luego vuelve a abrir el respaldo para ver una nueva vista previa.',
+  'backup.restore.pendingLinkDelete':
+    'Este respaldo no se puede restaurar porque un cambio sin sincronizar que quitó la etiqueta “{tag}” de una canción en este dispositivo entra en conflicto con la restauración. Selecciona Cancelar, sincroniza tus dispositivos y resuelve cualquier conflicto. Luego vuelve a abrir el respaldo para ver una nueva vista previa.',
+  'backup.restore.staleNoChanges':
+    'Tu cancionero cambió mientras esta vista previa estaba abierta. No se restauró nada y el resumen actualizado no muestra cambios por aplicar. Revísalo o selecciona Listo.',
   'backup.restore.stalePreview':
     'Tu cancionero cambió mientras esta vista previa estaba abierta. Revisa el resumen actualizado y confirma de nuevo.',
   'backup.restore.error.setlistBundle':
@@ -1065,6 +1181,52 @@ export const proposed: Record<keyof typeof enProposed, string> = {
 
   // Slice C3: sincronización incremental y conflictos.
   'sync.heading': 'Sincronización',
+  'sync.retained.label': 'Conservado en este dispositivo (inactivo, sin sincronizar)',
+  'sync.resolution.verified': 'Resolución verificada',
+  'sync.resolution.pending': 'Resolución guardada en este dispositivo — pendiente de sincronizar',
+  'sync.protected.heading': 'Versiones protegidas tras restaurar',
+  'sync.protected.body':
+    'Tras restaurar un respaldo, este dispositivo conserva estas versiones para que las revises si los cambios entrantes difieren. Los cambios posteriores también pueden requerir revisión. Esta protección no se sincroniza con otros dispositivos.',
+  'sync.protected.count.one': '1 versión protegida',
+  'sync.protected.count.other': '{count} versiones protegidas',
+  'sync.protected.scope.merge': 'Al combinar un respaldo',
+  'sync.protected.scope.replace': 'Al reemplazar tu cancionero',
+  'sync.protected.protectedAt': 'Protegido: {date}',
+  'sync.protected.status.diverged': 'Difiere de la versión actual o sincronizada',
+  'sync.protected.status.matches': 'Coincide con la versión actual en este dispositivo',
+  'sync.protected.inspectAction': 'Revisar versiones protegidas',
+  'sync.protected.inspectItem': 'Revisar versiones protegidas de “{title}”',
+  'sync.protected.listLabel': 'Versiones protegidas localmente tras restaurar',
+  'sync.protected.empty': 'No hay versiones protegidas actualmente en este dispositivo.',
+  'sync.protected.releaseAction': 'Dejar de proteger',
+  'sync.protected.releaseItemLabel': 'Dejar de proteger “{title}”',
+  'sync.protected.releaseTitle.one': '¿Dejar de proteger 1 versión en este dispositivo?',
+  'sync.protected.releaseTitle.other': '¿Dejar de proteger {count} versiones en este dispositivo?',
+  'sync.protected.releaseBody':
+    'Esto quita la protección local en este dispositivo para que futuros cambios puedan aplicarse sin esta comprobación. No elige una versión entrante, no borra ningún elemento actual, no resuelve conflictos ni cancela tus ediciones.',
+  'sync.protected.releaseCancel': 'Seguir protegiendo',
+  'sync.protected.released.one':
+    'Se quitó la protección local de 1 versión en este dispositivo. No se cambió ningún elemento actual y futuros cambios podrán aplicarse sin esta comprobación.',
+  'sync.protected.released.other':
+    'Se quitó la protección local de {count} versiones en este dispositivo. No se cambió ningún elemento actual y futuros cambios podrán aplicarse sin esta comprobación.',
+  'sync.protected.releaseChanged':
+    'Tu cancionero cambió mientras revisabas esto. Revisa la lista actualizada antes de dejar de proteger.',
+  'sync.protected.releaseFailed':
+    'No se pudo actualizar la protección local ahora mismo. Intenta de nuevo en un momento.',
+  'sync.conflict.historyHeadline': 'Se registraron varias versiones de “{title}”.',
+  'sync.conflict.historyWarning':
+    'Revisa abajo las versiones anteriores registradas antes de elegir. Nada se quita de inmediato. Una vez que tu elección se verifique en línea, estas versiones dejarán de aparecer en la comparación.',
+  'sync.conflict.historyCount.one': '1 versión anterior registrada',
+  'sync.conflict.historyCount.other': '{count} versiones anteriores registradas',
+  'sync.conflict.historyRegionLabel': 'Versiones anteriores registradas',
+  'sync.conflict.historyVersionLabel': 'Versión anterior {index}',
+  'sync.conflict.equalHeadline':
+    'Ambas versiones muestran el mismo contenido, pero las dos opciones funcionan de forma distinta.',
+  'sync.conflict.equalBody':
+    'Conservar la versión de este dispositivo pide registrar que la conservaste. Si se verifica en línea, las ediciones o eliminaciones anteriores desactualizadas no podrán aplicarse sin cambios. Elegir la versión sincronizada la acepta sin esa protección.',
+  'sync.conflict.equalKeepThisHint':
+    'Pide registrar que conservas esta versión para que ediciones o eliminaciones anteriores desactualizadas no puedan aplicarse sin cambios si se verifica en línea.',
+  'sync.conflict.equalKeepOtherHint': 'Acepta la versión sincronizada actual sin esa protección.',
   'sync.syncing': 'Sincronizando cambios…',
   'sync.pending.one': '1 cambio esperando sincronizarse.',
   'sync.pending.other': '{count} cambios esperando sincronizarse.',
@@ -1406,6 +1568,8 @@ export const proposed: Record<keyof typeof enProposed, string> = {
     'Las apps instaladas en la pantalla de inicio de iPhone y iPad no pueden abrir el cuadro de impresión directamente. Abre esta página en Safari, o comparte o copia este enlace para imprimir o guardar un PDF.',
   'print.nonDestructiveNote':
     'Los cambios aquí son solo para imprimir. Tu arreglo guardado queda intacto.',
+  'print.incomplete':
+    'No se pudo verificar esta lista por completo en este dispositivo, así que no se puede imprimir. Vuelve a la lista e intenta de nuevo.',
   'print.unavailable':
     'La impresión no está disponible en este navegador. Prueba desde el menú Imprimir o Compartir de tu navegador.',
   'print.missingEntriesNotice.one':
@@ -1556,6 +1720,15 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'audit.artistsHeading': 'Nombres de artistas',
   'audit.artistsEmpty': 'Todos los nombres de artistas están unificados.',
   'audit.tagsHeading': 'Nombres de etiquetas',
+  'audit.duplicateTags': 'Duplicado — bloquea el respaldo completo',
+  'audit.duplicateTagLinks': 'Vínculos de etiquetas duplicados',
+  'audit.tagLinkHelp':
+    'Al limpiar cada par, la etiqueta queda una sola vez en la canción y se quitan solo los vínculos extra. Los cambios se guardan en este dispositivo y se sincronizan cuando vuelvas a conectarte.',
+  'audit.keepOneLink': 'Conservar un vínculo',
+  'audit.tagLinkFixed': 'Se conservó un solo vínculo para esta canción y etiqueta.',
+  'audit.tagNameTaken': '“{name}” ya pertenece a otra etiqueta. Elige una escritura diferente.',
+  'audit.ambiguousTagName':
+    'Esa escritura coincide con más de una etiqueta, así que no se puede usar para unificar este grupo. Elige una escritura diferente o unifica primero el grupo marcado como “Duplicado — bloquea el respaldo completo”.',
   'audit.tagsEmpty': 'Todos los nombres de etiquetas están unificados.',
   'audit.missingKeyHeading': 'Canciones sin tonalidad',
   'audit.missingArtistHeading': 'Canciones sin artista',

@@ -54,10 +54,17 @@ describe('startReadiness', () => {
       const fresh = start(freshIndexedDb().deps.indexedDB)
       const stillAsShown = () => Promise.resolve(false)
       const account = useAccountStore(fresh.pinia)
-      expect(await account.switchAccount('u-bob', 2, 'u-alice', 'l-alice', stillAsShown)).toBe(
-        'ask-again',
+      expect(
+        await account.switchAccount('u-bob', 2, 'u-alice', 'l-alice', stillAsShown, 'stamp'),
+      ).toBe('ask-again')
+      expect(switching).toHaveBeenCalledWith(
+        'u-bob',
+        2,
+        'u-alice',
+        'l-alice',
+        stillAsShown,
+        'stamp',
       )
-      expect(switching).toHaveBeenCalledWith('u-bob', 2, 'u-alice', 'l-alice', stillAsShown)
     } finally {
       switching.mockRestore()
     }

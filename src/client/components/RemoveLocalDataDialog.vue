@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 
+import { backupErrorCopy, useBackupExport } from '@/backup/use-backup-export'
 import type { RemoveLocalOutcome } from '@/bootstrap/runner'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
@@ -15,8 +16,6 @@ import {
 } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
 import { format, t } from '@/copy'
-import { readFullBackupSnapshot } from '@/db/library/live'
-import { writePreference } from '@/db/library/preferences'
 import {
   beginConfirmedSwitch,
   checkpoint,
@@ -24,11 +23,9 @@ import {
   flushAll,
   hasDirtyForms,
   recoveriesOfOwner,
-  snapshotUnresolvedDrafts,
   unsavedEditors,
   type OpenEditor,
 } from '@/editor/unsaved'
-import type { PreparedFile } from '@/export/download'
 import { useAccountStore } from '@/stores/account'
 import { useLibraryStore } from '@/stores/library'
 import { useReadinessStore } from '@/stores/readiness'
@@ -51,6 +48,8 @@ interface Shown {
   readonly email: string
   readonly outboxCount: number | null
   readonly outboxToken: string | null
+  readonly partialBackup?: boolean
+  readonly retained?: boolean
   readonly recoveryCount: number
   readonly dirtyForms: boolean
 }
@@ -72,15 +71,12 @@ const errorText = ref<string | null>(null)
 const draftTooLargeHit = ref(false)
 let checked = ''
 let prepareGen = 0
-let backupOrigin: { readonly userId: string; readonly libraryId: string } | null = null
-
-const ownerKey = computed(() => {
-  const session = library.session
-  return session === null ? null : `${session.userId}:${session.libraryId}`
-})
+const { ownerKey, partial, prepareBackup, onBackupHanded, resetCoverage } = useBackupExport()
+const incompleteBackup = computed(() => shown.value.partialBackup || partial.value)
 
 const hasUnsyncedWork = computed(
   () =>
+    incompleteBackup.value ||
     (shown.value.outboxCount !== null && shown.value.outboxCount > 0) ||
     unsaved.value.length > 0 ||
     shown.value.recoveryCount > 0 ||
@@ -108,6 +104,7 @@ async function completeRemoval(): Promise<void> {
 
 async function prepare(): Promise<void> {
   const gen = ++prepareGen
+  resetCoverage()
   checking.value = true
   errorText.value = null
   draftTooLargeHit.value = false
@@ -134,6 +131,8 @@ async function prepare(): Promise<void> {
       email: profile?.email ?? '',
       outboxCount: tokenInfo?.count ?? null,
       outboxToken: tokenInfo?.token ?? null,
+      partialBackup: tokenInfo?.partialBackup === true,
+      retained: tokenInfo?.retained === true,
       recoveryCount: owner === null ? 0 : recoveriesOfOwner(owner).length,
       dirtyForms: hasDirtyForms(),
     }
@@ -190,52 +189,30 @@ watch(showRetryPending, (pending, wasPending) => {
   }
 })
 
-async function prepareBackupFirst(): Promise<PreparedFile | null> {
-  if (readiness.resuming) return null
-  const access = library.access()
-  const session = library.session
-  if (access === null || session === null) return null
-  backupOrigin = { userId: session.userId, libraryId: session.libraryId }
-  const [{ exportFullBackup }, snapshot] = await Promise.all([
-    import('@/backup/archive'),
-    readFullBackupSnapshot(access, session),
-  ])
-  const result = await exportFullBackup(snapshot, {
-    fallbackName: t('name.untitled'),
-    appVersion: __APP_VERSION__,
-    unresolvedDrafts: snapshotUnresolvedDrafts(session),
-    draftSuffix: t('backup.draftSuffix'),
-  })
-  return result.file
-}
-
-function backupErrorCopy(error: unknown): string {
+async function handed(file: Parameters<typeof onBackupHanded>[0]) {
+  const original = shown.value
+  const update = await onBackupHanded(file)
   if (
-    error !== null &&
-    typeof error === 'object' &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'draftTooLarge'
-  ) {
-    draftTooLargeHit.value = true
-    return t('backup.error.draftTooLarge')
-  }
-  return t('backup.creationFailed')
-}
-
-async function onBackupHanded(): Promise<void> {
-  if (readiness.resuming) return
-  const access = library.access()
-  const session = library.session
-  if (
-    access === null ||
-    session === null ||
-    backupOrigin === null ||
-    backupOrigin.userId !== session.userId ||
-    backupOrigin.libraryId !== session.libraryId
-  ) {
+    !update ||
+    !open.value ||
+    removing.value ||
+    original !== shown.value ||
+    checked !== checkpoint()
+  )
     return
-  }
-  await writePreference(access, session, 'backup.lastExportedAt', Date.now())
+  if (original.outboxToken === update.previous)
+    shown.value = { ...original, outboxToken: update.next }
+}
+
+async function exportEditor(editor: OpenEditor): Promise<void> {
+  const attempt = prepareGen
+  const exported = await editor.exportCopy().catch(() => false)
+  if (attempt === prepareGen && open.value) errorText.value = exported ? null : t('export.failed')
+}
+
+function onBackupFailed(error: unknown): void {
+  draftTooLargeHit.value =
+    error !== null && typeof error === 'object' && 'code' in error && error.code === 'draftTooLarge'
 }
 
 async function onRetryStorage(): Promise<void> {
@@ -360,7 +337,7 @@ async function onConfirm(): Promise<void> {
       <DialogHeader>
         <DialogTitle>
           {{
-            showRetryPending
+            showRetryPending || incompleteBackup
               ? t('account.remove.title')
               : !checking && hasUnsyncedWork
                 ? t('account.remove.unsyncedHeadline')
@@ -373,9 +350,20 @@ async function onConfirm(): Promise<void> {
             t('switch.checking')
           }}</span>
           <span v-else-if="shown.outboxToken === null">{{ t('account.remove.unreadable') }}</span>
-          <span v-else-if="hasUnsyncedWork">{{ t('account.remove.unsyncedBody') }}</span>
+          <span v-else-if="incompleteBackup" role="alert" data-testid="remove-partial-backup">{{
+            t('backup.partialRemove')
+          }}</span>
+          <span v-else-if="hasUnsyncedWork || shown.retained">{{
+            t('account.remove.unsyncedBody')
+          }}</span>
           <span v-else>{{ format('account.remove.cleanBody', { email: shown.email }) }}</span>
-          <span v-for="(entry, index) in checking ? [] : unsaved" :key="`unsaved-${index}`">
+          <span v-if="!checking && shown.retained" role="alert">{{
+            t('sync.retained.label')
+          }}</span>
+          <span
+            v-for="(entry, index) in checking || incompleteBackup ? [] : unsaved"
+            :key="`unsaved-${index}`"
+          >
             {{
               format(
                 entry.conflict ? 'account.remove.conflictChart' : 'account.remove.unsavedChart',
@@ -413,15 +401,16 @@ async function onConfirm(): Promise<void> {
         v-if="
           !showRetryPending && !checking && shown.outboxToken !== null && library.session !== null
         "
-        :label="t('action.exportBackupFirst')"
-        :prepare="prepareBackupFirst"
+        :label="t(incompleteBackup ? 'backup.partialFirst' : 'action.exportBackupFirst')"
+        :prepare="prepareBackup"
         :owner-key="ownerKey"
         :error-copy="backupErrorCopy"
         :disabled="readiness.resuming"
-        @handed="onBackupHanded"
+        @failed="onBackupFailed"
+        @handed="handed"
       />
 
-      <div v-if="!checking && unsaved.length > 0" class="flex flex-col gap-2">
+      <div v-if="!checking && !incompleteBackup && unsaved.length > 0" class="flex flex-col gap-2">
         <p v-if="draftTooLargeHit" class="text-sm text-muted-foreground">
           {{ t('account.remove.exportCopyHint') }}
         </p>
@@ -432,7 +421,7 @@ async function onConfirm(): Promise<void> {
             variant="outline"
             :disabled="readiness.resuming"
             data-testid="remove-export-chart"
-            @click="entry.editor.exportCopy()"
+            @click="exportEditor(entry.editor)"
           >
             {{ t('action.exportCopy') }}
           </Button>

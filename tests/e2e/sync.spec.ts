@@ -2,14 +2,15 @@ import { readFileSync } from 'node:fs'
 
 import { expect, test } from '@playwright/test'
 
-import { t } from '../../src/client/copy/en.ts'
+import { format, t } from '../../src/client/copy/en.ts'
 
-import { AccessProxy, SIGNED_OUT, signedIn } from './support/access-proxy.ts'
+import { AccessProxy, envelopeResponse, SIGNED_OUT, signedIn } from './support/access-proxy.ts'
 import {
   enrollAlice,
   launch,
   newProfile,
   openSettings,
+  readDatabase,
   removeProfile,
   waitForShell,
   type AppSession,
@@ -57,6 +58,53 @@ test.describe('Slice C3: multi-device incremental sync & conflict recovery', () 
     sessionB = undefined
     await removeProfile(profileA)
     await removeProfile(profileB)
+  })
+
+  test('@webkit #47 a second tab invalidates discard until the newer local work is reviewed', async () => {
+    sessionA = await launch(profileA)
+    const { page, context } = sessionA
+    await enrollAlice(page, proxy.origin)
+    const title = 'Pending record'
+    const db = 'alabaster-library-20000000-0000-4000-8000-000000000001'
+    const queued = async () => (await readDatabase(page, db))?.counts.outbox
+    proxy.fault(
+      (path) => path === '/api/sync/push',
+      () => envelopeResponse('VALIDATION_FAILED', 422),
+    )
+    await context.setOffline(true)
+    await page.getByRole('link', { name: t('action.newSong') }).click()
+    await page.getByLabel(t('form.title'), { exact: true }).fill(title)
+    await page.getByRole('button', { name: t('action.save') }).click()
+    await expect(page.getByRole('heading', { name: title })).toBeVisible()
+    const url = page.url()
+    await openSettings(page)
+    await context.setOffline(false)
+    const discard = page.getByTestId('sync-rejected-discard')
+    await expect(discard).toBeVisible()
+    expect(await queued()).toBe(2)
+    const peer = await context.newPage()
+    await peer.goto(url)
+    const favorite = peer.getByRole('button', { name: format('song.favorite', { title }) })
+    await expect(favorite).toHaveAttribute('aria-pressed', 'false')
+    await context.setOffline(true)
+    await discard.click()
+    const confirm = page
+      .getByTestId('confirm-dialog')
+      .getByRole('button', { name: t('action.deleteLocalCopy') })
+    await expect(confirm).toBeVisible()
+    await favorite.click()
+    await expect(favorite).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(queued).toBe(3)
+    await confirm.click()
+    await expect(page.getByTestId('sync-announcement')).toHaveText(t('sync.rejected.actionFailed'))
+    expect(await queued()).toBe(3)
+    await expect(favorite).toHaveAttribute('aria-pressed', 'true')
+
+    await discard.click()
+    await confirm.click()
+    await expect.poll(queued).toBe(0)
+    await expect(discard).toHaveCount(0)
+    await expect(peer.getByRole('heading', { name: t('song.notFound') })).toBeVisible()
   })
 
   test('propagates offline edits between two devices, resolves arrangement conflict with Keep Both, and passes axe in light & dark', async () => {

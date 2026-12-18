@@ -73,7 +73,12 @@ const retryable = computed(() => props.state.kind === 'failed' && props.state.re
       >
         {{ t('action.tryAgain') }}
       </Button>
-      <Button v-if="failed" variant="outline" class="min-h-11" @click="emit('exportCopy')">
+      <Button
+        v-if="state.kind === 'failed'"
+        variant="outline"
+        class="min-h-11"
+        @click="emit('exportCopy')"
+      >
         {{ t('action.exportCopy') }}
       </Button>
     </template>

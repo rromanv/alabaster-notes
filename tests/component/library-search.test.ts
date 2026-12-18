@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { emptyRecords } from '@/bootstrap/project'
 import { format, setActiveLocale, t } from '@/copy'
 import { commitBootstrap } from '@/db/bootstrap-commit'
+import { BootstrapRecordSchema } from '@/db/library-status'
 import * as live from '@/db/library/live'
 import { BootstrapRecordSchema } from '@/db/library-status'
 import { libraryTables } from '@/db/records'
@@ -1394,6 +1395,103 @@ describe('Library result returns', () => {
 })
 
 describe('index refreshes', () => {
+  it('scopes the initial and incremental indexes and follows sync isolation across a replacement handle', async () => {
+    const build = holdBuild()
+    const item = song(1, { title: 'Desk' })
+    const record = chart(1, 1, '{artist: Restrictedmarker}')
+    app = await libraryApp([item, record, chart(2, 1, '{artist: Verifiedmarker}')])
+    const { arrangements, outbox } = tables()
+    const original = await arrangements.get(record.id)
+    if (!original) throw new Error('Missing synthetic record')
+    await arrangements.update(record.id, { libraryId: BOB.library })
+    build.resolve(undefined)
+    await vi.waitFor(() => {
+      expect(app.library.indexReady).toBe(true)
+    })
+    expect(app.library.search('restrictedmarker')).toEqual([])
+    expect(app.library.search('verifiedmarker')).toEqual([item.id])
+    expect(app.library.summaryOf(item.id)?.arrangements).toBe(1)
+
+    const replacement = await app.enrolled.connection()
+    app.library.connect(replacement.access)
+    const current = tables()
+    const restricted = { ...original, userId: BOB.id }
+    await current.arrangements.put(restricted)
+    const retryFloor = Date.now() + 60_000
+    app.account.syncRetryAfterAt = retryFloor
+    const seq = await current.outbox.add({
+      ...app.enrolled.session,
+      userId: BOB.id,
+      opId: crypto.randomUUID(),
+      entityType: 'arrangement',
+      entityId: record.id,
+      baseRevision: 1,
+      status: 'pending',
+      attempts: 0,
+      createdAt: 1,
+      mutation: { op: 'delete' },
+    })
+    await current.songs.update(item.id, { touchRev: 1, language: 'es' })
+    await vi.waitFor(() => {
+      expect(app.library.search('spanish')).toEqual([item.id])
+      expect(app.account.isolatedWork).toBe(true)
+    })
+    expect(app.account.outbox).toBe(0)
+    expect(app.account.syncRetryAfterAt).toBe(retryFloor)
+    expect(app.library.search('restrictedmarker')).toEqual([])
+    expect(app.library.search('verifiedmarker')).toEqual([item.id])
+    expect(await app.library.arrangementsOf([item.id])).toHaveLength(1)
+    expect(await outbox.get(seq)).toMatchObject({ userId: BOB.id, attempts: 0 })
+    await current.arrangements.put(original)
+    await current.outbox.update(seq, { userId: app.enrolled.session.userId })
+    await current.songs.update(item.id, { touchRev: 2 })
+    await vi.waitFor(() => {
+      expect(app.library.search('restrictedmarker')).toEqual([item.id])
+      expect(app.account.isolatedWork).toBe(false)
+      expect(app.account.outbox).toBe(1)
+    })
+    expect(replacement.handle.state).toBe('open')
+  })
+
+  it('withdraws lists on a mismatched enrollment without closing storage or losing pending work', async () => {
+    app = await libraryApp([song(1, { title: 'Desk' })])
+    const handle = app.library.access()?.library()
+    const db = handle?.db
+    if (!db) throw new Error('Missing library')
+    const { meta, outbox } = tables()
+    const bootstrap = BootstrapRecordSchema.parse(await meta.get('bootstrap'))
+    await app.wrapper.get('[data-song] [aria-pressed]').trigger('click')
+    await vi.waitFor(() => {
+      expect(app.account.outbox).toBe(1)
+    })
+    const before = await outbox.toArray()
+    expect(before).toHaveLength(1)
+    const mismatch = await live.readListSnapshot(db, { ...app.enrolled.session, userId: BOB.id })
+    expect(mismatch.record).toBeNull()
+    expect(mismatch.lists).toEqual({ songs: [], tags: [], songTags: [] })
+    await meta.update('bootstrap', { value: { ...bootstrap.value, userId: BOB.id } })
+    await vi.waitFor(() => {
+      expect(app.library.index()).toBeNull()
+      expect(app.library.lists).toBeNull()
+      expect(app.account.isolatedWork).toBe(true)
+    })
+    expect(handle.db).toBe(db)
+    expect(app.account.outbox).toBe(0)
+    expect(app.library.search('Desk')).toEqual([])
+    expect(rows()).toEqual([])
+    expect(app.wrapper.text()).toContain(t('perform.notReady'))
+    expect(await outbox.toArray()).toEqual(before)
+    await meta.put(bootstrap)
+    await vi.waitFor(() => {
+      expect(app.library.indexReady).toBe(true)
+      expect(app.library.search('Desk')).toEqual([songId(1)])
+      expect(app.account.isolatedWork).toBe(false)
+      expect(app.account.outbox).toBe(1)
+    })
+    expect(await outbox.toArray()).toEqual(before)
+    expect(app.wrapper.text()).not.toContain(t('perform.notReady'))
+  })
+
   it('keeps the live region silent when the whole library is empty', async () => {
     app = await libraryApp([], '/library?q=envelope')
     expect(app.wrapper.text()).toContain(t('empty.library.headline'))

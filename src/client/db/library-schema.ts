@@ -1,7 +1,7 @@
 import type { IndexedDbDeps } from './factory'
 import { libraryDbName } from './names'
 import { ManagedDatabase, type ManagedDatabaseOptions } from './open'
-import { LIBRARY_SCHEMA } from './schema/library'
+import { LIBRARY_SCHEMA, FRESH_LIBRARY_SCHEMA } from './schema/library'
 
 export { LIBRARY_SCHEMA }
 
@@ -18,11 +18,12 @@ export function openExistingLibrary(
   libraryId: string,
   deps: IndexedDbDeps,
   options: LibraryDatabaseOptions = {},
+  fresh = false,
 ): ManagedDatabase {
   return new ManagedDatabase({
     ...options,
     name: libraryDbName(libraryId),
-    schema: LIBRARY_SCHEMA,
+    schema: fresh ? FRESH_LIBRARY_SCHEMA : LIBRARY_SCHEMA,
     mode: 'open-existing',
     deps,
   })

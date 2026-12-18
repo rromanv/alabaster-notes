@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowLeft, Ellipsis, Play, Plus } from '@lucide/vue'
-import { useTitle } from '@vueuse/core'
+import { useEventListener, useTitle } from '@vueuse/core'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
@@ -39,7 +39,7 @@ import {
   formatDateTime,
   t,
 } from '@/copy'
-import { readSetlistDetail, type ResolvedSetlistEntry } from '@/db/library/live'
+import { entryTitle, readOutput, type ResolvedSetlistEntry } from '@/db/library/live'
 import { setFlag } from '@/db/library/operations'
 import { localRevOf } from '@/db/library/records'
 import {
@@ -48,13 +48,16 @@ import {
   duplicateSetlist,
   removeSetlistEntry,
   reorderSetlistEntries,
+  reviewRemoval,
+  sameEntryOrder,
+  sameRemovalTarget,
   setSetlistArchived,
   updateSetlist,
   updateSetlistEntry,
   type UpdateSetlistEntryInput,
 } from '@/db/library/setlist-operations'
-import { checkIdentity, type WriteResult } from '@/db/library/writes'
-import { libraryTables } from '@/db/records'
+import type { WriteFailure, WriteResult } from '@/db/library/writes'
+import { checkpoint } from '@/editor/unsaved'
 import type { PreparedFile } from '@/export/download'
 import { failureKey } from '@/library/messages'
 import { useOwnerSession } from '@/library/use-owner'
@@ -62,6 +65,7 @@ import { usePreference } from '@/library/use-preference'
 import { useRouteHeading } from '@/library/use-route-heading'
 import { formatDuration, instrumentSupportsCapo } from '@/music/light'
 import { exportSetlistBundle, SetlistBundleError } from '@/setlists/bundle'
+import { canRemoveEntry } from '@/setlists/entry-notes'
 import { sameSelection, summarizeReadiness } from '@/setlists/readiness'
 import { prepareStartCheck } from '@/setlists/start-check'
 import { useEntryNotes } from '@/setlists/use-entry-notes'
@@ -110,6 +114,8 @@ onScopeDispose(() => {
 })
 
 const headingEl = useTemplateRef<HTMLElement>('headingEl')
+const missingHeading = useTemplateRef<HTMLElement>('missingHeading')
+const addSong = useTemplateRef<{ $el: HTMLElement }>('addSong')
 useRouteHeading(headingEl)
 useTitle(
   computed(() =>
@@ -118,6 +124,7 @@ useTitle(
 )
 
 const instrument = usePreference('instrument')
+const notation = usePreference('notation')
 // Guitar and ukulele support capo; bass and piano hide capo controls (MUS-07, MUS-11).
 const showCapo = computed(() => instrumentSupportsCapo(instrument.value.value))
 
@@ -126,7 +133,7 @@ const message = ref<string | null>(null)
 const snapshotBlocked = ref(false)
 const orphanAlert = computed(() => {
   const cue = orphans.value[0]?.[1]
-  if (!cue) return null
+  if (!cue || detail.value?.incomplete) return null
   const number = format('setlist.entry.songNumber', { n: cue.number })
   return `${number}: ${t(cue.state.text.trim() ? 'setlist.notes.removed' : 'setlist.notes.removedEmpty')}`
 })
@@ -137,7 +144,6 @@ const pickerError = ref<string | null>(null)
 const pickerStatus = ref<string | null>(null)
 const pickerTargetEntry = ref<ResolvedSetlistEntry | null>(null)
 const deleteOpen = ref(false)
-const dragState = ref<{ readonly entryId: string; readonly order: readonly string[] } | null>(null)
 const exportPanel = useTemplateRef<InstanceType<typeof ExportPanel>>('exportPanel')
 const moreTriggerRef = useTemplateRef<{ $el: HTMLElement }>('moreTriggerRef')
 const moreTrigger = (): HTMLElement | null => moreTriggerRef.value?.$el ?? null
@@ -227,6 +233,10 @@ function perform(target: string | null): void {
 }
 
 function requestStart(event: MouseEvent, target: string | null = null): void {
+  if (detail.value?.incomplete) {
+    blockStart('setlist.check.unavailable')
+    return
+  }
   if (!(event.currentTarget instanceof HTMLElement) || !summary.value.usable) return
   launchError.value = null
   if (!summary.value.missing && !summary.value.archived) {
@@ -407,94 +417,324 @@ async function onUpdateEntry(
   }
 }
 
-async function onRemoveEntry(item: ResolvedSetlistEntry): Promise<void> {
-  if (setlist.value === null || held.value || notes.get(item.entry.id)?.state.dirty) return
-  const deps = owner.deps()
-  if (deps === null) {
-    message.value = t(failureKey('stale'))
-    return
-  }
-  busy.value = true
-  message.value = null
-  try {
-    const result = await removeSetlistEntry(deps, setlist.value.id, item.entry.id)
-    if (result.kind !== 'ok') message.value = t(failureKey(result.kind))
-  } finally {
-    busy.value = false
+const rowStatus = ref<string | null>(null)
+const rowError = ref<string | null>(null)
+const failedEntryId = ref<string | null>(null)
+const order = computed(() => entries.value.map(({ entry }) => entry.id))
+const removal = shallowRef<{
+  reviewed: ReturnType<typeof reviewRemoval>
+  trigger: HTMLElement
+  number: number
+  title: string
+} | null>(null)
+const removing = ref(false)
+const dragState = shallowRef<{ entryId: string; order: readonly string[]; token: string } | null>(
+  null,
+)
+const dragType = 'application/x-alabaster-setlist-entry'
+let interaction = 0
+let focusGeneration = 0
+let pendingMoveFocus: number | null = null
+
+// A deliberate handoff still supersedes a pending move if the new control later blurs.
+useEventListener(document, 'focusin', () => {
+  focusGeneration++
+})
+
+function canRestoreFocus(token: number, generation: number): boolean {
+  return !disposed && interaction === token && generation === focusGeneration && !readiness.resuming
+}
+
+function rowElement(id: string): HTMLElement | null {
+  return document.getElementById(`setlist-${setlistId.value}-${id}`)
+}
+
+function focusRow(id?: string): void {
+  const row = id && rowElement(id)
+  focusCheck(row || missingHeading.value || addSong.value?.$el || headingEl.value)
+  if (row && failedEntryId.value === id) {
+    // A long cue can make the row taller than the viewport.
+    document
+      .getElementById(`${row.id}-error`)
+      ?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
   }
 }
 
-async function reorderOrder(
-  expectedOrder: readonly string[],
-  orderedIds: readonly string[],
-): Promise<void> {
-  if (setlist.value === null) return
-  const deps = owner.deps()
-  if (deps === null) {
-    message.value = t(failureKey('stale'))
-    return
-  }
-  busy.value = true
-  message.value = null
-  try {
-    const result = await reorderSetlistEntries(deps, {
-      setlistId: setlist.value.id,
-      expectedOrder,
-      orderedIds,
-    })
-    if (result.kind !== 'ok') message.value = t(failureKey(result.kind))
-  } finally {
-    busy.value = false
-  }
+function reportRowFailure(id: string, kind: WriteFailure): void {
+  failedEntryId.value = order.value.includes(id) ? id : null
+  rowError.value = t(kind === 'changed' ? 'setlist.entry.changed' : failureKey(kind))
 }
 
-async function reorderByIndices(fromIndex: number, toIndex: number): Promise<void> {
-  if (setlist.value === null || fromIndex === toIndex) return
+function beginAction(): number {
+  // A new row action supersedes the launch request before its live update can take focus.
+  pendingStart.value = null
+  rowStatus.value = null
+  rowError.value = null
+  failedEntryId.value = null
+  message.value = null
+  return ++interaction
+}
+
+// Leave recovery owns focus even before the router changes the route.
+watch(
+  [exportOwner, held, asking],
+  () => {
+    interaction++
+    removal.value = null
+    dragState.value = null
+    rowError.value = null
+    failedEntryId.value = null
+    rowStatus.value = null
+  },
+  { flush: 'sync' },
+)
+
+function currentTarget(item: ResolvedSetlistEntry): boolean {
+  const cue = notes.get(item.entry.id)
+  return (
+    !!cue &&
+    canRemoveEntry(item.entry, cue) &&
+    item.entry.setlistId === setlistId.value &&
+    item.entry.libraryId === owner.deps()?.session.libraryId
+  )
+}
+
+function requestRemoval(item: ResolvedSetlistEntry, event: MouseEvent): void {
   if (
-    fromIndex < 0 ||
-    toIndex < 0 ||
-    fromIndex >= entries.value.length ||
-    toIndex >= entries.value.length
-  ) {
+    !(event.currentTarget instanceof HTMLElement) ||
+    !setlist.value ||
+    busy.value ||
+    held.value ||
+    asking.value ||
+    readiness.resuming ||
+    removal.value ||
+    !currentTarget(item)
+  )
+    return
+  const number = order.value.indexOf(item.entry.id) + 1
+  if (!number) return
+  beginAction()
+  removal.value = {
+    reviewed: reviewRemoval(item, entries.value),
+    trigger: event.currentTarget,
+    number,
+    title: entryTitle(item) ?? t('setlist.unnamedArrangement'),
+  }
+}
+
+const removalCurrent = computed(() => {
+  const pending = removal.value
+  if (!pending || !setlist.value) return false
+  const item = entries.value[pending.number - 1]
+  return (
+    !!item &&
+    currentTarget(item) &&
+    sameRemovalTarget(pending.reviewed, item) &&
+    sameEntryOrder(
+      entries.value.map(({ entry }) => entry),
+      pending.reviewed.expectedOrder,
+    )
+  )
+})
+
+function viewportBottom(): number {
+  const bar = document.querySelector('[data-testid="tab-bar"]')?.getBoundingClientRect()
+  return bar?.height ? Math.min(window.innerHeight, bar.top) : window.innerHeight
+}
+
+// A live update can render after the receipt. Follow the actual focused element,
+// not a past move request: even a row at the same final index can be reinserted.
+watch(order, (ids, previous) => {
+  const focused = document.activeElement
+  const failed = failedEntryId.value
+  if (failed && !ids.includes(failed)) failedEntryId.value = null
+  // The pending move owns its trigger until the receipt, including a reinserted drag grip.
+  if (pendingMoveFocus === focusGeneration || !(focused instanceof HTMLElement)) return
+  const row = focused.closest<HTMLElement>('[data-entry-id]')
+  const id = row?.dataset.entryId
+  if (!id || row !== rowElement(id)) return
+  if (ids.length === previous.length && ids.every((value, index) => value === previous[index]))
+    return
+  const token = interaction
+  const generation = focusGeneration
+  const index = previous.indexOf(id)
+  const before = focused.getBoundingClientRect()
+  const wasVisible = before.bottom > 0 && before.top < viewportBottom()
+  void nextTick(() => {
+    if (!canRestoreFocus(token, generation)) return
+    if (document.activeElement === focused) {
+      // Inserting a tall sibling can push a still-focused control behind the mobile tab bar.
+      if (!wasVisible) return
+      const after = focused.getBoundingClientRect()
+      const ring = 4
+      if (
+        after.top !== before.top &&
+        (after.top < ring || after.bottom + ring > viewportBottom())
+      ) {
+        if (focused === row) focusRow(id)
+        else focused.scrollIntoView({ block: 'center', behavior: 'instant' })
+      }
+      return
+    }
+    if (document.activeElement !== document.body) return
+    if (focused !== row && focused.isConnected && !focused.matches(':disabled')) {
+      focusCheck(focused)
+      return
+    }
+    const current = order.value
+    focusRow(current.includes(id) ? id : current[Math.min(index, current.length - 1)])
+  })
+})
+
+function finishRemoval(removed: boolean): void {
+  const pending = removal.value
+  if (!pending) return
+  const token = interaction
+  removal.value = null
+  void nextTick(() => {
+    if (disposed || interaction !== token || readiness.resuming) return
+    const { trigger, reviewed } = pending
+    if (!removed && trigger.isConnected && !trigger.matches(':disabled')) {
+      focusCheck(trigger)
+      return
+    }
+    // Both the old and the new rendering contain survivors, regardless of echo timing.
+    const survivors = order.value.filter((id) => id !== reviewed.entry.id)
+    const neighbor = survivors[Math.min(pending.number - 1, survivors.length - 1)]
+    focusRow(!removed && order.value.includes(reviewed.entry.id) ? reviewed.entry.id : neighbor)
+  })
+}
+
+function closeRemoval(): void {
+  if (!removing.value) finishRemoval(false)
+}
+
+function staleRemoval(): void {
+  if (!removal.value) return
+  reportRowFailure(removal.value.reviewed.entry.id, 'changed')
+  finishRemoval(false)
+}
+
+watch(removalCurrent, (current) => {
+  // A live echo of our own delete can arrive before its receipt.
+  if (removal.value && !removing.value && !current) staleRemoval()
+})
+
+async function confirmRemoval(): Promise<void> {
+  const pending = removal.value
+  if (!pending || removing.value || busy.value || held.value || asking.value || readiness.resuming)
+    return
+  const deps = owner.deps()
+  if (!deps || !removalCurrent.value) {
+    staleRemoval()
     return
   }
-  const expectedOrder = entries.value.map((item) => item.entry.id)
-  const orderedIds = [...expectedOrder]
-  const [moved] = orderedIds.splice(fromIndex, 1)
-  if (moved === undefined) return
-  orderedIds.splice(toIndex, 0, moved)
-  await reorderOrder(expectedOrder, orderedIds)
-}
-
-function onMoveEntry(index: number, direction: 'up' | 'down'): void {
-  const next = direction === 'up' ? index - 1 : index + 1
-  void reorderByIndices(index, next)
-}
-
-function onDragStart(entryId: string): void {
-  dragState.value = {
-    entryId,
-    order: entries.value.map((item) => item.entry.id),
+  removing.value = true
+  busy.value = true
+  try {
+    const result = await removeSetlistEntry(deps, pending.reviewed)
+    if (disposed || removal.value !== pending) return
+    if (result.kind === 'ok') {
+      rowStatus.value = format('setlist.entry.removed', { title: pending.title, n: pending.number })
+    } else {
+      reportRowFailure(pending.reviewed.entry.id, result.kind)
+    }
+    finishRemoval(result.kind === 'ok')
+  } finally {
+    removing.value = false
+    busy.value = false
   }
+}
+
+async function moveEntry(
+  entryId: string,
+  expectedOrder: readonly string[],
+  to: number,
+): Promise<void> {
+  const from = expectedOrder.indexOf(entryId)
+  if (
+    from < 0 ||
+    to < 0 ||
+    to >= expectedOrder.length ||
+    from === to ||
+    !setlist.value ||
+    busy.value ||
+    held.value ||
+    readiness.resuming ||
+    removal.value
+  )
+    return
+  const token = beginAction()
+  const deps = owner.deps()
+  const trigger = document.activeElement
+  const generation = focusGeneration
+  pendingMoveFocus = generation
+  const orderedIds = [...expectedOrder]
+  orderedIds.splice(from, 1)
+  orderedIds.splice(to, 0, entryId)
+  busy.value = true
+  try {
+    const result =
+      deps && order.value.includes(entryId)
+        ? await reorderSetlistEntries(deps, {
+            setlistId: setlist.value.id,
+            movedEntryId: entryId,
+            expectedOrder,
+            orderedIds,
+          })
+        : ({ kind: 'changed' } as const)
+    if (disposed || token !== interaction) return
+    if (result.kind === 'ok') {
+      rowStatus.value = format('setlist.entry.moved', {
+        title: result.value.title ?? t('setlist.unnamedArrangement'),
+        from: from + 1,
+        to: to + 1,
+      })
+    } else {
+      reportRowFailure(entryId, result.kind)
+    }
+  } finally {
+    pendingMoveFocus = null
+    busy.value = false
+  }
+
+  // A peer can reverse a committed move before its receipt arrives. Focus once by ID
+  // after the receipt renders; never wait for a future order to differ from the original.
+  await nextTick()
+  if (
+    !canRestoreFocus(token, generation) ||
+    (document.activeElement !== document.body && document.activeElement !== trigger)
+  )
+    return
+  const ids = order.value
+  focusRow(ids.includes(entryId) ? entryId : ids[Math.min(from, ids.length - 1)])
+}
+
+function onMoveEntry(entryId: string, direction: 'up' | 'down'): void {
+  const from = order.value.indexOf(entryId)
+  void moveEntry(entryId, order.value, direction === 'up' ? from - 1 : from + 1)
+}
+
+function onDragStart(entryId: string, event: DragEvent): void {
+  if (!event.dataTransfer || held.value || busy.value || readiness.resuming) {
+    event.preventDefault()
+    return
+  }
+  const token = crypto.randomUUID()
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData(dragType, token)
+  dragState.value = { entryId, order: order.value, token }
 }
 
 function onDragEnd(): void {
   dragState.value = null
 }
 
-function onDropEntry(targetEntryId: string): void {
+function onDropEntry(targetEntryId: string, event: DragEvent): void {
   const drag = dragState.value
   dragState.value = null
-  if (drag === null || drag.entryId === targetEntryId) return
-  const fromIndex = drag.order.indexOf(drag.entryId)
-  const toIndex = drag.order.indexOf(targetEntryId)
-  if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return
-  const orderedIds = [...drag.order]
-  const [moved] = orderedIds.splice(fromIndex, 1)
-  if (moved === undefined) return
-  orderedIds.splice(toIndex, 0, moved)
-  // Pass the order captured at drag start so any concurrent tab reorder rejects cleanly.
-  void reorderOrder(drag.order, orderedIds)
+  if (!drag || event.dataTransfer?.getData(dragType) !== drag.token) return
+  void moveEntry(drag.entryId, drag.order, drag.order.indexOf(targetEntryId))
 }
 
 async function onRestoreSong(songId: string): Promise<void> {
@@ -604,19 +844,21 @@ async function prepareExport(): Promise<PreparedFile | null> {
   snapshotting.value = true
   try {
     if (!(await prepareSnapshot())) return null
-    const db = await checkIdentity(deps.access, deps.session)
-    const tables = libraryTables(db)
-    const fresh = await db.transaction(
-      'r',
-      [tables.setlists, tables.setlistEntries, tables.arrangements, tables.songs],
-      () => readSetlistDetail(original)(db),
-    )
-    if (disposed || original !== setlistId.value || !owner.deps() || !fresh.setlist) {
+    const drafts = checkpoint()
+    const output = await readOutput(deps.access, deps.session, { setlistId: original })
+    const fresh = output?.setlist
+    const current = () =>
+      !disposed &&
+      !dirty.value &&
+      drafts === checkpoint() &&
+      original === setlistId.value &&
+      owner.deps()?.session === deps.session
+    if (!output || !current() || !fresh?.setlist || fresh.incomplete) {
       exportPanel.value?.reset()
       return null
     }
     const result = await exportSetlistBundle(fresh, t('name.untitled'))
-    return result.file
+    return { ...result.file, verify: async () => current() && (await output.verify()) && current() }
   } catch (error: unknown) {
     if (
       error instanceof SetlistBundleError &&
@@ -630,6 +872,12 @@ async function prepareExport(): Promise<PreparedFile | null> {
   } finally {
     snapshotting.value = false
   }
+}
+
+function exportErrorCopy(error: unknown): string {
+  return error instanceof SetlistBundleError && error.code === 'invalidText'
+    ? t('setlist.exportInvalidText')
+    : t('export.failed')
 }
 
 function startExport(): void {
@@ -657,6 +905,7 @@ function onExportDismiss(): void {
 
     <LibraryGate>
       <div
+        id="setlist-launch-notice"
         ref="launchNotice"
         tabindex="-1"
         class="rounded-md focus:outline-2 focus:outline-ring"
@@ -664,13 +913,26 @@ function onExportDismiss(): void {
       >
         <LiveRegion
           role="alert"
-          :text="launchError ? t(launchError) : null"
+          :text="
+            detail?.incomplete
+              ? t('setlist.check.unavailable')
+              : launchError
+                ? t(launchError)
+                : null
+          "
           class="text-sm font-medium"
         />
       </div>
       <LiveRegion class="sr-only" role="alert" :text="orphanAlert" />
+      <LiveRegion class="sr-only" :text="rowStatus" data-testid="entry-change-status" />
+      <LiveRegion
+        role="alert"
+        :class="failedEntryId ? 'sr-only' : 'text-destructive'"
+        :text="rowError"
+        data-testid="entry-change-error"
+      />
       <div
-        v-for="[id, cue] in orphans"
+        v-for="[id, cue] in detail?.incomplete ? [] : orphans"
         :key="id"
         class="flex flex-col gap-2 rounded-lg border p-3"
         data-testid="orphan-notes"
@@ -688,13 +950,22 @@ function onExportDismiss(): void {
           type="button"
           variant="outline"
           :disabled="held || cue.state.saving"
+          :aria-label="
+            format('setlist.entry.control', {
+              action: t('action.discard'),
+              title: cue.title || t('setlist.unnamedArrangement'),
+              n: cue.number,
+            })
+          "
           @click="cue.discard()"
           >{{ t('action.discard') }}</Button
         >
       </div>
-      <template v-if="detail !== null && setlist === null">
+      <template v-if="detail !== null && setlist === null && !detail.incomplete">
         <div class="flex flex-col gap-3 rounded-lg border bg-card p-6">
-          <h1 tabindex="-1" class="text-xl font-semibold">{{ t('setlists.notFound') }}</h1>
+          <h1 ref="missingHeading" tabindex="-1" class="text-xl font-semibold">
+            {{ t('setlists.notFound') }}
+          </h1>
           <div>
             <RouterLink :to="{ name: 'setlists' }" :class="buttonVariants({ variant: 'outline' })">
               {{ t('setlists.backToList') }}
@@ -730,14 +1001,14 @@ function onExportDismiss(): void {
             </div>
 
             <div
-              class="flex shrink-0 items-center gap-1.5"
+              class="flex max-w-full flex-wrap items-center gap-1.5"
               role="group"
               :aria-label="t('setlist.actions')"
             >
               <Button
                 type="button"
                 class="min-h-11 px-3"
-                :disabled="summary.usable === 0"
+                :disabled="detail?.incomplete || summary.usable === 0"
                 data-testid="start-performance"
                 @click="requestStart($event)"
               >
@@ -746,6 +1017,7 @@ function onExportDismiss(): void {
               </Button>
 
               <Button
+                ref="addSong"
                 type="button"
                 variant="outline"
                 class="min-h-11 px-3"
@@ -795,7 +1067,7 @@ function onExportDismiss(): void {
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>{{ t('print.group.printExport') }}</DropdownMenuLabel>
                     <DropdownMenuItem
-                      :disabled="entries.length === 0"
+                      :disabled="detail?.incomplete || entries.length === 0"
                       data-testid="setlist-print-floor"
                       @select="
                         void router.replace({
@@ -808,7 +1080,7 @@ function onExportDismiss(): void {
                       {{ t('print.action.floorSheet') }}
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      :disabled="entries.length === 0"
+                      :disabled="detail?.incomplete || entries.length === 0"
                       data-testid="setlist-print-booklet"
                       @select="
                         void router.replace({
@@ -820,7 +1092,10 @@ function onExportDismiss(): void {
                     >
                       {{ t('print.action.booklet') }}
                     </DropdownMenuItem>
-                    <DropdownMenuItem :disabled="held || busy" @select="startExport">
+                    <DropdownMenuItem
+                      :disabled="held || busy || detail?.incomplete"
+                      @select="startExport"
+                    >
                       {{ t('setlist.exportBundle') }}
                     </DropdownMenuItem>
                   </DropdownMenuGroup>
@@ -840,7 +1115,7 @@ function onExportDismiss(): void {
           </div>
 
           <div
-            v-if="entries.length"
+            v-if="entries.length && !detail?.incomplete"
             class="flex flex-col gap-1 rounded-lg border bg-card px-3 py-2 text-sm"
             data-testid="setlist-check"
           >
@@ -938,13 +1213,14 @@ function onExportDismiss(): void {
           :owner-key="exportOwner"
           :label="t('setlist.exportBundle')"
           :prepare="prepareExport"
+          :error-copy="exportErrorCopy"
           :note="exportNote"
           triggered
           @dismiss="onExportDismiss"
         />
 
         <div
-          v-if="entries.length === 0"
+          v-if="entries.length === 0 && !detail?.incomplete"
           class="flex flex-col items-center gap-3 rounded-lg border bg-card p-8 text-center"
           data-testid="setlist-empty-entries"
         >
@@ -961,17 +1237,20 @@ function onExportDismiss(): void {
             :key="item.entry.id"
             :item="item"
             :cue="cue"
+            managed-notes
+            :action-error="failedEntryId === item.entry.id ? rowError : null"
             :offline="!readiness.online"
             :reset-selects="resetSelects"
-            :held="held"
+            :held="held || removing"
             :index="index"
             :total="entries.length"
             :setlist-id="setlist.id"
             :show-capo="showCapo"
-            :busy="busy || held"
+            :notation="notation.value.value"
+            :busy="busy || held || readiness.resuming"
             @perform="requestStart($event, item.entry.id)"
-            @move="(dir) => onMoveEntry(index, dir)"
-            @remove="onRemoveEntry(item)"
+            @move="(dir) => onMoveEntry(item.entry.id, dir)"
+            @remove="requestRemoval(item, $event)"
             @pick-another="openReplacePicker(item)"
             @restore-song="onRestoreSong"
             @update-entry="(patch) => onUpdateEntry(item, patch)"
@@ -984,6 +1263,7 @@ function onExportDismiss(): void {
         <SetlistFormDialog
           v-model:open="editOpen"
           mode="edit"
+          :setlist-id="setlist.id"
           :initial-name="setlist.name"
           :initial-date="setlist.date"
           :initial-notes="setlist.notes"
@@ -1011,6 +1291,35 @@ function onExportDismiss(): void {
           @confirm="onConfirmDelete"
         />
       </article>
+      <AlertDialog v-if="removal" :open="true" @update:open="closeRemoval">
+        <AlertDialogContent
+          data-testid="remove-entry-dialog"
+          class="flex max-h-[90dvh] flex-col overflow-y-auto wrap-anywhere [@media(max-height:260px)]:gap-2 [@media(max-height:260px)]:p-2"
+          @close-auto-focus.prevent
+        >
+          <AlertDialogHeader class="min-h-14 overflow-y-auto" tabindex="0">
+            <AlertDialogTitle>{{
+              format('setlist.entry.confirmTitle', { n: removal.number, title: removal.title })
+            }}</AlertDialogTitle>
+            <AlertDialogDescription>{{ t('setlist.entry.confirmBody') }}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter class="shrink-0 flex-wrap [@media(max-height:260px)]:flex-row">
+            <AlertDialogCancel :disabled="removing">{{ t('action.cancel') }}</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              class="whitespace-normal [@media(max-height:260px)]:flex-1"
+              :disabled="
+                removing || busy || held || asking || readiness.resuming || !removalCurrent
+              "
+              data-testid="entry-confirm-remove"
+              @click="confirmRemoval"
+            >
+              {{ t('setlist.entry.remove') }}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </LibraryGate>
     <AlertDialog
       :open="asking"

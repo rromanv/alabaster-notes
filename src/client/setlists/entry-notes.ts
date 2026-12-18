@@ -1,7 +1,9 @@
-import { shallowReactive } from 'vue'
+import { shallowReactive, shallowRef } from 'vue'
 
+import { localRevOf } from '@/db/library/records'
 import type { EntryNotesResult, EntryNotesVersion } from '@/db/library/setlist-operations'
 import type { StaleReason, WriteFailure, WriteResult } from '@/db/library/writes'
+import type { SetlistEntryRecord } from '@/db/records'
 
 type Save = (base: EntryNotesVersion, text: string) => Promise<WriteResult<EntryNotesResult>>
 type Failure = Exclude<WriteFailure, 'stale'> | StaleReason
@@ -19,7 +21,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
     conflict: false,
     failure: null as Failure | null,
   })
-  let base = initial
+  const base = shallowRef(initial)
   let generation = 0
   let composition: { text: string; dirty: boolean } | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -39,9 +41,9 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
 
   function acceptStored(saved = false): void {
     clearTimeout(timer)
-    base = state.stored
+    base.value = state.stored
     // A revert or cancelled composition may still have a separator at the caret.
-    if ((state.text.trim() || null) !== base.notes) state.text = base.notes ?? ''
+    if ((state.text.trim() || null) !== base.value.notes) state.text = base.value.notes ?? ''
     state.dirty = false
     state.conflict = false
     state.failure = null
@@ -54,7 +56,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
       acceptStored(state.dirty)
       return
     }
-    state.conflict ||= state.stored.notes !== base.notes
+    state.conflict ||= state.stored.notes !== base.value.notes
     if (state.conflict) clearTimeout(timer)
   }
 
@@ -73,7 +75,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
     if (state.saving || state.composing) return
     if ((state.text.trim() || null) === state.stored.notes) {
       acceptStored()
-    } else if (base.notes !== state.stored.notes) {
+    } else if (base.value.notes !== state.stored.notes) {
       state.conflict = true
     } else if (!state.conflict && !state.failure) {
       timer = setTimeout(() => void flush(), 500)
@@ -83,7 +85,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
   function edit(text: string): void {
     if (disposed || text === state.text) return
     clearTimeout(timer)
-    if (!state.dirty) base = state.stored
+    if (!state.dirty) base.value = state.stored
     state.text = text
     state.dirty = true
     state.saved = false
@@ -99,7 +101,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
     if (disposed || composition) return
     clearTimeout(timer)
     composition = { text: state.text, dirty: state.dirty }
-    if (!state.dirty) base = state.stored
+    if (!state.dirty) base.value = state.stored
     state.composing = true
     state.dirty = true
     state.saved = false
@@ -126,7 +128,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
         state.saving = true
         let result: WriteResult<EntryNotesResult>
         try {
-          result = await save(base, text)
+          result = await save(base.value, text)
         } catch {
           result = { kind: 'failed' }
         }
@@ -134,7 +136,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
         if (result.kind !== 'ok') {
           state.failure = result.kind === 'stale' ? result.reason : result.kind
           if (!composition && (state.text.trim() || null) === state.stored.notes) acceptStored()
-          else if (state.stored.notes !== base.notes) reconcile()
+          else if (state.stored.notes !== base.value.notes) reconcile()
           return
         }
         const { version, writtenFrom } = result.value
@@ -144,7 +146,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
         }
         if (version.rev >= state.stored.rev) state.stored = version
         const committed = version.notes === (text.trim() || null)
-        if (committed) base = version
+        if (committed) base.value = version
         else state.conflict = true
         if (committed && submitted === generation && version.notes === state.stored.notes) {
           acceptStored(true)
@@ -169,6 +171,16 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
 
   return {
     state,
+    snapshot() {
+      return {
+        base: base.value,
+        stored: state.stored,
+        entered: state.text,
+        conflict: state.conflict,
+        composition: state.composing ? composition : null,
+        saving: state.saving,
+      }
+    },
     focus() {
       state.focusRequest++
     },
@@ -187,7 +199,7 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
     },
     replace(shown: EntryNotesVersion) {
       if (!state.conflict || state.stored !== shown) return
-      base = shown
+      base.value = shown
       state.conflict = false
       state.failure = null
       return flush()
@@ -212,3 +224,17 @@ export function createEntryNotes(initial: EntryNotesVersion, save: Save) {
 }
 
 export type EntryNotes = ReturnType<typeof createEntryNotes>
+
+// A save receipt can make the cue clean before the live row reflects the committed version.
+export function canRemoveEntry(entry: SetlistEntryRecord, cue: EntryNotes): boolean {
+  const state = cue.state
+  return (
+    !state.dirty &&
+    !state.saving &&
+    !state.composing &&
+    !state.conflict &&
+    !state.failure &&
+    state.stored.rev === localRevOf(entry) &&
+    state.stored.notes === (entry.notes ?? null)
+  )
+}

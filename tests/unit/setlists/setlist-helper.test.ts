@@ -216,7 +216,7 @@ describe('Setlist Helper CSV/HTML import (E7)', () => {
     ].join('\n')
 
     const parsed = parseSetlistHelperCsv(csv, 'rehearsal.csv')
-    const snapshot = await readLocalImportSnapshot(db)
+    const snapshot = await readLocalImportSnapshot(db, deps.session)
     const preview = previewSetlistHelperImport(parsed, snapshot)
 
     expect(preview.items[0]?.status).toBe('reuse')
