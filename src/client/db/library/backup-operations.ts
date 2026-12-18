@@ -7,6 +7,13 @@ import {
   type PlannedEntityRevCheck,
 } from '@/backup/plan'
 import { remapEvidence } from '@/backup/evidence'
+import { checkRestoreTags } from '@/backup/archived-conflicts'
+import {
+  displacedTagLabel,
+  findPendingDeletion,
+  findTagDuplicate,
+  unsettledRestore,
+} from '@/backup/tag-duplicates'
 import { applyPresence } from '@/backup/schema'
 import { utf8Bytes } from '@/bootstrap/snapshot'
 
@@ -110,41 +117,29 @@ export async function restoreBackup(
         : [...entityTables, tables.outbox, tables.preferences, tables.conflicts, tables.meta],
       async (transaction) => {
         await requireEnrollment(db, deps.session)
-        const plan = fresh
-          ? reviewedRestore(reviewed, await readBackupRestoreSnapshot(db, deps.session))
-          : reviewed
+        const snapshot = await readBackupRestoreSnapshot(db, deps.session)
+        const plan = reviewedRestore(reviewed, snapshot)
+        if (plan === 'invalid') throw new RestoreInvalid('Unreviewed restore')
         if (!plan || deps.access.library()?.db !== db) throw new RestoreChanged('Preview changed')
-        if (plan.tagBlocked) throw new PendingChild('Pending tag or association')
+        if (fresh && plan.tagBlocked) throw new PendingChild('Pending tag or association')
         if ((plan.additiveOnly && plan.mode === 'replace') || (plan.evidence && !fresh))
           throw new RestoreInvalid('Unsupported recovery target')
-        if (plan.evidence?.length) {
-          const records = remapEvidence(plan.evidence)
-          const group = crypto.randomUUID()
-          await db.table('archiveEvidence').add({
-            id: group,
-            group,
-            libraryId: deps.session.libraryId,
-            owner: await replicaOwner(db, deps.session),
-            records,
-          })
-        }
-        // 1. Read current state of all 6 entity tables inside the transaction.
-        const [songsAll, arrsAll, setlistsAll, entriesAll, tagsAll, songTagsAll] =
-          await Promise.all([
-            tables.songs.toArray(),
-            tables.arrangements.toArray(),
-            tables.setlists.toArray(),
-            tables.setlistEntries.toArray(),
-            tables.tags.toArray(),
-            tables.songTags.toArray(),
-          ])
-
-        const songsById = new Map(songsAll.map((r) => [r.id, r]))
-        const arrsById = new Map(arrsAll.map((r) => [r.id, r]))
-        const setlistsById = new Map(setlistsAll.map((r) => [r.id, r]))
-        const entriesById = new Map(entriesAll.map((r) => [r.id, r]))
-        const tagsById = new Map(tagsAll.map((r) => [r.id, r]))
-        const songTagsById = new Map(songTagsAll.map((r) => [r.id, r]))
+        const {
+          songs: songsById,
+          arrangements: arrsById,
+          setlists: setlistsById,
+          setlistEntries: entriesById,
+          tags: tagsById,
+          songTags: songTagsById,
+          conflictChecks: checks,
+          tagDeletes,
+        } = snapshot
+        const songsAll = [...songsById.values()]
+        const arrsAll = [...arrsById.values()]
+        const setlistsAll = [...setlistsById.values()]
+        const entriesAll = [...entriesById.values()]
+        const tagsAll = [...tagsById.values()]
+        const songTagsAll = [...songTagsById.values()]
 
         const liveSongs = songsAll.filter(
           (r) => r.deletedAt === null && r.libraryId === deps.session.libraryId,
@@ -168,6 +163,16 @@ export async function restoreBackup(
         // 2. Verify bidirectional preconditions before writing any row (AM4, AM15, AM16).
         const pre = plan.preconditions
         const { libraryId } = deps.session
+        if (
+          pre.requireEmpty &&
+          (snapshot.hasRecoveryWork ||
+            [songsAll, arrsAll, setlistsAll, entriesAll, tagsAll, songTagsAll].some(
+              (rows) => rows.length,
+            ))
+        )
+          throw new RestoreChanged('target no longer empty')
+        if (JSON.stringify(checks) !== JSON.stringify(pre.conflictChecks))
+          throw new RestoreChanged('conflict history changed')
         verifyLiveRevs(songsById, pre.liveSongs, libraryId)
         verifyLiveRevs(arrsById, pre.liveArrangements, libraryId)
         verifyLiveRevs(setlistsById, pre.liveSetlists, libraryId)
@@ -191,6 +196,10 @@ export async function restoreBackup(
 
         if (!sameIdSet(liveTags, pre.fullLiveIds.tags)) {
           throw new RestoreChanged('live tags changed')
+        }
+        const { blockedLabels } = checkRestoreTags(checks, tagsById, plan.tags, plan.deletes.tags)
+        if (blockedLabels.size > 0) {
+          throw new RestoreInvalid('reserved tag label')
         }
         if (pre.fullLiveIds.songs !== null && !sameIdSet(liveSongs, pre.fullLiveIds.songs)) {
           throw new RestoreChanged('live songs changed')
@@ -218,6 +227,53 @@ export async function restoreBackup(
           !sameIdSet(liveSongTags, pre.fullLiveIds.songTags)
         ) {
           throw new RestoreChanged('live songTags changed')
+        }
+        if (plan.mode !== 'replace' && plan.deletes.tags.length > 0) {
+          throw new RestoreInvalid('merge cannot delete tags')
+        }
+        const tombstones = new Set(pre.expectedTombstoned.tags)
+        for (const tag of plan.tags) {
+          if (tag.kind === 'create' && tagsById.has(tag.id)) throw new RestoreChanged('tag arrived')
+          if (
+            tag.tombstoneId !== undefined &&
+            (tag.kind !== 'create' ||
+              !tombstones.has(tag.tombstoneId) ||
+              tagsById.get(tag.tombstoneId)?.libraryId !== deps.session.libraryId)
+          ) {
+            throw new RestoreInvalid('invalid tag copy source')
+          }
+        }
+        const deletedLinks = new Set(pre.expectedTombstoned.songTags)
+        for (const link of plan.songTags) {
+          if (songTagsById.has(link.id)) throw new RestoreChanged('tag link arrived')
+          if (
+            link.tombstoneId !== undefined &&
+            (!deletedLinks.has(link.tombstoneId) ||
+              songTagsById.get(link.tombstoneId)?.libraryId !== deps.session.libraryId)
+          ) {
+            throw new RestoreInvalid('invalid tag link copy source')
+          }
+        }
+        const pendingDeletion = findPendingDeletion(
+          tagDeletes,
+          tagsById,
+          songTagsById,
+          plan.tags,
+          plan.songTags,
+        )
+        if ((pendingDeletion !== null) !== pre.blockedByDeletion) {
+          throw new RestoreChanged('outstanding tag deletion changed')
+        }
+        if (pendingDeletion) throw new RestoreInvalid('outstanding tag deletion')
+        if (plan.mode === 'replace') {
+          const duplicate = findTagDuplicate(liveTags, liveSongTags, {
+            songs: new Set(liveSongs.map((song) => song.id)),
+            tags: new Set(liveTags.map((tag) => tag.id)),
+          })
+          if (duplicate) throw new RestoreInvalid(duplicate)
+          if (displacedTagLabel(liveTags, plan.tags, tagsById) !== null) {
+            throw new RestoreInvalid('tag identity conflict')
+          }
         }
 
         const liveEntriesBySetlist = new Map<string, { readonly id: string }[]>()
@@ -295,11 +351,28 @@ export async function restoreBackup(
         for (const type of Object.keys(TABLE_OF) as EntityType[]) {
           for (const item of plan.deletes[TABLE_OF[type]]) deleting.add(entityKey(type, item.id))
         }
+        if (
+          plan.tagBlocked ||
+          unsettledRestore(tagDeletes, plan.deletes.tags, plan.tags, plan.songTags)
+        )
+          throw new PendingChild('Tag work still settling')
         const editable = await readEditableWork(transaction, deps.session, undefined, deleting)
         if (plan.mode === 'replace' && editable.partialBackup !== pre.partialBackup) {
           throw new RestoreChanged('Backup coverage changed')
         }
         if (!fresh && editable.losesPrerequisite) throw new PendingChild('Pending child work')
+
+        if (plan.evidence?.length) {
+          const records = remapEvidence(plan.evidence)
+          const group = crypto.randomUUID()
+          await db.table('archiveEvidence').add({
+            id: group,
+            group,
+            libraryId: deps.session.libraryId,
+            owner: await replicaOwner(db, deps.session),
+            records,
+          })
+        }
 
         const presence = plan.presence
         const activity = plan.activity

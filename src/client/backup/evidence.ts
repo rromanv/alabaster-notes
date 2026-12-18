@@ -195,7 +195,7 @@ function aliases() {
   }
 }
 const fields = ['id', 'songId', 'arrangementId', 'setlistId', 'tagId'] as const
-function remap<T extends object>(record: T, alias: (id: string) => string): T {
+export function remap<T extends object>(record: T, alias: (id: string) => string): T {
   const copy = { ...record }
   for (const field of fields) {
     const value: unknown = Reflect.get(record, field)
@@ -588,6 +588,20 @@ export function validateEvidence(input: readonly unknown[], manifest?: BackupMan
     ids.add(group.ref)
     groups.set(group.ref, group.predecessors)
     if ((group.kind === 'staged' || group.kind === 'held') !== !!group.fragment) refuse()
+    if (group.kind === 'comparison') {
+      const sides = group.versions.filter((item) => item.role !== 'endpoint')
+      const local = sides.find((item) => item.role === 'local')
+      const remote = sides.find((item) => item.role === 'alternative')
+      if (
+        group.outcome !== 'conflict' ||
+        sides.length !== 2 ||
+        !local ||
+        !remote ||
+        local.entity !== remote.entity ||
+        local.type !== remote.type
+      )
+        refuse()
+    }
     const siblings = group.fragment ? fragments.get(group.fragment.group)?.items : undefined
     checkAncestry(group, byRef)
     for (const item of group.versions) {

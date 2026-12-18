@@ -5,7 +5,6 @@ import {
   ZipError,
   type FileLikeForZip,
 } from '@/archive/zip'
-import { foldKey } from '@/bootstrap/project'
 import { utf8Bytes } from '@/bootstrap/snapshot'
 import type { FullBackupSnapshot } from '@/db/library/live'
 import {
@@ -23,7 +22,7 @@ import { isKeyValue } from '@/music/light'
 
 import { MAX_CHARTS_MANIFEST_BYTES } from '../../shared/charts-manifest'
 import { ENTITY_BODY_SCHEMAS, MAX_BODY_BYTES, type EntityType } from '../../shared/entities'
-import { LIMITS } from '../../shared/limits'
+import { fitUtf16, LIMITS } from '../../shared/limits'
 import { parsePortableJson, portableText } from '../../shared/lossless-json'
 import { buildEvidenceZip, decodeEvidenceZip, RECORD_PAGE_BYTES } from './evidence'
 import type { FormInput } from './forms'
@@ -51,6 +50,7 @@ import {
   type BackupUnresolvedEdit,
   type ParsedBackup,
 } from './schema'
+import { findTagDuplicate } from './tag-duplicates'
 
 export interface UnresolvedDraftInput {
   readonly baseRev?: number | null
@@ -175,6 +175,40 @@ function fitsBackupChart(source: string): boolean {
   return source.length <= LIMITS.chartSource && utf8Bytes(source) <= MAX_BACKUP_CHART_BYTES
 }
 
+const encoder = new TextEncoder()
+
+function validateConflicts(conflicts: readonly BackupOpenConflict[]): void {
+  const ids = new Set<string>()
+  const entities = new Set<string>()
+  for (const pair of conflicts) {
+    const entity = `${pair.entityType}:${pair.entityId}`
+    if (ids.has(pair.id) || entities.has(entity)) {
+      throw new BackupError('invalidConflict', 'Duplicate archived conflict.')
+    }
+    ids.add(pair.id)
+    entities.add(entity)
+    for (const body of [pair.local, pair.remote]) {
+      if ('source' in body && decodeText(encoder.encode(body.source)) !== body.source) {
+        throw new BackupError('invalidConflict', 'Invalid archived text.')
+      }
+      // The writer omits optional nulls, but keeps required nullable fields.
+      const stored = Object.fromEntries(
+        Object.entries(body).filter(
+          ([key, value]) =>
+            value !== null || key === 'language' || key === 'keyOverride' || key === 'capoOverride',
+        ),
+      )
+      if (pair.entityType === 'setlist') stored.isArchived ??= false
+      if (
+        !ENTITY_BODY_SCHEMAS[pair.entityType].safeParse(stored).success ||
+        utf8Bytes(JSON.stringify(stored)) > MAX_BODY_BYTES
+      ) {
+        throw new BackupError('invalidConflict', 'Invalid archived body.')
+      }
+    }
+  }
+}
+
 // Export (BAK-02) ------------------------------------------------------------------------------
 
 export async function exportFullBackup(
@@ -258,6 +292,9 @@ export async function exportFullBackup(
   let expandedBytes = 0
 
   for (const [idx, arr] of liveArrs.entries()) {
+    if (decodeText(encoder.encode(arr.source)) !== arr.source) {
+      throw new BackupError('invalidChart', 'Invalid chart text.')
+    }
     if (!fitsBackupChart(arr.source)) {
       throw new BackupError(
         'tooLarge',
@@ -320,13 +357,14 @@ export async function exportFullBackup(
     label: tag.label,
     updatedAt: tag.updatedAt,
   }))
-
   const manifestSongTags: BackupSongTag[] = liveSongTags.map((link) => ({
     id: link.id,
     songId: link.songId,
     tagId: link.tagId,
     updatedAt: link.updatedAt,
   }))
+  const duplicate = findTagDuplicate(manifestTags, manifestSongTags)
+  if (duplicate) throw new BackupError(duplicate, 'Duplicate tag name or songTag pair.')
 
   const unresolved = options.unresolvedDrafts ?? []
   const drafts = unresolved.filter(
@@ -342,7 +380,10 @@ export async function exportFullBackup(
   const manifestUnresolved: BackupUnresolvedEdit[] = []
 
   for (const [idx, draft] of drafts.entries()) {
-    const title = draft.songTitle.slice(0, LIMITS.title) || options.fallbackName
+    const title = fitUtf16(draft.songTitle, LIMITS.title) || options.fallbackName
+    if (decodeText(encoder.encode(draft.text)) !== draft.text) {
+      throw new BackupError('invalidChart', 'Invalid draft text.')
+    }
     if (snapshot.fresh && title !== draft.songTitle)
       throw new BackupError('invalidManifest', 'Draft title cannot be represented.')
     if (!draftFitsArrangementBody(draft.text, title, options.draftSuffix)) {
@@ -377,7 +418,7 @@ export async function exportFullBackup(
       type !== 'tag' &&
       type !== 'songTag'
     ) {
-      continue
+      throw new BackupError('invalidConflict', 'Unsupported conflict type.')
     }
     const liveLocalRecord =
       type === 'song'
@@ -395,7 +436,9 @@ export async function exportFullBackup(
       liveLocalRecord !== undefined ? bodyOf(type, liveLocalRecord as never) : conflict.local
     const local = projectConflictSide(type, rawLocal)
     const remote = projectConflictSide(type, conflict.remote)
-    if (local === null || remote === null) continue
+    if (local === null || remote === null) {
+      throw new BackupError('invalidConflict', 'Invalid conflict side.')
+    }
     const localDeleted =
       liveLocalRecord !== undefined ? liveLocalRecord.deletedAt !== null : conflict.localDeleted
     manifestConflicts.push({
@@ -410,6 +453,7 @@ export async function exportFullBackup(
     } as BackupOpenConflict)
   }
 
+  validateConflicts(manifestConflicts)
   const manifest: BackupManifest = BackupManifestSchema.parse({
     format: BACKUP_FORMAT,
     schemaVersion: BACKUP_SCHEMA_VERSION,
@@ -450,6 +494,9 @@ export async function exportFullBackup(
           options.forms ?? [],
         )
       : await buildHardenedZipBlob(files, BACKUP_ZIP_LIMITS)
+    // V2 verifies its encoded graph in buildEvidenceZip. Check the actual v1
+    // members with the same strict reader before offering a download, too.
+    if (!snapshot.fresh) await parseBackupBytes(new Uint8Array(await blob.arrayBuffer()))
     return {
       file: {
         name: backupFilename(now),
@@ -579,6 +626,7 @@ function validateLibrary(
     validateEntityBody(type, body, row.id)
   }
 
+  validateConflicts(manifest.openConflicts)
   const pairs = new Set<string>()
   for (const pair of manifest.openConflicts) {
     if (pairs.has(pair.entityId)) throw new BackupError('invalidManifest', 'Duplicate comparison.')
@@ -659,23 +707,19 @@ function validateLibrary(
   }
 
   // 3. Validate tags (unique ID & normalizedLabel) and songTags (unique ID & pair)
+  if (findTagDuplicate(manifest.tags, manifest.songTags)) {
+    throw new BackupError('invalidManifest', 'Duplicate tag name or songTag pair.')
+  }
   const tagIds = new Set<string>()
-  const tagNorms = new Set<string>()
   for (const tag of manifest.tags) {
     if (tagIds.has(tag.id)) {
       throw new BackupError('invalidManifest', `Duplicate tag ID ${tag.id}.`)
     }
-    const norm = foldKey(tag.label)
-    if (tagNorms.has(norm)) {
-      throw new BackupError('invalidManifest', `Duplicate normalized tag "${tag.label}".`)
-    }
     validateEntityBody('tag', { label: tag.label }, tag.id)
     tagIds.add(tag.id)
-    tagNorms.add(norm)
   }
 
   const songTagIds = new Set<string>()
-  const songTagPairs = new Set<string>()
   for (const link of manifest.songTags) {
     if (songTagIds.has(link.id)) {
       throw new BackupError('invalidManifest', `Duplicate songTag ID ${link.id}.`)
@@ -683,13 +727,8 @@ function validateLibrary(
     if (!songIds.has(link.songId) || !tagIds.has(link.tagId)) {
       throw new BackupError('invalidManifest', `SongTag ${link.id} has broken reference.`)
     }
-    const pair = `${link.songId}:${link.tagId}`
-    if (songTagPairs.has(pair)) {
-      throw new BackupError('invalidManifest', `Duplicate songTag pair ${pair}.`)
-    }
     validateEntityBody('songTag', { songId: link.songId, tagId: link.tagId }, link.id)
     songTagIds.add(link.id)
-    songTagPairs.add(pair)
   }
 
   // 4. Validate setlists and setlistEntries

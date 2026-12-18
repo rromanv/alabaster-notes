@@ -755,6 +755,76 @@ describe('fresh recovery inventory', () => {
     expect(historic?.disposition).toBe('released')
     expect(historic?.versions[0]?.body).toEqual(tag.body)
   })
+  it('maps a held arrangement to a standalone draft without replaying the conflicted command', async () => {
+    const source = await conflictingArrangement()
+    const parsed = await readArchive(source)
+    const target = await fixture()
+    const prepare = async () =>
+      buildBackupRestorePlan(parsed, await readBackupRestoreSnapshot(target.db, target.owner), {
+        ...merge,
+        includeArchivedConflicts: true,
+        recoveredSuffix: '(recovered)',
+      })
+    const plan = await prepare()
+    const pair = plan.preview.archived.find((row) => row.conflict.origin === 'desired')
+    expect(pair).toMatchObject({ local: 'included', remote: 'draft' })
+    if (pair?.conflict.entityType !== 'arrangement' || !pair.conflict.remote)
+      throw new Error('Missing archived arrangement')
+    expect(plan.preview.sourceIds?.[pair.conflict.remote.songId]).toBe(parsed.manifest.songs[0]?.id)
+    const draft = plan.songs.find((row) => row.isDraft)
+    expect(draft?.title).toBe('Container (recovered)')
+    expect(plan.arrangements.find((row) => row.source === 'Other text')?.songId).toBe(draft?.id)
+    expect((await restoreBackup(target.write, plan)).kind).toBe('ok')
+    expect(await target.tables.conflicts.count()).toBe(0)
+    const commands = await target.db.table<Pending>('commands').toArray()
+    expect(
+      commands.every((row) =>
+        row.command.members.every((member) => member.op === 'put' && member.base === null),
+      ),
+    ).toBe(true)
+    expect(commands.map((row) => row.opId)).not.toContain(source.original.push.commands[0]?.opId)
+    expect((await prepare()).preview.recoverableArchivedCount).toBe(0)
+    const again = await readArchive(target)
+    expect([...again.chartsByArrangementId.values()].sort()).toEqual(['Local text', 'Other text'])
+    expect(again.recovery?.some((group) => group.kind === 'held')).toBe(true)
+  })
+
+  it('preserves optional nulls, rejects malformed comparisons and never applies historical deletion flags', async () => {
+    const source = await fixture()
+    await source.tables.conflicts.add({
+      id: crypto.randomUUID(),
+      entityId: crypto.randomUUID(),
+      entityType: 'setlist',
+      status: 'open',
+      libraryId: source.owner.libraryId,
+      baseRevision: 1,
+      local: { name: 'Archive', notes: null },
+      remote: null,
+      remoteDeleted: true,
+      createdAt: 4,
+    })
+    const parsed = await readArchive(source)
+    const group = parsed.recovery?.[0]
+    if (!group) throw new Error('Missing archived evidence')
+    expect(() => validateEvidence([{ ...group, versions: group.versions.slice(1) }])).toThrow()
+    const target = await fixture()
+    const plan = buildBackupRestorePlan(
+      parsed,
+      await readBackupRestoreSnapshot(target.db, target.owner),
+      merge,
+    )
+    expect(plan.preview.archived).toMatchObject([
+      { local: 'copy', remote: 'deleted', conflict: { remote: null } },
+    ])
+    expect((await restoreBackup(target.write, plan)).kind).toBe('ok')
+    const [copy] = await target.tables.setlists.toArray()
+    if (!copy) throw new Error('Missing recovered setlist')
+    expect(bodyOf('setlist', copy)).toEqual({ name: 'Archive', notes: null })
+    expect(
+      (await readArchive(target)).recovery?.find((item) => item.kind === 'comparison')?.versions,
+    ).toMatchObject([{ state: 'live' }, { state: 'tombstone', body: null }])
+  })
+
   it('preserves comparison-only alternatives separately from the newer local row and on repeated import', async () => {
     const source = await fixture()
     const tag = incoming(1, 'Box')
@@ -782,13 +852,36 @@ describe('fresh recovery inventory', () => {
       'Crate',
       'Shelf',
     ])
+    const selected = await fixture()
+    const recover = buildBackupRestorePlan(
+      parsed,
+      await readBackupRestoreSnapshot(selected.db, selected.owner),
+      merge,
+    )
+    expect(recover.preview.archived).toMatchObject([{ local: 'copy', remote: 'copy' }])
+    expect((await restoreBackup(selected.write, recover)).kind).toBe('ok')
+    expect((await selected.tables.tags.toArray()).map((row) => row.label).sort()).toEqual([
+      'Box',
+      'Crate',
+      'Shelf',
+    ])
+    expect(await selected.tables.conflicts.count()).toBe(0)
+    expect(await selected.tables.outbox.count()).toBe(3)
+    const repeat = buildBackupRestorePlan(
+      parsed,
+      await readBackupRestoreSnapshot(selected.db, selected.owner),
+      merge,
+    )
+    expect(repeat.preview.includeArchivedConflicts).toBe(false)
+    expect(repeat.tags).toEqual([])
     const target = await fixture()
     for (let index = 0; index < 2; index++) {
       const plan = buildBackupRestorePlan(
         parsed,
         await readBackupRestoreSnapshot(target.db, target.owner),
-        merge,
+        { ...merge, includeArchivedConflicts: false },
       )
+      expect(plan.preview.archived).toMatchObject([{ local: 'skipped', remote: 'skipped' }])
       expect((await restoreBackup(target.write, plan)).kind).toBe('ok')
     }
     expect(await target.tables.conflicts.count()).toBe(0)
@@ -817,6 +910,17 @@ describe('fresh recovery inventory', () => {
       status: 'conflict',
     }
     await settleCommands(db, owner, first, [conflict])
+    const missing = await readArchive(source)
+    const offline = await fixture()
+    const incomplete = buildBackupRestorePlan(
+      missing,
+      await readBackupRestoreSnapshot(offline.db, offline.owner),
+      merge,
+    )
+    expect(incomplete.preview.archived).toMatchObject([
+      { local: 'included', remote: 'unavailable', conflict: { remote: null } },
+    ])
+    expect(incomplete.preview.recoverableArchivedCount).toBe(0)
     const remote = incoming(1, 'remote', saved.value)
     remote.fact = conflict.members[0] ?? remote.fact
     remote.body = { name: 'Other box' }
@@ -849,11 +953,30 @@ describe('fresh recovery inventory', () => {
     expect(records.find((group) => group.kind === 'staged')?.versions[0]?.body).toEqual(
       fragment.body,
     )
+    const recovered = await fixture()
+    const selected = buildBackupRestorePlan(
+      parsed,
+      await readBackupRestoreSnapshot(recovered.db, recovered.owner),
+      merge,
+    )
+    expect(selected.preview.archived).toMatchObject([
+      { local: 'included', remote: 'copy', conflict: { origin: 'desired', remote: remote.body } },
+    ])
+    expect((await restoreBackup(recovered.write, selected)).kind).toBe('ok')
+    expect((await recovered.tables.setlists.toArray()).map((row) => row.name).sort()).toEqual([
+      'Box',
+      'Other box',
+    ])
+    expect(await recovered.tables.outbox.count()).toBe(2)
+    expect(await recovered.db.table('staged').count()).toBe(0)
+    expect((await readArchive(recovered)).recovery?.some((group) => group.kind === 'held')).toBe(
+      true,
+    )
     const target = await fixture()
     const plan = buildBackupRestorePlan(
       parsed,
       await readBackupRestoreSnapshot(target.db, target.owner),
-      merge,
+      { ...merge, includeArchivedConflicts: false },
     )
     expect((await restoreBackup(target.write, plan)).kind).toBe('ok')
     expect(await target.tables.tags.count()).toBe(0)
@@ -2977,6 +3100,94 @@ describe('tag keeper dependencies', () => {
     expect(await cutToken(target)).toBe(before)
     expect((await restoreBackup(write, await prepare('Other'))).kind).toBe('ok')
   })
+
+  it.each(['merge', 'replace'] as const)(
+    'protects an acknowledged unlink before pull across replica reopen (%s)',
+    async (mode) => {
+      const target = await tagGraph(1)
+      const { db, owner, write, keep, links, versions, handle, deps } = target
+      const link = links[0]
+      if (!link) throw new Error('Missing original link')
+      const source = await tagGraph(1)
+      const archive = await readArchive(source)
+      const song = await target.tables.songs.get(link.song)
+      expect(
+        (
+          await updateSong(write, {
+            songId: link.song,
+            songRev: song?.localRev ?? 0,
+            patch: {},
+            removeTagIds: [keep],
+          })
+        ).kind,
+      ).toBe('ok')
+      const attempted = await target.claim()
+      const command = attempted.push.commands[0]
+      if (!command) throw new Error('Missing unlink')
+      expect(command.members).toMatchObject([{ id: link.keep, op: 'delete' }])
+      const factFor = (id: string) => {
+        const prior = versions.find((item) => item.fact.id === id)
+        if (!prior) throw new Error('Missing prior version')
+        return prior.fact
+      }
+      const accepted = await receipt(attempted)
+      const seq = versions.length + 1
+      const deleted = {
+        ...factFor(link.keep),
+        revision: 2,
+        state: 'tombstone' as const,
+        seq,
+        editSeq: seq,
+        deletedAt: seq,
+        updatedAt: seq,
+      }
+      accepted.members = [deleted]
+      accepted.guards = command.guards.map((guard) => factFor(guard.id))
+      expect(await settleCommands(db, owner, attempted, [accepted])).toBe(1)
+      handle.dispose()
+      const reopened = openExistingLibrary(owner.libraryId, deps, {}, true)
+      handles.push(reopened)
+      await reopened.open()
+      const current = reopened.db
+      if (!current) throw new Error('Missing reopened library')
+      const access = { ...write.access, library: () => reopened }
+      const prepare = async () =>
+        buildBackupRestorePlan(archive, await readBackupRestoreSnapshot(current, owner), {
+          ...merge,
+          mode,
+        })
+      expect(await current.table('commands').count()).toBe(0)
+      expect(await current.table('outbox').count()).toBe(0)
+      const before = await cutToken({ db: current, owner })
+      const blocked = await prepare()
+      expect(blocked.tagBlocked).toBe(true)
+      expect(await restoreBackup({ ...write, access }, blocked)).toMatchObject({
+        kind: 'changed',
+        reason: 'pending-child',
+      })
+      expect(await cutToken({ db: current, owner })).toBe(before)
+      expect(await current.table('archiveEvidence').count()).toBe(0)
+      const echo = {
+        ...incoming(seq, 'unused'),
+        opId: command.opId,
+        firstSeq: factFor(link.keep).seq ?? 0,
+        fact: deleted,
+        body: null,
+      }
+      expect(
+        await stageChanges(
+          current,
+          await nextChanges(current, owner),
+          changes(owner, seq, [echo], versions.length, null, 1),
+        ),
+      ).toBe('complete')
+      expect((await prepare()).tagBlocked).toBeUndefined()
+      expect(await libraryTables(current).songTags.get(link.keep)).toMatchObject({
+        revision: 2,
+        deletedAt: expect.any(Number),
+      })
+    },
+  )
 
   it('rolls back the local merge and every protection when the last step cannot be stored', async () => {
     const source = await tagGraph(14)

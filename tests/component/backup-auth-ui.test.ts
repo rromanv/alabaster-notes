@@ -1,4 +1,6 @@
+import 'fake-indexeddb/auto'
 import { flushPromises, mount } from '@vue/test-utils'
+import JSZip from 'jszip'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -26,6 +28,7 @@ import { useReadinessStore } from '@/stores/readiness'
 import SettingsView from '@/views/SettingsView.vue'
 
 import { enrolledLibrary } from '../support/library-session'
+import { chart, libraryApp, song } from './library-harness'
 import { mountWithApp } from './mount'
 
 const ALICE = {
@@ -112,9 +115,11 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
         control('backup-restore-confirm')?.click()
         await vi.waitFor(() => {
           expect(control('backup-restore-error')?.textContent).toContain(
-            localized('backup.restore.stalePreview'),
+            localized('backup.restore.staleNoChanges'),
           )
         })
+        expect(control('backup-restore-confirm')).toBeNull()
+        expect(dialog.emitted('restored')).toBeUndefined()
         expect((await songs.get(created.value))?.deletedAt).toBeNull()
       } finally {
         dialog.unmount()
@@ -488,6 +493,8 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
         fallbackName: 'List',
         appVersion: '1.0.0',
       })
+      // Exercise a real replacement, not a zero-delta preview.
+      await setlists.add({ ...list, id: crypto.randomUUID(), name: 'Later list' })
       await outbox.add({
         ...env.session,
         userId: partial ? other : env.session.userId,
@@ -935,6 +942,525 @@ describe('Slice C2: Backup, Sign Out & Remove Local Data UI components', () => {
     await flushPromises()
     expect(document.body.querySelector('[data-testid="backup-restore-dialog"]')).not.toBeNull()
     wrapper.unmount()
+  })
+
+  it('keeps the last backup unchanged and offers catalog cleanup for duplicate tags', async () => {
+    const app = await libraryApp(
+      ['Constructor', 'CONSTRUCTOR'].map((label) => ({
+        type: 'tag' as const,
+        id: crypto.randomUUID(),
+        revision: 1,
+        updatedAt: 1,
+        data: JSON.stringify({ label }),
+      })),
+      '/settings',
+    )
+    try {
+      const section = app.wrapper.getComponent(BackupSection)
+      const panel = section.getComponent(ExportPanel)
+      await panel.get('button').trigger('click')
+      await vi.waitFor(() => {
+        expect(panel.attributes('data-state')).toBe('failed')
+        expect(panel.get('[role="alert"]').text()).toBe(t('backup.error.duplicateTags'))
+      })
+      expect(panel.emitted('handed')).toBeUndefined()
+      expect(section.get('[data-testid="backup-last-exported"]').text()).toBe(
+        t('backup.neverExported'),
+      )
+      await app.wrapper.get('[data-testid="settings-open-catalog-audit"]').trigger('click')
+      await vi.waitFor(() => {
+        expect(app.wrapper.find('[data-testid="audit-tag-group"]').exists()).toBe(true)
+      })
+      const marker = app.wrapper.get('[data-testid="audit-duplicate-tags"]').text()
+      expect(marker).toBe(t('audit.duplicateTags'))
+      expect(t('backup.error.duplicateTags')).toContain(marker)
+      await app.wrapper.get('[data-testid="audit-tag-group"] form').trigger('submit')
+      await vi.waitFor(() => {
+        expect(app.wrapper.find('[data-testid="audit-status"]').exists()).toBe(true)
+      })
+      expect(app.wrapper.find('[data-testid="audit-tag-group"]').exists()).toBe(false)
+    } finally {
+      app.close()
+    }
+  })
+
+  it.each(['en', 'es'] as const)(
+    'blocks duplicate links on an archived song until explicit cleanup (%s)',
+    async (locale) => {
+      const item = song(1, { title: 'Box', isArchived: true })
+      const tagId = crypto.randomUUID()
+      const app = await libraryApp(
+        [
+          item,
+          {
+            type: 'tag',
+            id: tagId,
+            revision: 1,
+            updatedAt: 1,
+            data: JSON.stringify({ label: 'Flag' }),
+          },
+          ...[1, 2].map((updatedAt) => ({
+            type: 'songTag' as const,
+            id: crypto.randomUUID(),
+            revision: 1,
+            updatedAt,
+            data: JSON.stringify({ songId: item.id, tagId }),
+          })),
+        ],
+        '/settings',
+      )
+      try {
+        setActiveLocale(locale)
+        await flushPromises()
+        const section = app.wrapper.getComponent(BackupSection)
+        const panel = section.getComponent(ExportPanel)
+        await panel.get('button').trigger('click')
+        await vi.waitFor(() => {
+          expect(panel.attributes('data-state')).toBe('failed')
+        })
+        expect(panel.emitted('failed')?.[0]?.[0]).toMatchObject({ code: 'duplicateTagLinks' })
+        const message = panel.get('[role="alert"]').text()
+        expect(message).toBe(localized('backup.error.duplicateTagLinks'))
+        expect(message).toContain(localized('audit.duplicateTagLinks'))
+        expect(message).toContain(localized('audit.keepOneLink'))
+        expect(message).not.toMatch(/Box|Flag/)
+        expect(panel.emitted('handed')).toBeUndefined()
+        expect(section.get('[data-testid="backup-last-exported"]').text()).toBe(
+          localized('backup.neverExported'),
+        )
+        const { handle } = await app.enrolled.connection()
+        if (!handle.db) throw new Error('Missing library')
+        const tables = libraryTables(handle.db)
+        expect(await tables.songTags.count()).toBe(2)
+        expect(await tables.outbox.count()).toBe(0)
+        await app.wrapper.get('[data-testid="settings-open-catalog-audit"]').trigger('click')
+        await vi.waitFor(() => {
+          expect(app.wrapper.find('[data-testid="audit-tag-links"]').exists()).toBe(true)
+        })
+        expect(app.wrapper.find('[data-testid="audit-all-clear"]').exists()).toBe(false)
+        const links = app.wrapper.get('[data-testid="audit-tag-links"]')
+        expect(links.text()).toContain(localized('audit.tagLinkHelp'))
+        const keep = links.get<HTMLButtonElement>('[data-testid="audit-keep-one-link"]')
+        const description = document.getElementById(keep.attributes('aria-describedby') ?? '')
+        expect(description?.textContent).toContain('Box')
+        expect(description?.textContent).toContain('Flag')
+        expect(keep.text()).toBe(localized('audit.keepOneLink'))
+        app.readiness.resuming = true
+        await keep.trigger('click')
+        expect(await tables.outbox.count()).toBe(0)
+        app.readiness.resuming = false
+        await flushPromises()
+        keep.element.focus()
+        await keep.trigger('click')
+        await vi.waitFor(() => {
+          const status = app.wrapper.get('[data-testid="audit-status"]')
+          expect(status.text()).toBe(localized('audit.tagLinkFixed'))
+          expect(document.activeElement).toBe(status.element)
+          expect(app.wrapper.find('[data-testid="audit-tag-links"]').exists()).toBe(false)
+        })
+        expect(await tables.outbox.count()).toBe(1)
+        expect(
+          (await tables.songTags.toArray()).filter((link) => link.deletedAt === null),
+        ).toHaveLength(1)
+        await app.wrapper.get('[data-testid="audit-back-settings"]').trigger('click')
+        await vi.waitFor(() => {
+          expect(app.wrapper.findComponent(BackupSection).exists()).toBe(true)
+        })
+        const restoredSection = app.wrapper.getComponent(BackupSection)
+        const retry = restoredSection.getComponent(ExportPanel)
+        await retry.get('button').trigger('click')
+        await vi.waitFor(() => {
+          expect(retry.attributes('data-state')).toBe('ready')
+        })
+        expect(retry.emitted('handed')).toBeUndefined()
+        expect(restoredSection.get('[data-testid="backup-last-exported"]').text()).toBe(
+          localized('backup.neverExported'),
+        )
+      } finally {
+        setActiveLocale('en')
+        app.close()
+      }
+    },
+  )
+
+  it('refuses a duplicate cleanup name belonging to an unselected tag', async () => {
+    const app = await libraryApp(
+      ['C', 'c', 'C++'].map((label) => ({
+        type: 'tag' as const,
+        id: crypto.randomUUID(),
+        revision: 1,
+        updatedAt: 1,
+        data: JSON.stringify({ label }),
+      })),
+      '/settings/catalog-audit',
+    )
+    try {
+      const { handle } = await app.enrolled.connection()
+      if (!handle.db) throw new Error('Missing library')
+      const tables = libraryTables(handle.db)
+      const group = app.wrapper.get('[data-testid="audit-tag-group"]')
+      const input = group.get('[data-testid="audit-tag-input"]')
+      const submit = group.get('[data-testid="audit-tag-unify"]')
+      expect(group.text()).not.toContain('C++')
+      setActiveLocale('es')
+      await flushPromises()
+      const marker = group.get('[data-testid="audit-duplicate-tags"]').text()
+      expect(marker).toBe(localized('audit.duplicateTags'))
+      expect(localized('backup.error.duplicateTags')).toContain(marker)
+      await input.setValue('ć++')
+      await flushPromises()
+      expect(input.attributes('aria-invalid')).toBe('true')
+      expect(group.get('[role="alert"]').text()).toContain('C++')
+      const alert = group.get('[role="alert"]')
+      expect(alert.text()).toBe(localizedFormat('audit.tagNameTaken', { name: 'C++' }))
+      expect(alert.element.closest('label')).toBeNull()
+      expect(alert.attributes('id')).toBeTruthy()
+      expect(input.attributes('aria-describedby')).toBe(alert.attributes('id'))
+      expect(submit.attributes('disabled')).toBeDefined()
+      await group.get('form').trigger('submit')
+      expect(await tables.outbox.count()).toBe(0)
+      await input.setValue('C')
+      await flushPromises()
+      expect(group.get('[role="alert"]').element).toBe(alert.element)
+      expect(alert.text()).toBe('')
+      expect(submit.attributes('disabled')).toBeUndefined()
+      await group.get('form').trigger('submit')
+      await vi.waitFor(() => {
+        expect(app.wrapper.find('[data-testid="audit-status"]').exists()).toBe(true)
+        const suggestion = app.wrapper.get('[data-testid="audit-tag-group"]')
+        expect(suggestion.text()).toContain('C++')
+        expect(suggestion.find('[data-testid="audit-duplicate-tags"]').exists()).toBe(false)
+      })
+      const live = (await tables.tags.toArray()).filter((tag) => tag.deletedAt === null)
+      expect(live.map((tag) => tag.label).sort()).toEqual(['C', 'C++'])
+    } finally {
+      setActiveLocale('en')
+      app.close()
+    }
+  })
+
+  it('keeps a cleared duplicate spelling quiet even if a tag folds to empty', async () => {
+    const app = await libraryApp(
+      ['C', 'c', '\u0300'].map((label) => ({
+        type: 'tag' as const,
+        id: crypto.randomUUID(),
+        revision: 1,
+        updatedAt: 1,
+        data: JSON.stringify({ label }),
+      })),
+      '/settings/catalog-audit',
+    )
+    try {
+      const group = app.wrapper.get('[data-testid="audit-tag-group"]')
+      const input = group.get('[data-testid="audit-tag-input"]')
+      for (const value of ['', '   ']) {
+        await input.setValue(value)
+        await flushPromises()
+        expect(input.attributes('aria-invalid')).not.toBe('true')
+        expect(group.get('[role="alert"]').text()).toBe('')
+        expect(group.get('[data-testid="audit-tag-unify"]').attributes('disabled')).toBeDefined()
+      }
+      await input.setValue('\u0301')
+      await flushPromises()
+      expect(input.attributes('aria-invalid')).toBe('true')
+      expect(group.get('[role="alert"]').text()).not.toBe('')
+    } finally {
+      app.close()
+    }
+  })
+
+  it('keeps the full selected tag name when a fitted copy ends in a space', async () => {
+    const base = 'x'.repeat(59)
+    const originalId = crypto.randomUUID()
+    const app = await libraryApp(
+      [base, `${base} `, `${base.toUpperCase()} `].map((label, index) => ({
+        type: 'tag' as const,
+        id: index === 0 ? originalId : crypto.randomUUID(),
+        revision: 1,
+        updatedAt: 1,
+        data: JSON.stringify({ label }),
+      })),
+      '/settings/catalog-audit',
+    )
+    try {
+      const { handle } = await app.enrolled.connection()
+      if (!handle.db) throw new Error('Missing library')
+      const tables = libraryTables(handle.db)
+      const original = await tables.tags.get(originalId)
+      const group = app.wrapper.get('[data-testid="audit-tag-group"]')
+      await group.get('form').trigger('submit')
+      await vi.waitFor(() => {
+        expect(app.wrapper.find('[data-testid="audit-status"]').exists()).toBe(true)
+      })
+      expect(await tables.tags.get(originalId)).toEqual(original)
+      const labels = (await tables.tags.toArray()).filter((tag) => tag.deletedAt === null)
+      expect(labels.map((tag) => tag.label.toLowerCase()).sort()).toEqual([base, `${base} `])
+    } finally {
+      app.close()
+    }
+  })
+
+  it.each(['already restored', 'switch mode', 'failed refresh'] as const)(
+    'keeps stale confirmation guidance actionable after a peer edit (%s)',
+    async (scenario) => {
+      const app = await libraryApp([], '/settings')
+      try {
+        const { handle } = await app.enrolled.connection()
+        if (!handle.db) throw new Error('Missing library')
+        const tables = libraryTables(handle.db)
+        const conflictOnly = scenario !== 'switch mode'
+        const label = 'Beta'
+        const zip = new JSZip()
+        zip.file(
+          'backup.json',
+          JSON.stringify({
+            format: 'alabaster-backup',
+            schemaVersion: 1,
+            exportedAt: '2026-12-14T00:00:00Z',
+            appVersion: '1.9.0',
+            songs: [],
+            arrangements: [],
+            setlists: [],
+            setlistEntries: [],
+            tags: conflictOnly ? [] : [{ id: crypto.randomUUID(), label, updatedAt: 1 }],
+            songTags: [],
+            preferences: {},
+            openConflicts: conflictOnly
+              ? [
+                  {
+                    id: crypto.randomUUID(),
+                    entityId: crypto.randomUUID(),
+                    entityType: 'tag',
+                    createdAt: 1,
+                    localDeleted: true,
+                    local: { label: 'Old' },
+                    remote: { label },
+                  },
+                ]
+              : [],
+          }),
+        )
+        const bytes = await zip.generateAsync({ type: 'arraybuffer' })
+        await app.wrapper.get('[data-testid="backup-restore-open"]').trigger('click')
+        await flushPromises()
+        const input = document.querySelector<HTMLInputElement>('[data-testid="backup-file-input"]')
+        if (!input) throw new Error('Missing file input')
+        Object.defineProperty(input, 'files', {
+          value: [
+            { name: 'test.zip', size: bytes.byteLength, arrayBuffer: () => Promise.resolve(bytes) },
+          ],
+        })
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+        const get = (key: string) => document.querySelector<HTMLElement>(`[data-testid="${key}"]`)
+        await vi.waitFor(() => {
+          expect(get('backup-restore-confirm')).not.toBeNull()
+        })
+        await tables.tags.add({
+          id: crypto.randomUUID(),
+          libraryId: app.enrolled.session.libraryId,
+          label,
+          normalizedLabel: 'beta',
+          revision: 1,
+          updatedAt: 1,
+          deletedAt: null,
+        })
+        const confirm = get('backup-restore-confirm')
+        if (!confirm) throw new Error('Missing confirmation')
+        if (scenario === 'failed refresh') {
+          const live = await import('@/db/library/live')
+          // The first reread belongs to the transaction. Only fail the UI refresh.
+          const read = live.readBackupRestoreSnapshot
+          vi.spyOn(live, 'readBackupRestoreSnapshot')
+            .mockImplementationOnce(read)
+            .mockRejectedValueOnce(new Error('Snapshot unavailable'))
+        }
+        confirm.focus()
+        confirm.click()
+        if (scenario === 'failed refresh') {
+          await vi.waitFor(() => {
+            expect(get('backup-retry-preview')).not.toBeNull()
+          })
+          expect(get('backup-restore-confirm')).toBeNull()
+          expect(get('backup-restore-error')?.textContent).toBe(t('backup.restoreRejected'))
+          expect(await tables.outbox.count()).toBe(0)
+          get('backup-retry-preview')?.click()
+        }
+        await vi.waitFor(() => {
+          expect(get('backup-restore-error')?.textContent).toBe(t('backup.restore.staleNoChanges'))
+        })
+        expect(document.activeElement).toBe(get('backup-restore-error'))
+        expect(get('backup-restore-dialog')?.textContent).toContain(t('action.done'))
+        expect(get('backup-restore-confirm')).toBeNull()
+        if (!conflictOnly) {
+          get('backup-mode-replace')?.click()
+          await vi.waitFor(() => {
+            expect(document.getElementById('backup-replace-cleanup')?.textContent).toContain(label)
+          })
+          expect(get('backup-restore-error')?.textContent).toBe('')
+        }
+        expect(get('backup-restore-confirm')).toBeNull()
+        expect(await tables.outbox.count()).toBe(0)
+        expect(await tables.tags.count()).toBe(1)
+      } finally {
+        app.close()
+      }
+    },
+  )
+
+  it.each(['initial', 'merge', 'replace'] as const)(
+    'explains a reserved ordinary tag and offers no restore until the conflict is resolved (%s)',
+    async (mode) => {
+      const app = await libraryApp(mode === 'initial' ? [] : [song(1)], '/settings')
+      try {
+        const { handle } = await app.enrolled.connection()
+        if (!handle.db) throw new Error('Missing library')
+        const tables = libraryTables(handle.db)
+        const conflict = {
+          id: crypto.randomUUID(),
+          libraryId: app.enrolled.session.libraryId,
+          entityType: 'tag' as const,
+          entityId: crypto.randomUUID(),
+          status: 'open' as const,
+          baseRevision: 1,
+          local: { label: 'Alpha' },
+          remote: { label: 'Beta' },
+          createdAt: 1,
+        }
+        if (mode === 'initial') await tables.conflicts.put(conflict)
+        else
+          await tables.tags.put({
+            id: conflict.entityId,
+            libraryId: conflict.libraryId,
+            label: 'Alpha',
+            normalizedLabel: 'alpha',
+            revision: 1,
+            updatedAt: 1,
+            deletedAt: null,
+          })
+        const zip = new JSZip()
+        zip.file(
+          'backup.json',
+          JSON.stringify({
+            format: 'alabaster-backup',
+            schemaVersion: 1,
+            exportedAt: '2026-12-14T00:00:00Z',
+            appVersion: '1.9.0',
+            songs: [],
+            arrangements: [],
+            setlists: [],
+            setlistEntries: [],
+            tags: [{ id: crypto.randomUUID(), label: 'Béta', updatedAt: 1 }],
+            songTags: [],
+            preferences: {},
+          }),
+        )
+        const bytes = await zip.generateAsync({ type: 'arraybuffer' })
+        await app.wrapper.get('[data-testid="backup-restore-open"]').trigger('click')
+        await flushPromises()
+        const input = document.querySelector<HTMLInputElement>('[data-testid="backup-file-input"]')
+        if (!input) throw new Error('Missing file input')
+        Object.defineProperty(input, 'files', {
+          value: [
+            { name: 'test.zip', size: bytes.byteLength, arrayBuffer: () => Promise.resolve(bytes) },
+          ],
+        })
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+        const get = (key: string) => document.querySelector<HTMLElement>(`[data-testid="${key}"]`)
+        const state = () =>
+          Promise.all([
+            tables.songs.toArray(),
+            tables.tags.toArray(),
+            tables.conflicts.toArray(),
+            tables.outbox.toArray(),
+          ])
+        if (mode !== 'initial') {
+          await vi.waitFor(() => {
+            expect(get('backup-restore-confirm')).not.toBeNull()
+          })
+          if (mode === 'replace') {
+            get('backup-mode-replace')?.click()
+            await vi.waitFor(() => {
+              expect(get('backup-replace-warning')).not.toBeNull()
+            })
+          }
+          const alert = get('backup-tag-conflict')
+          expect(alert?.textContent).toBe('')
+          await tables.conflicts.put(conflict)
+          const before = await state()
+          const confirm = get('backup-restore-confirm')
+          if (!confirm) throw new Error('Missing confirm action')
+          confirm.focus()
+          expect(document.activeElement).toBe(confirm)
+          confirm.click()
+          await vi.waitFor(() => {
+            expect(alert?.textContent).toContain(t('backup.restore.tagConflict'))
+          })
+          expect(get('backup-tag-conflict')).toBe(alert)
+          expect(get(`backup-mode-${mode}`)?.getAttribute('aria-describedby')).toBe(
+            'backup-tag-conflict',
+          )
+          await flushPromises()
+          expect(await state()).toEqual(before)
+          expect(get('backup-restore-error')?.textContent).toBe('')
+          expect(document.activeElement).toBe(get('backup-tag-conflict'))
+        }
+        await vi.waitFor(() => {
+          expect(
+            document.querySelector('[data-testid="backup-tag-conflict"]')?.textContent,
+          ).toContain(t('backup.restore.tagConflict'))
+        })
+        expect(document.querySelector('[data-testid="backup-restore-confirm"]')).toBeNull()
+        expect(await tables.outbox.count()).toBe(0)
+      } finally {
+        app.close()
+      }
+    },
+  )
+
+  it('shows corrective guidance rather than a download for unreadable setlist text', async () => {
+    const setlistId = crypto.randomUUID()
+    const item = chart(1, 1, 'a\u0000b')
+    const app = await libraryApp(
+      [
+        song(1, { title: 'Folder' }),
+        item,
+        {
+          type: 'setlist',
+          id: setlistId,
+          revision: 1,
+          updatedAt: 1,
+          data: JSON.stringify({ name: 'List' }),
+        },
+        {
+          type: 'setlistEntry',
+          id: crypto.randomUUID(),
+          revision: 1,
+          updatedAt: 1,
+          data: JSON.stringify({
+            setlistId,
+            arrangementId: item.id,
+            position: 0,
+            keyOverride: null,
+            capoOverride: null,
+          }),
+        },
+      ],
+      `/setlists/${setlistId}`,
+    )
+    try {
+      await vi.waitFor(() => {
+        expect(app.wrapper.findComponent(ExportPanel).exists()).toBe(true)
+      })
+      const panel = app.wrapper.getComponent(ExportPanel)
+      panel.vm.start()
+      await vi.waitFor(() => {
+        expect(panel.text()).toContain(t('setlist.exportInvalidText'))
+      })
+      expect(panel.attributes('data-state')).toBe('failed')
+      expect(panel.text()).not.toContain(t('export.save'))
+    } finally {
+      app.close()
+    }
   })
 
   it('AppShell keeps RemoveLocalDataDialog mounted on blocked removal across songbookKey remount (Neon R1 #1)', async () => {

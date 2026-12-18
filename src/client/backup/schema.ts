@@ -42,6 +42,10 @@ export type BackupErrorCode =
   | 'unsupportedVersion'
   | 'invalidManifest'
   | 'invalidChart'
+  | 'invalidText'
+  | 'invalidConflict'
+  | 'duplicateTags'
+  | 'duplicateTagLinks'
   | 'draftTooLarge'
 
 export class BackupError extends Error {

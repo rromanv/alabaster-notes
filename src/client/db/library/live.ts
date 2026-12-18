@@ -17,6 +17,7 @@ import {
   type TagRecord,
 } from '../records'
 import { EntityTypeSchema, RESERVED_BODY_KEYS } from '../../../shared/entities'
+import { DeleteMutationSchema, PutMutationSchema } from '../../../shared/mutations'
 import { bodyOf, localRevOf, TABLE_OF, type RecordOfType } from './records'
 import {
   computeDependentFingerprintInTx,
@@ -29,6 +30,8 @@ import {
   entityKey,
   ownershipTables,
   ownsDatabase,
+  ownsConflict,
+  ownsEntry,
   ownsRecord,
   readIsolatedKeys,
   requireEnrollment,
@@ -787,10 +790,85 @@ export async function readOutboxToken(
   return (await readConsent(db, owner))?.removal ?? null
 }
 
+export interface ConflictCheck extends Pick<
+  ConflictRecord,
+  'id' | 'entityType' | 'entityId' | 'status'
+> {
+  readonly remoteDeleted: boolean
+  readonly remoteLabel: string | null
+}
+
+export interface OutstandingTagDeletes {
+  readonly libraryId: string
+  readonly tags: ReadonlySet<string>
+  readonly songTags: ReadonlySet<string>
+  readonly renames: ReadonlySet<string>
+  readonly awaitingPull: boolean
+}
+
+function restoreChecks(
+  owner: LibrarySession,
+  rows: readonly OutboxEntry[],
+  comparisons: readonly ConflictRecord[],
+  isolated: ReadonlySet<string>,
+  awaitingPull: boolean,
+) {
+  const conflictChecks: ConflictCheck[] = []
+  for (const row of comparisons) {
+    const { id, entityType, entityId, status, remote } = row
+    if (!ownsConflict(row, owner) || isolated.has(entityKey(entityType, entityId))) continue
+    const remoteLabel =
+      entityType === 'tag' &&
+      status === 'open' &&
+      remote &&
+      typeof remote === 'object' &&
+      'label' in remote &&
+      typeof remote.label === 'string'
+        ? remote.label
+        : null
+    conflictChecks.push({
+      id,
+      entityType,
+      entityId,
+      status,
+      remoteDeleted: row.remoteDeleted === true,
+      remoteLabel,
+    })
+  }
+  const tags = new Set<string>()
+  const songTags = new Set<string>()
+  const renames = new Set<string>()
+  for (const row of rows) {
+    if (row.entityType !== 'tag' && row.entityType !== 'songTag') continue
+    if (!ownsEntry(row, owner) || isolated.has(entityKey(row.entityType, row.entityId))) continue
+    if (DeleteMutationSchema.safeParse(row.mutation).success) {
+      const ids = row.entityType === 'tag' ? tags : songTags
+      ids.add(row.entityId)
+    } else if (
+      row.entityType === 'tag' &&
+      row.baseRevision !== null &&
+      PutMutationSchema.safeParse(row.mutation).success
+    ) {
+      renames.add(row.entityId)
+    }
+  }
+  return {
+    conflictChecks,
+    tagDeletes: { libraryId: owner.libraryId, tags, songTags, renames, awaitingPull },
+  }
+}
+
 export interface BackupRestoreSnapshot {
+  readonly conflictChecks: readonly ConflictCheck[]
+  readonly tagDeletes: OutstandingTagDeletes
+  readonly hasRecoveryWork?: boolean
   readonly fresh?: boolean
   readonly tagReservations?: Awaited<ReturnType<typeof restoreTagReservations>>
-  readonly binding?: { db: Dexie; owner: ReplicaOwner; generation: WriteGeneration }
+  readonly binding?: {
+    db: Dexie
+    owner: ReplicaOwner | LibrarySession
+    generation: WriteGeneration | null
+  }
   readonly partialBackup?: boolean
   readonly songs: ReadonlyMap<string, SongRecord>
   readonly arrangements: ReadonlyMap<string, ArrangementRecord>
@@ -801,7 +879,10 @@ export interface BackupRestoreSnapshot {
   readonly preferences: readonly PreferenceRecord[]
 }
 
-export interface FullBackupSnapshot extends BackupRestoreSnapshot {
+export interface FullBackupSnapshot extends Omit<
+  BackupRestoreSnapshot,
+  'conflictChecks' | 'tagDeletes'
+> {
   readonly recovery?: Awaited<ReturnType<typeof captureIntents>>
   readonly partial: boolean
   /** Recheck in-memory references against the same snapshot without exposing isolated IDs. */
@@ -861,7 +942,7 @@ export async function readBackupRestoreSnapshot(
         tables.conflicts.toArray(),
       ])
       const isolated = await readIsolatedKeys(transaction, owner, rows, comparisons)
-      await replicaWork(db, owner, isolated, rows, comparisons)
+      const work = await replicaWork(db, owner, isolated, rows, comparisons)
       const fresh = isReplica(db)
       const generation = fresh ? await readGeneration(db) : null
       if (
@@ -870,15 +951,36 @@ export async function readBackupRestoreSnapshot(
       )
         throw new Error('Unverified restore destination')
       const principal = generation ? await replicaOwner(db, owner) : null
-      const sync = principal ? await readSyncMetaInTx(db, owner) : null
+      const sync = await readSyncMetaInTx(db, owner)
+      const fence = fresh ? undefined : await tables.meta.get('tag-delete-through')
+      const awaitingPull =
+        fence !== undefined &&
+        (!ownsRecord(fence, owner.libraryId) ||
+          typeof fence.value !== 'string' ||
+          !/^[1-9]\d*$/.test(fence.value) ||
+          !sync?.cursor ||
+          BigInt(sync.cursor) < BigInt(fence.value))
       const tagReservations = principal
         ? await restoreTagReservations(db, principal, Number(sync?.cursor ?? 0), comparisons)
         : undefined
       return {
         fresh,
-        ...(generation && principal
-          ? { binding: { db, owner: principal, generation }, tagReservations }
-          : {}),
+        ...restoreChecks(owner, rows, comparisons, isolated, awaitingPull),
+        hasRecoveryWork:
+          rows.length > 0 ||
+          comparisons.length > 0 ||
+          work.physical > 0 ||
+          awaitingPull ||
+          (fresh &&
+            ((await db.table('archiveEvidence').count()) > 0 ||
+              (await db.table('intents').count()) > 0 ||
+              (await db.table('shadow').count()) > 0)),
+        binding: {
+          db,
+          owner: principal ?? { userId: owner.userId, libraryId: owner.libraryId },
+          generation,
+        },
+        ...(tagReservations ? { tagReservations } : {}),
         partialBackup:
           isolated.size > 0 || strandedConflictKeys(rows, comparisons, isolated).size > 0,
         songs: new Map(songs.map((row) => [row.id, row])),

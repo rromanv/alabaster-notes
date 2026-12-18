@@ -126,6 +126,7 @@ export type SetlistBundleErrorCode =
   | 'encrypted'
   | 'symlink'
   | 'corrupted'
+  | 'invalidText'
   | 'invalidManifest'
   | 'invalidChart'
 

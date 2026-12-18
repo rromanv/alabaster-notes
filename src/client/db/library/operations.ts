@@ -1,6 +1,10 @@
 import { foldKey, titleKey } from '@/bootstrap/project'
 import { utf8Bytes } from '@/bootstrap/snapshot'
-import { MAX_ARTIST_LENGTH } from '@/library/catalog-audit'
+import {
+  MAX_ARTIST_LENGTH,
+  type DuplicateTagLinks,
+  type TagSpellingGroup,
+} from '@/library/catalog-audit'
 import { isWritableValue, readHeader, updateDirectives, type DirectiveChange } from '@/music/light'
 
 import { normalizeArrangementKey } from '../../../shared/charts-manifest'
@@ -957,6 +961,35 @@ export function unifyArtistSpelling(
   })
 }
 
+export function keepOneTagLink(
+  deps: WriteDeps,
+  group: DuplicateTagLinks,
+): Promise<WriteResult<void>> {
+  return run(deps, async (context) => {
+    const { songId, tagId } = group
+    const song = await context.live('song', songId)
+    const tag = await context.live('tag', tagId)
+    if (song.title !== group.title || tag.label !== group.label) context.changed()
+    const current = await context.liveBy('songTag', '[songId+tagId]', [songId, tagId])
+    const expected = new Map(group.links.map((link) => [link.id, localRevOf(link)]))
+    if (current.length < 2 || current.length !== expected.size) context.changed()
+    for (const link of current) {
+      if (expected.get(link.id) !== localRevOf(link)) context.changed()
+    }
+    // Devices reviewing the same pair offline must keep the same ID, not create another link.
+    const keeper = current.reduce((left, right) => (left.id < right.id ? left : right))
+    await context.verifySources([
+      { type: 'song', id: songId },
+      { type: 'tag', id: tagId },
+      ...current.map(({ id }) => ({ type: 'songTag' as const, id })),
+    ])
+    for (const link of current) {
+      if (link.id !== keeper.id) context.remove('songTag', link)
+    }
+    context.touch(song)
+  })
+}
+
 export interface UnifyTagResult {
   readonly updatedSongCount: number
   readonly mergedTagCount: number
@@ -964,42 +997,63 @@ export interface UnifyTagResult {
 }
 
 /**
- * Unifies tag spelling variants (and any live tag colliding on `foldKey(canonical)`) into one
- * canonical keeper tag in one atomic `runWrite` transaction, preserving backup-restore uniqueness.
+ * Ordinary spellings can include one existing target. A folded duplicate set must be
+ * cleaned up on its own, with the same keeper on every device.
  */
 export function unifyTagSpelling(
   deps: WriteDeps,
-  tagIds: readonly string[],
+  selection: readonly string[] | TagSpellingGroup,
   canonicalRaw: string,
 ): Promise<WriteResult<UnifyTagResult>> {
   return run(deps, async (context, newId) => {
-    const canonical = canonicalRaw.trim()
-    if (canonical.length === 0 || canonical.length > LIMITS.tag) context.invalid()
+    const expected = new Map<string, string>()
+    if ('variants' in selection) {
+      for (const { tagId, label } of selection.variants) expected.set(tagId, label)
+      const ids = new Set(selection.tagIds)
+      if (ids.size !== expected.size || selection.variants.some(({ tagId }) => !ids.has(tagId))) {
+        context.changed()
+      }
+    } else {
+      for (const id of new Set(selection)) expected.set(id, (await context.live('tag', id)).label)
+    }
+    if (expected.size === 0) return context.invalid()
 
-    const canonicalFold = foldKey(canonical)
+    // A selected spelling can itself become a duplicate while the form is open, even
+    // if the new target is unused. Check each reviewed fold before queuing any writes.
+    const sourceFolds = new Set(Array.from(expected.values(), foldKey))
+    const duplicates = sourceFolds.size === 1 && expected.size > 1
+    if ('variants' in selection && selection.duplicate !== duplicates) context.changed()
     const mergeMap = new Map<string, TagRecord>()
-    for (const id of new Set(tagIds)) {
-      const tag = await context.get('tag', id)
-      if (tag?.deletedAt === null && ownsRecord(tag, context.libraryId)) {
+    for (const key of sourceFolds) {
+      const current = await context.liveBy('tag', 'normalizedLabel', key)
+      if (!duplicates && current.length !== 1) context.changed()
+      for (const tag of current) {
+        if (expected.get(tag.id) !== tag.label) context.changed()
         mergeMap.set(tag.id, tag)
       }
     }
-    const foldMatches = await context.liveBy('tag', 'normalizedLabel', canonicalFold)
-    for (const tag of foldMatches) {
-      if (tag.libraryId === context.libraryId) mergeMap.set(tag.id, tag)
+    if (mergeMap.size !== expected.size) context.changed()
+
+    // Fitting a sync copy to the tag limit can leave a trailing space. That space is
+    // significant to foldKey: trimming an existing choice can pull in a different tag.
+    const existing = [...mergeMap.values()].some((tag) => tag.label === canonicalRaw)
+    const canonical = existing ? canonicalRaw : canonicalRaw.trim()
+    if (canonical.length === 0 || canonical.length > LIMITS.tag) context.invalid()
+    const canonicalFold = foldKey(canonical)
+    if (!sourceFolds.has(canonicalFold)) {
+      const matches = await context.liveBy('tag', 'normalizedLabel', canonicalFold)
+      if (matches.length > 1 || (duplicates && matches.length > 0)) context.changed()
+      const outside = matches[0]
+      if (outside) mergeMap.set(outside.id, outside)
     }
 
     const mergeList = [...mergeMap.values()]
-    if (mergeList.length === 0) {
-      return { updatedSongCount: 0, mergedTagCount: 0, keeperTagId: null }
-    }
-
     const linksByTag = new Map<string, Awaited<ReturnType<typeof context.liveBy<'songTag'>>>>()
     for (const tag of mergeList) {
       linksByTag.set(tag.id, await context.liveBy('songTag', 'tagId', tag.id))
     }
     await context.verifySources([
-      ...[...new Set([...tagIds, ...mergeMap.keys()])].map((id) => ({ type: 'tag' as const, id })),
+      ...mergeList.map(({ id }) => ({ type: 'tag' as const, id })),
       ...[...linksByTag.values()].flatMap((links) =>
         links.map(({ id }) => ({ type: 'songTag' as const, id })),
       ),
@@ -1011,6 +1065,9 @@ export function unifyTagSpelling(
       return 0
     }
     mergeList.sort((a, b) => {
+      // Offline devices must keep the same duplicate ID even when they choose different
+      // spellings or see different links. Apply the chosen name to that ID below.
+      if (duplicates) return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
       const rankDiff = rankOf(b) - rankOf(a)
       if (rankDiff !== 0) return rankDiff
       const countDiff = (linksByTag.get(b.id)?.length ?? 0) - (linksByTag.get(a.id)?.length ?? 0)

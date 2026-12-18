@@ -853,8 +853,19 @@ export async function applyPushReceipts(
       // for identity failures before distinguishing this from an unsafe receipt.
       if (stale) return isolated.size > 0 ? invalid : { ...invalid, staleClaim: true as const }
 
+      // A legacy unlink receipt retires the queue row before the next pull. Keep
+      // its high water across offline reopen; replicas already use intent.tagSeq.
+      let through = 0n
       for (const { receipt, remoteBody, entry, type, entityTable, liveRecord } of verified) {
         if (receipt.status === 'accepted' || receipt.status === 'already-applied') {
+          if (
+            (type === 'tag' || type === 'songTag') &&
+            receipt.deletedAt !== null &&
+            receipt.seq !== null &&
+            BigInt(receipt.seq) > through
+          ) {
+            through = BigInt(receipt.seq)
+          }
           await tables.outbox.delete(entry.seq)
           if (liveRecord !== undefined && receipt.revision !== null) {
             // AM3: update revision ONLY without bumping localRev.
@@ -951,6 +962,13 @@ export async function applyPushReceipts(
         rejectedCount += 1
       }
 
+      if (through > 0n) {
+        const prior = await tables.meta.get('tag-delete-through')
+        if (prior && (!ownsRecord(prior, libraryId) || typeof prior.value !== 'string'))
+          throw new Error('Invalid tag receipt boundary')
+        if (!prior || BigInt(String(prior.value)) < through)
+          await tables.meta.put({ key: 'tag-delete-through', libraryId, value: String(through) })
+      }
       // Settlement only removes or fails the claimed heads and rebases pending follow-ups.
       const settled = new Set(claimed.map((claim) => claim.seq))
       const hasPending = rows.some(

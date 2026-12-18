@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 
 import {
   buildBackupRestorePlan,
@@ -8,6 +8,7 @@ import {
   type BackupRestoreOptions,
 } from '@/backup/plan'
 import type { ParsedBackup } from '@/backup/schema'
+import ArchivedConflicts from './ArchivedConflicts.vue'
 import { backupErrorCopy, useBackupExport } from '@/backup/use-backup-export'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ExportPanel from '@/components/library/ExportPanel.vue'
@@ -50,12 +51,14 @@ const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
 const reading = ref(false)
 const committing = ref(false)
 const errorText = ref<string | null>(null)
+const refreshed = ref(false)
 const parsed = shallowRef<ParsedBackup | null>(null)
 const snapshot = shallowRef<BackupRestoreSnapshot | null>(null)
 const mode = ref<BackupRestoreMode>('merge')
 const conflictStrategy = ref<BackupConflictStrategy>('keep-both')
 const restorePreferences = ref(false)
 const includeUnresolvedEdits = ref(false)
+const includeArchivedConflicts = ref<boolean>()
 const showAllConflicts = ref(false)
 let readGeneration = 0
 let previewOwnerKey: string | null = null
@@ -65,6 +68,8 @@ const options = computed<BackupRestoreOptions>(() => ({
   conflictStrategy: conflictStrategy.value,
   restorePreferences: restorePreferences.value,
   includeUnresolvedEdits: includeUnresolvedEdits.value,
+  includeArchivedConflicts: includeArchivedConflicts.value,
+  recoveredSuffix: t('backup.archived.recoveredSuffix'),
   copySuffix: t('backup.copySuffix'),
   draftSuffix: t('backup.draftSuffix'),
 }))
@@ -74,6 +79,35 @@ const reviewed = computed(() => {
   return buildBackupRestorePlan(parsed.value, snapshot.value, options.value)
 })
 const preview = computed(() => reviewed.value?.preview ?? null)
+
+const cleanupMessage = computed(() => {
+  const pending = preview.value?.pendingDeletion
+  if (pending) {
+    const tag = pending.label
+    return pending.type === 'tag'
+      ? format('backup.restore.pendingTagDelete', { tag })
+      : format('backup.restore.pendingLinkDelete', { tag })
+  }
+  const reason = preview.value?.replaceBlocker
+  if (reason === 'duplicateTags') return t('backup.restore.duplicateTags')
+  if (reason === 'duplicateTagLinks') return t('backup.restore.duplicateTagLinks')
+  const tag = preview.value?.displacedTag
+  if (tag != null) return format('backup.restore.tagIdentityConflict', { tag })
+  return null
+})
+const conflictMessage = computed(() => {
+  if (preview.value?.blockedByTagConflict) return t('backup.restore.tagConflict')
+  if (reviewed.value?.tagBlocked && !cleanupMessage.value) return t('backup.restore.protectedTags')
+  return null
+})
+const blockerId = computed(() =>
+  cleanupMessage.value
+    ? 'backup-replace-cleanup'
+    : conflictMessage.value
+      ? 'backup-tag-conflict'
+      : undefined,
+)
+const blocked = computed(() => blockerId.value !== undefined)
 
 const formattedExportDate = computed(() => {
   const raw = preview.value?.exportedAt
@@ -114,6 +148,11 @@ const effectTotals = computed(() => {
   }
 })
 
+const restoreNotice = computed(() => {
+  if (!refreshed.value || blocked.value || preview.value === null) return errorText.value
+  return noChanges.value ? t('backup.restore.staleNoChanges') : t('backup.restore.stalePreview')
+})
+
 const visibleConflictItems = computed(() => {
   const all = preview.value?.conflicts.items ?? []
   return showAllConflicts.value ? all : all.slice(0, MAX_CONFLICT_ITEMS_SHOWN)
@@ -135,16 +174,16 @@ function reset(): void {
   reading.value = false
   committing.value = false
   errorText.value = null
+  refreshed.value = false
   parsed.value = null
   snapshot.value = null
   mode.value = 'merge'
   conflictStrategy.value = 'keep-both'
   restorePreferences.value = false
   includeUnresolvedEdits.value = false
+  includeArchivedConflicts.value = undefined
   showAllConflicts.value = false
 }
-
-watch(ownerKey, reset)
 
 let releaseSyncPause: (() => void) | null = null
 watch(
@@ -154,14 +193,24 @@ watch(
       reset()
       releaseSyncPause ??= account.pauseAutoSync()
     } else {
-      readGeneration += 1
+      reset()
       releaseSyncPause?.()
       releaseSyncPause = null
     }
   },
   { immediate: true },
 )
+watch(
+  ownerKey,
+  () => {
+    if (!open.value) return
+    reset()
+    open.value = false
+  },
+  { flush: 'sync' },
+)
 onScopeDispose(() => {
+  readGeneration += 1
   releaseSyncPause?.()
   releaseSyncPause = null
 })
@@ -218,14 +267,15 @@ async function onFileChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (file === undefined || committing.value || readiness.resuming) return
+  const originOwner = ownerKey.value
+  if (file === undefined || committing.value || readiness.resuming || originOwner === null) return
   reset()
   const gen = readGeneration
   reading.value = true
   try {
     const { parseBackupFile } = await import('@/backup/archive')
     const data = await parseBackupFile(file)
-    if (gen !== readGeneration) return
+    if (gen !== readGeneration || ownerKey.value !== originOwner) return
     parsed.value = data
     if (!(await readLocalSnapshot(gen))) return
     // Defaults per PLAN.md §2.4 & §3: preferences checked on empty library, unresolved drafts checked when present.
@@ -250,10 +300,51 @@ function onModeChange(value: unknown): void {
   }
 }
 
+watch(
+  [mode, includeArchivedConflicts, conflictStrategy, includeUnresolvedEdits, restorePreferences],
+  async () => {
+    if (reading.value || committing.value || !preview.value) return
+    await nextTick()
+    if (blockerId.value) document.getElementById(blockerId.value)?.focus()
+    else if (noChanges.value) document.getElementById('backup-no-changes')?.focus()
+  },
+)
+
+async function refreshPreview(gen: number, pending: boolean) {
+  includeArchivedConflicts.value = false
+  restorePreferences.value = false
+  includeUnresolvedEdits.value = false
+  conflictStrategy.value = 'keep-both'
+  try {
+    if (!(await readLocalSnapshot(gen))) return
+    if (pending && !blocked.value) errorText.value = t('backup.restoreRejected')
+    else refreshed.value = true
+  } catch {
+    if (gen === readGeneration) errorText.value = t('backup.restoreRejected')
+  } finally {
+    await nextTick()
+    if (gen === readGeneration)
+      document.getElementById(blockerId.value ?? 'backup-restore-error')?.focus()
+  }
+}
+
+async function retryPreview() {
+  if (!parsed.value || snapshot.value || reading.value || committing.value || readiness.resuming)
+    return
+  const gen = readGeneration
+  reading.value = true
+  errorText.value = null
+  mode.value = 'merge'
+  await refreshPreview(gen, false)
+  if (gen === readGeneration) reading.value = false
+}
+
 async function onCommit(): Promise<void> {
   if (
     parsed.value === null ||
     snapshot.value === null ||
+    blocked.value ||
+    noChanges.value ||
     committing.value ||
     reading.value ||
     readiness.resuming
@@ -268,13 +359,10 @@ async function onCommit(): Promise<void> {
   const gen = readGeneration
   committing.value = true
   errorText.value = null
+  refreshed.value = false
   try {
     const plan = reviewed.value
     if (!plan || plan.tagBlocked) return
-    if (noChanges.value) {
-      open.value = false
-      return
-    }
     const result = await restoreBackup(deps, plan)
     if (gen !== readGeneration) return
     if (result.kind === 'ok') {
@@ -283,19 +371,9 @@ async function onCommit(): Promise<void> {
       return
     }
     if (result.kind === 'changed') {
-      if (result.reason !== 'pending-child') {
-        mode.value = 'merge'
-        conflictStrategy.value = 'keep-both'
-        restorePreferences.value = false
-        includeUnresolvedEdits.value = false
-      }
-      if (await readLocalSnapshot(gen)) {
-        errorText.value = t(
-          result.reason === 'pending-child'
-            ? 'backup.restoreRejected'
-            : 'backup.restore.stalePreview',
-        )
-      }
+      const pending = result.reason === 'pending-child'
+      if (!pending && (snapshot.value.fresh || snapshot.value.partialBackup)) mode.value = 'merge'
+      await refreshPreview(gen, pending)
       return
     }
     if (result.kind === 'storage-full') {
@@ -314,7 +392,8 @@ async function onCommit(): Promise<void> {
 <template>
   <Dialog v-model:open="open">
     <DialogContent
-      class="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+      class="max-h-[90dvh] overflow-y-auto"
+      :class="{ 'sm:max-w-3xl': preview?.archived.length }"
       data-testid="backup-restore-dialog"
       @escape-key-down="onDismissAttempt"
       @pointer-down-outside="onDismissAttempt"
@@ -325,7 +404,7 @@ async function onCommit(): Promise<void> {
         <DialogDescription>{{ t('backup.restore.description') }}</DialogDescription>
       </DialogHeader>
 
-      <div class="flex flex-col gap-4" :inert="readiness.resuming">
+      <div class="flex min-w-0 flex-col gap-4" :inert="readiness.resuming">
         <div class="flex flex-wrap items-center gap-2">
           <input
             ref="fileInput"
@@ -352,16 +431,38 @@ async function onCommit(): Promise<void> {
         </div>
 
         <LiveRegion
+          id="backup-restore-error"
+          tabindex="-1"
           role="alert"
-          :text="errorText ?? (reviewed?.tagBlocked ? t('backup.restoreRejected') : null)"
+          :text="restoreNotice"
           :class="
-            errorText
+            restoreNotice
               ? 'rounded-lg border border-destructive/50 bg-card p-3 text-sm leading-relaxed'
               : undefined
           "
           data-testid="backup-restore-error"
         />
+        <Button
+          v-if="parsed && !snapshot && !reading"
+          variant="outline"
+          data-testid="backup-retry-preview"
+          :disabled="committing || readiness.resuming"
+          @click="retryPreview"
+          >{{ t('action.tryAgain') }}</Button
+        >
 
+        <LiveRegion
+          id="backup-tag-conflict"
+          tabindex="-1"
+          role="alert"
+          :text="conflictMessage"
+          :class="
+            conflictMessage
+              ? 'rounded-lg border border-destructive/50 p-3 text-sm wrap-anywhere'
+              : undefined
+          "
+          data-testid="backup-tag-conflict"
+        />
         <template v-if="preview !== null">
           <div
             class="flex flex-col gap-1 rounded-lg border bg-muted/30 p-3 text-sm"
@@ -395,21 +496,37 @@ async function onCommit(): Promise<void> {
               data-testid="backup-restore-mode"
               @update:model-value="onModeChange"
             >
-              <ToggleGroupItem value="merge" data-testid="backup-mode-merge">
+              <ToggleGroupItem
+                value="merge"
+                data-testid="backup-mode-merge"
+                :aria-describedby="mode === 'merge' ? blockerId : undefined"
+              >
                 {{ t('backup.restore.mode.merge') }}
               </ToggleGroupItem>
               <ToggleGroupItem
                 v-if="!snapshot?.fresh || parsed?.recovery"
                 value="replace"
                 data-testid="backup-mode-replace"
+                :aria-describedby="mode === 'replace' ? blockerId : undefined"
               >
                 {{ t('backup.restore.mode.replace') }}
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
 
+          <LiveRegion
+            id="backup-replace-cleanup"
+            tabindex="-1"
+            role="alert"
+            :text="cleanupMessage"
+            :class="
+              cleanupMessage
+                ? 'rounded-lg border border-destructive/50 bg-card p-3 text-sm leading-relaxed wrap-anywhere'
+                : undefined
+            "
+          />
           <Alert
-            v-if="isReplaceDestructive"
+            v-if="isReplaceDestructive && !blocked"
             role="alert"
             class="flex flex-col gap-3 border-destructive/50"
             data-testid="backup-replace-warning"
@@ -541,10 +658,24 @@ async function onCommit(): Promise<void> {
             </label>
           </div>
 
+          <p v-if="reviewed?.evidence?.length" class="text-sm">
+            {{ t('backup.archived.evidence') }}
+          </p>
+          <ArchivedConflicts
+            v-if="parsed && preview.archived.length"
+            :manifest="parsed.manifest"
+            :preview="preview"
+            :disabled="committing || readiness.resuming"
+            @include="includeArchivedConflicts = $event"
+          />
           <div
+            v-if="!blocked"
             class="flex flex-col gap-1 text-sm text-muted-foreground"
             data-testid="backup-preview-effect"
           >
+            <p v-if="noChanges" id="backup-no-changes" tabindex="-1">
+              {{ t('backup.archived.noChanges') }}
+            </p>
             <p class="font-medium text-foreground">
               {{
                 format('backup.restore.effectSummary', {
@@ -583,23 +714,19 @@ async function onCommit(): Promise<void> {
 
       <DialogFooter>
         <Button variant="outline" :disabled="committing" @click="open = false">
-          {{ t('action.cancel') }}
+          {{ noChanges && !blocked ? t('action.done') : t('action.cancel') }}
         </Button>
         <Button
-          v-if="preview !== null"
+          v-if="preview !== null && !blocked && !noChanges"
           :variant="isReplaceDestructive ? 'destructive' : 'default'"
-          :disabled="committing || reading || readiness.resuming || reviewed?.tagBlocked"
+          :disabled="committing || reading || readiness.resuming"
           :aria-busy="committing ? 'true' : undefined"
           data-testid="backup-restore-confirm"
           @click="onCommit"
         >
           <Spinner v-if="committing" />
           {{
-            noChanges
-              ? t('action.done')
-              : isReplaceDestructive
-                ? t('backup.restore.confirmReplace')
-                : t('backup.restore.confirm')
+            isReplaceDestructive ? t('backup.restore.confirmReplace') : t('backup.restore.confirm')
           }}
         </Button>
       </DialogFooter>

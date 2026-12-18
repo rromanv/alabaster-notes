@@ -667,7 +667,19 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       ).toBe(true)
 
       // Inject a mid-transaction QuotaExceededError on preferences.put -> ENTIRE tx rolls back (entities, outbox & prefs)!
+      expect(replacePlan.preferences).toBeNull()
       await writePreference(access, env.session, 'instrument', 'guitar')
+      expect(await restoreBackup(deps, replacePlan)).toEqual({ kind: 'changed' })
+      const retry = buildBackupRestorePlan(
+        parsed,
+        await readBackupRestoreSnapshot(db, env.session),
+        {
+          ...DEFAULT_OPTIONS,
+          mode: 'replace',
+          restorePreferences: true,
+        },
+      )
+      expect(retry.preferences).toEqual({ instrument: 'piano' })
       const songsBefore = (await libraryTables(db).songs.toArray()).filter(
         (s) => s.deletedAt === null,
       )
@@ -676,7 +688,7 @@ describe('Slice C2: full backup export, validation & atomic restore (BAK-02–BA
       libraryTables(db).preferences.put = () =>
         Promise.reject(new DOMException('Quota exceeded', 'QuotaExceededError')) as never
       try {
-        const failRes = await restoreBackup(deps, replacePlan)
+        const failRes = await restoreBackup(deps, retry)
         expect(failRes).toEqual({ kind: 'storage-full' })
       } finally {
         libraryTables(db).preferences.put = origPut

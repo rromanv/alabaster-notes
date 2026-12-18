@@ -131,6 +131,33 @@ async function checkBackup(page: Page) {
   expect(contents.includes('Later offline inspection')).toBe(true)
   expect(contents.includes(owner) || contents.includes(library)).toBe(false)
   await expect(page.getByTestId('backup-last-exported')).not.toHaveText(t('backup.neverExported'))
+  // Inspect the actual ZIP offline, without resolving the live conflict or
+  // submitting its historical changes. This device already has local work.
+  const before = await counts(page)
+  const open = page.getByTestId('backup-restore-open')
+  await open.click()
+  const dialog = page.getByTestId('backup-restore-dialog')
+  await dialog.getByTestId('backup-file-input').setInputFiles({
+    name: download.suggestedFilename(),
+    mimeType: 'application/zip',
+    buffer: bytes,
+  })
+  const include = dialog.getByTestId('include-archived')
+  await expect(include).toHaveAttribute('aria-checked', 'false')
+  await expect(dialog.getByTestId('archived-local')).toContainText('Initial offline inspection')
+  await expect(dialog.getByTestId('archived-remote')).toContainText('First inspection')
+  await include.focus()
+  await include.press('Space')
+  await expect(include).toHaveAttribute('aria-checked', 'true')
+  for (const side of ['local', 'remote']) {
+    const version = dialog.getByTestId(`archived-${side}`)
+    await expect(version).toContainText(t('backup.archived.draft'))
+    await expect(version).toContainText(`Inventory 1 ${t('backup.archived.recoveredSuffix')}`)
+  }
+  await dialog.getByRole('button', { name: t('action.cancel') }).click()
+  await expect(dialog).toBeHidden()
+  expect(await counts(page)).toEqual(before)
+  await expect(page.getByTestId('backup-restored-status')).toBeEmpty()
   return bytes.length
 }
 

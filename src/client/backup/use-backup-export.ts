@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 
 import { t } from '@/copy'
+import { backupErrorCopy as archiveErrorCopy } from './errors'
 import { readFullBackupSnapshot } from '@/db/library/live'
 import { captureCut, recordBackupDate, unchanged, type ConsentCut } from '@/db/library/consent'
 import { readGeneration } from '@/db/write-generation'
@@ -24,7 +25,7 @@ export function backupErrorCopy(error: unknown): string {
     code === 'invalidChart'
   )
     return t('backup.error.fullUnavailable')
-  return t('backup.creationFailed')
+  return archiveErrorCopy(error)
 }
 
 /** Keep coverage bound to the prepared file, even if isolation clears before Save or Share. */

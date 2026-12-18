@@ -3373,14 +3373,16 @@ describe('sync ownership', () => {
         mutation: { op: 'put', body: { name: foreign.name } },
       })
       const seq = await tables.outbox.add(row)
-      const plan = buildBackupRestorePlan(parsed, await readBackupRestoreSnapshot(db, session), {
-        mode: 'merge',
-        conflictStrategy: 'replace-existing',
-        restorePreferences: false,
-        includeUnresolvedEdits: false,
-        copySuffix: '(copy)',
-        draftSuffix: '(draft)',
-      })
+      const prepare = async () =>
+        buildBackupRestorePlan(parsed, await readBackupRestoreSnapshot(db, session), {
+          mode: 'merge',
+          conflictStrategy: 'replace-existing',
+          restorePreferences: false,
+          includeUnresolvedEdits: false,
+          copySuffix: '(copy)',
+          draftSuffix: '(draft)',
+        })
+      const plan = await prepare()
       expect(plan.setlists).toMatchObject([{ id: SETLIST_ID, kind: 'update' }])
       // A valid preview cannot authorize a record whose ownership changed before confirmation.
       await tables.setlists.put(foreign)
@@ -3402,7 +3404,11 @@ describe('sync ownership', () => {
       expect(await tables.setlists.get(SETLIST_ID)).toEqual(stamped)
       expect(await tables.outbox.toArray()).toEqual([{ ...row, seq }])
       await tables.setlists.put({ ...list, name: foreign.name })
-      expect((await restoreBackup({ access, session }, plan)).kind).toBe('ok')
+      // Restoring the owner does not restore the reviewed content, even at the same localRev.
+      expect((await restoreBackup({ access, session }, plan)).kind).toBe('changed')
+      expect((await tables.setlists.get(SETLIST_ID))?.name).toBe(foreign.name)
+      expect(await tables.outbox.toArray()).toEqual([{ ...row, seq }])
+      expect((await restoreBackup({ access, session }, await prepare())).kind).toBe('ok')
       expect((await tables.setlists.get(SETLIST_ID))?.name).toBe(list.name)
       expect(await tables.outbox.count()).toBe(attempts + 1)
       if (attempts > 0) expect(await tables.outbox.get(seq)).toEqual({ ...row, seq })
