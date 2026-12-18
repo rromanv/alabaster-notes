@@ -62,6 +62,7 @@ import {
   type SetlistPrintMode,
 } from '@/print/layout'
 import type { ChartParseCache } from '@/print/prepare'
+import { returnFromMissingSong } from '@/router'
 import { summarizeSetlistDuration } from '@/setlists/duration'
 import { useReadinessStore } from '@/stores/readiness'
 
@@ -410,18 +411,27 @@ const backLocation = computed(() => {
       ? { name: 'setlist', params: { setlistId: setlist.value.id } }
       : { name: 'setlists' }
   }
-  if (song.value === null) return { name: 'library' }
-  const arrId = activeArrangement.value?.id
+  if (songDetail.value?.song === null) return { name: 'library' }
+  const arrId =
+    songDetail.value === undefined ? selectedArrangementId.value : activeArrangement.value?.id
   return {
     name: 'song',
-    params: { songId: song.value.id },
+    params: { songId: songId.value },
     query: arrId ? { arrangement: arrId } : {},
   }
 })
 
-const backLabel = computed(() =>
-  isSetlistRoute.value ? t('print.backToSetlist') : t('print.backToSong'),
-)
+const backLabel = computed(() => {
+  if (isSetlistRoute.value) return t('print.backToSetlist')
+  return backLocation.value.name === 'library' ? t('song.backToLibrary') : t('print.backToSong')
+})
+
+// Intercept only an ordinary activation before RouterLink performs a fresh Library visit.
+function onPrintBack(event: MouseEvent): void {
+  if (event.defaultPrevented || backLocation.value.name !== 'library') return
+  event.preventDefault()
+  returnFromMissingSong(router)
+}
 
 const pageTitle = computed(() => {
   if (!isSetlistRoute.value) {
@@ -710,6 +720,7 @@ async function onPrintNow(): Promise<void> {
             :aria-label="backLabel"
             :class="cn(buttonVariants({ variant: 'ghost' }), 'min-h-11 shrink-0 px-2 sm:px-2.5')"
             data-testid="print-back"
+            @click.capture.left.exact="onPrintBack"
           >
             <ArrowLeft class="size-4" aria-hidden="true" />
             <span class="sm:hidden">{{ t('action.back') }}</span>

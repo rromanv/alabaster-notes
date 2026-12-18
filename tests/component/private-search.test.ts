@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { t } from '@/copy'
 import { libraryTables } from '@/db/records'
+import { currentSearch } from '@/library/private-search'
 import { createStandaloneWebHistory, getSongListOrigin } from '@/router'
 import { createListSafeHistory } from '@/router/library-history'
 
@@ -140,6 +141,54 @@ describe('private searches', () => {
     expect(rows()).toHaveLength(2)
   })
 
+  async function chooseLeaveAction(action: 'action.keepEditing' | 'action.leave') {
+    await app.settle()
+    const buttons = document.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="confirm-dialog"] button',
+    )
+    const button = [...buttons].find((item) => item.textContent.trim() === t(action))
+    if (!button) throw new Error('Missing leave action')
+    button.click()
+    await app.settle()
+  }
+
+  it.each(['clean', 'dirty'])(
+    'does not restore a later search when jumping past the origin to the same ID (%s details)',
+    async (details) => {
+      const detail = `/songs/${songId(1)}`
+      app = await libraryApp(boxes, detail, { history: createListSafeHistory(), shell: true })
+      await app.router.push('/library')
+      await app.settle()
+      await search()
+      await app.wrapper.get('[data-song] a').trigger('click')
+      await vi.waitFor(() => {
+        expect(app.router.currentRoute.value.fullPath).toBe(detail)
+      })
+      await app.router.replace(`${detail}/edit`)
+      await app.settle()
+      if (details === 'dirty') {
+        await app.wrapper.get('#field-title').setValue('Changed folder')
+        app.router.go(-2)
+        await chooseLeaveAction('action.keepEditing')
+        expect(app.router.currentRoute.value.fullPath).toBe(`${detail}/edit`)
+        expect(currentSearch(app.library.session)?.text).toBe('folder48')
+      }
+      app.router.go(-2)
+      if (details === 'dirty') await chooseLeaveAction('action.leave')
+      await vi.waitFor(() => {
+        expect(app.router.currentRoute.value.fullPath).toBe(detail)
+        expect(app.wrapper.find('[data-testid="song-back"]').exists()).toBe(true)
+      })
+      expect(currentSearch(app.library.session)).toBeNull()
+      await app.wrapper.get('[data-testid="song-back"]').trigger('click')
+      await app.settle()
+      expect(input().element.value).toBe('')
+      expect(rows()).toHaveLength(2)
+      expect(document.activeElement).toBe(app.wrapper.get('#library-heading').element)
+      expect(app.wrapper.find('[data-return-highlight]').exists()).toBe(false)
+    },
+  )
+
   it.each(['/settings/catalog-audit', '/library?fav=1'])(
     'keeps the public origin but not a private search after Back and Forward from %s',
     async (origin) => {
@@ -185,14 +234,7 @@ describe('private searches', () => {
     await app.wrapper.get('#field-title').setValue('Changed folder')
     for (const action of ['action.keepEditing', 'action.leave'] as const) {
       app.router.back()
-      await app.settle()
-      const buttons = document.querySelectorAll<HTMLButtonElement>(
-        '[data-testid="confirm-dialog"] button',
-      )
-      const button = [...buttons].find((item) => item.textContent.trim() === t(action))
-      if (!button) throw new Error('Missing leave action')
-      button.click()
-      await app.settle()
+      await chooseLeaveAction(action)
       if (action === 'action.keepEditing') {
         expect(app.wrapper.get<HTMLInputElement>('#field-title').element.value).toBe(
           'Changed folder',

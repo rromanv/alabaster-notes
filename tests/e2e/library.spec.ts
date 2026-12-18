@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import JSZip from 'jszip'
 
 import { format, t } from '../../src/client/copy/en.ts'
@@ -263,6 +263,399 @@ for (const standalone of [false, true]) {
   })
 }
 
+async function seedFolders(page: Page, count = 425, language = 'en'): Promise<void> {
+  await page.evaluate(
+    async ({ libraryId, count, language }) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const open = indexedDB.open(`alabaster-library-${libraryId}`)
+        open.onsuccess = () => {
+          resolve(open.result)
+        }
+        open.onerror = () => {
+          reject(open.error ?? new Error('open'))
+        }
+      })
+      try {
+        const tx = db.transaction(['songs', 'arrangements'], 'readwrite')
+        const base = { libraryId, revision: 1, deletedAt: null }
+        for (let number = 1; number <= count; number++) {
+          const title = `Folder54 ${String(number).padStart(3, '0')}`
+          const id = crypto.randomUUID()
+          tx.objectStore('songs').add({
+            ...base,
+            id,
+            title,
+            titleSort: title.toLowerCase(),
+            updatedAt: 1000 + number,
+            language,
+            isDraft: 1,
+            isArchived: 0,
+            isFavorite: 1,
+          })
+          if (number === 350) {
+            tx.objectStore('arrangements').add({
+              ...base,
+              id: crypto.randomUUID(),
+              songId: id,
+              updatedAt: 1350,
+              name: 'Checklist',
+              source: 'Inspect folders',
+            })
+          }
+        }
+        await new Promise<void>((resolve, reject) => {
+          tx.oncomplete = () => {
+            resolve()
+          }
+          tx.onabort = () => {
+            reject(tx.error ?? new Error('seed'))
+          }
+        })
+      } finally {
+        db.close()
+      }
+    },
+    { libraryId: ALICE_LIBRARY, count, language },
+  )
+}
+
+for (const action of ['remove favorite', 'show last page']) {
+  test(`Library keyboard traversal: ${action} @webkit`, async () => {
+    const page = await enrolledOffline()
+    await seedFolders(page, 101)
+    await page.goto(`${proxy.origin}/library?status=drafts&fav=1&lang=en`)
+    const rows = page.getByTestId('song-row')
+    const summary = page.getByTestId('song-count')
+    const more = page.getByTestId('show-more-songs')
+    await page.getByTestId('library-search').fill('Folder54')
+    await expect(page.getByTestId('song-sort-label')).toHaveText(t('library.sort.relevance'))
+    await expect(summary).toHaveText(format('drafts.count.other', { count: 101 }))
+    await expect(rows).toHaveCount(100)
+
+    const removing = action === 'remove favorite'
+    const index = removing ? 59 : 100
+    const target = removing ? rows.nth(index).locator('button[aria-pressed]') : more
+    const nextId = removing ? await rows.nth(index + 1).getAttribute('data-song') : null
+    if (removing && !nextId) throw new Error('Missing next result')
+    await target.focus()
+    await expect(target).toBeInViewport({ ratio: 1 })
+    await expect(summary).not.toBeInViewport()
+    await page.keyboard.press(removing ? 'Space' : 'Enter')
+    await expect(more).not.toBeAttached()
+    await expect(rows).toHaveCount(removing ? 100 : 101)
+    const row = rows.nth(index)
+    if (nextId) {
+      await expect(summary).toHaveText(format('drafts.count.other', { count: 100 }))
+      await expect(row).toHaveAttribute('data-song', nextId)
+    }
+
+    const title = row.getByRole('link')
+    await expect.soft(title).toBeFocused({ timeout: 3000 })
+    await expect.soft(page.locator(':focus')).toBeInViewport({ ratio: 1, timeout: 3000 })
+    await page.keyboard.press('Tab')
+    const favorite = row.locator('button[aria-pressed]')
+    await expect(favorite).toBeFocused({ timeout: 3000 })
+    await expect(favorite).toBeInViewport({ ratio: 1 })
+  })
+}
+
+for (const standalone of [false, true]) {
+  test(`Library return: deep filtered result, Edit, rotation and peer deletion (${standalone ? 'standalone' : 'browser'}) @webkit`, async () => {
+    session = await launch(profile, { viewport: { width: 390, height: 844 }, touch: true })
+    const { page, context } = session
+    if (standalone)
+      await page.addInitScript(() =>
+        Object.defineProperty(navigator, 'standalone', { value: true }),
+      )
+    await enrollAlice(page, proxy.origin)
+    await context.setOffline(true)
+    await seedFolders(page)
+    const origin = `${proxy.origin}/library?sort=recent&status=drafts&fav=1&lang=en`
+    await page.goto(origin)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const search = page.getByTestId('library-search')
+    const rows = page.getByTestId('song-row')
+    const order = page.getByTestId('song-sort-label')
+    const phrase = 'fOLder54'
+    await search.fill(phrase)
+    await expect(order).toHaveText(t('library.sort.relevance'))
+    await expect(page.getByTestId('song-count')).toHaveText(
+      format('drafts.count.other', { count: 425 }),
+    )
+    await page.getByTestId('filters-trigger').click()
+    await page.locator('#library-sort').selectOption('title')
+    await page.keyboard.press('Escape')
+    await expect(order).toHaveText(t('library.sort.title'))
+    for (const count of [200, 300, 400]) {
+      await page.getByTestId('show-more-songs').click()
+      await expect(rows).toHaveCount(count)
+    }
+    const id = await rows.nth(349).getAttribute('data-song')
+    if (!id) throw new Error('Missing row 350')
+    const row = page.locator(`[data-song="${id}"]`)
+    const link = row.getByRole('link', { name: 'Folder54 350' })
+    const marked = row.locator('[data-return-highlight]')
+    const top = () => row.evaluate((element) => element.getBoundingClientRect().top)
+    const length = await page.evaluate(() => history.length)
+    await link.focus()
+    await row.evaluate((element) => {
+      window.scrollBy(0, element.getBoundingClientRect().top - 208)
+    })
+    const before = await top()
+    expect(Math.abs(before - 208)).toBeLessThanOrEqual(1)
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('song-back')).toBeVisible()
+    if (standalone) await page.getByTestId('song-back').click()
+    else await page.goBack()
+    await expect(link).toBeFocused()
+    await expect(marked).toBeVisible()
+    await expect(marked).toHaveCSS('animation-name', 'none')
+    await expect(marked).toHaveCSS('transition-duration', '0s')
+    await expect(rows).toHaveCount(400)
+    await expect(page).toHaveURL(origin)
+    await expect(search).toHaveValue(phrase)
+    await expect(order).toHaveText(t('library.sort.title'))
+    await expect(marked).toHaveCount(0)
+    expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2)
+    await expect(link).toBeFocused()
+
+    await row.evaluate((element) => {
+      window.scrollBy(0, element.getBoundingClientRect().top - 612)
+    })
+    await link.click()
+    await page.getByTestId('edit-chart').click()
+    await expect(page.getByTestId('chart-editor')).toBeVisible()
+    await page.setViewportSize({ width: 740, height: 360 })
+    await page.getByTestId('editor-done').click()
+    await page.getByTestId('song-back').click()
+    await expect(link).toBeFocused()
+    await expect(rows).toHaveCount(400)
+    await expect(page).toHaveURL(origin)
+    await expect(search).toHaveValue(phrase)
+    await expect(order).toHaveText(t('library.sort.title'))
+    const bar = await page
+      .getByTestId('tab-bar')
+      .evaluate((element) => element.getBoundingClientRect().top)
+    const bounds = await link.evaluate(
+      (element) => element.getBoundingClientRect().toJSON() as { top: number; bottom: number },
+    )
+    expect(bounds.top).toBeGreaterThanOrEqual(3)
+    expect(bounds.bottom).toBeLessThanOrEqual(bar - 3)
+    if (standalone) expect(await page.evaluate(() => history.length)).toBe(length)
+    expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain(phrase)
+
+    await link.click()
+    await expect(page.getByTestId('song-back')).toBeVisible()
+    const peer = await context.newPage()
+    await peer.goto(page.url())
+    await chooseSongAction(peer, t('action.deleteSong'))
+    await peer
+      .getByTestId('confirm-dialog')
+      .getByRole('button', { name: t('action.deleteSong') })
+      .click()
+    await expect(peer).toHaveURL(/\/library/)
+    await page.bringToFront()
+    await expect(page.getByRole('heading', { name: t('song.notFound') })).toBeVisible()
+    if (standalone) await page.getByRole('button', { name: t('song.backToLibrary') }).click()
+    else await page.goBack()
+    await expect(page).toHaveURL(origin)
+    await expect(search).toHaveValue('')
+    await expect(order).toHaveText(t('library.sort.recent'))
+    await expect(page.getByTestId('song-count')).toBeFocused()
+    await expect(page.getByTestId('song-count')).toBeInViewport()
+    await expect(row).toHaveCount(0)
+    await expect(rows).toHaveCount(400)
+    await expect(page.locator('[data-return-highlight]')).toHaveCount(0)
+    await peer.close()
+  })
+}
+
+for (const action of ['keyboard favorite', 'peer with wheel', 'peer without wheel']) {
+  test(`Library return: 500 songs, ${action} @webkit`, async () => {
+    const page = await enrolledOffline()
+    // Isolate exactly 500 results from the enrollment fixtures, without a Favorites filter.
+    await seedFolders(page, 500, 'en-GB')
+    const peer = action === 'keyboard favorite' ? null : await page.context().newPage()
+    for (const tab of peer ? [peer, page] : [page]) {
+      await tab.goto(`${proxy.origin}/library?sort=recent&lang=en-GB`)
+      if (peer) {
+        await tab.getByTestId('library-search').fill('Folder54')
+        await expect(tab.getByTestId('song-sort-label')).toHaveText(t('library.sort.relevance'))
+        await tab.getByTestId('filters-trigger').click()
+        await tab.locator('#library-sort').selectOption('recent')
+        await tab.keyboard.press('Escape')
+      }
+      await expect(tab.getByTestId('song-sort-label')).toHaveText(t('library.sort.recent'))
+      await expect(tab.getByTestId('song-count')).toHaveText(
+        format('library.count.other', { count: 500 }),
+      )
+      for (const count of [200, 300, 400]) {
+        await tab.getByTestId('show-more-songs').click()
+        await expect(tab.getByTestId('song-row')).toHaveCount(count)
+      }
+    }
+    await page.bringToFront()
+    const rows = page.getByTestId('song-row')
+    const id = await rows.nth(349).getAttribute('data-song')
+    if (!id) throw new Error('Missing row 350')
+    const selector = `[data-song="${id}"]`
+    const link = page.locator(selector).getByRole('link')
+    const toggle = (tab: Page) => tab.locator(selector).locator('button[aria-pressed]')
+    if (peer) await expect(toggle(peer)).toBeAttached()
+    await link.focus()
+    await link.evaluate((element) => {
+      element.scrollIntoView({ block: 'center', behavior: 'instant' })
+    })
+    const top = () => link.evaluate((element) => element.getBoundingClientRect().top)
+    const before = await top()
+    await page.keyboard.press('Enter')
+    await page.getByTestId('song-back').click()
+    await expect(link).toBeFocused()
+    await expect(rows).toHaveCount(400)
+    await expect(rows.nth(349)).toHaveAttribute('data-song', id)
+    expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2)
+
+    if (!peer) {
+      await page.keyboard.press('Tab')
+      await expect(toggle(page)).toBeFocused()
+      await page.keyboard.press('Space')
+      await expect(rows.first()).toHaveAttribute('data-song', id)
+      await expect(toggle(page)).toBeFocused()
+      await expect(toggle(page)).toBeInViewport({ ratio: 1, timeout: 3000 })
+      return
+    }
+
+    const trace = action === 'peer with wheel' ? await wheelDuringRead(link, 30) : null
+    await toggle(peer).evaluate((button: HTMLButtonElement) => {
+      button.click()
+    })
+    await expect(rows.first()).toHaveAttribute('data-song', id)
+    await expect(link).toBeFocused()
+    await expect(page.getByTestId('library-search')).toHaveValue('Folder54')
+    if (trace) {
+      await expect(page.locator('[data-return-highlight]')).toHaveCount(0)
+      const state = await trace.evaluate(({ result }) => ({ ...result, scroll: window.scrollY }))
+      expect(state.gesture).toBe(true)
+      expect(state.afterWheel).toBe(state.top + 30)
+      // Browser scroll anchoring may compensate for one row moving above the viewport.
+      expect(Math.abs(state.scroll - state.afterWheel)).toBeLessThan(100)
+
+      // A later independent keyboard edit in the same search still follows its row.
+      const later = rows.nth(349)
+      const laterId = await later.getAttribute('data-song')
+      if (!laterId) throw new Error('Missing later result')
+      const star = page.locator(`[data-song="${laterId}"] button[aria-pressed]`)
+      await star.focus()
+      await page.keyboard.press('Space')
+      await expect(rows.first()).toHaveAttribute('data-song', laterId)
+      await expect(star).toBeFocused()
+      await expect(star).toBeInViewport({ ratio: 1 })
+    } else {
+      await expect(link).toBeInViewport({ ratio: 1 })
+    }
+    await peer.close()
+  })
+}
+
+test('Library return: a peer reorder retains keyboard focus after a wheel gesture @webkit', async () => {
+  const page = await enrolledOffline()
+  const titles = ['Tray54 A', 'Tray54 B', 'Tray54 C']
+  await createTitles(page, titles)
+  const peer = await page.context().newPage()
+  const origin = `${proxy.origin}/library?sort=recent`
+  for (const tab of [peer, page]) {
+    await tab.goto(origin)
+    await expect(tab.getByTestId('song-row').getByRole('link').first()).toHaveText('Tray54 C')
+  }
+  await page.bringToFront()
+  const links = page.getByTestId('song-row').getByRole('link')
+  const title = page.getByRole('link', { name: 'Tray54 A', exact: true })
+  const toggle = peer
+    .getByTestId('song-row')
+    .filter({ hasText: 'Tray54 A' })
+    .locator('button[aria-pressed]')
+  await expect(toggle).toBeAttached()
+  await title.focus()
+  await page.keyboard.press('Enter')
+  await page.getByTestId('song-back').click()
+  await expect(title).toBeFocused()
+  await expect(links.nth(2)).toHaveText('Tray54 A')
+
+  const trace = await wheelDuringRead(title)
+  await toggle.evaluate((button: HTMLButtonElement) => {
+    button.click()
+  })
+  await expect(links.first()).toHaveText('Tray54 A')
+  await expect(links.nth(1)).toHaveText('Tray54 C')
+  await expect(page.locator('[data-return-highlight]')).toHaveCount(0)
+  const state = await trace.evaluate(({ link, result }) => ({
+    ...result,
+    connected: link.isConnected,
+    focused: document.activeElement === link,
+    scroll: window.scrollY,
+  }))
+  expect(state).toMatchObject({
+    gesture: true,
+    removed: true,
+    reinserted: true,
+    connected: true,
+    scroll: state.top,
+  })
+  expect(state.focused).toBe(true)
+  expect(state.focusEvents).toBe(1)
+  await expect(title).toBeFocused()
+  await peer.close()
+})
+
+function wheelDuringRead(title: Locator, distance = 0) {
+  return title.evaluateHandle((link, distance) => {
+    const row = link.closest('[data-song]')
+    if (!row?.parentElement || !row.querySelector('[data-return-highlight]'))
+      throw new Error('Expected the highlighted return row')
+    const result = {
+      gesture: false,
+      removed: false,
+      reinserted: false,
+      focusEvents: 0,
+      top: window.scrollY,
+      afterWheel: window.scrollY,
+    }
+    link.addEventListener('focus', () => {
+      result.focusEvents++
+    })
+    const observer = new MutationObserver((changes) => {
+      for (const change of changes) {
+        if ([...change.removedNodes].includes(row)) result.removed = true
+        if ([...change.addedNodes].includes(row)) result.reinserted = true
+      }
+      if (result.reinserted) observer.disconnect()
+    })
+    observer.observe(row.parentElement, { childList: true })
+
+    // Deliver the gesture inside the real list read, before IndexedDB can finish it.
+    const objectStore = Reflect.get(IDBTransaction.prototype, 'objectStore')
+    IDBTransaction.prototype.objectStore = new Proxy(objectStore, {
+      apply(open, tx: IDBTransaction, args: [string]) {
+        const store = open.apply(tx, args)
+        if (
+          tx.mode === 'readonly' &&
+          store.name === 'songs' &&
+          tx.objectStoreNames.contains('songTags')
+        ) {
+          IDBTransaction.prototype.objectStore = open
+          result.gesture =
+            document.activeElement === link && !!row.querySelector('[data-return-highlight]')
+          link.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: distance || 60 }))
+          if (distance) window.scrollBy({ top: distance, behavior: 'instant' })
+          result.afterWheel = window.scrollY
+        }
+        return store
+      },
+    })
+    return { link, result }
+  }, distance)
+}
+
 test('Private Library search: Forward and confirmed Back from offline details @webkit', async () => {
   const page = await enrolledOffline()
   await createTitles(page, ['Folder48'])
@@ -303,6 +696,7 @@ test('Private Library search: Forward and confirmed Back from offline details @w
   await expect(search).toHaveValue('folder48')
   await expect(label).toHaveText(t('library.sort.title'))
   await expect(row).toBeVisible()
+  await expect(row).toBeFocused()
 })
 
 test('Library search: offline ordering, reload and browse restoration in both languages @webkit', async () => {

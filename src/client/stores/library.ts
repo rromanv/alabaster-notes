@@ -83,7 +83,7 @@ export const useLibraryStore = defineStore('library', () => {
   let unsubscribeHandle: (() => void) | undefined
   let generation = 0
   let indexing: IndexJob | null = null
-  let listProgress: ReturnType<typeof watchIndexProgress> | null = null
+  const listProgress = shallowRef<ReturnType<typeof watchIndexProgress> | null>(null)
 
   function connect(next: LibraryAccess): void {
     access = next
@@ -108,8 +108,8 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   function stopListWatch(): void {
-    listProgress?.stop()
-    listProgress = null
+    listProgress.value?.stop()
+    listProgress.value = null
   }
 
   function invalidateLists(): void {
@@ -158,9 +158,9 @@ export const useLibraryStore = defineStore('library', () => {
           stopListWatch()
           listsCurrent.value = false
           const pending = watchIndexProgress(() => {
-            if (listProgress === pending && observedHandle?.db === db) onError()
+            if (listProgress.value === pending && observedHandle?.db === db) onError()
           })
-          listProgress = pending
+          listProgress.value = pending
           try {
             return await readListSnapshot(db, next)
           } catch {
@@ -562,6 +562,8 @@ export const useLibraryStore = defineStore('library', () => {
   return {
     session,
     lists,
+    listsCurrent: computed(() => listsCurrent.value),
+    listReadPending: computed(() => listProgress.value !== null),
     syncSummary,
     indexState,
     indexReady,

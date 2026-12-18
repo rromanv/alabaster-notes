@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Check, LibraryBig, NotebookPen, Search, SlidersHorizontal, Star, X } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import EmptyState from '@/components/EmptyState.vue'
 import LiveRegion from '@/components/LiveRegion.vue'
@@ -24,9 +24,11 @@ import {
   STATUSES,
   writeQuery,
   type ListQuery,
+  type ListSong,
 } from '@/library/filters'
 import { failureKey, languageName } from '@/library/messages'
 import { applySearch, currentSearch, forgetSearch, searchReset } from '@/library/private-search'
+import { useListReturn, visibleBottom } from '@/library/use-list-return'
 import { useOwnerSession } from '@/library/use-owner'
 import { usePreference } from '@/library/use-preference'
 import { cn } from '@/lib/utils'
@@ -46,7 +48,6 @@ import SongRow from './SongRow.vue'
  * Search, Favorites quick toggle, and portaled Filters Popover live on one compact row;
  * rows support touch swipe actions and multi-select atomic bulk management.
  */
-const PAGE = 100
 const LARGE_DELETE_THRESHOLD = 25
 const library = useLibraryStore()
 const readiness = useReadinessStore()
@@ -112,7 +113,6 @@ watch(
   },
   { flush: 'sync' },
 )
-onBeforeRouteLeave(clearTyping)
 onBeforeUnmount(clearTyping)
 
 const filtersOpen = ref(false)
@@ -227,11 +227,23 @@ function clearFilters(): void {
 
 const sortLabel = computed(() => t(`library.sort.${sort.value}`))
 
-const limit = ref(PAGE)
-watch(query, () => {
-  limit.value = PAGE
-  openSwipeId.value = null
+const listEl = ref<HTMLElement | null>(null)
+const songCountEl = ref<HTMLElement | null>(null)
+const { limit, showMore, highlight, restoring, skipScroll } = useListReturn({
+  results,
+  query,
+  searching,
+  fallbackFocusTarget,
+  rowLinkTarget,
+  clearTyping,
+  clearReturnedSearch() {
+    // Don't replace a focused input or discard text still in its debounce window.
+    if (typing !== undefined || search.value !== query.value.q) return
+    search.value = ''
+    commitSearch()
+  },
 })
+watch(query, () => (openSwipeId.value = null))
 const shown = computed(() => results.value.slice(0, limit.value))
 
 const countLine = computed(() => {
@@ -291,52 +303,125 @@ function retrySearch(): void {
 
 // Single-row favorite & status announcements ---------------------------------------------------
 
-const songCountEl = ref<HTMLElement | null>(null)
 const failure = ref<string | null>(null)
 const confirmationChanged = Symbol('confirmationChanged')
 const statusMessage = ref<string | typeof confirmationChanged | null>(null)
 const bulkBusy = ref(false)
 
-// Fixed and sticky bars can cover a row even when it intersects the viewport. Measure
-// their actual edges: the controls can wrap and the tab bar is hidden on wider screens.
-function visibleBottom(rect: DOMRect): number {
-  let bottom = window.innerHeight
-  for (const bar of document.querySelectorAll(
-    '[data-testid="bulk-action-bar"], [data-testid="tab-bar"]',
-  )) {
-    const bounds = bar.getBoundingClientRect()
-    if (bounds.bottom > 0 && bounds.left < rect.right && bounds.right > rect.left) {
-      bottom = Math.min(bottom, bounds.top)
-    }
-  }
-  return bottom
+// Only an explicit keyboard action should advance through the list. A live removal
+// of the same control (including after canceling a return) still uses the summary.
+let traversal: { control: HTMLElement; favoriteId: string | null; events: AbortController } | null =
+  null
+
+function cancelTraversal(): void {
+  traversal?.events.abort()
+  traversal = null
 }
 
-// Moving a keyed row can blur its control or leave it focused outside the viewport.
-watch(shown, async () => {
-  const control = document.activeElement
-  if (!searching.value || !(control instanceof HTMLElement) || !control.closest('[data-song]'))
-    return
-  const before = control.getBoundingClientRect()
-  const wasVisible = before.bottom > 0 && before.top < visibleBottom(before)
-  await nextTick()
-  if (!mounted.value) return
-  if (document.activeElement === document.body) {
-    if (!control.isConnected) {
-      fallbackFocusTarget()?.focus()
+function advanceFrom(control: HTMLElement, favoriteId: string | null): void {
+  cancelTraversal()
+  const events = new AbortController()
+  traversal = { control, favoriteId, events }
+  // The live read can lag behind the gesture. Yield even to events outside this list.
+  for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'focusout', 'pagehide']) {
+    window.addEventListener(type, cancelTraversal, { capture: true, signal: events.signal })
+  }
+}
+onBeforeUnmount(cancelTraversal)
+watch([query, searchReset, () => library.session, router.currentRoute], cancelTraversal, {
+  flush: 'sync',
+})
+
+function onShowMore(event: MouseEvent): void {
+  const control = event.currentTarget
+  if (event.detail === 0 && control instanceof HTMLElement && control === document.activeElement)
+    advanceFrom(control, null)
+  showMore()
+}
+
+function takeNextTitle(control: HTMLElement, rows: ListSong[], previous: ListSong[]) {
+  if (!traversal || traversal.control !== control || rows === previous) return
+  const { favoriteId } = traversal
+  // Index updates can precede the live read that actually removes the favorite.
+  if (favoriteId !== null) {
+    const retained = rows.find((song) => song.id === favoriteId)
+    if (retained) {
+      if (retained.isFavorite !== previous.find((song) => song.id === favoriteId)?.isFavorite)
+        cancelTraversal()
       return
     }
-    control.focus({ preventScroll: true })
   }
-  if (document.activeElement !== control || !wasVisible) return
+  cancelTraversal()
+  if (favoriteId === null) return rows[previous.length]
+  const index = previous.findIndex((song) => song.id === favoriteId)
+  return rows[Math.min(index, rows.length - 1)]
+}
+
+// The return owns focus until canceled. Otherwise protect just the control focused
+// immediately before this render, including when clearing search removes the toolbar.
+watch(
+  [shown, () => library.indexState, router.currentRoute, () => library.session, searchReset],
+  async ([rows, , entry, session, reset], [previous, , oldEntry, owner, oldReset]) => {
+    if (restoring.value || entry !== oldEntry || session !== owner || reset !== oldReset) return
+    const list = listEl.value
+    const control = document.activeElement
+    if (!list || !(control instanceof HTMLElement) || !list.contains(control)) return
+    const keyboardFavorite = traversal?.control === control && traversal.favoriteId !== null
+    const nextTitle = takeNextTitle(control, rows, previous)
+    const before =
+      rows !== previous &&
+      (keyboardFavorite || (searching.value && !skipScroll(control))) &&
+      control.closest('[data-song]')
+        ? control.getBoundingClientRect()
+        : null
+    const wasVisible = before && before.bottom > 0 && before.top < visibleBottom(before)
+    await nextTick()
+    if (
+      !mounted.value ||
+      entry !== router.currentRoute.value ||
+      session !== library.session ||
+      reset !== searchReset.value ||
+      !list.isConnected ||
+      readiness.resuming ||
+      unavailable(list)
+    )
+      return
+    if (
+      nextTitle &&
+      (document.activeElement === control || document.activeElement === document.body)
+    ) {
+      const link = rowLinkTarget(nextTitle.id)
+      if (link && !unavailable(link)) {
+        link.focus({ preventScroll: true })
+        if (document.activeElement === link) keepControlVisible(link)
+      }
+    }
+    if (document.activeElement === document.body) {
+      // Moving a keyed row can blur its control without disconnecting it.
+      if (list.contains(control) && !unavailable(control)) control.focus({ preventScroll: true })
+      if (document.activeElement === document.body)
+        fallbackFocusTarget()?.focus({ preventScroll: true })
+    }
+    if (document.activeElement === control && wasVisible) keepControlVisible(control, before)
+  },
+)
+
+function unavailable(element: HTMLElement): boolean {
+  return (
+    !!element.closest(':disabled, [hidden], [aria-disabled="true"], [aria-hidden="true"]') ||
+    element.closest<HTMLElement>('[inert]')?.inert === true
+  )
+}
+
+function keepControlVisible(control: HTMLElement, before?: DOMRect): void {
   const after = control.getBoundingClientRect()
-  if (after.top === before.top) return
+  if (!after.height || after.top === before?.top) return
   // Scroll only the distance needed to clear the bar, including the focus outline and offset.
   const ring = 4
   const overflow = after.bottom + ring - visibleBottom(after)
   const delta = after.top < ring ? Math.floor(after.top - ring) : Math.ceil(Math.max(0, overflow))
   if (delta !== 0) window.scrollBy({ top: delta, behavior: 'instant' })
-})
+}
 
 async function onFavorite(songId: string, value: boolean): Promise<void> {
   const deps = owner.deps()
@@ -344,7 +429,17 @@ async function onFavorite(songId: string, value: boolean): Promise<void> {
     failure.value = t(failureKey('stale'))
     return
   }
+  const control = document.activeElement
+  if (
+    ((!value && query.value.favorites) || (!searching.value && sort.value === 'recent')) &&
+    control instanceof HTMLElement &&
+    control.matches('button[aria-pressed]:focus-visible') &&
+    control.closest<HTMLElement>('[data-song]')?.dataset.song === songId
+  ) {
+    advanceFrom(control, songId)
+  }
   const result = await setFlag(deps, songId, 'isFavorite', value)
+  if (result.kind !== 'ok' && traversal?.control === control) cancelTraversal()
   failure.value = result.kind === 'ok' ? null : t(failureKey(result.kind))
 }
 
@@ -361,7 +456,7 @@ function fallbackFocusTarget(preferHeading = false): HTMLElement | null {
 
 function rowLinkTarget(songId: string | null): HTMLElement | null {
   if (songId === null) return null
-  return document.querySelector<HTMLElement>(`[data-song="${songId}"] a`)
+  return document.querySelector<HTMLElement>(`[data-song="${CSS.escape(songId)}"] a`)
 }
 
 let restoreToHeadingOnEmpty = false
@@ -779,7 +874,11 @@ function clearSearch(): void {
 </script>
 
 <template>
-  <div :class="cn('flex flex-col gap-3', selecting && 'pb-44 md:pb-4')" data-testid="song-list">
+  <div
+    ref="listEl"
+    :class="cn('flex flex-col gap-3', selecting && 'pb-44 md:pb-4')"
+    data-testid="song-list"
+  >
     <LiveRegion
       role="alert"
       :text="
@@ -1132,6 +1231,7 @@ function clearSearch(): void {
           v-for="song in shown"
           :key="song.id"
           :song="song"
+          :highlight="highlight === song.id"
           :alternate-title="library.songsById.get(song.id)?.alternateTitle ?? null"
           :summary="library.summaryOf(song.id)"
           :tags="library.labelsOf(song.id)"
@@ -1156,7 +1256,7 @@ function clearSearch(): void {
         variant="outline"
         class="self-center"
         data-testid="show-more-songs"
-        @click="limit += PAGE"
+        @click="onShowMore"
       >
         {{ t('library.showMore') }}
       </Button>
