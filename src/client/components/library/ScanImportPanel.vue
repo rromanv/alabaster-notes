@@ -19,6 +19,7 @@ import SegmentRecovery from '@/components/library/SegmentRecovery.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { currentLocale, format, formatNumber, t, type CopyKey } from '@/copy'
@@ -85,6 +86,7 @@ const intakeErrors = ref<string[]>([])
 const bannerError = ref<string | null>(null)
 const selectedLang = ref<ScanLanguageChoice>(currentLocale.value === 'es' ? 'spa' : 'eng')
 const selectedMode = ref<ScanMode>('local')
+const combineImages = ref(false)
 const batch = shallowRef<{ controller: AbortController; developmentOptIn: boolean } | null>(null)
 const processing = computed(() => batch.value !== null)
 const classification = shallowRef<FileSelection | null>(null)
@@ -314,6 +316,7 @@ function releaseItem(id: string): void {
     const item = queue[idx]
     if (item !== undefined) {
       item.file = null
+      item.files = []
       item.previewPages = []
     }
     queue.splice(idx, 1)
@@ -351,6 +354,7 @@ function cancelAndReleaseAll(): void {
   reviewId.value = null
   for (const item of queue) {
     item.file = null
+    item.files = []
     item.previewPages = []
   }
   queue.splice(0)
@@ -618,6 +622,7 @@ async function processPending(
         }
         // Release raw input File handle once temporary preview & text exist (IMP-07).
         item.file = null
+        item.files = []
         item.status = 'ready'
         item.sourceKind = outcome.sourceKind
         item.pageCount = outcome.pageCount
@@ -632,6 +637,7 @@ async function processPending(
         const item = queue.find((entry) => entry.id === id)
         if (item !== undefined) {
           item.file = null
+          item.files = []
           item.status = 'failed'
           item.errorReason = reason
           item.errorPages = pages ?? null
@@ -712,9 +718,14 @@ async function classifyFiles(
   }
 
   let overflowed = false
+  const shouldCombine = combineImages.value
+  const combinedImages: File[] = []
+  let combinedInsertAt = -1
+  let totalValidImages = 0
 
   for (const file of picked) {
-    if (added.length >= remaining) {
+    const slotsUsed = added.length + (combinedImages.length > 0 ? 1 : 0)
+    if (!shouldCombine && slotsUsed >= remaining) {
       overflowed = true
       break
     }
@@ -738,12 +749,30 @@ async function classifyFiles(
       )
       continue
     }
+    if (shouldCombine && check.kind === 'image') {
+      if (combinedImages.length === 0 && slotsUsed >= remaining) {
+        overflowed = true
+        continue
+      }
+      totalValidImages += 1
+      if (combinedImages.length < MAX_PDF_PAGES) {
+        if (combinedInsertAt === -1) combinedInsertAt = queue.length
+        combinedImages.push(file)
+      }
+      continue
+    }
+    const currentSlots = added.length + (combinedImages.length > 0 ? 1 : 0)
+    if (currentSlots >= remaining) {
+      overflowed = true
+      continue
+    }
     const id = `scan-${++nextScanId}`
     queue.push({
       id,
       name: file.name,
       kind: check.kind,
       file,
+      files: [],
       status: 'queued',
       sourceKind: null,
       pageCount: 0,
@@ -759,6 +788,44 @@ async function classifyFiles(
     added.push(id)
   }
 
+  if (combinedImages.length > 0) {
+    const first = combinedImages[0]
+    if (first !== undefined) {
+      const id = `scan-${++nextScanId}`
+      const isMulti = combinedImages.length >= 2
+      const entry: ScanQueueItem = {
+        id,
+        name: first.name,
+        kind: 'image',
+        file: first,
+        files: isMulti ? [...combinedImages] : [],
+        status: 'queued',
+        sourceKind: null,
+        pageCount: isMulti ? combinedImages.length : 0,
+        currentPage: 0,
+        review: startReview(),
+        editedByUser: false,
+        uncertainTokens: [],
+        previewPages: [],
+        errorReason: null,
+        errorPages: null,
+        usedFallback: false,
+      }
+      const insertIdx =
+        combinedInsertAt >= 0 && combinedInsertAt <= queue.length ? combinedInsertAt : queue.length
+      queue.splice(insertIdx, 0, entry)
+      added.push(id)
+    }
+  }
+
+  if (totalValidImages > MAX_PDF_PAGES) {
+    errors.push(
+      format('import.scan.error.tooManyPages', {
+        pages: totalValidImages,
+        max: MAX_PDF_PAGES,
+      }),
+    )
+  }
   if (overflowed) {
     errors.push(format('import.scan.error.tooMany', { max: MAX_SCAN_BATCH_FILES }))
   }
@@ -888,6 +955,12 @@ function itemStatusLine(item: ScanQueueItem): string {
       })
     }
     const count = item.uncertainTokens.length
+    if (item.pageCount > 1) {
+      if (count === 0) return format('import.scan.status.readyPages', { count: item.pageCount })
+      return count === 1
+        ? format('import.scan.status.readyPagesCheck.one', { pages: item.pageCount })
+        : format('import.scan.status.readyPagesCheck.other', { pages: item.pageCount, count })
+    }
     if (count === 0) return t('import.scan.status.ready')
     return count === 1
       ? t('import.scan.status.readyCheck.one')
@@ -1000,6 +1073,24 @@ defineExpose({
             : t('import.scan.mode.localHint')
         }}
       </p>
+      <div class="flex flex-col gap-1 pt-1">
+        <label class="inline-flex min-h-11 w-fit cursor-pointer items-center gap-2.5 text-sm">
+          <Checkbox
+            v-model="combineImages"
+            :disabled="busy"
+            aria-describedby="scan-combine-images-hint"
+            data-testid="scan-combine-images"
+          />
+          <span>{{ t('import.scan.combineImages.label') }}</span>
+        </label>
+        <p
+          id="scan-combine-images-hint"
+          class="text-xs text-muted-foreground"
+          data-testid="scan-combine-images-hint"
+        >
+          {{ t('import.scan.combineImages.hint') }}
+        </p>
+      </div>
     </div>
 
     <!-- Scan language selector & truthful offline language pack status -->

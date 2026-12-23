@@ -1872,8 +1872,15 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.status.reading': 'Leyendo página {current} de {total}…',
   'import.scan.status.converting': 'Convirtiendo…',
   'import.scan.status.ready': 'Listo para revisar',
+  'import.scan.status.readyPages': 'Listo · {count} páginas',
   'import.scan.status.readyCheck.one': 'Listo · 1 detalle por revisar',
   'import.scan.status.readyCheck.other': 'Listo · {count} detalles por revisar',
+  'import.scan.status.readyPagesCheck.one': 'Listo · {pages} páginas · 1 detalle por revisar',
+  'import.scan.status.readyPagesCheck.other':
+    'Listo · {pages} páginas · {count} detalles por revisar',
+  'import.scan.combineImages.label': 'Combinar imágenes seleccionadas en una canción',
+  'import.scan.combineImages.hint':
+    'Trata varias fotos o capturas elegidas juntas como páginas de una sola canción en orden. Los PDF se mantienen separados.',
   'import.scan.source.pdfText': 'Texto del PDF',
   'import.scan.source.image': 'Leído de la imagen',
   'import.scan.source.mixed': 'Texto de PDF e imagen',

@@ -19,6 +19,7 @@ import type { TempAssetRegistry } from './temp-registry'
 import {
   MAX_SCAN_FILE_BYTES,
   ScanExtractionError,
+  type PositionedPage,
   type ScanErrorReason,
   type ScanInputKind,
   type ScanMode,
@@ -109,6 +110,8 @@ export interface ProcessScanInput {
   readonly id: string
   readonly kind: ScanInputKind
   readonly file: File | null
+  /** Optional ordered image pages when multiple images are combined into one song. */
+  readonly files?: readonly File[]
 }
 
 export interface ProcessScanOutcome {
@@ -161,9 +164,9 @@ export function runScanBatch(
   return job
 }
 
-function alignMixedPdfSegments(segments: readonly PdfPageSegment[]): string {
+function alignMixedSegments(segments: readonly PdfPageSegment[]): string {
   const parts: string[] = []
-  let positionedRun: Parameters<typeof alignPagesToChordPro>[0][number][] = []
+  let positionedRun: PositionedPage[] = []
   const flushPositioned = (): void => {
     if (positionedRun.length === 0) return
     const aligned = alignPagesToChordPro(positionedRun)
@@ -276,7 +279,7 @@ async function processBatch(
           })
           checkAbort(options.signal)
           if (extracted.segments !== undefined) {
-            const source = alignMixedPdfSegments(extracted.segments)
+            const source = alignMixedSegments(extracted.segments)
             if (source === '') {
               options.registry.revokeItem(item.id)
               options.onItemError?.(item.id, 'pdfEmpty')
@@ -307,45 +310,59 @@ async function processBatch(
             ...(extracted.usedFallback ? { usedFallback: true } : {}),
           })
         } else if (mode === 'smart') {
-          await beforeSmartPage()
-          options.onItemPage?.(item.id, 1, 1)
-          const { preview, blob } = await prepareImageForSmartScan(item.file, {
-            itemId: item.id,
-            registry: options.registry,
-            signal: options.signal,
-            beforeScan: beforeSmartPage,
-          })
-          const smart = await recognizeSmart(blob, 1)
-          checkAbort(options.signal)
-          if (smart.ok) {
-            const source = smart.source.trim()
-            if (source === '') {
-              options.registry.revokeItem(item.id)
-              options.onItemError?.(item.id, 'empty')
-              continue
-            }
-            options.onItemDone?.(item.id, {
-              source,
-              uncertainTokens: [],
-              previewPages: [preview],
-              sourceKind: 'ai',
-              pageCount: 1,
-            })
-            continue
-          }
-          if (smart.kind === 'aborted') throw new ScanExtractionError('cancelled')
-          if (canFallbackToLocalOcr(smart.kind) && (await canFallbackLocal())) {
-            // Release Smart Scan preview and run normalized on-device OCR fallback.
-            options.registry.revokeItem(item.id)
-            const local = await prepareImage(item.file, {
+          const imageFiles =
+            item.files !== undefined && item.files.length > 0 ? item.files : [item.file]
+          const totalPages = imageFiles.length
+          const previewPages: ScanPreviewPage[] = []
+          const segments: PdfPageSegment[] = []
+          const ocrPages: PositionedPage[] = []
+          let aiCount = 0
+          let usedFallback = false
+
+          for (let pageIdx = 0; pageIdx < totalPages; pageIdx += 1) {
+            const file = imageFiles[pageIdx]
+            if (file === undefined) continue
+            const pageNumber = pageIdx + 1
+            await beforeSmartPage()
+            options.onItemPage?.(item.id, pageNumber, totalPages)
+            const { preview, blob } = await prepareImageForSmartScan(file, {
               itemId: item.id,
               registry: options.registry,
               signal: options.signal,
-              beforeScan,
+              beforeScan: beforeSmartPage,
+              pageNumber,
             })
-            const page = await recognize(local.blob, 1, local.width, local.height)
+            if (preview !== null) previewPages.push(preview)
+            const smart = await recognizeSmart(blob, pageNumber)
             checkAbort(options.signal)
-            const aligned = alignPagesToChordPro([page])
+            if (smart.ok) {
+              aiCount += 1
+              segments.push({ kind: 'ai', source: smart.source, pageNumber })
+              continue
+            }
+            if (smart.kind === 'aborted') throw new ScanExtractionError('cancelled')
+            if (canFallbackToLocalOcr(smart.kind) && (await canFallbackLocal())) {
+              // Keep existing page previews (including this page's RGB preview) intact on fallback.
+              const local = await prepareImage(file, {
+                itemId: item.id,
+                registry: options.registry,
+                signal: options.signal,
+                beforeScan,
+                pageNumber,
+                skipPreview: true,
+              })
+              const page = await recognize(local.blob, pageNumber, local.width, local.height)
+              checkAbort(options.signal)
+              ocrPages.push(page)
+              segments.push({ kind: 'positioned', page })
+              usedFallback = true
+              continue
+            }
+            throw new ScanExtractionError(scanErrorForSmartOutcome(smart.kind))
+          }
+
+          if (aiCount === 0) {
+            const aligned = alignPagesToChordPro(ocrPages)
             if (aligned.source === '') {
               options.registry.revokeItem(item.id)
               options.onItemError?.(item.id, 'empty')
@@ -354,27 +371,57 @@ async function processBatch(
             options.onItemDone?.(item.id, {
               source: aligned.source,
               uncertainTokens: aligned.uncertainTokens,
-              previewPages: [local.preview],
+              previewPages,
               sourceKind: 'ocr',
-              pageCount: 1,
+              pageCount: totalPages,
               usedFallback: true,
             })
             continue
           }
-          throw new ScanExtractionError(scanErrorForSmartOutcome(smart.kind))
+
+          const source = alignMixedSegments(segments)
+          if (source === '') {
+            options.registry.revokeItem(item.id)
+            options.onItemError?.(item.id, 'empty')
+            continue
+          }
+          const sourceKind: ScanSourceKind = aiCount === totalPages ? 'ai' : 'mixed'
+          options.onItemDone?.(item.id, {
+            source,
+            uncertainTokens: [],
+            previewPages,
+            sourceKind,
+            pageCount: totalPages,
+            ...(usedFallback ? { usedFallback: true } : {}),
+          })
         } else {
           // Image / camera capture: confirm opt-in OCR assets before decoding/running Tesseract.
           await beforeScan()
-          options.onItemPage?.(item.id, 1, 1)
-          const { preview, blob, width, height } = await prepareImage(item.file, {
-            itemId: item.id,
-            registry: options.registry,
-            signal: options.signal,
-            beforeScan,
-          })
-          const page = await recognize(blob, 1, width, height)
-          checkAbort(options.signal)
-          const aligned = alignPagesToChordPro([page])
+          const imageFiles =
+            item.files !== undefined && item.files.length > 0 ? item.files : [item.file]
+          const totalPages = imageFiles.length
+          const previewPages: ScanPreviewPage[] = []
+          const pages: PositionedPage[] = []
+
+          for (let pageIdx = 0; pageIdx < totalPages; pageIdx += 1) {
+            const file = imageFiles[pageIdx]
+            if (file === undefined) continue
+            const pageNumber = pageIdx + 1
+            options.onItemPage?.(item.id, pageNumber, totalPages)
+            const { preview, blob, width, height } = await prepareImage(file, {
+              itemId: item.id,
+              registry: options.registry,
+              signal: options.signal,
+              beforeScan,
+              pageNumber,
+            })
+            const page = await recognize(blob, pageNumber, width, height)
+            checkAbort(options.signal)
+            if (preview !== null) previewPages.push(preview)
+            pages.push(page)
+          }
+
+          const aligned = alignPagesToChordPro(pages)
           if (aligned.source === '') {
             options.registry.revokeItem(item.id)
             options.onItemError?.(item.id, 'empty')
@@ -383,9 +430,9 @@ async function processBatch(
           options.onItemDone?.(item.id, {
             source: aligned.source,
             uncertainTokens: aligned.uncertainTokens,
-            previewPages: [preview],
+            previewPages,
             sourceKind: 'ocr',
-            pageCount: 1,
+            pageCount: totalPages,
           })
         }
       } catch (error: unknown) {

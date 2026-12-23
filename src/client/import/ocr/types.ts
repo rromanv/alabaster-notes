@@ -106,6 +106,8 @@ export interface ScanQueueItem {
   readonly kind: ScanInputKind
   /** Temporary File reference; nulled immediately on accept, discard, cancel, or unmount. */
   file: File | null
+  /** Optional ordered pages when multiple images are combined into one song. Cleared with `file`. */
+  files?: File[]
   status: ScanQueueStatus
   sourceKind: ScanSourceKind | null
   pageCount: number

@@ -274,4 +274,227 @@ describe('runScanBatch Smart Scan mode & graceful fallback', () => {
       registry.revokeAll()
     }
   })
+
+  it('combines multiple images in smart mode, sends sequential pageNumbers, deduplicates metadata, and returns all previews', async () => {
+    const registry = new TempAssetRegistry()
+    const onItemDone = vi.fn()
+    const onItemPage = vi.fn()
+    const page2 = new File(
+      [new Uint8Array([255, 216, 255, 192, 0, 11, 8, 0, 2, 0, 2, 1, 1, 17, 0])],
+      'page-2.jpg',
+      { type: 'image/jpeg' },
+    )
+    const smartScanExtractor = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        source: [
+          '{title: Combined Song}',
+          '{key: G}',
+          '{capo: 2}',
+          '{start_of_verse: Verse 1}',
+          '[G]First page line',
+          '{end_of_verse}',
+        ].join('\n'),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        source: [
+          '{title: Combined Song}',
+          '{key: G}',
+          '{capo: 2}',
+          '{start_of_chorus: Chorus}',
+          '[C]Second page line',
+          '{end_of_chorus}',
+        ].join('\n'),
+      })
+
+    try {
+      await runScanBatch(
+        [{ id: 'm1', kind: 'image', file: imageFile, files: [imageFile, page2] }],
+        {
+          lang: 'eng',
+          mode: 'smart',
+          registry,
+          ensureOcrReady: () => Promise.resolve(false),
+          canScan: () => Promise.resolve(true),
+          smartScanExtractor,
+          onItemPage,
+          onItemDone,
+        },
+      )
+
+      expect(onItemPage.mock.calls).toEqual([
+        ['m1', 1, 2],
+        ['m1', 2, 2],
+      ])
+      expect(smartScanExtractor.mock.calls[0]?.[1]).toBe(1)
+      expect(smartScanExtractor.mock.calls[1]?.[1]).toBe(2)
+      expect(onItemDone).toHaveBeenCalledOnce()
+      const outcome = onItemDone.mock.calls[0]?.[1] as {
+        source: string
+        sourceKind: string
+        pageCount: number
+        previewPages: { pageNumber: number }[]
+      }
+      expect(outcome.sourceKind).toBe('ai')
+      expect(outcome.pageCount).toBe(2)
+      expect(outcome.previewPages.map((p) => p.pageNumber)).toEqual([1, 2])
+      expect(outcome.source).toBe(
+        [
+          '{title: Combined Song}',
+          '{key: G}',
+          '{capo: 2}',
+          '{start_of_verse: Verse 1}',
+          '[G]First page line',
+          '{end_of_verse}',
+          '',
+          '{start_of_chorus: Chorus}',
+          '[C]Second page line',
+          '{end_of_chorus}',
+        ].join('\n'),
+      )
+    } finally {
+      registry.revokeAll()
+    }
+  })
+
+  it('preserves page 1 preview and text when page 2 falls back to local OCR in smart mode', async () => {
+    const registry = new TempAssetRegistry()
+    const onItemDone = vi.fn()
+    const page2 = new File(
+      [new Uint8Array([255, 216, 255, 192, 0, 11, 8, 0, 2, 0, 2, 1, 1, 17, 0])],
+      'page-2.jpg',
+      { type: 'image/jpeg' },
+    )
+    const smartScanExtractor = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        source: '{title: Hybrid Song}\n[G]Smart page one',
+      })
+      .mockResolvedValueOnce({ ok: false, kind: 'retry' })
+
+    try {
+      await runScanBatch(
+        [{ id: 'm2', kind: 'image', file: imageFile, files: [imageFile, page2] }],
+        {
+          lang: 'eng',
+          mode: 'smart',
+          registry,
+          ensureOcrReady: () => Promise.resolve(true),
+          canScan: () => Promise.resolve(true),
+          isLocalFallbackReady: () => Promise.resolve(true),
+          smartScanExtractor,
+          onItemDone,
+        },
+      )
+
+      expect(mocks.createWorker).toHaveBeenCalledOnce()
+      expect(onItemDone).toHaveBeenCalledOnce()
+      const outcome = onItemDone.mock.calls[0]?.[1] as {
+        source: string
+        sourceKind: string
+        pageCount: number
+        usedFallback?: boolean
+        previewPages: { pageNumber: number }[]
+      }
+      expect(outcome.sourceKind).toBe('mixed')
+      expect(outcome.usedFallback).toBe(true)
+      expect(outcome.pageCount).toBe(2)
+      expect(outcome.previewPages.map((p) => p.pageNumber)).toEqual([1, 2])
+      expect(outcome.source).toContain('[G]Smart page one')
+      expect(outcome.source).toContain('Fallback')
+    } finally {
+      registry.revokeAll()
+    }
+  })
+
+  it('processes combined images sequentially in local OCR mode with per-page previews and uncertainTokens', async () => {
+    const registry = new TempAssetRegistry()
+    const onItemDone = vi.fn()
+    const onItemPage = vi.fn()
+    const page2 = new File(
+      [new Uint8Array([255, 216, 255, 192, 0, 11, 8, 0, 2, 0, 2, 1, 1, 17, 0])],
+      'page-2.jpg',
+      { type: 'image/jpeg' },
+    )
+    recognize
+      .mockResolvedValueOnce({
+        data: {
+          blocks: [
+            {
+              paragraphs: [
+                {
+                  lines: [
+                    {
+                      words: [
+                        { text: 'PageOne', confidence: 40, bbox: { x0: 0, y0: 0, x1: 60, y1: 16 } },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          blocks: [
+            {
+              paragraphs: [
+                {
+                  lines: [
+                    {
+                      words: [
+                        { text: 'PageTwo', confidence: 35, bbox: { x0: 0, y0: 0, x1: 60, y1: 16 } },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      })
+
+    try {
+      await runScanBatch(
+        [{ id: 'm3', kind: 'image', file: imageFile, files: [imageFile, page2] }],
+        {
+          lang: 'eng',
+          mode: 'local',
+          registry,
+          ensureOcrReady: () => Promise.resolve(true),
+          canScan: () => Promise.resolve(true),
+          onItemPage,
+          onItemDone,
+        },
+      )
+
+      expect(onItemPage.mock.calls).toEqual([
+        ['m3', 1, 2],
+        ['m3', 2, 2],
+      ])
+      expect(recognize).toHaveBeenCalledTimes(2)
+      const outcome = onItemDone.mock.calls[0]?.[1] as {
+        source: string
+        sourceKind: string
+        pageCount: number
+        previewPages: { pageNumber: number }[]
+        uncertainTokens: { page: number; token: string }[]
+      }
+      expect(outcome.sourceKind).toBe('ocr')
+      expect(outcome.pageCount).toBe(2)
+      expect(outcome.previewPages.map((p) => p.pageNumber)).toEqual([1, 2])
+      expect(outcome.source).toBe('PageOne\n\nPageTwo')
+      expect(outcome.uncertainTokens.map((u) => [u.page, u.token])).toEqual([
+        [1, 'PageOne'],
+        [2, 'PageTwo'],
+      ])
+    } finally {
+      registry.revokeAll()
+    }
+  })
 })

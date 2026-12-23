@@ -19,6 +19,13 @@ export interface RasterOptions {
   readonly beforeScan: () => Promise<void>
 }
 
+export interface PrepareImageOptions extends RasterOptions {
+  /** 1-based page number recorded on the temporary preview (defaults to 1). */
+  readonly pageNumber?: number
+  /** Skip registering a preview when reusing one already registered for this page (e.g. fallback). */
+  readonly skipPreview?: boolean
+}
+
 export function scaled(size: Size, longest: number, maxScale = 1): Size {
   const { width, height } = size
   if (!Number.isFinite(width) || !Number.isFinite(height) || Math.min(width, height) <= 0)
@@ -261,17 +268,23 @@ export function encodeSmartScanJpeg(
   return encode(canvas, signal, SMART_SCAN_JPEG_QUALITY)
 }
 
-export async function prepareImage(file: Blob, options: RasterOptions) {
+export async function prepareImage(
+  file: Blob,
+  options: PrepareImageOptions,
+): Promise<{ preview: ScanPreviewPage | null; blob: Blob; width: number; height: number }> {
+  const pageNumber = options.pageNumber ?? 1
   const expected = await imageSize(file, options.signal)
   const size = scaled(expected, MAX_OCR_IMAGE_DIM)
   const budget = options.registry.remainingBytes()
-  previewSize(size, budget)
+  if (!options.skipPreview) previewSize(size, budget)
   await waitForBitmapCleanup(options.signal)
   await options.beforeScan()
   return withCanvas(size, async (ctx, canvas) => {
     await drawPhoto(file, expected, ctx, size, options)
     await options.beforeScan()
-    const preview = await registerPreview(canvas, 1, options, budget)
+    const preview = options.skipPreview
+      ? null
+      : await registerPreview(canvas, pageNumber, options, budget)
     const blob = await normalizeCanvas(ctx, canvas, options)
     return { preview, blob, width: canvas.width, height: canvas.height }
   })
@@ -281,17 +294,23 @@ export async function prepareImage(file: Blob, options: RasterOptions) {
  * Prepares a clean resized RGB JPEG (no B&W flat-field thresholding) for opt-in Smart Scan,
  * preserving dark-mode screenshots and color cues while registering the temporary preview.
  */
-export async function prepareImageForSmartScan(file: Blob, options: RasterOptions) {
+export async function prepareImageForSmartScan(
+  file: Blob,
+  options: PrepareImageOptions,
+): Promise<{ preview: ScanPreviewPage | null; blob: Blob; width: number; height: number }> {
+  const pageNumber = options.pageNumber ?? 1
   const expected = await imageSize(file, options.signal)
   const size = scaled(expected, MAX_SMART_SCAN_IMAGE_DIM)
   const budget = options.registry.remainingBytes()
-  previewSize(size, budget)
+  if (!options.skipPreview) previewSize(size, budget)
   await waitForBitmapCleanup(options.signal)
   await options.beforeScan()
   return withCanvas(size, async (ctx, canvas) => {
     await drawPhoto(file, expected, ctx, size, options)
     await options.beforeScan()
-    const preview = await registerPreview(canvas, 1, options, budget)
+    const preview = options.skipPreview
+      ? null
+      : await registerPreview(canvas, pageNumber, options, budget)
     const blob = await encodeSmartScanJpeg(canvas, options.signal)
     return { preview, blob, width: canvas.width, height: canvas.height }
   })
