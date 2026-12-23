@@ -27,6 +27,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { format, t, type CopyKey } from '@/copy'
+import { chartProblems, type ChartProblem } from '@/editor/source/lint'
 import type { ScanQueueItem, UncertainToken, UncertaintyReason } from '@/import/ocr/types'
 import { layoutChart, parseChart, type ChartLayout } from '@/music'
 
@@ -94,7 +95,17 @@ const sourceBadgeKey = computed<CopyKey | null>(() => {
   if (kind === 'pdf-text') return 'import.scan.source.pdfText'
   if (kind === 'ocr') return 'import.scan.source.image'
   if (kind === 'mixed') return 'import.scan.source.mixed'
+  if (kind === 'ai') return 'import.scan.source.ai'
   return null
+})
+
+const isSmartScanResult = computed(
+  () => props.item?.sourceKind === 'ai' || props.item?.sourceKind === 'mixed',
+)
+
+const parserWarnings = computed<readonly ChartProblem[]>(() => {
+  if (!isSmartScanResult.value || activeText.value.trim() === '') return []
+  return chartProblems(parseChart(activeText.value))
 })
 
 watch(
@@ -214,6 +225,12 @@ function rectH(token: UncertainToken): number {
         </div>
         <DialogDescription class="text-sm text-muted-foreground">
           {{ t('import.scan.review.description') }}
+          <span
+            v-if="item?.sourceKind === 'ai'"
+            class="mt-1 block"
+            data-testid="scan-review-ai-reminder"
+            >{{ t('import.scan.review.aiReminder') }}</span
+          >
           <span v-if="item?.kind === 'pdf'" class="mt-1 block">{{
             t('import.scan.pdfWarning')
           }}</span>
@@ -433,6 +450,28 @@ function rectH(token: UncertainToken): number {
             <ul class="mt-1.5 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
               <li v-for="(token, idx) in item.uncertainTokens" :key="`${token.line}-${idx}`">
                 {{ formatFlagLine(token) }}
+              </li>
+            </ul>
+          </div>
+
+          <div
+            v-if="parserWarnings.length > 0"
+            class="max-h-36 shrink-0 overflow-y-auto rounded-lg border border-border bg-muted/30 p-3"
+            data-testid="scan-review-parser-warnings"
+          >
+            <p class="text-xs font-semibold text-foreground">
+              {{ t('import.scan.review.parserWarningsHeading') }}
+            </p>
+            <ul class="mt-1.5 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+              <li v-for="(problem, idx) in parserWarnings" :key="`${problem.code}-${idx}`">
+                {{
+                  problem.line !== null
+                    ? format('import.scan.review.parserLine', {
+                        line: problem.line + 1,
+                        message: problem.message,
+                      })
+                    : problem.message
+                }}
               </li>
             </ul>
           </div>

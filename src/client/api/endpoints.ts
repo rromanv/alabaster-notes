@@ -4,6 +4,11 @@ import {
   type DeviceResponse,
 } from '../../shared/api/devices'
 import { MeResponseSchema, type MeResponse } from '../../shared/api/me'
+import {
+  ScanExtractResponseSchema,
+  type ScanExtractRequest,
+  type ScanExtractResponse,
+} from '../../shared/api/scan'
 import { SnapshotPageSchema, type SnapshotPage } from '../../shared/api/snapshot'
 import {
   ChangesResponseSchema,
@@ -95,6 +100,22 @@ export function getSyncChanges(
   return apiRequest(deps, `/api/sync/changes?${query.toString()}`, ChangesResponseSchema, {
     signal,
   })
+}
+
+/** Smart Scan vision calls take 6–15s on Workers AI, so give them a 45s client budget. */
+export const SMART_SCAN_TIMEOUT_MS = 45_000
+
+export function extractScanPage(
+  deps: HttpDeps,
+  body: ScanExtractRequest,
+  signal?: AbortSignal,
+): Promise<ApiOutcome<ScanExtractResponse>> {
+  return apiRequest(
+    { ...deps, timeoutMs: deps.timeoutMs ?? SMART_SCAN_TIMEOUT_MS },
+    '/api/scan/extract',
+    ScanExtractResponseSchema,
+    { method: 'POST', body, signal },
+  )
 }
 
 /** The URL Sign In navigates to (A3 PLAN.md §4.6): outside the service worker, back via 303. */

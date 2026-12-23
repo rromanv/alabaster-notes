@@ -26,7 +26,6 @@ const FORBIDDEN_WRANGLER_BINDINGS = [
   'durable_objects',
   'queues',
   'vectorize',
-  'ai',
 ] as const
 
 const FORBIDDEN_CLIENT_APIS = [/\bnavigator\.bluetooth\b/, /\brequestMIDIAccess\b/] as const
@@ -66,6 +65,9 @@ describe('MVP boundary & P1/P2 exclusion checks (PRD §10 #20, Milestone D AM9, 
       expect(wrangler[key]).toBeUndefined()
       expect(preview?.[key]).toBeUndefined()
     }
+    // Opt-in Smart Scan uses the free-tier Workers AI binding (never remote in config).
+    expect(wrangler.ai).toEqual({ binding: 'AI' })
+    expect(preview?.ai).toEqual({ binding: 'AI' })
   })
 
   it('has no forbidden P2 or GPL dependencies in package.json or pnpm-lock.yaml', () => {

@@ -49,12 +49,35 @@ const LOWERCASE_LYRIC_RE = /^[a-záéíóúüñ]{4,}$/
 const SLASH_LIKE_RE = /[\/|]/
 const ACCIDENTAL_RE = /[#b♯♭]/
 
+const CCLI_RE =
+  /\bccli\b(?:\s+(?:song|license|licence|licencia|canci[oó]n|number|num|n[uú]m|no\.?|#))?\s*(?:[#:]?\s*\d{3,}|license|licence|licencia)\b|\b(?:ccli\s+(?:song|license|licence|licencia)|licencia\s+ccli)\b/i
+const COPYRIGHT_RE =
+  /^[©℗]\s*|\bcopyright\b(?:\s*©)?\s*(?:19|20)\d{2}\b|\b(?:all\s+rights\s+reserved|todos\s+los\s+derechos\s+reservados)\b/i
+const PAGE_NUMBER_LABEL_RE =
+  /^(?:page|p[aá]gina|p[aá]g\.?)\s*\d+(?:\s*(?:of|de|\/)\s*\d+)?$|^[-–—]\s*\d+\s*[-–—]$/i
+const BARE_MARGIN_PAGE_RE = /^\d{1,3}$|^\d+\s*(?:of|de|\/)\s*\d+$/i
+const TIME_SIGNATURE_RE = /^(?:2\/2|2\/4|3\/4|3\/8|4\/4|5\/4|6\/8|7\/8|9\/8|12\/8)$/
+const BARE_URL_RE = /^(?:https?:\/\/|www\.)\S+$/i
+const BARE_DOMAIN_RE =
+  /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.(?:com|org|net|edu|gov|io|co|church|tv|es|mx|app|info|me)(?:\/\S*)?$/i
+
 const MIN_SELECTABLE_CHARS = 12
 const MIN_SELECTABLE_WORDS = 2
 const LOW_CONFIDENCE_THRESHOLD = 65
 const HANDWRITTEN_CONFIDENCE_THRESHOLD = 45
 const SLASH_CONFIDENCE_THRESHOLD = 90
 const ACCIDENTAL_CONFIDENCE_THRESHOLD = 85
+
+const GUTTER_BINS = 100
+const GUTTER_SEARCH_START = 35
+const GUTTER_SEARCH_END = 65
+const MIN_GUTTER_BINS = 3
+const MIN_COLUMN_TOKENS = 4
+const MIN_COLUMN_ROWS = 2
+const MIN_COLUMN_SHARE = 0.15
+const HEADER_BAND_RATIO = 0.3
+const TOP_MARGIN_RATIO = 0.08
+const BOTTOM_MARGIN_RATIO = 0.85
 
 /** Converts raw PDF.js TextContent items (bottom-up coords) to a top-down PositionedPage. */
 export function pdfItemsToPositionedPage(
@@ -160,15 +183,8 @@ function isHandwrittenOrStrayMark(
   return !isTopTitleBand && h > medianH * 2.2
 }
 
-function clusterPageRows(page: PositionedPage): { rows: VisualRow[]; medianH: number } {
-  const cleaned = page.tokens
-    .map((token) => ({ ...token, text: token.text.trim() }))
-    .filter((token) => token.text !== '' && !isDustSpeck(token))
-
-  const heights = cleaned.map((token) => Math.max(1, token.bbox.y1 - token.bbox.y0))
-  const medianH = median(heights, 16)
-
-  const sorted = [...cleaned].sort((a, b) => {
+function clusterTokensIntoRows(tokens: readonly PositionedToken[], medianH: number): VisualRow[] {
+  const sorted = [...tokens].sort((a, b) => {
     const cyA = (a.bbox.y0 + a.bbox.y1) / 2
     const cyB = (b.bbox.y0 + b.bbox.y1) / 2
     if (Math.abs(cyA - cyB) > medianH * 0.25) return cyA - cyB
@@ -217,7 +233,269 @@ function clusterPageRows(page: PositionedPage): { rows: VisualRow[]; medianH: nu
     row.strayMarks.sort((a, b) => a.bbox.x0 - b.bbox.x0)
   }
   rows.sort((a, b) => a.centerY - b.centerY)
-  return { rows, medianH }
+  return rows
+}
+
+function isBoilerplateRow(row: VisualRow, pageHeight: number): boolean {
+  if (row.tokens.length === 0) return false
+  const text = row.tokens
+    .map((t) => t.text)
+    .join(' ')
+    .trim()
+  if (text === '') return false
+
+  if (CCLI_RE.test(text)) return true
+  if (COPYRIGHT_RE.test(text)) return true
+  if (PAGE_NUMBER_LABEL_RE.test(text)) return true
+  if (BARE_URL_RE.test(text)) return true
+
+  const inTopMargin = row.y1 <= pageHeight * TOP_MARGIN_RATIO
+  const inBottomMargin = row.y0 >= pageHeight * BOTTOM_MARGIN_RATIO
+  if (inTopMargin || inBottomMargin) {
+    if (BARE_DOMAIN_RE.test(text)) return true
+    if (BARE_MARGIN_PAGE_RE.test(text) && !TIME_SIGNATURE_RE.test(text)) return true
+  }
+
+  // Standalone single-token domain URL anywhere (e.g. footer above a margin).
+  if (row.tokens.length === 1 && BARE_DOMAIN_RE.test(text)) return true
+
+  return false
+}
+
+interface PageRegion {
+  readonly rows: VisualRow[]
+  readonly allowTopMetadata: boolean
+}
+
+function findWidestGutter(
+  tokens: readonly PositionedToken[],
+  pageWidth: number,
+  maxCrossing: number,
+): { startBin: number; endBin: number; x0: number; x1: number; center: number } | null {
+  if (tokens.length === 0 || pageWidth <= 0) return null
+  const binWidth = pageWidth / GUTTER_BINS
+  const counts = new Uint16Array(GUTTER_BINS)
+  for (const token of tokens) {
+    const start = Math.max(0, Math.min(GUTTER_BINS - 1, Math.floor(token.bbox.x0 / binWidth)))
+    const end = Math.max(
+      0,
+      Math.min(GUTTER_BINS - 1, Math.floor((token.bbox.x1 - 0.01) / binWidth)),
+    )
+    for (let b = start; b <= end; b += 1) {
+      counts[b] = (counts[b] ?? 0) + 1
+    }
+  }
+
+  const findRun = (threshold: number) => {
+    let bestStart = -1
+    let bestEnd = -1
+    let bestLen = 0
+    let bestDist = Infinity
+    let curStart = -1
+    for (let b = GUTTER_SEARCH_START; b <= GUTTER_SEARCH_END; b += 1) {
+      const value = counts[b] ?? 0
+      if (value <= threshold) {
+        if (curStart === -1) curStart = b
+      } else if (curStart !== -1) {
+        const len = b - curStart
+        const mid = (curStart + b - 1) / 2
+        const dist = Math.abs(mid - GUTTER_BINS / 2)
+        if (len > bestLen || (len === bestLen && dist < bestDist)) {
+          bestStart = curStart
+          bestEnd = b - 1
+          bestLen = len
+          bestDist = dist
+        }
+        curStart = -1
+      }
+    }
+    if (curStart !== -1) {
+      const len = GUTTER_SEARCH_END - curStart + 1
+      const mid = (curStart + GUTTER_SEARCH_END) / 2
+      const dist = Math.abs(mid - GUTTER_BINS / 2)
+      if (len > bestLen || (len === bestLen && dist < bestDist)) {
+        bestStart = curStart
+        bestEnd = GUTTER_SEARCH_END
+        bestLen = len
+        bestDist = dist
+      }
+    }
+    if (bestLen < MIN_GUTTER_BINS) return null
+    const x0 = bestStart * binWidth
+    const x1 = (bestEnd + 1) * binWidth
+    return { startBin: bestStart, endBin: bestEnd, x0, x1, center: (x0 + x1) / 2 }
+  }
+
+  return findRun(0) ?? (maxCrossing > 0 ? findRun(maxCrossing) : null)
+}
+
+function rowCrossesGutter(
+  row: VisualRow,
+  gutterX0: number,
+  gutterX1: number,
+  gutterCenter: number,
+  pageWidth: number,
+): boolean {
+  const gutterWidth = Math.max(1, gutterX1 - gutterX0)
+  for (const token of row.tokens) {
+    if (token.bbox.x0 < gutterX1 && token.bbox.x1 > gutterX0) return true
+  }
+  for (let i = 0; i < row.tokens.length - 1; i += 1) {
+    const left = row.tokens[i]
+    const right = row.tokens[i + 1]
+    if (left === undefined || right === undefined) continue
+    const gap = right.bbox.x0 - left.bbox.x1
+    if (
+      left.bbox.x1 <= gutterCenter + pageWidth * 0.02 &&
+      right.bbox.x0 >= gutterCenter - pageWidth * 0.02 &&
+      gap < gutterWidth * 0.75
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function segmentPageRegions(page: PositionedPage): { regions: PageRegion[]; medianH: number } {
+  const cleaned = page.tokens
+    .map((token) => ({ ...token, text: token.text.trim() }))
+    .filter((token) => token.text !== '' && !isDustSpeck(token))
+
+  const heights = cleaned.map((token) => Math.max(1, token.bbox.y1 - token.bbox.y0))
+  const medianH = median(heights, 16)
+
+  const initialRows = clusterTokensIntoRows(cleaned, medianH).filter(
+    (row) => !isBoilerplateRow(row, page.height),
+  )
+  const singleRegion = {
+    regions: [{ rows: initialRows, allowTopMetadata: page.pageNumber === 1 }],
+    medianH,
+  }
+
+  const allTokens = initialRows.flatMap((row) => row.tokens)
+  if (allTokens.length < MIN_COLUMN_TOKENS * 2) return singleRegion
+
+  const lowerRows = initialRows.filter((row) => row.y0 >= page.height * HEADER_BAND_RATIO)
+  const lowerTokens = lowerRows.flatMap((row) => row.tokens)
+  const samplePool = lowerTokens.length >= MIN_COLUMN_TOKENS * 2 ? lowerTokens : allTokens
+  const maxCrossing = Math.min(2, Math.floor(samplePool.length * 0.04))
+
+  const gutter = findWidestGutter(samplePool, page.width, maxCrossing)
+  if (gutter === null) return singleRegion
+
+  // Find header band: any rows in top ~30% up through the last row crossing the center gutter.
+  const headerLimitY = page.height * HEADER_BAND_RATIO
+  let lastCrossingHeaderIdx = -1
+  for (let i = 0; i < initialRows.length; i += 1) {
+    const row = initialRows[i]
+    if (row === undefined || row.y0 >= headerLimitY) break
+    if (
+      row.tokens.length > 0 &&
+      rowCrossesGutter(row, gutter.x0, gutter.x1, gutter.center, page.width)
+    ) {
+      lastCrossingHeaderIdx = i
+    }
+  }
+
+  let headerEndIdx = lastCrossingHeaderIdx + 1
+  if (headerEndIdx > 0) {
+    while (headerEndIdx < initialRows.length) {
+      const row = initialRows[headerEndIdx]
+      if (row === undefined || row.y0 >= headerLimitY) break
+      const rowText = row.tokens.map((t) => t.text).join(' ')
+      const hasRightToken = row.tokens.some((t) => (t.bbox.x0 + t.bbox.x1) / 2 >= gutter.center)
+      if (!hasRightToken && parseMetadataRow(rowText) !== null) {
+        headerEndIdx += 1
+        continue
+      }
+      break
+    }
+  }
+
+  const headerRows = initialRows.slice(0, headerEndIdx)
+  const bodyRows = initialRows.slice(headerEndIdx)
+  const headerTokens = headerRows.flatMap((row) => [...row.tokens, ...row.strayMarks])
+  const bodyTokens = bodyRows.flatMap((row) => [...row.tokens, ...row.strayMarks])
+
+  const leftTokens: PositionedToken[] = []
+  const rightTokens: PositionedToken[] = []
+  let crossingCount = 0
+  let bodyWordCount = 0
+
+  for (const token of bodyTokens) {
+    const isWord = !(token.source === 'ocr' && STRAY_MARK_RE.test(token.text))
+    if (isWord) {
+      bodyWordCount += 1
+      if (token.bbox.x0 < gutter.x0 && token.bbox.x1 > gutter.x1) {
+        crossingCount += 1
+      }
+    }
+    const cx = (token.bbox.x0 + token.bbox.x1) / 2
+    if (cx < gutter.center) leftTokens.push(token)
+    else rightTokens.push(token)
+  }
+
+  const leftWordCount = leftTokens.filter(
+    (t) => !(t.source === 'ocr' && STRAY_MARK_RE.test(t.text)),
+  ).length
+  const rightWordCount = rightTokens.filter(
+    (t) => !(t.source === 'ocr' && STRAY_MARK_RE.test(t.text)),
+  ).length
+
+  if (
+    leftWordCount < MIN_COLUMN_TOKENS ||
+    rightWordCount < MIN_COLUMN_TOKENS ||
+    crossingCount > Math.min(2, Math.floor(bodyWordCount * 0.05))
+  ) {
+    return singleRegion
+  }
+
+  const totalWords = leftWordCount + rightWordCount
+  if (Math.min(leftWordCount, rightWordCount) / totalWords < MIN_COLUMN_SHARE) {
+    return singleRegion
+  }
+
+  const leftRows = clusterTokensIntoRows(leftTokens, medianH).filter(
+    (row) => !isBoilerplateRow(row, page.height),
+  )
+  const rightRows = clusterTokensIntoRows(rightTokens, medianH).filter(
+    (row) => !isBoilerplateRow(row, page.height),
+  )
+
+  const leftActiveRows = leftRows.filter((r) => r.tokens.length > 0)
+  const rightActiveRows = rightRows.filter((r) => r.tokens.length > 0)
+  if (leftActiveRows.length < MIN_COLUMN_ROWS || rightActiveRows.length < MIN_COLUMN_ROWS) {
+    return singleRegion
+  }
+
+  const leftY0 = leftActiveRows[0]?.y0 ?? 0
+  const leftY1 = leftActiveRows[leftActiveRows.length - 1]?.y1 ?? 0
+  const rightY0 = rightActiveRows[0]?.y0 ?? 0
+  const rightY1 = rightActiveRows[rightActiveRows.length - 1]?.y1 ?? 0
+  const overlapY = Math.min(leftY1, rightY1) - Math.max(leftY0, rightY0)
+  const minColH = Math.max(1, Math.min(leftY1 - leftY0, rightY1 - rightY0))
+  if (overlapY < minColH * 0.25) {
+    return singleRegion
+  }
+
+  const regions: PageRegion[] = []
+  if (headerTokens.length > 0) {
+    regions.push({
+      rows: clusterTokensIntoRows(headerTokens, medianH).filter(
+        (row) => !isBoilerplateRow(row, page.height),
+      ),
+      allowTopMetadata: page.pageNumber === 1,
+    })
+  }
+  regions.push({
+    rows: leftRows,
+    allowTopMetadata: page.pageNumber === 1 && headerTokens.length === 0,
+  })
+  regions.push({
+    rows: rightRows,
+    allowTopMetadata: false,
+  })
+  return { regions, medianH }
 }
 
 function readSectionLabel(text: string): { kind: string; label: string } | null {
@@ -498,73 +776,116 @@ export function alignPagesToChordPro(pages: readonly PositionedPage[]): Alignmen
     if (pageIdx > 0 && outputLines.length > 0 && outputLines[outputLines.length - 1] !== '') {
       pushLine('')
     }
-    const { rows, medianH } = clusterPageRows(page)
+    const { regions, medianH } = segmentPageRegions(page)
 
-    let i = 0
-    while (i < rows.length) {
-      const row = rows[i]
-      if (row === undefined) break
-
-      // Pure stray-mark row (no text tokens): flag nearest line without emitting garbage text.
-      if (row.tokens.length === 0) {
-        const nearestLine = Math.max(1, outputLines.length)
-        for (const stray of row.strayMarks) {
-          recordUncertain(nearestLine, page, stray, 'handwrittenMark')
+    for (let regionIdx = 0; regionIdx < regions.length; regionIdx += 1) {
+      const region = regions[regionIdx]
+      if (region === undefined) continue
+      const { rows, allowTopMetadata } = region
+      if (regionIdx > 0 && rows.some((r) => r.tokens.length > 0)) {
+        const firstText = rows
+          .find((r) => r.tokens.length > 0)
+          ?.tokens.map((t) => t.text)
+          .join(' ')
+        const startsSection = firstText !== undefined && readSectionLabel(firstText) !== null
+        if (
+          !startsSection &&
+          outputLines.length > 0 &&
+          outputLines[outputLines.length - 1] !== '' &&
+          openSectionKind === null
+        ) {
+          pushLine('')
         }
-        i += 1
-        continue
       }
 
-      const rowText = row.tokens.map((t) => t.text).join(' ')
-      const isTopBand = page.pageNumber === 1 && row.y0 <= page.height * 0.25
+      let i = 0
+      while (i < rows.length) {
+        const row = rows[i]
+        if (row === undefined) break
 
-      // 1. Metadata directives near top of page 1.
-      if (isTopBand && openSectionKind === null) {
-        const directive = parseMetadataRow(rowText)
-        if (directive !== null) {
-          const lineNum = pushLine(directive)
+        // Pure stray-mark row (no text tokens): flag nearest line without emitting garbage text.
+        if (row.tokens.length === 0) {
+          const nearestLine = Math.max(1, outputLines.length)
+          for (const stray of row.strayMarks) {
+            recordUncertain(nearestLine, page, stray, 'handwrittenMark')
+          }
+          i += 1
+          continue
+        }
+
+        const rowText = row.tokens.map((t) => t.text).join(' ')
+        const isTopBand = allowTopMetadata && row.y0 <= page.height * 0.25
+
+        // 1. Metadata directives near top of page 1.
+        if (isTopBand && openSectionKind === null) {
+          const directive = parseMetadataRow(rowText)
+          if (directive !== null) {
+            const lineNum = pushLine(directive)
+            for (const stray of row.strayMarks) {
+              recordUncertain(lineNum, page, stray, 'handwrittenMark')
+            }
+            i += 1
+            continue
+          }
+        }
+
+        // 2. Section labels (EN / ES).
+        const section = readSectionLabel(rowText)
+        if (section !== null) {
+          closeOpenSection()
+          if (outputLines.length > 0 && outputLines[outputLines.length - 1] !== '') {
+            pushLine('')
+          }
+          const lineNum = pushLine(`{start_of_${section.kind}: ${section.label}}`)
+          openSectionKind = section.kind
           for (const stray of row.strayMarks) {
             recordUncertain(lineNum, page, stray, 'handwrittenMark')
           }
           i += 1
           continue
         }
-      }
 
-      // 2. Section labels (EN / ES).
-      const section = readSectionLabel(rowText)
-      if (section !== null) {
-        closeOpenSection()
-        if (outputLines.length > 0 && outputLines[outputLines.length - 1] !== '') {
-          pushLine('')
-        }
-        const lineNum = pushLine(`{start_of_${section.kind}: ${section.label}}`)
-        openSectionKind = section.kind
-        for (const stray of row.strayMarks) {
-          recordUncertain(lineNum, page, stray, 'handwrittenMark')
-        }
-        i += 1
-        continue
-      }
+        // 3. Chord rows (paired above lyric row or standalone instrumental/intro line).
+        const nextRow = rows[i + 1]
+        if (isChordRow(row, nextRow, medianH)) {
+          const nonMarkers = row.tokens.filter((t) => !isMarker(t.text))
+          const loneAmbiguous =
+            nonMarkers.length === 1 && (nonMarkers[0]?.text === 'A' || nonMarkers[0]?.text === 'I')
 
-      // 3. Chord rows (paired above lyric row or standalone instrumental/intro line).
-      const nextRow = rows[i + 1]
-      if (isChordRow(row, nextRow, medianH)) {
-        const nonMarkers = row.tokens.filter((t) => !isMarker(t.text))
-        const loneAmbiguous =
-          nonMarkers.length === 1 && (nonMarkers[0]?.text === 'A' || nonMarkers[0]?.text === 'I')
+          const canPairWithNext =
+            nextRow !== undefined &&
+            nextRow.tokens.length > 0 &&
+            readSectionLabel(nextRow.tokens.map((t) => t.text).join(' ')) === null &&
+            !isChordRow(nextRow, rows[i + 2], medianH) &&
+            nextRow.y0 - row.y1 >= -0.25 * medianH &&
+            nextRow.y0 - row.y1 <= 2.4 * medianH
 
-        const canPairWithNext =
-          nextRow !== undefined &&
-          nextRow.tokens.length > 0 &&
-          readSectionLabel(nextRow.tokens.map((t) => t.text).join(' ')) === null &&
-          !isChordRow(nextRow, rows[i + 2], medianH) &&
-          nextRow.y0 - row.y1 >= -0.25 * medianH &&
-          nextRow.y0 - row.y1 <= 2.4 * medianH
+          if (canPairWithNext) {
+            const merged = mergeChordRowIntoLyricRow(row, nextRow, medianH)
+            const lineNum = pushLine(merged)
+            for (const token of row.tokens) {
+              const reason = reasonForChordToken(
+                token,
+                medianH,
+                page.pageNumber,
+                page.height,
+                loneAmbiguous,
+              )
+              if (reason !== null) recordUncertain(lineNum, page, token, reason)
+            }
+            for (const token of nextRow.tokens) {
+              const reason = reasonForLyricToken(token, medianH, page.pageNumber, page.height)
+              if (reason !== null) recordUncertain(lineNum, page, token, reason)
+            }
+            for (const stray of [...row.strayMarks, ...nextRow.strayMarks]) {
+              recordUncertain(lineNum, page, stray, 'handwrittenMark')
+            }
+            i += 2
+            continue
+          }
 
-        if (canPairWithNext) {
-          const merged = mergeChordRowIntoLyricRow(row, nextRow, medianH)
-          const lineNum = pushLine(merged)
+          const standalone = formatStandaloneChordRow(row)
+          const lineNum = pushLine(standalone)
           for (const token of row.tokens) {
             const reason = reasonForChordToken(
               token,
@@ -575,56 +896,34 @@ export function alignPagesToChordPro(pages: readonly PositionedPage[]): Alignmen
             )
             if (reason !== null) recordUncertain(lineNum, page, token, reason)
           }
-          for (const token of nextRow.tokens) {
-            const reason = reasonForLyricToken(token, medianH, page.pageNumber, page.height)
-            if (reason !== null) recordUncertain(lineNum, page, token, reason)
-          }
-          for (const stray of [...row.strayMarks, ...nextRow.strayMarks]) {
+          for (const stray of row.strayMarks) {
             recordUncertain(lineNum, page, stray, 'handwrittenMark')
           }
-          i += 2
+          i += 1
           continue
         }
 
-        const standalone = formatStandaloneChordRow(row)
-        const lineNum = pushLine(standalone)
+        // 4. Plain lyric row (preserve paragraph gaps when vertical jump > 1.8 * medianH).
+        const prevRow = i > 0 ? rows[i - 1] : undefined
+        if (
+          prevRow !== undefined &&
+          row.y0 - prevRow.y1 > medianH * 1.8 &&
+          outputLines.length > 0 &&
+          outputLines[outputLines.length - 1] !== '' &&
+          !(outputLines[outputLines.length - 1] ?? '').startsWith('{start_of_')
+        ) {
+          pushLine('')
+        }
+        const lineNum = pushLine(rowText)
         for (const token of row.tokens) {
-          const reason = reasonForChordToken(
-            token,
-            medianH,
-            page.pageNumber,
-            page.height,
-            loneAmbiguous,
-          )
+          const reason = reasonForLyricToken(token, medianH, page.pageNumber, page.height)
           if (reason !== null) recordUncertain(lineNum, page, token, reason)
         }
         for (const stray of row.strayMarks) {
           recordUncertain(lineNum, page, stray, 'handwrittenMark')
         }
         i += 1
-        continue
       }
-
-      // 4. Plain lyric row (preserve paragraph gaps when vertical jump > 1.8 * medianH).
-      const prevRow = i > 0 ? rows[i - 1] : undefined
-      if (
-        prevRow !== undefined &&
-        row.y0 - prevRow.y1 > medianH * 1.8 &&
-        outputLines.length > 0 &&
-        outputLines[outputLines.length - 1] !== '' &&
-        !(outputLines[outputLines.length - 1] ?? '').startsWith('{start_of_')
-      ) {
-        pushLine('')
-      }
-      const lineNum = pushLine(rowText)
-      for (const token of row.tokens) {
-        const reason = reasonForLyricToken(token, medianH, page.pageNumber, page.height)
-        if (reason !== null) recordUncertain(lineNum, page, token, reason)
-      }
-      for (const stray of row.strayMarks) {
-        recordUncertain(lineNum, page, stray, 'handwrittenMark')
-      }
-      i += 1
     }
   }
 

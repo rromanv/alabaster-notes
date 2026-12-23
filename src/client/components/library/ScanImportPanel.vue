@@ -12,6 +12,7 @@ import {
   watch,
 } from 'vue'
 
+import { browserHttp } from '@/api/http'
 import LiveRegion from '@/components/LiveRegion.vue'
 import ScanReviewDialog from '@/components/library/ScanReviewDialog.vue'
 import SegmentRecovery from '@/components/library/SegmentRecovery.vue'
@@ -29,6 +30,7 @@ import {
   MAX_PDF_PAGES,
   MAX_SCAN_BATCH_FILES,
   type ScanErrorReason,
+  type ScanMode,
   type ScanQueueItem,
 } from '@/import/ocr/types'
 import { splitPicks, stemOf } from '@/import/read-files'
@@ -82,6 +84,7 @@ const queue = reactive<ScanQueueItem[]>([])
 const intakeErrors = ref<string[]>([])
 const bannerError = ref<string | null>(null)
 const selectedLang = ref<ScanLanguageChoice>(currentLocale.value === 'es' ? 'spa' : 'eng')
+const selectedMode = ref<ScanMode>('local')
 const batch = shallowRef<{ controller: AbortController; developmentOptIn: boolean } | null>(null)
 const processing = computed(() => batch.value !== null)
 const classification = shallowRef<FileSelection | null>(null)
@@ -279,6 +282,10 @@ function errorCopyForReason(reason: ScanErrorReason, pages: number | null): stri
   if (reason === 'auth') return t('import.scan.error.auth')
   if (reason === 'storage-full') return t('import.scan.error.storageFull')
   if (reason === 'performing') return t('import.scan.error.performing')
+  if (reason === 'smart-offline') return t('import.scan.error.smartOffline')
+  if (reason === 'smart-retry') return t('import.scan.error.smartRetry')
+  if (reason === 'smart-auth') return t('import.scan.error.smartAuth')
+  if (reason === 'smart-failed') return t('import.scan.error.smartFailed')
   return t('import.scan.error.unreadable')
 }
 
@@ -372,6 +379,14 @@ watch(
     void refreshAssetsStatus()
   },
 )
+
+function onModeChange(value: unknown): void {
+  if (busy.value) return
+  if (value === 'local' || value === 'smart') {
+    selectedMode.value = value
+    bannerError.value = null
+  }
+}
 
 function onLanguageChange(value: unknown): void {
   if (busy.value) return
@@ -495,6 +510,7 @@ async function processPending(
   if (targets.length === 0) return
 
   const lang = selectedLang.value
+  const mode = selectedMode.value
   bannerError.value = null
   const controller = new AbortController()
   const activeBatch = { controller, developmentOptIn }
@@ -506,25 +522,31 @@ async function processPending(
     let admission: OcrAssetsState | null = null
     const current = (): boolean =>
       batch.value === activeBatch && !controller.signal.aborted && selectedLang.value === lang
+    const checkLocalReady = async (): Promise<boolean> => {
+      // New scans wait for retry without superseding the transfer's status or consent.
+      if (downloading.value) return false
+      scanBlock.value = null
+      admission = await refreshAssetsStatus()
+      if (!current() || !admission) return false
+      if (admission.kind === 'development') {
+        if (mode === 'local' && developmentOptIn && !navigator.onLine)
+          bannerError.value = t('import.scan.pack.online')
+        return (
+          mode === 'local' &&
+          developmentOptIn &&
+          navigator.onLine &&
+          targets.every((item) => ids.includes(item.id))
+        )
+      }
+      return isLanguageAvailableOffline(lang, admission)
+    }
     await runScanBatch(targets, {
       lang,
+      mode,
       registry,
+      http: browserHttp(window),
       signal: controller.signal,
-      ensureOcrReady: async () => {
-        // New scans wait for retry without superseding the transfer's status or consent.
-        if (downloading.value) return false
-        scanBlock.value = null
-        admission = await refreshAssetsStatus()
-        if (!current() || !admission) return false
-        if (admission.kind === 'development') {
-          if (developmentOptIn && !navigator.onLine)
-            bannerError.value = t('import.scan.pack.online')
-          return (
-            developmentOptIn && navigator.onLine && targets.every((item) => ids.includes(item.id))
-          )
-        }
-        return isLanguageAvailableOffline(lang, admission)
-      },
+      ensureOcrReady: checkLocalReady,
       canScan: async () => {
         if (!current() || !admission || admission !== assetsStatus.value) return false
         const permission = await checkOcrPermission(admission, controller.signal)
@@ -532,6 +554,35 @@ async function processPending(
         if (permission === 'allowed') return true
         if (permission === 'performing') scanBlock.value = 'performing'
         else assetsStatus.value = emptyState(permission)
+        return false
+      },
+      canSmartScan: async () => {
+        if (!current()) return false
+        const status = assetsStatus.value
+        if (status.kind === 'confirmed' || status.kind === 'development') {
+          const permission = await checkOcrPermission(status, controller.signal)
+          if (!current()) return false
+          if (permission === 'performing') {
+            scanBlock.value = 'performing'
+            return false
+          }
+          return true
+        }
+        return true
+      },
+      isLocalFallbackReady: async () => {
+        if (!current() || downloading.value) return false
+        const status = assetsStatus.value
+        if (status.kind === 'confirmed' && isLanguageAvailableOffline(lang, status)) {
+          admission = status
+          return true
+        }
+        const refreshed = await refreshAssetsStatus()
+        if (!current() || !refreshed) return false
+        if (refreshed.kind === 'confirmed' && isLanguageAvailableOffline(lang, refreshed)) {
+          admission = refreshed
+          return true
+        }
         return false
       },
       onItemStart: (id) => {
@@ -574,6 +625,7 @@ async function processPending(
         item.editedByUser = false
         item.uncertainTokens = outcome.uncertainTokens
         item.previewPages = [...outcome.previewPages]
+        item.usedFallback = outcome.usedFallback === true
         syncTempCount()
       },
       onItemError: (id, reason, pages) => {
@@ -702,6 +754,7 @@ async function classifyFiles(
       previewPages: [],
       errorReason: null,
       errorPages: null,
+      usedFallback: false,
     })
     added.push(id)
   }
@@ -847,6 +900,7 @@ function itemSourceBadgeKey(item: ScanQueueItem): CopyKey | null {
   if (item.sourceKind === 'pdf-text') return 'import.scan.source.pdfText'
   if (item.sourceKind === 'ocr') return 'import.scan.source.image'
   if (item.sourceKind === 'mixed') return 'import.scan.source.mixed'
+  if (item.sourceKind === 'ai') return 'import.scan.source.ai'
   return null
 }
 
@@ -912,6 +966,40 @@ defineExpose({
         <X class="size-4" aria-hidden="true" />
         <span>{{ t('import.scan.action.cancelSelection') }}</span>
       </Button>
+    </div>
+
+    <!-- Opt-in Scan mode selector (defaults to private on-device scanning) -->
+    <div class="flex flex-col gap-2 border-t border-border pt-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span id="scan-mode-label" class="text-sm font-medium">
+          {{ t('import.scan.modeLabel') }}
+        </span>
+        <ToggleGroup
+          type="single"
+          variant="filter"
+          :spacing="1"
+          :disabled="busy"
+          :model-value="selectedMode"
+          aria-labelledby="scan-mode-label"
+          class="flex-wrap"
+          data-testid="scan-mode-toggle"
+          @update:model-value="onModeChange"
+        >
+          <ToggleGroupItem value="local" class="min-h-11" data-testid="scan-mode-local">
+            {{ t('import.scan.mode.local') }}
+          </ToggleGroupItem>
+          <ToggleGroupItem value="smart" class="min-h-11" data-testid="scan-mode-smart">
+            {{ t('import.scan.mode.smart') }}
+          </ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+      <p class="text-xs text-muted-foreground" data-testid="scan-mode-hint">
+        {{
+          selectedMode === 'smart'
+            ? t('import.scan.mode.smartHint')
+            : t('import.scan.mode.localHint')
+        }}
+      </p>
     </div>
 
     <!-- Scan language selector & truthful offline language pack status -->
@@ -1237,6 +1325,13 @@ defineExpose({
                 {{ itemStatusLine(item) }}
               </span>
             </div>
+            <p
+              v-if="item.usedFallback"
+              class="text-xs text-muted-foreground"
+              data-testid="scan-item-fallback-notice"
+            >
+              {{ t('import.scan.status.fallbackNotice') }}
+            </p>
             <SegmentRecovery
               v-if="item.review.added !== null"
               :review="item.review"

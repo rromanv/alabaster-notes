@@ -5,8 +5,10 @@ import type { TempAssetRegistry } from './temp-registry'
 import {
   MAX_OCR_IMAGE_DIM,
   MAX_PREVIEW_IMAGE_DIM,
+  MAX_SMART_SCAN_IMAGE_DIM,
   PREVIEW_SHARE,
   ScanExtractionError,
+  SMART_SCAN_JPEG_QUALITY,
   type ScanPreviewPage,
 } from './types'
 
@@ -252,6 +254,13 @@ async function drawPhoto(
   }
 }
 
+export function encodeSmartScanJpeg(
+  canvas: HTMLCanvasElement,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  return encode(canvas, signal, SMART_SCAN_JPEG_QUALITY)
+}
+
 export async function prepareImage(file: Blob, options: RasterOptions) {
   const expected = await imageSize(file, options.signal)
   const size = scaled(expected, MAX_OCR_IMAGE_DIM)
@@ -264,6 +273,26 @@ export async function prepareImage(file: Blob, options: RasterOptions) {
     await options.beforeScan()
     const preview = await registerPreview(canvas, 1, options, budget)
     const blob = await normalizeCanvas(ctx, canvas, options)
+    return { preview, blob, width: canvas.width, height: canvas.height }
+  })
+}
+
+/**
+ * Prepares a clean resized RGB JPEG (no B&W flat-field thresholding) for opt-in Smart Scan,
+ * preserving dark-mode screenshots and color cues while registering the temporary preview.
+ */
+export async function prepareImageForSmartScan(file: Blob, options: RasterOptions) {
+  const expected = await imageSize(file, options.signal)
+  const size = scaled(expected, MAX_SMART_SCAN_IMAGE_DIM)
+  const budget = options.registry.remainingBytes()
+  previewSize(size, budget)
+  await waitForBitmapCleanup(options.signal)
+  await options.beforeScan()
+  return withCanvas(size, async (ctx, canvas) => {
+    await drawPhoto(file, expected, ctx, size, options)
+    await options.beforeScan()
+    const preview = await registerPreview(canvas, 1, options, budget)
+    const blob = await encodeSmartScanJpeg(canvas, options.signal)
     return { preview, blob, width: canvas.width, height: canvas.height }
   })
 }

@@ -13,7 +13,12 @@ import { logEvent } from './log'
 import { deviceRoutes } from './routes/devices'
 import { libraryRoutes } from './routes/libraries'
 import { meRoutes } from './routes/me'
+import { scanRoutes, type AiRunner } from './routes/scan'
 import { freshSyncRoutes, syncRoutes } from './routes/sync'
+
+export interface AppDeps extends AuthDeps {
+  readonly ai?: AiRunner
+}
 
 /** The last matched route pattern (for example `/api/libraries/:libraryId`), never the raw URL. */
 function routeOf(c: Context): string {
@@ -21,7 +26,7 @@ function routeOf(c: Context): string {
   return route === '' || route.endsWith('*') ? 'unmatched' : route
 }
 
-function api(deps: AuthDeps, fresh: boolean): Hono<ApiEnv> {
+function api(deps: AppDeps, fresh: boolean): Hono<ApiEnv> {
   const app = new Hono<ApiEnv>()
 
   app.use('*', async (c, next) => {
@@ -48,6 +53,7 @@ function api(deps: AuthDeps, fresh: boolean): Hono<ApiEnv> {
   app.route('/me', meRoutes)
   app.route('/libraries', libraryRoutes)
   app.route('/devices', deviceRoutes(deps.now))
+  app.route('/scan', scanRoutes(deps.ai))
   app.route('/sync', fresh ? freshSyncRoutes(deps.now) : syncRoutes(deps.now))
   return app
 }
@@ -57,12 +63,13 @@ function api(deps: AuthDeps, fresh: boolean): Hono<ApiEnv> {
  * Worker outside the API (for example `/cdn-cgi/*` locally) is a JSON 404, never `index.html`.
  */
 export function createApp(
-  overrides: Partial<AuthDeps> = {},
+  overrides: Partial<AppDeps> = {},
   fresh = false,
 ): Hono<{ Bindings: Env }> {
-  const deps: AuthDeps = {
+  const deps: AppDeps = {
     keySourceFor: overrides.keySourceFor ?? sharedKeySource,
     now: overrides.now ?? (() => Date.now()),
+    ...(overrides.ai !== undefined ? { ai: overrides.ai } : {}),
   }
   const app = new Hono<{ Bindings: Env }>()
 

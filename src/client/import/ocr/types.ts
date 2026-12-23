@@ -4,6 +4,8 @@ export const MAX_SCAN_FILE_BYTES = 20 * 1024 * 1024
 export const MAX_SCAN_BATCH_FILES = 15
 export const MAX_PDF_PAGES = 20
 export const MAX_OCR_IMAGE_DIM = 2_200
+export const MAX_SMART_SCAN_IMAGE_DIM = 1_600
+export const SMART_SCAN_JPEG_QUALITY = 0.82
 export const MAX_PREVIEW_IMAGE_DIM = 1_200
 export const MAX_SOURCE_DIM = 8_192
 export const MAX_SOURCE_PIXELS = 36_000_000
@@ -57,7 +59,8 @@ export interface AlignmentResult {
 }
 
 export type ScanInputKind = 'image' | 'pdf'
-export type ScanSourceKind = 'pdf-text' | 'ocr' | 'mixed'
+export type ScanSourceKind = 'pdf-text' | 'ocr' | 'mixed' | 'ai'
+export type ScanMode = 'local' | 'smart'
 
 export type ScanErrorReason =
   | 'type'
@@ -83,6 +86,10 @@ export type ScanErrorReason =
   | 'performing'
   | 'startup'
   | 'waiting-assets'
+  | 'smart-offline'
+  | 'smart-retry'
+  | 'smart-auth'
+  | 'smart-failed'
 
 export interface ScanPreviewPage {
   readonly pageNumber: number
@@ -109,6 +116,7 @@ export interface ScanQueueItem {
   previewPages: ScanPreviewPage[]
   errorReason: ScanErrorReason | null
   errorPages: number | null
+  usedFallback?: boolean
 }
 
 export class ScanExtractionError extends Error {

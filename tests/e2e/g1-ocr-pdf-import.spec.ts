@@ -1718,3 +1718,106 @@ test('@webkit opt-in English download (AM1), batch PNG + CCITT scanned PDF (AM5 
   expect(cspConsoleErrors).toEqual([])
   expect(await session.violations()).toEqual([])
 })
+
+test('Smart Scan happy path skips OCR packs, shows review diagnostics, and imports after edit', async () => {
+  session = await launch(profile)
+  const { page } = session
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+
+  const captured: { payload: { image?: unknown; pageNumber?: unknown } | null } = { payload: null }
+  await page.route('**/api/scan/extract', async (route) => {
+    captured.payload = route.request().postDataJSON() as { image?: unknown; pageNumber?: unknown }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        source: [
+          '{title: Smart Scan Grace}',
+          '{key: G}',
+          '{start_of_verse: Verse 1}',
+          '[G]Amazing [Badd64]grace how sweet',
+          '{end_of_verse}',
+        ].join('\n'),
+      }),
+    })
+  })
+
+  await page.getByTestId('scan-mode-smart').click()
+  await expect(page.getByTestId('scan-mode-hint')).toHaveText(tEn('import.scan.mode.smartHint'))
+
+  const fixture = await renderChartFixture(page, ['Verse 1', 'G        C', 'Amazing grace'])
+  await page.getByTestId('import-scan-files').setInputFiles({
+    name: 'smart-chart.png',
+    mimeType: 'image/png',
+    buffer: fixture.png,
+  })
+
+  await expect(page.getByTestId('scan-item-ready')).toHaveCount(1, { timeout: 20_000 })
+  await expect(page.getByTestId('scan-item-ready')).toContainText(tEn('import.scan.source.ai'))
+  expect(proxy.requests(readerPath)).toEqual([])
+  expect(captured.payload?.pageNumber).toBe(1)
+  expect(captured.payload?.image).toEqual(expect.stringMatching(/^data:image\/jpeg;base64,/))
+
+  await page.getByTestId('scan-item-review-btn').click()
+  const dialog = page.getByTestId('scan-review-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText(tEn('import.scan.source.ai'))
+  await expect(page.getByTestId('scan-review-ai-reminder')).toHaveText(
+    tEn('import.scan.review.aiReminder'),
+  )
+  await expect(page.getByTestId('scan-review-parser-warnings')).toContainText('Badd64')
+
+  // Fix the flagged chord and accept the song into the library.
+  const textarea = page.getByTestId('scan-review-textarea')
+  await textarea.fill((await textarea.inputValue()).replace('[Badd64]', '[C]'))
+  await expect(page.getByTestId('scan-review-parser-warnings')).toBeHidden()
+  await page.getByTestId('scan-review-accept').click()
+  await expect(dialog).toBeHidden()
+
+  await page.getByRole('button', { name: tEn('action.importOne') }).click()
+  await expect(page.getByTestId('import-done')).toBeVisible({ timeout: 15_000 })
+
+  await page.getByRole('link', { name: tEn('nav.library'), exact: true }).click()
+  await expect(page.getByTestId('song-count')).toContainText(String(ALICE_SONGS + 1))
+})
+
+test('Smart Scan 503 degrades calmly without OCR packs and falls back when packs are ready', async () => {
+  session = await launch(profile)
+  const { page } = session
+  await enrollAlice(page, proxy.origin)
+  await openImport(page)
+
+  // Real local Worker has no remote AI binding, so /api/scan/extract responds with 503.
+  const fixture = await renderChartFixture(page, ['Verse 1', 'G       C', 'Amazing grace'])
+  await page.getByTestId('scan-mode-smart').click()
+  await page.getByTestId('import-scan-files').setInputFiles({
+    name: 'offline-smart.png',
+    mimeType: 'image/png',
+    buffer: fixture.png,
+  })
+
+  const failed = page.getByTestId('scan-item-failed')
+  await expect(failed).toContainText(tEn('import.scan.error.smartRetry'), { timeout: 20_000 })
+  await expect(failed).not.toContainText('SERVICE_UNAVAILABLE')
+  await expect(failed).not.toContainText('AI_BINDING_MISSING')
+  expect(proxy.requests(readerPath)).toEqual([])
+  await page.getByTestId('scan-clear-all-btn').click()
+
+  // Download English pack, then retry in Smart Scan mode against the real 503 response.
+  await page.getByTestId('scan-pack-eng-download').click()
+  await expect(page.getByTestId('scan-pack-eng-ready')).toBeVisible({ timeout: 60_000 })
+
+  await page.getByTestId('import-scan-files').setInputFiles({
+    name: 'fallback-smart.png',
+    mimeType: 'image/png',
+    buffer: fixture.png,
+  })
+
+  const ready = page.getByTestId('scan-item-ready')
+  await expect(ready).toHaveCount(1, { timeout: 60_000 })
+  await expect(ready).toContainText(tEn('import.scan.source.image'))
+  await expect(page.getByTestId('scan-item-fallback-notice')).toHaveText(
+    tEn('import.scan.status.fallbackNotice'),
+  )
+})

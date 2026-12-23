@@ -1877,6 +1877,28 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'import.scan.source.pdfText': 'Texto del PDF',
   'import.scan.source.image': 'Leído de la imagen',
   'import.scan.source.mixed': 'Texto de PDF e imagen',
+  'import.scan.source.ai': 'Escaneo inteligente',
+  'import.scan.modeLabel': 'Modo de escaneo',
+  'import.scan.mode.local': 'En el dispositivo',
+  'import.scan.mode.smart': 'Escaneo inteligente (En línea)',
+  'import.scan.mode.localHint':
+    'Se procesa en privado en este dispositivo y funciona sin conexión al descargar un idioma.',
+  'import.scan.mode.smartHint':
+    'Envía imágenes temporales reducidas al servidor solo para convertirlas (nunca se guardan ni registran) para mejorar la lectura de dos columnas, modo oscuro y cifrados con anotaciones. Si no hay conexión, usa el escaneo en el dispositivo.',
+  'import.scan.status.fallbackNotice':
+    'El escaneo inteligente no estuvo disponible, así que este archivo se leyó en el dispositivo. Revísalo con cuidado.',
+  'import.scan.error.smartOffline':
+    'El escaneo inteligente necesita conexión a internet. Conéctate e intenta de nuevo, o cambia al escaneo en el dispositivo.',
+  'import.scan.error.smartRetry':
+    'El escaneo inteligente está ocupado en este momento. Intenta de nuevo en unos segundos, o cambia al escaneo en el dispositivo.',
+  'import.scan.error.smartAuth':
+    'Vuelve a iniciar sesión para usar el escaneo inteligente. Tu cancionero local sigue seguro y puedes cambiar al escaneo en el dispositivo en cualquier momento.',
+  'import.scan.error.smartFailed':
+    'El escaneo inteligente no pudo leer este archivo en este momento. Intenta de nuevo o cambia al escaneo en el dispositivo.',
+  'import.scan.review.aiReminder':
+    'Revisa bien los acordes y la letra frente a la imagen original antes de aceptar.',
+  'import.scan.review.parserWarningsHeading': 'Detalles del cifrado por revisar',
+  'import.scan.review.parserLine': 'Línea {line} · {message}',
   'import.scan.action.review': 'Revisar lado a lado',
   'import.scan.action.accept': 'Aceptar',
   'import.scan.action.discard': 'Descartar',

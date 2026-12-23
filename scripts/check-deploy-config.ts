@@ -36,9 +36,10 @@ const APP_TOP_KEYS = [
   'assets',
   'vars',
   'd1_databases',
+  'ai',
   'env',
 ]
-const APP_PREVIEW_KEYS = ['name', 'workers_dev', 'preview_urls', 'vars', 'd1_databases']
+const APP_PREVIEW_KEYS = ['name', 'workers_dev', 'preview_urls', 'vars', 'd1_databases', 'ai']
 const BOOTSTRAP_TOP_KEYS = [
   'name',
   'main',
@@ -51,6 +52,7 @@ const BOOTSTRAP_TOP_KEYS = [
 const ASSET_KEYS = ['directory', 'not_found_handling', 'run_worker_first']
 const VAR_KEYS = ['ENVIRONMENT', 'ACCESS_TEAM_DOMAIN', 'ACCESS_AUD']
 const D1_KEYS = ['binding', 'database_name', 'database_id', 'migrations_dir']
+const AI_KEYS = ['binding']
 
 type Environment = 'production' | 'preview'
 const ENVIRONMENTS: readonly Environment[] = ['production', 'preview']
@@ -114,6 +116,10 @@ function checkAppRaw(raw: unknown, out: string[]): void {
       out.push(`${where} must have exactly one d1_databases entry.`)
     } else {
       exactKeys(databases[0], D1_KEYS, `${where} d1_databases[0]`, out)
+    }
+    exactKeys(block.ai, AI_KEYS, `${where} ai`, out)
+    if (isRecord(block.ai) && block.ai.binding !== 'AI') {
+      out.push(`${where}: the AI binding must be AI.`)
     }
   }
 }
@@ -205,6 +211,9 @@ function checkAppEffective(root: string, app: string, out: string[]): void {
       out.push(`${where}: assets.not_found_handling must be single-page-application.`)
     }
 
+    if (effective.ai?.binding !== 'AI') {
+      out.push(`${where}: the AI binding must be AI.`)
+    }
     const database = effective.d1_databases[0]
     if (effective.d1_databases.length !== 1 || database === undefined) {
       out.push(`${where}: exactly one D1 database is required.`)
@@ -242,6 +251,7 @@ function checkBootstrapEffective(root: string, bootstrap: string, out: string[])
     if (effective.assets !== undefined) out.push(`${where}: assets are not allowed.`)
     if (Object.keys(effective.vars).length > 0) out.push(`${where}: vars are not allowed.`)
     if (effective.d1_databases.length > 0) out.push(`${where}: bindings are not allowed.`)
+    if (effective.ai !== undefined) out.push(`${where}: bindings are not allowed.`)
     // The placeholder must be reachable so the owner can check that Access is in front (§12 step 5).
     if (effective.workers_dev !== true) out.push(`${where}: workers_dev must be true.`)
   }

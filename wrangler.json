@@ -23,6 +23,9 @@
       "migrations_dir": "drizzle"
     }
   ],
+  "ai": {
+    "binding": "AI"
+  },
   "env": {
     "preview": {
       "name": "alabaster-notes-preview",
@@ -40,7 +43,10 @@
           "database_id": "b8396471-f35b-4466-8463-488780dff714",
           "migrations_dir": "drizzle"
         }
-      ]
+      ],
+      "ai": {
+        "binding": "AI"
+      }
     }
   }
 }

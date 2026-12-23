@@ -268,3 +268,202 @@ describe('OCR asset download abort & flat-field normalization', () => {
     expect(dimPhoto[(40 * w + 50) * 4]).toBe(0)
   })
 })
+
+describe('Two-column layout segmentation & boilerplate filtering (Phase 1)', () => {
+  it('reads a two-column selectable PDF in header -> left column -> right column order without interleaving', () => {
+    const page: PositionedPage = {
+      pageNumber: 1,
+      width: 612,
+      height: 792,
+      tokens: [
+        // Full-width top header band crossing the center gutter (x=250..360)
+        tok('Amazing', 220, 40, 295, 58, { source: 'pdf-text' }),
+        tok('Grace', 305, 40, 380, 58, { source: 'pdf-text' }),
+        tok('Key:', 50, 70, 82, 84, { source: 'pdf-text' }),
+        tok('G', 88, 70, 100, 84, { source: 'pdf-text' }),
+
+        // Left column (x: 40..250)
+        tok('Verse', 40, 140, 80, 154, { source: 'pdf-text' }),
+        tok('1', 86, 140, 95, 154, { source: 'pdf-text' }),
+        tok('G', 40, 170, 52, 184, { source: 'pdf-text' }),
+        tok('C', 120, 170, 132, 184, { source: 'pdf-text' }),
+        tok('Left', 40, 190, 72, 204, { source: 'pdf-text' }),
+        tok('line', 80, 190, 112, 204, { source: 'pdf-text' }),
+        tok('one', 120, 190, 152, 204, { source: 'pdf-text' }),
+        tok('D', 40, 225, 52, 239, { source: 'pdf-text' }),
+        tok('Left', 40, 245, 72, 259, { source: 'pdf-text' }),
+        tok('line', 80, 245, 112, 259, { source: 'pdf-text' }),
+        tok('two', 120, 245, 152, 259, { source: 'pdf-text' }),
+
+        // Right column (x: 350..560) — clear vertical gutter between x=250 and x=350
+        tok('Chorus', 350, 140, 405, 154, { source: 'pdf-text' }),
+        tok('Em', 350, 170, 372, 184, { source: 'pdf-text' }),
+        tok('G', 440, 170, 452, 184, { source: 'pdf-text' }),
+        tok('Right', 350, 190, 392, 204, { source: 'pdf-text' }),
+        tok('line', 400, 190, 432, 204, { source: 'pdf-text' }),
+        tok('one', 440, 190, 472, 204, { source: 'pdf-text' }),
+        tok('C', 350, 225, 362, 239, { source: 'pdf-text' }),
+        tok('Right', 350, 245, 392, 259, { source: 'pdf-text' }),
+        tok('line', 400, 245, 432, 259, { source: 'pdf-text' }),
+        tok('two', 440, 245, 472, 259, { source: 'pdf-text' }),
+
+        // Full-width copyright footer spanning the center gutter (should be filtered out)
+        tok('CCLI', 180, 740, 220, 752, { source: 'pdf-text' }),
+        tok('Song', 228, 740, 268, 752, { source: 'pdf-text' }),
+        tok('#', 274, 740, 282, 752, { source: 'pdf-text' }),
+        tok('123456', 288, 740, 340, 752, { source: 'pdf-text' }),
+        tok('©', 348, 740, 360, 752, { source: 'pdf-text' }),
+        tok('2024', 368, 740, 405, 752, { source: 'pdf-text' }),
+      ],
+    }
+
+    const result = alignPagesToChordPro([page])
+    expect(result.source).toBe(
+      [
+        'Amazing Grace',
+        '{key: G}',
+        '',
+        '{start_of_verse: Verse 1}',
+        '[G]Left line [C]one',
+        '[D]Left line two',
+        '{end_of_verse}',
+        '',
+        '{start_of_chorus: Chorus}',
+        '[Em]Right line [G]one',
+        '[C]Right line two',
+        '{end_of_chorus}',
+      ].join('\n'),
+    )
+    expect(result.source).not.toContain('CCLI')
+    expect(result.source).not.toContain('©')
+  })
+
+  it('segments a two-column OCR page without interleaving left and right columns', () => {
+    const page: PositionedPage = {
+      pageNumber: 1,
+      width: 1000,
+      height: 1200,
+      tokens: [
+        // Left column OCR tokens
+        tok('Verso', 60, 120, 130, 142),
+        tok('1', 140, 120, 155, 142),
+        tok('D', 60, 160, 80, 182),
+        tok('Santo', 60, 190, 140, 212),
+        tok('Dios', 150, 190, 210, 212),
+        tok('A', 60, 240, 80, 262),
+        tok('eres', 60, 270, 120, 292),
+        tok('fiel', 130, 270, 180, 292),
+
+        // Right column OCR tokens
+        tok('Coro', 590, 120, 650, 142),
+        tok('G', 590, 160, 610, 182),
+        tok('Canto', 590, 190, 670, 212),
+        tok('hoy', 680, 190, 730, 212),
+        tok('D', 590, 240, 610, 262),
+        tok('al', 590, 270, 620, 292),
+        tok('Rey', 630, 270, 680, 292),
+      ],
+    }
+
+    const result = alignPagesToChordPro([page])
+    const verseIdx = result.source.indexOf('{start_of_verse: Verso 1}')
+    const santoIdx = result.source.indexOf('Santo Dios')
+    const eresIdx = result.source.indexOf('eres fiel')
+    const chorusIdx = result.source.indexOf('{start_of_chorus: Coro}')
+    const cantoIdx = result.source.indexOf('Canto hoy')
+    const reyIdx = result.source.indexOf('al Rey')
+
+    expect(verseIdx).toBeGreaterThanOrEqual(0)
+    expect(verseIdx).toBeLessThan(santoIdx)
+    expect(santoIdx).toBeLessThan(eresIdx)
+    expect(eresIdx).toBeLessThan(chorusIdx)
+    expect(chorusIdx).toBeLessThan(cantoIdx)
+    expect(cantoIdx).toBeLessThan(reyIdx)
+  })
+
+  it('does not split a one-column page with sparse chord rows or short indented lyrics', () => {
+    const page: PositionedPage = {
+      pageNumber: 1,
+      width: 612,
+      height: 792,
+      tokens: [
+        tok('Verse', 50, 100, 95, 114, { source: 'pdf-text' }),
+        tok('1', 102, 100, 112, 114, { source: 'pdf-text' }),
+        // Sparse chords on left and far right (wide gap across center!)
+        tok('G', 50, 130, 64, 144, { source: 'pdf-text' }),
+        tok('D', 355, 130, 369, 144, { source: 'pdf-text' }),
+        // Full single-column lyric line crossing center gutter
+        tok('Amazing', 50, 152, 120, 166, { source: 'pdf-text' }),
+        tok('grace', 130, 152, 180, 166, { source: 'pdf-text' }),
+        tok('how', 190, 152, 230, 166, { source: 'pdf-text' }),
+        tok('sweet', 240, 152, 300, 166, { source: 'pdf-text' }),
+        tok('the', 310, 152, 345, 166, { source: 'pdf-text' }),
+        tok('sound', 355, 152, 430, 166, { source: 'pdf-text' }),
+
+        // Short indented lyric line
+        tok('x2', 410, 210, 435, 224, { source: 'pdf-text' }),
+      ],
+    }
+
+    const result = alignPagesToChordPro([page])
+    expect(result.source).toBe(
+      [
+        '{start_of_verse: Verse 1}',
+        '[G]Amazing grace how sweet the [D]sound',
+        '',
+        'x2',
+        '{end_of_verse}',
+      ].join('\n'),
+    )
+  })
+
+  it('filters CCLI, copyright, page numbers, and bare URLs while preserving lyrics, sections, and repeat cues', () => {
+    const page: PositionedPage = {
+      pageNumber: 1,
+      width: 612,
+      height: 792,
+      tokens: [
+        // Top margin bare page number
+        tok('1', 560, 20, 570, 32, { source: 'pdf-text' }),
+
+        tok('Chorus', 50, 120, 110, 136, { source: 'pdf-text' }),
+        tok('We', 50, 160, 75, 176, { source: 'pdf-text' }),
+        tok('sing', 82, 160, 120, 176, { source: 'pdf-text' }),
+        tok('Hallelujah', 128, 160, 220, 176, { source: 'pdf-text' }),
+        tok('(x2)', 230, 160, 265, 176, { source: 'pdf-text' }),
+
+        // Boilerplate lines near bottom
+        tok('CCLI', 50, 680, 90, 694, { source: 'pdf-text' }),
+        tok('License', 96, 680, 160, 694, { source: 'pdf-text' }),
+        tok('#', 166, 680, 174, 694, { source: 'pdf-text' }),
+        tok('987654', 180, 680, 240, 694, { source: 'pdf-text' }),
+
+        tok('©', 50, 700, 62, 714, { source: 'pdf-text' }),
+        tok('2025', 68, 700, 108, 714, { source: 'pdf-text' }),
+        tok('Grace', 114, 700, 164, 714, { source: 'pdf-text' }),
+        tok('Music.', 170, 700, 220, 714, { source: 'pdf-text' }),
+        tok('Todos', 226, 700, 275, 714, { source: 'pdf-text' }),
+        tok('los', 281, 700, 305, 714, { source: 'pdf-text' }),
+        tok('derechos', 311, 700, 385, 714, { source: 'pdf-text' }),
+        tok('reservados', 391, 700, 480, 714, { source: 'pdf-text' }),
+
+        tok('https://example.org/songs', 50, 720, 260, 734, { source: 'pdf-text' }),
+        tok('www.church.org', 50, 740, 180, 754, { source: 'pdf-text' }),
+        tok('Page', 50, 760, 90, 774, { source: 'pdf-text' }),
+        tok('1', 96, 760, 106, 774, { source: 'pdf-text' }),
+        tok('of', 112, 760, 130, 774, { source: 'pdf-text' }),
+        tok('2', 136, 760, 146, 774, { source: 'pdf-text' }),
+      ],
+    }
+
+    const result = alignPagesToChordPro([page])
+    expect(result.source).toBe(
+      ['{start_of_chorus: Chorus}', 'We sing Hallelujah (x2)', '{end_of_chorus}'].join('\n'),
+    )
+    expect(result.source).not.toContain('CCLI')
+    expect(result.source).not.toContain('2025')
+    expect(result.source).not.toContain('example.org')
+    expect(result.source).not.toContain('church.org')
+    expect(result.source).not.toContain('Page 1 of 2')
+  })
+})

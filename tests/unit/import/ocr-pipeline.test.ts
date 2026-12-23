@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('tesseract.js', () => ({
   createWorker: mocks.createWorker,
   OEM: { LSTM_ONLY: 1 },
-  PSM: { SINGLE_BLOCK: 6 },
+  PSM: { AUTO: '3', SINGLE_BLOCK: '6' },
 }))
 vi.mock('pdfjs-dist', () => ({
   getDocument: mocks.getDocument,
