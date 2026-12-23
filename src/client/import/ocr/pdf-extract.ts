@@ -1,6 +1,7 @@
 import { hasSelectablePdfText, pdfItemsToPositionedPage, type PdfTextItemLike } from './align'
 import { withPdf } from './pdf-lifetime'
 import {
+  encodeSmartScanJpeg,
   normalizeCanvas,
   previewSize,
   registerPreview,
@@ -10,9 +11,15 @@ import {
   type RasterOptions,
 } from './raster'
 import {
+  canFallbackToLocalOcr,
+  scanErrorForSmartOutcome,
+  type SmartScanOutcome,
+} from './smart-scan'
+import {
   MAX_OCR_IMAGE_DIM,
   MAX_PDF_PAGES,
   MAX_PREVIEW_IMAGE_DIM,
+  MAX_SMART_SCAN_IMAGE_DIM,
   PREVIEW_SHARE,
   ScanExtractionError,
   type PositionedPage,
@@ -20,15 +27,30 @@ import {
   type ScanSourceKind,
 } from './types'
 
+export type PdfPageSegment =
+  | { readonly kind: 'positioned'; readonly page: PositionedPage }
+  | { readonly kind: 'ai'; readonly source: string; readonly pageNumber: number }
+
 export interface PdfExtractionResult {
   readonly pages: readonly PositionedPage[]
+  readonly segments?: readonly PdfPageSegment[]
   readonly previewPages: readonly ScanPreviewPage[]
   readonly sourceKind: ScanSourceKind
   readonly pageCount: number
+  readonly usedFallback?: boolean
+}
+
+export interface PdfSmartScanCallbacks {
+  /** Guard before rendering a non-selectable page for Smart Scan (checks abort / Performance Mode). */
+  readonly beforeSmartPage: () => Promise<void>
+  readonly recognize: (blob: Blob, pageNumber: number) => Promise<SmartScanOutcome>
+  /** True only when on-device OCR packs are already available for automatic fallback. */
+  readonly canFallbackLocal: () => Promise<boolean>
 }
 
 export interface PdfExtractOptions extends RasterOptions {
   readonly onPageProgress?: (current: number, total: number) => void
+  readonly smartScan?: PdfSmartScanCallbacks
   readonly recognizeScannedPage: (
     blob: Blob,
     pageNumber: number,
@@ -75,6 +97,9 @@ export async function extractPdfFile(
       }
       if (reserved > options.registry.remainingBytes()) throw new ScanExtractionError('previewFull')
       let selectable = 0
+      let aiCount = 0
+      const fallback = { used: false }
+      const segments: PdfPageSegment[] = []
       for (const { page, number, base, max, minimum } of plans) {
         check()
         options.onPageProgress?.(number, total)
@@ -87,9 +112,15 @@ export async function extractPdfFile(
           const textPage = pdfItemsToPositionedPage(number, base.width, base.height, items)
           const hasText = hasSelectablePdfText(textPage.tokens)
           const preview = previewSize(max, budget)
-          if (!hasText) await options.beforeScan()
+          const useSmart = !hasText && options.smartScan !== undefined
+          if (!hasText) {
+            if (options.smartScan !== undefined) await options.smartScan.beforeSmartPage()
+            else await options.beforeScan()
+          }
           check()
-          const raster = hasText ? preview : scaled(base, MAX_OCR_IMAGE_DIM, 2)
+          const raster = hasText
+            ? preview
+            : scaled(base, useSmart ? MAX_SMART_SCAN_IMAGE_DIM : MAX_OCR_IMAGE_DIM, 2)
           const scale = Math.min(raster.width / base.width, raster.height / base.height)
           const viewport = page.getViewport({ scale })
           if (
@@ -102,7 +133,13 @@ export async function extractPdfFile(
             viewport.height > raster.height + 1
           )
             throw new ScanExtractionError('unreadable')
-          const blob = await withCanvas(raster, async (ctx, canvas) => {
+
+          type RenderedPage =
+            | { readonly kind: 'text' }
+            | { readonly kind: 'ocr'; readonly blob: Blob }
+            | { readonly kind: 'ai'; readonly source: string }
+
+          const rendered: RenderedPage = await withCanvas(raster, async (ctx, canvas) => {
             const render = page.render({ canvas, canvasContext: ctx, viewport })
             try {
               await run(render.promise)
@@ -113,27 +150,62 @@ export async function extractPdfFile(
             check()
             previewPages.push(await registerPreview(canvas, number, options, budget, preview))
             check()
-            if (hasText) return null
-            return normalizeCanvas(ctx, canvas, options)
+            if (hasText) return { kind: 'text' }
+            if (options.smartScan !== undefined) {
+              const jpeg = await encodeSmartScanJpeg(canvas, options.signal)
+              check()
+              const smart = await options.smartScan.recognize(jpeg, number)
+              check()
+              if (smart.ok) return { kind: 'ai', source: smart.source }
+              if (smart.kind === 'aborted') throw new ScanExtractionError('cancelled')
+              if (
+                canFallbackToLocalOcr(smart.kind) &&
+                (await options.smartScan.canFallbackLocal())
+              ) {
+                fallback.used = true
+                return { kind: 'ocr', blob: await normalizeCanvas(ctx, canvas, options) }
+              }
+              throw new ScanExtractionError(scanErrorForSmartOutcome(smart.kind))
+            }
+            return { kind: 'ocr', blob: await normalizeCanvas(ctx, canvas, options) }
           })
           check()
-          if (blob === null) {
+          if (rendered.kind === 'text') {
             selectable++
             pages.push(textPage)
+            segments.push({ kind: 'positioned', page: textPage })
+          } else if (rendered.kind === 'ai') {
+            aiCount++
+            segments.push({ kind: 'ai', source: rendered.source, pageNumber: number })
           } else {
-            pages.push(
-              await options.recognizeScannedPage(blob, number, raster.width, raster.height),
+            const ocrPage = await options.recognizeScannedPage(
+              rendered.blob,
+              number,
+              raster.width,
+              raster.height,
             )
+            pages.push(ocrPage)
+            segments.push({ kind: 'positioned', page: ocrPage })
           }
         } finally {
           page.cleanup()
         }
       }
+      const sourceKind: ScanSourceKind =
+        selectable === total
+          ? 'pdf-text'
+          : aiCount === total
+            ? 'ai'
+            : selectable === 0 && aiCount === 0
+              ? 'ocr'
+              : 'mixed'
       return {
         pages,
+        ...(aiCount > 0 ? { segments } : {}),
         previewPages,
         pageCount: total,
-        sourceKind: selectable === total ? 'pdf-text' : selectable === 0 ? 'ocr' : 'mixed',
+        sourceKind,
+        ...(fallback.used ? { usedFallback: true } : {}),
       }
     })
   } catch (error) {

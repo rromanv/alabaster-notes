@@ -1834,11 +1834,39 @@ export const proposed = {
   'import.scan.status.reading': 'Reading page {current} of {total}…',
   'import.scan.status.converting': 'Converting…',
   'import.scan.status.ready': 'Ready to review',
+  'import.scan.status.readyPages': 'Ready · {count} pages',
   'import.scan.status.readyCheck.one': 'Ready · 1 item to check',
   'import.scan.status.readyCheck.other': 'Ready · {count} items to check',
+  'import.scan.status.readyPagesCheck.one': 'Ready · {pages} pages · 1 item to check',
+  'import.scan.status.readyPagesCheck.other': 'Ready · {pages} pages · {count} items to check',
+  'import.scan.combineImages.label': 'Combine selected images into one song',
+  'import.scan.combineImages.hint':
+    'Treats multiple photos or screenshots chosen together as pages of one song in order. PDFs stay separate.',
   'import.scan.source.pdfText': 'Text from PDF',
   'import.scan.source.image': 'Read from image',
   'import.scan.source.mixed': 'PDF text & image',
+  'import.scan.source.ai': 'Smart Scan',
+  'import.scan.modeLabel': 'Scan mode',
+  'import.scan.mode.local': 'On-device',
+  'import.scan.mode.smart': 'Smart Scan (Online)',
+  'import.scan.mode.localHint':
+    'Runs privately on this device and works offline once a scan language is downloaded.',
+  'import.scan.mode.smartHint':
+    'Sends temporary resized page images to the server only for conversion (never stored or logged) for better two-column, dark-mode, and cluttered-chart accuracy. Falls back to on-device scanning when offline.',
+  'import.scan.status.fallbackNotice':
+    'Smart Scan wasn’t available, so this file was read on this device instead. Review carefully.',
+  'import.scan.error.smartOffline':
+    'Smart Scan needs an internet connection. Connect and try again, or switch to On-device scan.',
+  'import.scan.error.smartRetry':
+    'Smart Scan is busy right now. Try again shortly, or switch to On-device scan.',
+  'import.scan.error.smartAuth':
+    'Sign in again to use Smart Scan. Your local songbook stays safe, and you can switch to On-device scan anytime.',
+  'import.scan.error.smartFailed':
+    'Smart Scan couldn’t read this file right now. Try again or switch to On-device scan.',
+  'import.scan.review.aiReminder':
+    'Double-check chords and lyrics against the original image before accepting.',
+  'import.scan.review.parserWarningsHeading': 'Chart notes to check',
+  'import.scan.review.parserLine': 'Line {line} · {message}',
   'import.scan.action.review': 'Review side by side',
   'import.scan.action.accept': 'Accept',
   'import.scan.action.discard': 'Discard',

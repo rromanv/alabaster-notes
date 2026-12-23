@@ -132,7 +132,7 @@ export async function createLocalOcrSession(
     checkAbort(signal)
     await startup(
       worker.setParameters({
-        tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
+        tessedit_pageseg_mode: PSM.AUTO,
         preserve_interword_spaces: '1',
       }),
     )

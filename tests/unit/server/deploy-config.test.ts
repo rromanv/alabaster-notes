@@ -42,6 +42,7 @@ const BASELINE_APP: Json = {
       migrations_dir: 'drizzle',
     },
   ],
+  ai: { binding: 'AI' },
   env: {
     preview: {
       name: 'alabaster-notes-preview',
@@ -56,6 +57,7 @@ const BASELINE_APP: Json = {
           migrations_dir: 'drizzle',
         },
       ],
+      ai: { binding: 'AI' },
     },
   },
 }
@@ -275,6 +277,23 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
       (c) => (database(c).database_id = REAL_ID_PRODUCTION.toUpperCase()),
       /database_id must be a lowercase D1 UUID/,
     ],
+    ['AI missing in production', (c) => delete c.ai, /wrangler\.json must have exactly the keys/],
+    [
+      'AI missing in preview',
+      (c) => delete preview(c).ai,
+      /env\.preview must have exactly the keys/,
+    ],
+    ['remote AI', (c) => ((c.ai as Json).remote = true), /wrangler\.json ai must have exactly/],
+    [
+      'a different AI binding',
+      (c) => ((c.ai as Json).binding = 'LLM'),
+      /the AI binding must be AI/,
+    ],
+    [
+      'a different preview AI binding',
+      (c) => ((preview(c).ai as Json).binding = 'LLM'),
+      /the AI binding must be AI/,
+    ],
   ]
 
   it.each(appMutations)('fails on %s', (_name, mutate, message) => {
@@ -327,6 +346,11 @@ describe('check-deploy-config (PLAN.md §4, §17 B1)', () => {
       /bootstrap\/wrangler\.json observability must be exactly/,
     ],
     ['workers_dev: false', (c) => (c.workers_dev = false), /workers_dev must be true/],
+    [
+      'an AI binding',
+      (c) => (c.ai = { binding: 'AI' }),
+      /bootstrap\/wrangler\.json must have exactly the keys/,
+    ],
   ]
 
   it.each(bootstrapMutations)('fails on a bootstrap config with %s', (_name, mutate, message) => {
