@@ -135,8 +135,8 @@ function firstNonSpacerIndex(lines: readonly LayoutLine[], start: number): numbe
  */
 export function paginateChartSheets(input: SheetPaginationInput): SheetPaginationResult {
   const colCount = input.columnCount === 2 ? 2 : 1
-  const firstBudget = Math.max(120, Math.floor(input.firstSheetHeight))
-  const nextBudget = Math.max(120, Math.floor(input.subsequentSheetHeight))
+  const firstBudget = Math.max(48, Math.floor(input.firstSheetHeight))
+  const nextBudget = Math.max(48, Math.floor(input.subsequentSheetHeight))
   const sectionGap = Math.max(0, input.sectionGap)
 
   const createColumns = (): SheetSectionFragment[][] => Array.from({ length: colCount }, () => [])

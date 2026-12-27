@@ -215,6 +215,7 @@ const songOverrides = usePreference('perf.songOverrides', { debounceMs: 250 })
 const tunerPreset = usePreference('perf.tunerPreset')
 
 const isSheetsLayout = computed(() => perfLayout.value.value === 'sheets')
+const isPrinting = ref(false)
 const activeSheetIndex = ref(0)
 const pendingSheetStart = ref<{ readonly entryId: string; readonly edge: 'last' } | null>(null)
 const anchorSectionBlockIndex = ref<number | null>(null)
@@ -331,13 +332,52 @@ function retryLock(): void {
   })
 }
 
+let printMediaQuery: MediaQueryList | null = null
+const onPrintMediaChange = (e: MediaQueryListEvent): void => {
+  isPrinting.value = e.matches
+}
+
 onMounted(() => {
   void loadEngine()
   acquireLock()
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    printMediaQuery = window.matchMedia('print')
+    isPrinting.value = printMediaQuery.matches
+    printMediaQuery.addEventListener('change', onPrintMediaChange)
+  }
 })
+
+useEventListener(window, 'beforeprint', () => {
+  isPrinting.value = true
+})
+useEventListener(window, 'afterprint', () => {
+  isPrinting.value = false
+})
+
+let scrollSectionSyncRaf: number | null = null
+
+function onScrollAreaScroll(): void {
+  if (isSheetsLayout.value || scrollSectionSyncRaf !== null) return
+  if (typeof requestAnimationFrame !== 'function') {
+    activeSectionBlockIndex.value = detectCurrentSectionBlockIndex()
+    return
+  }
+  scrollSectionSyncRaf = requestAnimationFrame(() => {
+    scrollSectionSyncRaf = null
+    if (!unmounted && !isSheetsLayout.value) {
+      activeSectionBlockIndex.value = detectCurrentSectionBlockIndex()
+    }
+  })
+}
 
 onBeforeUnmount(() => {
   unmounted = true
+  printMediaQuery?.removeEventListener('change', onPrintMediaChange)
+  printMediaQuery = null
+  if (scrollSectionSyncRaf !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(scrollSectionSyncRaf)
+    scrollSectionSyncRaf = null
+  }
   unsubWake()
   unsubScroll()
   unsubMetronome()
@@ -390,6 +430,7 @@ watch(activeSessionKey, () => {
   autoScroller.reset()
   metronome.stop()
   activeSheetIndex.value = 0
+  activeSectionBlockIndex.value = -1
   anchorSectionBlockIndex.value = null
   sheetPagination.value = null
   lastPaginationSignature = null
@@ -992,15 +1033,23 @@ function goNext(): void {
 function setSheetIndex(index: number): void {
   const maxIndex = Math.max(0, sheetCount.value - 1)
   const clamped = Math.max(0, Math.min(maxIndex, index))
+  const changed = clamped !== activeSheetIndex.value
   activeChord.value = null
   timingOpen.value = false
   pendingSheetStart.value = null
   activeSheetIndex.value = clamped
+  activeSectionBlockIndex.value = -1
   const pagination = sheetPagination.value
   const startingSection = pagination?.sheetSections[clamped]?.find(
     (blockIdx) => pagination.sectionToSheet.get(blockIdx) === clamped,
   )
   anchorSectionBlockIndex.value = startingSection ?? null
+  if (changed) {
+    statusAnnouncement.value = format('perform.sheet.indicator', {
+      current: clamped + 1,
+      total: sheetCount.value,
+    })
+  }
 }
 
 function advanceSheetOrSong(): void {
@@ -1052,16 +1101,23 @@ let lastPaginationSignature: string | null = null
 function onPaginationChange(payload: {
   readonly result: SheetPaginationResult
   readonly columnCount: 1 | 2
+  readonly measured: boolean
 }): void {
   const nextSig = paginationSignature(payload.result, payload.columnCount)
   const layoutChanged = lastPaginationSignature !== null && lastPaginationSignature !== nextSig
   lastPaginationSignature = nextSig
   sheetPagination.value = payload.result
   const pending = pendingSheetStart.value
-  if (pending !== null && activeSessionKey.value === pending.entryId && layout.value !== null) {
+  if (
+    pending !== null &&
+    payload.measured &&
+    activeSessionKey.value === pending.entryId &&
+    layout.value !== null
+  ) {
     pendingSheetStart.value = null
     const targetIndex = Math.max(0, payload.result.sheets.length - 1)
     activeSheetIndex.value = targetIndex
+    activeSectionBlockIndex.value = -1
     const startingSection = payload.result.sheetSections[targetIndex]?.find(
       (blockIdx) => payload.result.sectionToSheet.get(blockIdx) === targetIndex,
     )
@@ -1069,6 +1125,7 @@ function onPaginationChange(payload: {
     return
   }
   if (layoutChanged) {
+    activeChord.value = null
     activeSheetIndex.value = resolveSheetForSectionAnchor(
       anchorSectionBlockIndex.value,
       activeSheetIndex.value,
@@ -1093,6 +1150,13 @@ function detectCurrentSectionBlockIndex(): number {
   if (entries.length === 0) return -1
   if (isSheetsLayout.value) {
     const onSheet = sheetPagination.value?.sheetSections[activeSheetIndex.value]
+    if (
+      activeSectionBlockIndex.value >= 0 &&
+      onSheet !== undefined &&
+      onSheet.includes(activeSectionBlockIndex.value)
+    ) {
+      return activeSectionBlockIndex.value
+    }
     return onSheet?.[0] ?? entries[0]?.blockIndex ?? -1
   }
   const container = scrollAreaRef.value
@@ -1510,59 +1574,66 @@ const missingEntryName = computed(() =>
     <LiveRegion :text="statusAnnouncement" class="sr-only" />
 
     <!-- Paginated Two-Column Sheets Reading Surface (Default) -->
-    <div
-      v-if="isSheetSurfaceActive && layout !== null"
-      role="region"
-      :aria-label="chartTitle"
-      tabindex="0"
-      class="flex min-h-0 flex-1 flex-col overflow-hidden pt-3 pr-[max(1rem,env(safe-area-inset-right))] pb-1 pl-[max(1rem,env(safe-area-inset-left))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      data-testid="perf-sheet-surface"
-      @touchstart.passive="swipe.onTouchStart"
-      @touchmove.passive="swipe.onTouchMove"
-      @touchend="swipe.onTouchEnd"
-      @touchcancel="swipe.onTouchCancel"
-    >
-      <ChartSheetPager
-        :layout="layout"
-        :sheet-index="activeSheetIndex"
-        :font-size="activeFontSize"
-        :line-spacing="lineSpacing.value.value"
-        :section-id-prefix="sectionIdPrefix"
-        :song-lang="currentSong?.language ?? null"
-        :has-lead-in="hasSheetLeadIn"
-        interactive-chords
-        @select-chord="onSelectChord"
-        @update:sheet-index="setSheetIndex"
-        @pagination-change="onPaginationChange"
+    <template v-if="isSheetSurfaceActive && layout !== null">
+      <div
+        role="region"
+        :aria-label="chartTitle"
+        tabindex="0"
+        class="flex min-h-0 flex-1 flex-col overflow-hidden pt-3 pr-[max(1rem,env(safe-area-inset-right))] pb-1 pl-[max(1rem,env(safe-area-inset-left))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring print:hidden"
+        data-testid="perf-sheet-surface"
+        @touchstart.passive="swipe.onTouchStart"
+        @touchmove.passive="swipe.onTouchMove"
+        @touchend="swipe.onTouchEnd"
+        @touchcancel="swipe.onTouchCancel"
       >
-        <template #lead-in>
-          <div
-            v-if="currentSetlistEntry?.status === 'archived'"
-            class="flex items-center gap-2"
-            data-testid="perf-archived-badge"
-          >
-            <Badge variant="outline">{{ t('setlist.archivedBadge') }}</Badge>
-            <span class="text-sm text-muted-foreground">{{ t('perform.archivedNotice') }}</span>
-          </div>
+        <ChartSheetPager
+          :key="activeSessionKey ?? 'none'"
+          :layout="layout"
+          :sheet-index="activeSheetIndex"
+          :font-size="activeFontSize"
+          :line-spacing="lineSpacing.value.value"
+          :section-id-prefix="sectionIdPrefix"
+          :song-lang="currentSong?.language ?? null"
+          :has-lead-in="hasSheetLeadIn"
+          interactive-chords
+          @select-chord="onSelectChord"
+          @update:sheet-index="setSheetIndex"
+          @pagination-change="onPaginationChange"
+        >
+          <template #lead-in>
+            <div
+              v-if="currentSetlistEntry?.status === 'archived'"
+              class="flex items-center gap-2"
+              data-testid="perf-archived-badge"
+            >
+              <Badge variant="outline">{{ t('setlist.archivedBadge') }}</Badge>
+              <span class="text-sm text-muted-foreground">{{ t('perform.archivedNotice') }}</span>
+            </div>
 
-          <p
-            v-if="currentSetlistEntry?.entry.notes"
-            class="rounded-lg border bg-card px-3 py-2 text-sm text-muted-foreground whitespace-pre-wrap"
-            data-testid="perf-entry-notes"
-          >
-            {{ currentSetlistEntry.entry.notes }}
-          </p>
+            <p
+              v-if="currentSetlistEntry?.entry.notes"
+              class="rounded-lg border bg-card px-3 py-2 text-sm text-muted-foreground whitespace-pre-wrap"
+              data-testid="perf-entry-notes"
+            >
+              {{ currentSetlistEntry.entry.notes }}
+            </p>
 
-          <Alert
-            v-if="resolvedDisplay?.modeMismatchFallback"
-            role="status"
-            data-testid="perf-mode-mismatch"
-          >
-            <p>{{ t('perform.modeMismatchNotice') }}</p>
-          </Alert>
-        </template>
-      </ChartSheetPager>
-    </div>
+            <Alert
+              v-if="resolvedDisplay?.modeMismatchFallback"
+              role="status"
+              data-testid="perf-mode-mismatch"
+            >
+              <p>{{ t('perform.modeMismatchNotice') }}</p>
+            </Alert>
+          </template>
+        </ChartSheetPager>
+      </div>
+
+      <!-- Full-song print fallback mounted only while printing from Sheets mode -->
+      <div v-if="isPrinting" class="hidden print:block" data-testid="perf-print-fallback">
+        <ChartView :layout="layout" performance :song-lang="currentSong?.language ?? null" />
+      </div>
+    </template>
 
     <!-- Scrollable Chart Reading Surface (Scroll Mode & Status Fallbacks) -->
     <div
@@ -1573,6 +1644,7 @@ const missingEntryName = computed(() =>
       tabindex="0"
       class="min-h-0 flex-1 overflow-y-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] py-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       data-testid="perf-scroll-area"
+      @scroll.passive="onScrollAreaScroll"
       @wheel.passive="clearPendingScrollTargets()"
       @touchstart.passive="
         (e) => {
@@ -1873,7 +1945,11 @@ const missingEntryName = computed(() =>
             size="icon"
             class="size-11"
             :disabled="!canRetreatSheet"
-            :aria-label="t('perform.sheet.previous')"
+            :aria-label="
+              activeSheetIndex === 0 && canGoPrevious
+                ? t('perform.previous')
+                : t('perform.sheet.previous')
+            "
             data-testid="perf-prev-sheet"
             @click="retreatSheetOrSong"
           >
@@ -1896,7 +1972,11 @@ const missingEntryName = computed(() =>
             size="icon"
             class="size-11"
             :disabled="!canAdvanceSheet"
-            :aria-label="t('perform.sheet.next')"
+            :aria-label="
+              activeSheetIndex >= sheetCount - 1 && canGoNext
+                ? t('perform.next')
+                : t('perform.sheet.next')
+            "
             data-testid="perf-next-sheet"
             @click="advanceSheetOrSong"
           >

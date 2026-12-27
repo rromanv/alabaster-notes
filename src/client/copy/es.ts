@@ -947,7 +947,7 @@ export const proposed: Record<keyof typeof enProposed, string> = {
   'perform.viewMode.lyrics': 'Solo letra',
   'perform.layout': 'Diseño',
   'perform.layout.sheets': 'Hojas',
-  'perform.layout.scroll': 'Desplazar',
+  'perform.layout.scroll': 'Desplazamiento',
   'perform.sheet.previous': 'Hoja anterior',
   'perform.sheet.next': 'Hoja siguiente',
   'perform.sheet.pagination': 'Hojas de la canción',

@@ -134,12 +134,11 @@ const cardBorderClasses = computed(() => {
     "
   >
     <div
-      v-if="showHeader && props.tone !== null && props.label !== null"
+      v-if="showHeader && props.tone !== null && props.label !== null && props.shortCode"
       :data-probe-header="props.probe ? '' : undefined"
       class="mb-2 flex items-center gap-2"
     >
       <span
-        v-if="props.shortCode"
         aria-hidden="true"
         :class="
           cn(
@@ -155,20 +154,27 @@ const cardBorderClasses = computed(() => {
       <h3
         :tabindex="props.probe ? undefined : -1"
         :data-programmatic-focus="props.probe ? undefined : ''"
-        :class="
-          props.shortCode
-            ? 'text-xs font-semibold tracking-wider text-foreground uppercase'
-            : cn(
-                'inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-wider uppercase',
-                props.block.kind === 'harmony'
-                  ? 'bg-card text-muted-foreground'
-                  : BADGE_CLASSES[props.tone],
-              )
-        "
+        class="text-xs font-semibold tracking-wider text-foreground uppercase"
       >
         {{ props.label }}
       </h3>
     </div>
+    <h3
+      v-else-if="showHeader && props.tone !== null && props.label !== null"
+      :data-probe-header="props.probe ? '' : undefined"
+      :tabindex="props.probe ? undefined : -1"
+      :data-programmatic-focus="props.probe ? undefined : ''"
+      :class="
+        cn(
+          'mb-2 inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-wider uppercase',
+          props.block.kind === 'harmony'
+            ? 'bg-card text-muted-foreground'
+            : BADGE_CLASSES[props.tone],
+        )
+      "
+    >
+      {{ props.label }}
+    </h3>
 
     <template v-for="(line, lineIndex) in renderedLines" :key="`line-${lineIndex}`">
       <ChartLyricLine

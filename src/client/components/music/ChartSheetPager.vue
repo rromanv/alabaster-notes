@@ -30,7 +30,11 @@ const emit = defineEmits<{
   selectChord: [payload: { readonly mark: DisplayChord; readonly anchor: HTMLElement }]
   'update:sheetIndex': [index: number]
   paginationChange: [
-    payload: { readonly result: SheetPaginationResult; readonly columnCount: 1 | 2 },
+    payload: {
+      readonly result: SheetPaginationResult
+      readonly columnCount: 1 | 2
+      readonly measured: boolean
+    },
   ]
 }>()
 
@@ -77,7 +81,7 @@ const displayKey = computed(
     `${props.layout.notation}:${props.layout.capo}:${props.layout.changed ? 1 : 0}:${notices.value.length}:${props.hasLeadIn ? 1 : 0}`,
 )
 
-const { columnCount, columnWidthPx, result } = useSheetPagination({
+const { columnCount, columnWidthPx, result, measured } = useSheetPagination({
   viewportEl: viewportRef,
   probeEl: probeRef,
   leadInEl: leadInRef,
@@ -89,9 +93,9 @@ const { columnCount, columnWidthPx, result } = useSheetPagination({
 })
 
 watch(
-  [result, columnCount],
-  ([nextResult, nextCols]) => {
-    emit('paginationChange', { result: nextResult, columnCount: nextCols })
+  [result, columnCount, measured],
+  ([nextResult, nextCols, isMeasured]) => {
+    emit('paginationChange', { result: nextResult, columnCount: nextCols, measured: isMeasured })
   },
   { immediate: true },
 )
@@ -244,7 +248,7 @@ function onSelectDot(index: number): void {
               'block rounded-full transition-all',
               idx === clampedSheetIndex
                 ? 'size-2 bg-foreground'
-                : 'size-1.5 bg-muted-foreground/40 hover:bg-muted-foreground/70',
+                : 'size-1.5 border border-muted-foreground/60 bg-muted-foreground/50 hover:bg-muted-foreground/80',
             )
           "
         />

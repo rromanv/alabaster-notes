@@ -49,6 +49,7 @@ export interface UseSheetPaginationReturn {
   readonly columnCount: ComputedRef<1 | 2>
   readonly columnWidthPx: ComputedRef<number>
   readonly result: ShallowRef<SheetPaginationResult>
+  readonly measured: Readonly<Ref<boolean>>
   readonly remeasure: () => void
 }
 
@@ -123,8 +124,15 @@ export function useSheetPagination(options: UseSheetPaginationOptions): UseSheet
   const viewportWidth = ref(FALLBACK_VIEWPORT_WIDTH)
   const viewportHeight = ref(FALLBACK_SHEET_HEIGHT)
   const leadInHeight = ref(0)
+  const measured = ref(false)
 
-  const columnCount = computed<1 | 2>(() => (viewportWidth.value >= TWO_COLUMN_MIN_WIDTH ? 2 : 1))
+  // Use 2 columns only when wide enough AND each column fits comfortable chord+lyric measure (~18em).
+  const columnCount = computed<1 | 2>(() => {
+    if (viewportWidth.value < TWO_COLUMN_MIN_WIDTH) return 1
+    const halfWidth = Math.floor((viewportWidth.value - SHEET_COLUMN_GAP) / 2)
+    const minColForFont = Math.max(300, Math.round(options.fontSize.value * 18))
+    return halfWidth >= minColForFont ? 2 : 1
+  })
 
   const columnWidthPx = computed(() => {
     const w = Math.max(240, viewportWidth.value)
@@ -173,7 +181,7 @@ export function useSheetPagination(options: UseSheetPaginationOptions): UseSheet
     }
 
     const blocks = options.blocks.value
-    const measured =
+    const measuredBlocks =
       readMeasuredBlocks(
         options.probeEl.value,
         blocks,
@@ -185,20 +193,21 @@ export function useSheetPagination(options: UseSheetPaginationOptions): UseSheet
         lineSpacing: options.lineSpacing.value,
       })
 
-    const baseHeight = Math.max(220, viewportHeight.value - 8)
+    const baseHeight = Math.max(48, viewportHeight.value - 8)
     const firstHeight = Math.max(
-      140,
+      48,
       baseHeight - (leadInHeight.value > 0 ? leadInHeight.value + 12 : 0),
     )
 
     result.value = paginateChartSheets({
       blocks,
-      measurements: measured,
+      measurements: measuredBlocks,
       columnCount: columnCount.value,
       firstSheetHeight: firstHeight,
       subsequentSheetHeight: baseHeight,
       sectionGap: SECTION_GAP_PX[options.lineSpacing.value],
     })
+    measured.value = true
   }
 
   function scheduleMeasure(): void {
@@ -264,6 +273,7 @@ export function useSheetPagination(options: UseSheetPaginationOptions): UseSheet
     columnCount,
     columnWidthPx,
     result,
+    measured,
     remeasure: scheduleMeasure,
   }
 }

@@ -22,10 +22,17 @@ const internalActiveBlockIndex = ref<number>(props.entries[0]?.blockIndex ?? -1)
 const isControlled = computed(() => props.activeBlockIndices !== undefined)
 
 const TONE_CLASSES: Readonly<Record<SectionTone, string>> = {
-  chorus: 'border-section-chorus-border bg-section-chorus-bg text-section-chorus-fg',
-  bridge: 'border-section-bridge-border bg-section-bridge-bg text-section-bridge-fg',
-  verse: 'border-border bg-section-verse-bg text-section-verse-fg',
-  muted: 'border-border bg-raised text-muted-foreground',
+  chorus: 'bg-section-chorus-bg text-section-chorus-fg',
+  bridge: 'bg-section-bridge-bg text-section-bridge-fg',
+  verse: 'bg-section-verse-bg text-section-verse-fg',
+  muted: 'bg-raised text-muted-foreground',
+}
+
+const COMPACT_BORDER_CLASSES: Readonly<Record<SectionTone, string>> = {
+  chorus: 'border-section-chorus-border',
+  bridge: 'border-section-bridge-border',
+  verse: 'border-border',
+  muted: 'border-border',
 }
 
 let observer: IntersectionObserver | null = null
@@ -146,10 +153,10 @@ function onJump(blockIndex: number): void {
       <span
         :class="
           cn(
-            'inline-flex items-center justify-center border text-xs font-semibold transition-colors',
+            'inline-flex items-center justify-center text-xs font-semibold transition-colors',
             props.compact
-              ? 'h-7 min-w-7 rounded-full px-2'
-              : 'rounded-md border-transparent px-2.5 py-1',
+              ? cn('h-7 min-w-7 rounded-full border px-2', COMPACT_BORDER_CLASSES[entry.tone])
+              : 'rounded-md px-2.5 py-1',
             TONE_CLASSES[entry.tone],
             isActive(entry.blockIndex) &&
               (props.compact

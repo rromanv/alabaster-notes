@@ -181,12 +181,15 @@ describe('Two-column paginated Sheets view in Performance Mode', () => {
     )
     expect(lastSectionSheet).toBeGreaterThan(0)
 
-    // Navigate to the final sheet of Song 1, then swipe forward (right-to-left) -> enters Song 2 sheet 1.
+    // Navigate to the final sheet of Song 1 -> Next Sheet button announces Next Song at boundary.
     await must(
       app.wrapper.findAll('[data-testid="perf-sheet-dot"]')[totalSheets - 1],
       'last dot',
     ).trigger('click')
     await app.settle()
+    expect(app.wrapper.get('[data-testid="perf-next-sheet"]').attributes('aria-label')).toBe(
+      t('perform.next'),
+    )
     const surface = app.wrapper.get('[data-testid="perf-sheet-surface"]').element as HTMLElement
     dispatchHorizontalSwipe(surface, -120)
     await vi.waitFor(() => {
@@ -194,6 +197,9 @@ describe('Two-column paginated Sheets view in Performance Mode', () => {
     })
     expect(app.wrapper.get('[data-testid="perf-sheet-pager"]').attributes('data-sheet-index')).toBe(
       '0',
+    )
+    expect(app.wrapper.get('[data-testid="perf-prev-sheet"]').attributes('aria-label')).toBe(
+      t('perform.previous'),
     )
 
     // Swipe backward (left-to-right) on Sheet 1 of Song 2 -> returns to Song 1 on its LAST sheet.
@@ -218,6 +224,81 @@ describe('Two-column paginated Sheets view in Performance Mode', () => {
     expect(app.wrapper.get('[data-testid="perf-sheet-pager"]').attributes('data-sheet-index')).toBe(
       '0',
     )
+
+    // Printing from Sheets mode mounts the full-song ChartView fallback and removes it after print.
+    expect(app.wrapper.find('[data-testid="perf-print-fallback"]').exists()).toBe(false)
+    window.dispatchEvent(new Event('beforeprint'))
+    await app.settle()
+    expect(app.wrapper.find('[data-testid="perf-print-fallback"]').exists()).toBe(true)
+    window.dispatchEvent(new Event('afterprint'))
+    await app.settle()
+    expect(app.wrapper.find('[data-testid="perf-print-fallback"]').exists()).toBe(false)
+  })
+
+  it('advances cleanly through multi-section sheets with Next Section pedal and drops to 1 column at 32px zoom', async () => {
+    app = await libraryApp(
+      [song(1, { title: 'Multi Section' }), chart(1, 1, buildLongChart('Multi Section'))],
+      `/perform/song/${songId(1)}`,
+      { shell: true },
+    )
+    await vi.waitFor(() => {
+      expect(app?.wrapper.find('[data-testid="perf-sheet-pager"]').exists()).toBe(true)
+    })
+
+    // Bind `n` to nextSection and step through sections across >450ms intervals without getting stuck.
+    await app.wrapper.get('[data-testid="perf-open-display"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-open-pedals"]')?.click()
+    await app.settle()
+    document.body
+      .querySelector<HTMLButtonElement>('[data-testid="pedal-change-nextSection"]')
+      ?.click()
+    await app.settle()
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }),
+    )
+    await app.settle()
+    const doneBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent.trim() === t('action.done'),
+    )
+    doneBtn?.click()
+    await app.settle()
+
+    const baseNow = Date.now() + 20_000
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow)
+    try {
+      let reachedLaterSheet = false
+      for (let step = 1; step <= 6; step += 1) {
+        nowSpy.mockReturnValue(baseNow + step * 1_000)
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }),
+        )
+        await app.settle()
+        const sheetIdx = Number(
+          app.wrapper.get('[data-testid="perf-sheet-pager"]').attributes('data-sheet-index'),
+        )
+        if (sheetIdx > 0) reachedLaterSheet = true
+      }
+      expect(reachedLaterSheet).toBe(true)
+    } finally {
+      nowSpy.mockRestore()
+    }
+
+    // Increase font size to 32px -> font-aware column logic adapts to 1 column on 960px fallback width.
+    await app.wrapper.get('[data-testid="perf-open-display"]').trigger('click')
+    await app.settle()
+    for (let i = 0; i < 7; i += 1) {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="perf-font-increase"]')?.click()
+      await app.settle()
+    }
+    const closeBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent.trim() === t('action.done'),
+    )
+    closeBtn?.click()
+    await app.settle()
+    expect(
+      app.wrapper.get('[data-testid="perf-sheet-pager"]').attributes('data-sheet-columns'),
+    ).toBe('1')
   })
 
   it('supports single-song swipe & pedal sheet turns and switching back to Scroll mode in Display settings', async () => {
