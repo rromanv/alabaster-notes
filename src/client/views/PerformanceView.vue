@@ -8,12 +8,10 @@ import {
   ListMusic,
   ListTree,
   Minus,
-  Music2,
   Pause,
   Play,
   Plus,
   RotateCcw,
-  SlidersHorizontal,
   X,
 } from '@lucide/vue'
 import { useEventListener, useTitle } from '@vueuse/core'
@@ -35,10 +33,9 @@ import ChartSheetPager from '@/components/music/ChartSheetPager.vue'
 import ChartView from '@/components/music/ChartView.vue'
 import ChordDiagramPopover from '@/components/music/ChordDiagramPopover.vue'
 import SongMapRibbon from '@/components/music/SongMapRibbon.vue'
-import PerformanceDisplayDialog from '@/components/performance/PerformanceDisplayDialog.vue'
-import PerformanceKeyDialog from '@/components/performance/PerformanceKeyDialog.vue'
 import PerformancePedalDialog from '@/components/performance/PerformancePedalDialog.vue'
 import PerformanceSectionDrawer from '@/components/performance/PerformanceSectionDrawer.vue'
+import PerformanceSettingsPopover from '@/components/performance/PerformanceSettingsPopover.vue'
 import PerformanceSongJumpDialog from '@/components/performance/PerformanceSongJumpDialog.vue'
 import SaveTransposedDialog from '@/components/performance/SaveTransposedDialog.vue'
 import StagePulseStrip from '@/components/performance/StagePulseStrip.vue'
@@ -69,6 +66,7 @@ import {
   formatDuration,
   instrumentSupportsCapo,
   parseDurationSeconds,
+  parseLightKey,
   readHeader,
   resolveChartTiming,
   type TimeSignature,
@@ -145,10 +143,27 @@ const currentSong = computed(() =>
     : (songDetail.value?.song ?? null),
 )
 
+// Session Arrangement override in setlist mode (resets when switching entries)
+const sessionArrangementId = ref<string | null>(null)
+
+const availableArrangements = computed(() => {
+  if (isSetlistMode.value) {
+    const entry = currentSetlistEntry.value
+    if (entry === null || entry.status === 'missing') return []
+    return entry.siblings.map((arr) => ({ id: arr.id, name: arr.name }))
+  }
+  return (songDetail.value?.arrangements ?? []).map((arr) => ({ id: arr.id, name: arr.name }))
+})
+
 const currentArrangement = computed(() => {
   if (isSetlistMode.value) {
     const entry = currentSetlistEntry.value
     if (entry === null || entry.status === 'missing') return null
+    if (sessionArrangementId.value !== null) {
+      return (
+        entry.siblings.find((arr) => arr.id === sessionArrangementId.value) ?? entry.arrangement
+      )
+    }
     return entry.arrangement
   }
   const arrs = songDetail.value?.arrangements ?? []
@@ -405,6 +420,7 @@ const applying = ref(false)
 const pendingRebase = ref<{
   readonly entryId: string
   readonly expectedRev: number
+  readonly hadArrangement: boolean
   readonly hadKey: boolean
   readonly hadCapo: boolean
 } | null>(null)
@@ -414,13 +430,12 @@ const controlsLocked = computed(
 const applyMessage = ref<string | null>(null)
 const statusAnnouncement = ref<string | null>(null)
 
-watch(activeSessionKey, () => {
+function resetChartViewState(): void {
   sessionKey.value = undefined
   sessionSemitones.value = 0
   sessionCapo.value = null
   sessionBpm.value = null
   sessionTimeSignature.value = null
-  pendingRebase.value = null
   applyMessage.value = null
   activeChord.value = null
   timingOpen.value = false
@@ -435,6 +450,12 @@ watch(activeSessionKey, () => {
   sheetPagination.value = null
   lastPaginationSignature = null
   if (scrollAreaRef.value !== null) scrollAreaRef.value.scrollTop = 0
+}
+
+watch(activeSessionKey, () => {
+  sessionArrangementId.value = null
+  pendingRebase.value = null
+  resetChartViewState()
 })
 
 watch(currentSetlistEntry, (item) => {
@@ -445,6 +466,9 @@ watch(currentSetlistEntry, (item) => {
     return
   }
   if (localRevOf(item.entry) >= pending.expectedRev) {
+    if (pending.hadArrangement) {
+      sessionArrangementId.value = null
+    }
     if (pending.hadKey) {
       sessionKey.value = undefined
       sessionSemitones.value = 0
@@ -513,46 +537,43 @@ const soundingKeyDisplay = computed(() => {
   return bundle.music.formatKeyInNotation(currentLayout.soundingKey, notation.value.value)
 })
 
-const shapeKeyLabel = computed(() => {
+const shapeKeyDisplay = computed(() => {
   const bundle = engine.value
   const currentLayout = layout.value
   if (bundle === null || currentLayout?.shapeKey == null) return null
-  return bundle.music.formatKey(currentLayout.shapeKey)
-})
-
-const availableKeys = computed<readonly string[]>(() => {
-  const bundle = engine.value
-  if (bundle === null) return []
-  return bundle.keyState.keysForMode(resolvedDisplay.value?.openingKey?.mode ?? null)
+  return bundle.music.formatKeyInNotation(currentLayout.shapeKey, notation.value.value)
 })
 
 const capoApplicable = computed(() => resolvedDisplay.value?.capoApplicable ?? false)
 const effectiveCapo = computed(() => resolvedDisplay.value?.effectiveCapo ?? 0)
+const hasArrangementChange = computed(() => sessionArrangementId.value !== null)
 const hasSessionChanges = computed(
   () =>
+    sessionArrangementId.value !== null ||
     sessionKey.value !== undefined ||
     sessionSemitones.value !== 0 ||
     (capoApplicable.value && sessionCapo.value !== null),
 )
-const displayedSelectKey = computed(() => {
-  const opening = resolvedDisplay.value?.openingKeyLabel ?? null
-  const sounding = soundingKeyLabel.value
-  if (sounding === null || sounding === opening) return null
-  return sounding
-})
 
 const keySummaryBadge = computed(() => {
   const parts: string[] = []
   if (soundingKeyDisplay.value !== null) parts.push(soundingKeyDisplay.value)
   if (capoApplicable.value && effectiveCapo.value > 0) {
-    parts.push(format('setlist.entry.capoFret', { fret: effectiveCapo.value }))
+    parts.push(
+      shapeKeyDisplay.value !== null
+        ? format('setlist.entry.capoFretWithShape', {
+            fret: effectiveCapo.value,
+            shape: shapeKeyDisplay.value,
+          })
+        : format('setlist.entry.capoFret', { fret: effectiveCapo.value }),
+    )
   }
   return parts.join(' · ')
 })
 
 // Dialogs & Stage Overlays ---------------------------------------------------------------------
-const displayOpen = ref(false)
-const keyOpen = ref(false)
+const settingsOpen = ref(false)
+const settingsTab = ref<'chart' | 'display'>('chart')
 const jumpOpen = ref(false)
 const sectionsOpen = ref(false)
 const pedalsOpen = ref(false)
@@ -564,10 +585,20 @@ const saveError = ref<string | null>(null)
 const activeSectionBlockIndex = ref(-1)
 const activeChord = shallowRef<ChordDiagramSelection | null>(null)
 
+function onToggleKeyBadge(): void {
+  if (readiness.resuming || layout.value === null) return
+  if (settingsOpen.value && settingsTab.value === 'chart') {
+    settingsOpen.value = false
+    return
+  }
+  settingsTab.value = 'chart'
+  settingsOpen.value = true
+}
+
 watch(incomplete, (blocked) => {
   if (!blocked) return
   jumpOpen.value = false
-  keyOpen.value = false
+  settingsOpen.value = false
   sectionsOpen.value = false
   saveOpen.value = false
   activeChord.value = null
@@ -575,8 +606,7 @@ watch(incomplete, (blocked) => {
 
 const anyDialogOpen = computed(
   () =>
-    displayOpen.value ||
-    keyOpen.value ||
+    settingsOpen.value ||
     jumpOpen.value ||
     sectionsOpen.value ||
     pedalsOpen.value ||
@@ -794,7 +824,7 @@ function onResetSongOverrides(): void {
 
 function onOpenPedalsFromDisplay(): void {
   if (readiness.resuming) return
-  displayOpen.value = false
+  settingsOpen.value = false
   pedalsOpen.value = true
 }
 
@@ -833,6 +863,17 @@ const suggestedNewArrangementName = computed(() => {
   return fitUtf16(`${baseName} ${suffix}`, LIMITS.arrangementName)
 })
 
+function onSelectArrangement(arrangementId: string): void {
+  if (controlsLocked.value) return
+  if (isSetlistMode.value) {
+    const entryArrId = currentSetlistEntry.value?.entry.arrangementId ?? null
+    sessionArrangementId.value = arrangementId === entryArrId ? null : arrangementId
+    resetChartViewState()
+    return
+  }
+  void router.replace({ query: { ...route.query, arrangement: arrangementId } })
+}
+
 function onSelectKey(next: string | null): void {
   if (controlsLocked.value) return
   const entryKey = currentSetlistEntry.value?.entry.keyOverride ?? null
@@ -855,6 +896,7 @@ function onSelectCapo(fret: number): void {
 
 function onResetKeyCapo(): void {
   if (controlsLocked.value) return
+  sessionArrangementId.value = null
   sessionKey.value = undefined
   sessionSemitones.value = 0
   sessionCapo.value = null
@@ -865,15 +907,32 @@ async function onApplyToSetlist(): Promise<void> {
   if (controlsLocked.value) return
   const item = currentSetlistEntry.value
   const openingKeyLabel = resolvedDisplay.value?.openingKeyLabel ?? null
-  if (item === null || setlistId.value === '' || openingKeyLabel === null) return
+  const soundingSemitones = resolvedDisplay.value?.soundingSemitones ?? 0
+  if (item === null || setlistId.value === '') return
+  if (openingKeyLabel === null && soundingSemitones !== 0) return
+  if (openingKeyLabel === null && sessionArrangementId.value === null) return
   const deps = owner.deps()
   if (deps === null) {
     applyMessage.value = t(failureKey('stale'))
     return
   }
-  const patch: { keyOverride?: string | null; capoOverride?: number | null } = {}
-  if (soundingKeyLabel.value !== null) {
-    patch.keyOverride = soundingKeyLabel.value === openingKeyLabel ? null : soundingKeyLabel.value
+  const patch: {
+    arrangementId?: string
+    keyOverride?: string | null
+    capoOverride?: number | null
+  } = {}
+  if (sessionArrangementId.value !== null) {
+    patch.arrangementId = sessionArrangementId.value
+  }
+  if (openingKeyLabel !== null && soundingKeyLabel.value !== null) {
+    const orig = parseLightKey(openingKeyLabel)
+    const sounding = parseLightKey(soundingKeyLabel.value)
+    const isSamePitchAndMode =
+      orig !== null &&
+      sounding !== null &&
+      orig.chroma === sounding.chroma &&
+      orig.mode === sounding.mode
+    patch.keyOverride = isSamePitchAndMode ? null : soundingKeyLabel.value
   }
   if (capoApplicable.value) {
     patch.capoOverride = effectiveCapo.value === 0 ? null : effectiveCapo.value
@@ -892,9 +951,11 @@ async function onApplyToSetlist(): Promise<void> {
     if (currentSetlistEntry.value?.entry.id !== item.entry.id) return
     if (result.kind === 'ok') {
       // Pin session and keep controls guarded until liveQuery reaches the saved revision (or newer).
+      const hadArrangement = 'arrangementId' in patch
       const hadKey = 'keyOverride' in patch
       const hadCapo = 'capoOverride' in patch
       if (localRevOf(currentSetlistEntry.value.entry) >= expectedRev) {
+        if (hadArrangement) sessionArrangementId.value = null
         if (hadKey) {
           sessionKey.value = undefined
           sessionSemitones.value = 0
@@ -909,7 +970,13 @@ async function onApplyToSetlist(): Promise<void> {
         if (hadCapo) {
           sessionCapo.value = patch.capoOverride ?? 0
         }
-        pendingRebase.value = { entryId: item.entry.id, expectedRev, hadKey, hadCapo }
+        pendingRebase.value = {
+          entryId: item.entry.id,
+          expectedRev,
+          hadArrangement,
+          hadKey,
+          hadCapo,
+        }
       }
     }
     applyMessage.value =
@@ -922,7 +989,7 @@ async function onApplyToSetlist(): Promise<void> {
 function openSaveAsNew(): void {
   if (readiness.resuming) return
   saveError.value = null
-  keyOpen.value = false
+  settingsOpen.value = false
   saveOpen.value = true
 }
 
@@ -1439,13 +1506,18 @@ const missingEntryName = computed(() =>
                 })
               }}
             </span>
-            <span
+            <button
               v-if="keySummaryBadge"
-              class="font-medium text-foreground"
+              type="button"
+              data-perf-key-trigger
+              :disabled="readiness.resuming"
+              :aria-label="format('perform.settings.openChart', { summary: keySummaryBadge })"
+              class="inline-flex min-h-7 items-center rounded-md bg-key-pill px-2 py-0.5 font-mono text-xs font-semibold text-key-pill-fg transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="perf-key-summary"
+              @click="onToggleKeyBadge"
             >
               {{ keySummaryBadge }}
-            </span>
+            </button>
           </div>
         </div>
       </div>
@@ -1477,31 +1549,63 @@ const missingEntryName = computed(() =>
         >
           <ListMusic aria-hidden="true" />
         </Button>
-        <Button
-          v-if="layout !== null"
-          type="button"
-          variant="outline"
-          size="icon"
-          class="size-11"
-          :disabled="readiness.resuming"
-          :aria-label="t('perform.keyAndCapo')"
-          data-testid="perf-open-key"
-          @click="keyOpen = true"
-        >
-          <Music2 aria-hidden="true" />
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="icon"
-          class="size-11"
-          :disabled="readiness.resuming"
-          :aria-label="t('perform.display')"
-          data-testid="perf-open-display"
-          @click="displayOpen = true"
-        >
-          <SlidersHorizontal aria-hidden="true" />
-        </Button>
+        <PerformanceSettingsPopover
+          v-model:open="settingsOpen"
+          v-model:active-tab="settingsTab"
+          :has-chart="layout !== null"
+          :arrangements="availableArrangements"
+          :selected-arrangement-id="currentArrangement?.id ?? null"
+          :has-arrangement-change="hasArrangementChange"
+          :instrument="instrument.value.value"
+          :capo-applicable="capoApplicable"
+          :opening-key-label="resolvedDisplay?.openingKeyLabel ?? null"
+          :sounding-key-label="soundingKeyLabel"
+          :sounding-key-display="soundingKeyDisplay"
+          :shape-key-display="shapeKeyDisplay"
+          :chart-bpm="chartTiming.hasChartTempo ? chartTiming.bpm : null"
+          :sounding-semitones="resolvedDisplay?.soundingSemitones ?? 0"
+          :effective-capo="effectiveCapo"
+          :in-setlist="isSetlistMode && currentSetlistEntry !== null"
+          :has-session-changes="hasSessionChanges"
+          :applying="controlsLocked"
+          :apply-message="applyMessage"
+          :font-size="activeFontSize"
+          :default-font-size="fontSize.value.value"
+          :default-scroll-speed="scrollSpeed.value.value"
+          :has-song="activeSongId !== null"
+          :has-song-font-override="hasSongFontOverride"
+          :has-song-overrides="hasSongOverrides"
+          :line-spacing="lineSpacing.value.value"
+          :chord-color="chordColor.value.value"
+          :contrast="contrast.value.value"
+          :theme="theme.value.value"
+          :display="displayMode.value.value"
+          :layout="perfLayout.value.value"
+          :notation="notation.value.value"
+          :swipe-nav="swipeNav.value.value"
+          :has-setlist="isSetlistMode"
+          @select-arrangement="onSelectArrangement"
+          @update:instrument="(v) => void instrument.set(v)"
+          @select-key="onSelectKey"
+          @step-semitone="onStepSemitone"
+          @select-capo="onSelectCapo"
+          @reset-key-capo="onResetKeyCapo"
+          @apply-to-setlist="onApplyToSetlist"
+          @open-save-as-new="openSaveAsNew"
+          @update:song-font-size="onUpdateSongFontSize"
+          @update:default-font-size="onUpdateDefaultFontSize"
+          @update:default-scroll-speed="onUpdateDefaultScrollSpeed"
+          @reset-song-overrides="onResetSongOverrides"
+          @open-pedals="onOpenPedalsFromDisplay"
+          @update:line-spacing="(v) => void lineSpacing.set(v)"
+          @update:chord-color="(v) => void chordColor.set(v)"
+          @update:contrast="(v) => void contrast.set(v)"
+          @update:theme="(v) => void theme.set(v)"
+          @update:display="(v) => void displayMode.set(v)"
+          @update:layout="(v) => void perfLayout.set(v)"
+          @update:notation="(v) => void notation.set(v)"
+          @update:swipe-nav="(v) => void swipeNav.set(v)"
+        />
       </div>
     </header>
 
@@ -1587,7 +1691,7 @@ const missingEntryName = computed(() =>
         @touchcancel="swipe.onTouchCancel"
       >
         <ChartSheetPager
-          :key="activeSessionKey ?? 'none'"
+          :key="`${activeSessionKey ?? 'none'}:${currentArrangement?.id ?? 'none'}`"
           :layout="layout"
           :sheet-index="activeSheetIndex"
           :font-size="activeFontSize"
@@ -2103,38 +2207,6 @@ const missingEntryName = computed(() =>
     </footer>
 
     <!-- Dialogs & Drawers -->
-    <PerformanceDisplayDialog
-      v-model:open="displayOpen"
-      :font-size="activeFontSize"
-      :default-font-size="fontSize.value.value"
-      :default-scroll-speed="scrollSpeed.value.value"
-      :has-song="activeSongId !== null"
-      :has-song-font-override="hasSongFontOverride"
-      :has-song-overrides="hasSongOverrides"
-      :line-spacing="lineSpacing.value.value"
-      :chord-color="chordColor.value.value"
-      :contrast="contrast.value.value"
-      :theme="theme.value.value"
-      :display="displayMode.value.value"
-      :layout="perfLayout.value.value"
-      :notation="notation.value.value"
-      :swipe-nav="swipeNav.value.value"
-      :has-setlist="isSetlistMode"
-      @update:song-font-size="onUpdateSongFontSize"
-      @update:default-font-size="onUpdateDefaultFontSize"
-      @update:default-scroll-speed="onUpdateDefaultScrollSpeed"
-      @reset-song-overrides="onResetSongOverrides"
-      @open-pedals="onOpenPedalsFromDisplay"
-      @update:line-spacing="(v) => void lineSpacing.set(v)"
-      @update:chord-color="(v) => void chordColor.set(v)"
-      @update:contrast="(v) => void contrast.set(v)"
-      @update:theme="(v) => void theme.set(v)"
-      @update:display="(v) => void displayMode.set(v)"
-      @update:layout="(v) => void perfLayout.set(v)"
-      @update:notation="(v) => void notation.set(v)"
-      @update:swipe-nav="(v) => void swipeNav.set(v)"
-    />
-
     <PerformancePedalDialog
       v-model:open="pedalsOpen"
       :bindings="pedalBindings.value.value"
@@ -2147,30 +2219,6 @@ const missingEntryName = computed(() =>
       :entries="songMapEntries"
       :active-block-index="activeSectionBlockIndex"
       @select="jumpToSection"
-    />
-
-    <PerformanceKeyDialog
-      v-model:open="keyOpen"
-      :instrument="instrument.value.value"
-      :capo-applicable="capoApplicable"
-      :opening-key-label="resolvedDisplay?.openingKeyLabel ?? null"
-      :sounding-key-label="soundingKeyLabel"
-      :shape-key-label="shapeKeyLabel"
-      :available-keys="availableKeys"
-      :selected-key="displayedSelectKey"
-      :sounding-semitones="resolvedDisplay?.soundingSemitones ?? 0"
-      :effective-capo="effectiveCapo"
-      :in-setlist="isSetlistMode && currentSetlistEntry !== null"
-      :has-session-changes="hasSessionChanges"
-      :applying="controlsLocked"
-      :apply-message="applyMessage"
-      @update:instrument="(v) => void instrument.set(v)"
-      @select-key="onSelectKey"
-      @step-semitone="onStepSemitone"
-      @select-capo="onSelectCapo"
-      @reset="onResetKeyCapo"
-      @apply-to-setlist="onApplyToSetlist"
-      @open-save-as-new="openSaveAsNew"
     />
 
     <PerformanceSongJumpDialog

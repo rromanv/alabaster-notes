@@ -41,6 +41,22 @@ export {
 } from './source/directives-edit'
 export { isKeyValue, KEY_VALUE, normalizeSolfegeKey } from './source/key-grammar'
 export {
+  canApplyAccidental,
+  canonicalKeyForChroma,
+  formatNaturalLetterInNotation,
+  formatShapeKeyForCapo,
+  NATURAL_LETTERS,
+  parseLightKey,
+  resolveKeyFromLetterAndAccidental,
+  shapeKeyLabelForCapo,
+  smartCapoOptions,
+  type AccidentalMark,
+  type LightKey,
+  type LightKeyMode,
+  type NaturalLetter,
+  type SmartCapoOption,
+} from './source/key-capo-picker'
+export {
   INSTRUMENTS,
   instrumentSupportsCapo,
   isInstrumentId,

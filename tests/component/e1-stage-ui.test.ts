@@ -268,14 +268,13 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
     })
 
     // Switch from the default Sheets view to Scroll mode to test continuous scroll & page-turn behavior.
-    await app.wrapper.get('[data-testid="perf-open-display"]').trigger('click')
+    await app.wrapper.get('[data-testid="perf-open-settings"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-tab-display"]')?.click()
     await app.settle()
     document.body.querySelector<HTMLButtonElement>('[data-testid="perf-layout-scroll"]')?.click()
     await app.settle()
-    const closeDisplay = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
-      (b) => b.textContent.trim() === t('action.done'),
-    )
-    closeDisplay?.click()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-settings-done"]')?.click()
     await app.settle()
 
     const scrollArea = app.wrapper.get('[data-testid="perf-scroll-area"]').element as HTMLElement
@@ -415,16 +414,15 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
       { shell: true },
     )
     await vi.waitFor(() => {
-      expect(app?.wrapper.find('[data-testid="perf-open-display"]').exists()).toBe(true)
+      expect(app?.wrapper.find('[data-testid="perf-open-settings"]').exists()).toBe(true)
     })
-    await app.wrapper.get('[data-testid="perf-open-display"]').trigger('click')
+    await app.wrapper.get('[data-testid="perf-open-settings"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-tab-display"]')?.click()
     await app.settle()
     document.body.querySelector<HTMLButtonElement>('[data-testid="perf-layout-scroll"]')?.click()
     await app.settle()
-    const doneDisplay = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
-      (b) => b.textContent.trim() === t('action.done'),
-    )
-    doneDisplay?.click()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-settings-done"]')?.click()
     await app.settle()
 
     await vi.waitFor(() => {
@@ -455,8 +453,10 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
       'true',
     )
 
-    // Display dialog: default scope is "This song"; bumping text size affects only Song 1
-    await app.wrapper.get('[data-testid="perf-open-display"]').trigger('click')
+    // Display tab: default scope is "This song"; bumping text size affects only Song 1
+    await app.wrapper.get('[data-testid="perf-open-settings"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-tab-display"]')?.click()
     await app.settle()
     document.body.querySelector<HTMLButtonElement>('[data-testid="perf-font-increase"]')?.click()
     await app.settle()
@@ -604,7 +604,9 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
     expect(app.wrapper.get('[data-testid="performance-view"]').attributes('data-perf-font')).toBe(
       '20',
     )
-    await app.wrapper.get('[data-testid="perf-open-display"]').trigger('click')
+    await app.wrapper.get('[data-testid="perf-open-settings"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-tab-display"]')?.click()
     await app.settle()
     document.body
       .querySelector<HTMLButtonElement>('[data-testid="perf-reset-song-overrides"]')

@@ -1,23 +1,36 @@
 <script setup lang="ts">
-import { ArrowDown, ArrowUp, ChevronDown, GripVertical, Pencil, Play, Trash2 } from '@lucide/vue'
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  GripVertical,
+  Pencil,
+  Play,
+  RotateCcw,
+  Trash2,
+} from '@lucide/vue'
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 
 import LiveRegion from '@/components/LiveRegion.vue'
+import CapoPicker from '@/components/music/CapoPicker.vue'
+import KeyPicker from '@/components/music/KeyPicker.vue'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldLabel } from '@/components/ui/field'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { format, t, type CopyKey } from '@/copy'
 import { entryTitle, type ResolvedSetlistEntry } from '@/db/library/live'
 import { registerDirtyForm } from '@/editor/unsaved'
-import { KEYS } from '@/library/key-options'
 import {
   formatDuration,
   formatKeyLabelInNotation,
+  formatShapeKeyForCapo,
   parseDurationSeconds,
+  parseLightKey,
   readHeader,
+  type InstrumentId,
   type NotationSystem,
 } from '@/music/light'
 import { resolveNextUpKey } from '@/performance/next-up'
@@ -32,6 +45,7 @@ const props = defineProps<{
   total: number
   setlistId: string
   showCapo: boolean
+  instrument?: InstrumentId
   notation?: NotationSystem
   cue: EntryNotes
   managedNotes?: boolean
@@ -121,14 +135,40 @@ const entryHeader = computed(() =>
     : readHeader(props.item.arrangement.source),
 )
 
+const activeNotation = computed<NotationSystem>(() => props.notation ?? 'english')
+const activeInstrument = computed<InstrumentId>(() => props.instrument ?? 'guitar')
 const originalKey = computed(() => entryHeader.value?.key ?? null)
+const originalKeyDisplay = computed(() =>
+  originalKey.value === null
+    ? null
+    : formatKeyLabelInNotation(originalKey.value, activeNotation.value),
+)
+const effectiveSoundingKeyRaw = computed(() =>
+  resolveNextUpKey(originalKey.value, props.item.entry.keyOverride),
+)
 const effectiveKey = computed(() => {
-  const key = resolveNextUpKey(originalKey.value, props.item.entry.keyOverride)
-  return key === null ? null : formatKeyLabelInNotation(key, props.notation ?? 'english')
+  const key = effectiveSoundingKeyRaw.value
+  return key === null ? null : formatKeyLabelInNotation(key, activeNotation.value)
 })
-const keyOptions = computed(() => {
-  const current = props.item.entry.keyOverride
-  return current && !KEYS.some((key) => key === current) ? [current, ...KEYS] : KEYS
+const pickerKeyValue = computed(() => props.item.entry.keyOverride ?? originalKey.value)
+const effectiveCapo = computed(() => props.item.entry.capoOverride ?? 0)
+const capoShapeDisplay = computed(() =>
+  effectiveCapo.value > 0
+    ? formatShapeKeyForCapo(
+        effectiveSoundingKeyRaw.value,
+        effectiveCapo.value,
+        activeNotation.value,
+      )
+    : null,
+)
+const capoBadgeText = computed(() => {
+  if (effectiveCapo.value <= 0) return null
+  return capoShapeDisplay.value !== null
+    ? format('setlist.entry.capoFretWithShape', {
+        fret: effectiveCapo.value,
+        shape: capoShapeDisplay.value,
+      })
+    : format('setlist.entry.capoFret', { fret: effectiveCapo.value })
 })
 
 const formattedDuration = computed(() => {
@@ -164,24 +204,28 @@ function toggleExpanded(): void {
   expanded.value = !expanded.value
 }
 
-const capoOptions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const
-
 function onArrangementChange(value: unknown): void {
   if (typeof value === 'string' && value !== '' && value !== props.item.entry.arrangementId) {
     emit('updateEntry', { arrangementId: value })
   }
 }
 
-function onKeyChange(value: unknown): void {
-  if (typeof value !== 'string') return
-  const next = value === '' ? null : value
-  if (next !== props.item.entry.keyOverride) emit('updateEntry', { keyOverride: next })
+function onKeyPicked(next: string): void {
+  const origCanonical = parseLightKey(originalKey.value)?.canonical ?? null
+  const override = origCanonical !== null && next === origCanonical ? null : next
+  if (override !== props.item.entry.keyOverride) {
+    emit('updateEntry', { keyOverride: override })
+  }
 }
 
-function onCapoChange(value: unknown): void {
-  if (typeof value !== 'string') return
-  const parsed = value === '' ? null : Number(value)
-  const next = parsed === null || parsed === 0 ? null : parsed
+function onClearKeyOverride(): void {
+  if (props.item.entry.keyOverride !== null) {
+    emit('updateEntry', { keyOverride: null })
+  }
+}
+
+function onCapoPicked(fret: number): void {
+  const next = fret === 0 ? null : fret
   if (next !== props.item.entry.capoOverride) emit('updateEntry', { capoOverride: next })
 }
 </script>
@@ -237,11 +281,11 @@ function onCapoChange(value: unknown): void {
               {{ props.item.arrangement.name }}
             </Badge>
             <Badge
-              v-if="props.showCapo && props.item.entry.capoOverride"
+              v-if="props.showCapo && capoBadgeText"
               variant="secondary"
               data-testid="entry-capo-badge"
             >
-              {{ format('setlist.entry.capoFret', { fret: props.item.entry.capoOverride }) }}
+              {{ capoBadgeText }}
             </Badge>
             <Badge
               v-if="formattedDuration !== null"
@@ -426,10 +470,10 @@ function onCapoChange(value: unknown): void {
       data-testid="entry-controls"
       @keydown.esc="closeEditor"
     >
-      <FieldGroup
+      <div
         v-if="props.item.status !== 'missing'"
         :key="props.resetSelects"
-        class="grid grid-cols-1 gap-3 sm:grid-cols-3"
+        class="flex flex-col gap-4"
       >
         <Field v-if="props.item.siblings.length > 1">
           <FieldLabel :for="`entry-arr-${props.item.entry.id}`">
@@ -449,51 +493,70 @@ function onCapoChange(value: unknown): void {
           </NativeSelect>
         </Field>
 
-        <Field>
-          <FieldLabel :for="`entry-key-${props.item.entry.id}`">
-            {{ t('setlist.entry.key') }}
-          </FieldLabel>
-          <NativeSelect
-            :id="`entry-key-${props.item.entry.id}`"
-            :aria-label="label('setlist.entry.key')"
-            :model-value="props.item.entry.keyOverride ?? ''"
-            :disabled="props.busy"
-            data-testid="entry-key-select"
-            @update:model-value="onKeyChange"
-          >
-            <option value="">
-              {{
-                originalKey
-                  ? format('setlist.entry.keyOriginal', { key: originalKey })
-                  : t('setlist.entry.keyOriginalUnset')
-              }}
-            </option>
-            <option v-for="key in keyOptions" :key="key" :value="key">{{ key }}</option>
-          </NativeSelect>
-        </Field>
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div class="flex flex-col gap-2" data-testid="entry-key-field">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-baseline gap-2">
+                <span class="text-sm font-medium">{{ t('setlist.entry.key') }}</span>
+                <span v-if="originalKeyDisplay" class="text-xs text-muted-foreground">
+                  {{ format('keyPicker.resetOriginal', { key: originalKeyDisplay }) }}
+                </span>
+              </div>
+              <Button
+                v-if="props.item.entry.keyOverride !== null"
+                type="button"
+                variant="ghost"
+                class="min-h-11 gap-1 px-2 text-xs text-muted-foreground"
+                :disabled="props.busy"
+                data-testid="entry-key-reset"
+                @click="onClearKeyOverride"
+              >
+                <RotateCcw class="size-3.5" aria-hidden="true" />
+                <span>
+                  {{
+                    originalKeyDisplay
+                      ? format('keyPicker.resetOriginal', { key: originalKeyDisplay })
+                      : t('keyPicker.clear')
+                  }}
+                </span>
+              </Button>
+            </div>
+            <KeyPicker
+              :model-value="pickerKeyValue"
+              :original-key="originalKey"
+              :allow-mode-switch="originalKey === null"
+              :notation="activeNotation"
+              :disabled="props.busy"
+              :aria-label="label('setlist.entry.key')"
+              test-id-prefix="entry-key"
+              @update:model-value="onKeyPicked"
+            />
+          </div>
 
-        <Field v-if="props.showCapo">
-          <FieldLabel :for="`entry-capo-${props.item.entry.id}`">
-            {{ t('setlist.entry.capo') }}
-          </FieldLabel>
-          <NativeSelect
-            :id="`entry-capo-${props.item.entry.id}`"
-            :aria-label="label('setlist.entry.capo')"
-            :model-value="String(props.item.entry.capoOverride ?? 0)"
-            :disabled="props.busy"
-            data-testid="entry-capo-select"
-            @update:model-value="onCapoChange"
-          >
-            <option v-for="fret in capoOptions" :key="fret" :value="String(fret)">
-              {{
-                fret === 0
-                  ? t('setlist.entry.capoNone')
-                  : format('setlist.entry.capoFret', { fret })
-              }}
-            </option>
-          </NativeSelect>
-        </Field>
-      </FieldGroup>
+          <div v-if="props.showCapo" class="flex flex-col gap-2" data-testid="entry-capo-field">
+            <div class="flex flex-wrap items-baseline justify-between gap-2">
+              <span class="text-sm font-medium">{{ t('setlist.entry.capo') }}</span>
+              <span
+                v-if="capoShapeDisplay"
+                class="text-xs font-medium text-muted-foreground"
+                data-testid="entry-shape-key"
+              >
+                {{ format('perform.shapeKey', { key: capoShapeDisplay }) }}
+              </span>
+            </div>
+            <CapoPicker
+              :model-value="effectiveCapo"
+              :sounding-key="effectiveSoundingKeyRaw"
+              :instrument="activeInstrument"
+              :notation="activeNotation"
+              :disabled="props.busy"
+              :aria-label="label('setlist.entry.capo')"
+              test-id-prefix="entry-capo"
+              @update:model-value="onCapoPicked"
+            />
+          </div>
+        </div>
+      </div>
 
       <p
         v-if="hasOverrides"

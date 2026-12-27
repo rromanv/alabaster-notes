@@ -246,7 +246,9 @@ describe('Two-column paginated Sheets view in Performance Mode', () => {
     })
 
     // Bind `n` to nextSection and step through sections across >450ms intervals without getting stuck.
-    await app.wrapper.get('[data-testid="perf-open-display"]').trigger('click')
+    await app.wrapper.get('[data-testid="perf-open-settings"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-tab-display"]')?.click()
     await app.settle()
     document.body.querySelector<HTMLButtonElement>('[data-testid="perf-open-pedals"]')?.click()
     await app.settle()
@@ -285,16 +287,15 @@ describe('Two-column paginated Sheets view in Performance Mode', () => {
     }
 
     // Increase font size to 32px -> font-aware column logic adapts to 1 column on 960px fallback width.
-    await app.wrapper.get('[data-testid="perf-open-display"]').trigger('click')
+    await app.wrapper.get('[data-testid="perf-open-settings"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-tab-display"]')?.click()
     await app.settle()
     for (let i = 0; i < 7; i += 1) {
       document.body.querySelector<HTMLButtonElement>('[data-testid="perf-font-increase"]')?.click()
       await app.settle()
     }
-    const closeBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
-      (b) => b.textContent.trim() === t('action.done'),
-    )
-    closeBtn?.click()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-settings-done"]')?.click()
     await app.settle()
     expect(
       app.wrapper.get('[data-testid="perf-sheet-pager"]').attributes('data-sheet-columns'),
@@ -332,8 +333,10 @@ describe('Two-column paginated Sheets view in Performance Mode', () => {
       '0',
     )
 
-    // Display dialog shows Layout selector & Swipe toggle even in single-song Sheets mode.
-    await app.wrapper.get('[data-testid="perf-open-display"]').trigger('click')
+    // Display tab shows Layout selector & Swipe toggle even in single-song Sheets mode.
+    await app.wrapper.get('[data-testid="perf-open-settings"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-tab-display"]')?.click()
     await app.settle()
     expect(document.body.querySelector('[data-testid="perf-layout-sheets"]')).not.toBeNull()
     expect(document.body.querySelector('[data-testid="perf-layout-scroll"]')).not.toBeNull()
@@ -345,10 +348,7 @@ describe('Two-column paginated Sheets view in Performance Mode', () => {
     await app.settle()
     expect(document.body.querySelector('[data-testid="perf-default-speed-value"]')).not.toBeNull()
 
-    const doneBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
-      (b) => b.textContent.trim() === t('action.done'),
-    )
-    doneBtn?.click()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-settings-done"]')?.click()
     await app.settle()
 
     expect(app.wrapper.get('[data-testid="performance-view"]').attributes('data-perf-layout')).toBe(

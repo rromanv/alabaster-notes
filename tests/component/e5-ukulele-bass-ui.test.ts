@@ -6,7 +6,7 @@ import ChordPalette from '@/components/editor/ChordPalette.vue'
 import BassChordDiagram from '@/components/music/BassChordDiagram.vue'
 import ChordDiagramPopover from '@/components/music/ChordDiagramPopover.vue'
 import UkuleleChordDiagram from '@/components/music/UkuleleChordDiagram.vue'
-import PerformanceKeyDialog from '@/components/performance/PerformanceKeyDialog.vue'
+import PerformanceSettingsPopover from '@/components/performance/PerformanceSettingsPopover.vue'
 import { approved, format, t } from '@/copy/en'
 import * as music from '@/music'
 import { analyzeChord, bass, parseChart, ukulele, type ChordSymbol } from '@/music'
@@ -104,7 +104,7 @@ describe('E5 UkuleleChordDiagram & BassChordDiagram', () => {
   })
 })
 
-describe('E5 ChordDiagramPopover, ChordPalette & PerformanceKeyDialog integration', () => {
+describe('E5 ChordDiagramPopover, ChordPalette & PerformanceSettingsPopover integration', () => {
   it('switches across Guitar, Ukulele, Bass & Piano in ChordDiagramPopover honoring capo and notation', async () => {
     const parsed = parseChart('{title: Praise}\n{key: A}\n[A]Sing [G/B]now')
     const layout = music.layoutChart(parsed, { capo: 2, notation: 'german' })
@@ -200,23 +200,43 @@ describe('E5 ChordDiagramPopover, ChordPalette & PerformanceKeyDialog integratio
     )
   })
 
-  it('shows all 4 instruments in PerformanceKeyDialog and gates capo field by capoApplicable', async () => {
+  it('shows all 4 instruments in PerformanceSettingsPopover and gates capo field by capoApplicable', async () => {
     setActivePinia(createPinia())
-    const wrapper = mount(PerformanceKeyDialog, {
+    const wrapper = mount(PerformanceSettingsPopover, {
       props: {
         open: true,
+        activeTab: 'chart',
+        hasChart: true,
+        arrangements: [{ id: 'a1', name: 'Original' }],
+        selectedArrangementId: 'a1',
+        hasArrangementChange: false,
         instrument: 'ukulele',
         capoApplicable: true,
         openingKeyLabel: 'G',
         soundingKeyLabel: 'G',
-        shapeKeyLabel: 'F',
-        availableKeys: ['G', 'A'],
-        selectedKey: null,
+        soundingKeyDisplay: 'G',
+        shapeKeyDisplay: 'F',
+        chartBpm: 72,
         soundingSemitones: 0,
         effectiveCapo: 2,
         inSetlist: false,
         hasSessionChanges: false,
         applyMessage: null,
+        fontSize: 18,
+        defaultFontSize: 18,
+        defaultScrollSpeed: 4,
+        hasSong: true,
+        hasSongFontOverride: false,
+        hasSongOverrides: false,
+        lineSpacing: 'normal',
+        chordColor: 'accent',
+        contrast: 'standard',
+        theme: 'system',
+        display: 'chordsAndLyrics',
+        layout: 'sheets',
+        notation: 'english',
+        swipeNav: true,
+        hasSetlist: false,
       },
       attachTo: document.body,
     })
