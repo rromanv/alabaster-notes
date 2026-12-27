@@ -1547,9 +1547,10 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(page.locator('html')).toHaveAttribute('data-perf-theme', 'dark')
     await expect(page.getByTestId('performance-view')).toHaveAttribute('data-perf-font', '20')
 
-    // Switch back to chords and test Key & Capo + Save as New Arrangement (PERF-07)
+    // Switch back to chords and switch to Scroll mode to test continuous auto-scroll controls
     await page.getByTestId('perf-open-display').click()
     await page.getByTestId('perf-mode-chords').click()
+    await page.getByTestId('perf-layout-scroll').click()
     await page.getByRole('button', { name: t('action.done') }).click()
 
     await page.getByTestId('perf-open-key').click()
@@ -1740,6 +1741,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
 
     // Chord popover honors transpose + capo, dark high-contrast axe clean with popover open
     await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-layout-scroll').click()
     await page.getByTestId('perf-theme-dark').click()
     await page.getByTestId('perf-contrast-high').click()
     // Per-song zoom on Song 1 -> 20px (isolated from Song 2)
@@ -1803,6 +1805,194 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(page.getByTestId('perf-title')).toHaveText('Quiet Closer')
     await expect(page.getByTestId('performance-view')).toHaveAttribute('data-perf-font', '18')
     await expect(page.getByTestId('perf-end-of-setlist')).toBeVisible()
+    expect(await session.violations()).toEqual([])
+  })
+
+  test('2d. Two-column paginated Sheets view (default): zero vertical scroll, split-section borders, bottom dots, Song Map jump, swipe across sheets & setlist boundaries, and Scroll fallback', async () => {
+    session = await launch(profile)
+    await enrollAlice(session.page, proxy.origin)
+    await session.close()
+
+    session = await launch(profile, {
+      offline: true,
+      viewport: { width: 1024, height: 768 },
+      touch: true,
+    })
+    const { page } = session
+
+    const longSongOne = [
+      '{title: I Thank God}',
+      '{key: C}',
+      '{tempo: 130}',
+      '{time: 4/4}',
+      '{sov: Verse 1}',
+      '[C]Wandering into the night',
+      'Wanting a place to hide',
+      '[F]This weary soul',
+      '[C]This bag of [F/C]bones',
+      '{eov}',
+      '{soc: Chorus}',
+      '[C]You picked me up [Dm7]turned me around',
+      '[C/E]Placed my feet on [F]solid ground',
+      'I thank the [Am7]Master',
+      'I thank the [F]Savior',
+      'Because He [C]healed my heart',
+      '[Dm7]He changed my name',
+      '[C/E]Forever free [F]I am not the same',
+      'I thank the [Am7]Master',
+      'I thank the [F]Savior',
+      'I thank God',
+      '{eoc}',
+      '{sov: Verse 2}',
+      '[C]I tried with all my might',
+      'But I just cannot win the fight',
+      '[F]Slowly drifting a [C]vagabond',
+      '[G]And just when I ran [Am7]out of road',
+      '[F]I met a man [C]I did not know',
+      '{eov}',
+      '{sob: Bridge 1}',
+      '[C]Hell lost another one',
+      'I am free',
+      'I am free',
+      'I am free',
+      '[G]Hell lost another one',
+      '[Am7]I am free',
+      '[F]I am free',
+      'I am free',
+      '{eob}',
+      '{soc: Chorus 2}',
+      '[C]You picked me up [Dm7]turned me around',
+      '[C/E]Placed my feet on [F]solid ground',
+      'I thank the [Am7]Master',
+      'I thank the [F]Savior',
+      'Because He [C]healed my heart',
+      '[Dm7]He changed my name',
+      '[C/E]Forever free [F]I am not the same',
+      'I thank God',
+      '{eoc}',
+    ].join('\n')
+
+    const songTwo = [
+      '{title: The Blessing}',
+      '{key: A}',
+      '{tempo: 70}',
+      '{time: 4/4}',
+      '{sov: Verse}',
+      '[A]Dios te guarde [D]y bendiga',
+      '[A/C#]Que extienda [Esus4]Su amor',
+      '{eov}',
+      '{soc: Chorus}',
+      '[F#m]A - [D]mén',
+      '[A]Amén [E]amén',
+      '{eoc}',
+    ].join('\n')
+
+    for (const raw of [longSongOne, songTwo]) {
+      await page.goto(`${proxy.origin}/import`)
+      await page.getByTestId('import-paste').fill(raw)
+      await page.getByRole('button', { name: t('action.reviewPaste') }).click()
+      await page.getByTestId('import-commit').click()
+      await expect(page.getByTestId('import-done')).toBeVisible()
+    }
+
+    await page.goto(`${proxy.origin}/setlists`)
+    await page.getByTestId('create-setlist').click()
+    await page.getByTestId('setlist-name-input').fill('Sheets Run')
+    await page.getByTestId('setlist-form-submit').click()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sheets Run')
+
+    await page.getByTestId('add-song-to-setlist').click()
+    await page.getByTestId('song-picker-search').fill('I Thank God')
+    await page.getByTestId('song-picker-select').first().click()
+    await page.getByTestId('song-picker-search').fill('The Blessing')
+    await page.getByTestId('song-picker-select').first().click()
+    await page.getByRole('button', { name: t('action.done') }).click()
+
+    await page.getByTestId('start-performance').click()
+    await expect(page.getByTestId('performance-view')).toHaveAttribute('data-perf-layout', 'sheets')
+    await expect(page.getByTestId('perf-sheet-pager')).toHaveAttribute('data-sheet-columns', '2')
+    await expect(page.getByTestId('perf-sheet-column')).toHaveCount(2)
+    await expect(page.getByTestId('perf-scroll-area')).toHaveCount(0)
+    await expect(page.getByTestId('perf-song-map')).toBeVisible()
+
+    // Zero vertical overflow on the sheet surface
+    const surfaceScrollable = await page
+      .getByTestId('perf-sheet-surface')
+      .evaluate((el) => el.scrollHeight > el.clientHeight + 1)
+    expect(surfaceScrollable).toBe(false)
+
+    // Multiple sheets rendered with bottom pagination dots
+    await expect.poll(() => page.getByTestId('perf-sheet-dot').count()).toBeGreaterThan(1)
+    const totalSheets = await page.getByTestId('perf-sheet-dot').count()
+
+    // Scan sheets and verify split-section continuation borders exist without repeating headers
+    let foundSplitStart = false
+    let foundSplitEnd = false
+    for (let s = 0; s < totalSheets; s += 1) {
+      await page.getByTestId('perf-sheet-dot').nth(s).click()
+      await expect(page.getByTestId('perf-sheet-pager')).toHaveAttribute(
+        'data-sheet-index',
+        String(s),
+      )
+      const splitInfo = await page.evaluate(() => {
+        let start = false
+        let end = false
+        for (const card of document.querySelectorAll<HTMLElement>(
+          '[data-testid="chart-section-card"]',
+        )) {
+          if (card.getAttribute('data-continues-to-next') === 'true') {
+            const style = getComputedStyle(card)
+            if (parseFloat(style.borderBottomWidth) === 0) start = true
+          }
+          if (card.getAttribute('data-continues-from-prev') === 'true') {
+            const style = getComputedStyle(card)
+            if (parseFloat(style.borderTopWidth) === 0 && card.querySelector('h3') === null) {
+              end = true
+            }
+          }
+        }
+        return { start, end }
+      })
+      if (splitInfo.start) foundSplitStart = true
+      if (splitInfo.end) foundSplitEnd = true
+    }
+    expect(foundSplitStart).toBe(true)
+    expect(foundSplitEnd).toBe(true)
+
+    // Axe WCAG check on Sheets view
+    expect(await seriousAxeViolations(page, 'perf-sheets-default')).toEqual([])
+
+    // On last sheet of Song 1, pressing PageDown (or advancing sheet) moves to Song 2 sheet 1
+    await page
+      .getByTestId('perf-sheet-dot')
+      .nth(totalSheets - 1)
+      .click()
+    await page.keyboard.press('PageDown')
+    await expect(page.getByTestId('perf-title')).toHaveText('The Blessing')
+    await expect(page.getByTestId('perf-sheet-pager')).toHaveAttribute('data-sheet-index', '0')
+
+    // On Sheet 1 of Song 2, pressing PageUp returns to Song 1 on its LAST sheet
+    await page.keyboard.press('PageUp')
+    await expect(page.getByTestId('perf-title')).toHaveText('I Thank God')
+    await expect(page.getByTestId('perf-sheet-pager')).toHaveAttribute(
+      'data-sheet-index',
+      String(totalSheets - 1),
+    )
+
+    // Inline Song Map jumps back to Verse 1 (Sheet 1)
+    await page.getByTestId('perf-song-map').getByTestId('song-map-chip').first().click()
+    await expect(page.getByTestId('perf-sheet-pager')).toHaveAttribute('data-sheet-index', '0')
+
+    // Switch to Scroll view via Display settings and verify scroll view works & persists on reload
+    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-layout-scroll').click()
+    await page.getByRole('button', { name: t('action.done') }).click()
+    await expect(page.getByTestId('performance-view')).toHaveAttribute('data-perf-layout', 'scroll')
+    await expect(page.getByTestId('perf-scroll-area')).toBeVisible()
+    await expect(page.getByTestId('perf-autoscroll-toggle')).toBeVisible()
+
+    await page.reload()
+    await expect(page.getByTestId('performance-view')).toHaveAttribute('data-perf-layout', 'scroll')
     expect(await session.violations()).toEqual([])
   })
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import { t } from '@/copy'
 import type { SectionTone, SongMapEntry } from '@/library/section-map'
@@ -8,15 +8,31 @@ import { cn } from '@/lib/utils'
 const props = defineProps<{
   entries: readonly SongMapEntry[]
   sectionIdPrefix: string
+  /** When provided, disables scroll observation and highlights every active section index (e.g. Sheets mode). */
+  activeBlockIndices?: ReadonlySet<number>
+  /** Compact circular-pill presentation for Performance Mode header strip. */
+  compact?: boolean
 }>()
 
-const activeBlockIndex = ref<number>(props.entries[0]?.blockIndex ?? -1)
+const emit = defineEmits<{
+  select: [blockIndex: number]
+}>()
+
+const internalActiveBlockIndex = ref<number>(props.entries[0]?.blockIndex ?? -1)
+const isControlled = computed(() => props.activeBlockIndices !== undefined)
 
 const TONE_CLASSES: Readonly<Record<SectionTone, string>> = {
   chorus: 'bg-section-chorus-bg text-section-chorus-fg',
   bridge: 'bg-section-bridge-bg text-section-bridge-fg',
   verse: 'bg-section-verse-bg text-section-verse-fg',
   muted: 'bg-raised text-muted-foreground',
+}
+
+const COMPACT_BORDER_CLASSES: Readonly<Record<SectionTone, string>> = {
+  chorus: 'border-section-chorus-border',
+  bridge: 'border-section-bridge-border',
+  verse: 'border-border',
+  muted: 'border-border',
 }
 
 let observer: IntersectionObserver | null = null
@@ -41,7 +57,13 @@ function stopObserving(): void {
 
 function observeSections(): void {
   stopObserving()
-  if (props.entries.length < 2 || typeof IntersectionObserver === 'undefined') return
+  if (
+    isControlled.value ||
+    props.entries.length < 2 ||
+    typeof IntersectionObserver === 'undefined'
+  ) {
+    return
+  }
   const visible = new Set<number>()
   observer = new IntersectionObserver(
     (records) => {
@@ -54,7 +76,7 @@ function observeSections(): void {
       }
       if (!jumpLocked && visible.size > 0) {
         const ordered = props.entries.find((entry) => visible.has(entry.blockIndex))
-        if (ordered !== undefined) activeBlockIndex.value = ordered.blockIndex
+        if (ordered !== undefined) internalActiveBlockIndex.value = ordered.blockIndex
       }
     },
     { rootMargin: '-10% 0px -65% 0px', threshold: 0 },
@@ -66,9 +88,9 @@ function observeSections(): void {
 }
 
 watch(
-  () => [props.entries, props.sectionIdPrefix] as const,
+  () => [props.entries, props.sectionIdPrefix, isControlled.value] as const,
   ([entries]) => {
-    activeBlockIndex.value = entries[0]?.blockIndex ?? -1
+    internalActiveBlockIndex.value = entries[0]?.blockIndex ?? -1
     observeSections()
   },
   { flush: 'post', immediate: true },
@@ -76,8 +98,19 @@ watch(
 
 onBeforeUnmount(stopObserving)
 
+function isActive(blockIndex: number): boolean {
+  if (props.activeBlockIndices !== undefined) {
+    return props.activeBlockIndices.has(blockIndex)
+  }
+  return internalActiveBlockIndex.value === blockIndex
+}
+
 function onJump(blockIndex: number): void {
-  activeBlockIndex.value = blockIndex
+  if (isControlled.value) {
+    emit('select', blockIndex)
+    return
+  }
+  internalActiveBlockIndex.value = blockIndex
   const sectionEl = document.getElementById(`${props.sectionIdPrefix}-${blockIndex}`)
   if (sectionEl === null) return
   const reduced =
@@ -112,7 +145,7 @@ function onJump(blockIndex: number): void {
       type="button"
       class="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg px-0.5"
       :aria-label="entry.ariaLabel"
-      :aria-current="activeBlockIndex === entry.blockIndex ? 'location' : undefined"
+      :aria-current="isActive(entry.blockIndex) ? 'location' : undefined"
       :data-section-target="entry.blockIndex"
       data-testid="song-map-chip"
       @click="onJump(entry.blockIndex)"
@@ -120,9 +153,15 @@ function onJump(blockIndex: number): void {
       <span
         :class="
           cn(
-            'inline-flex items-center justify-center rounded-md px-2.5 py-1 text-xs font-semibold transition-colors',
+            'inline-flex items-center justify-center text-xs font-semibold transition-colors',
+            props.compact
+              ? cn('h-7 min-w-7 rounded-full border px-2', COMPACT_BORDER_CLASSES[entry.tone])
+              : 'rounded-md px-2.5 py-1',
             TONE_CLASSES[entry.tone],
-            activeBlockIndex === entry.blockIndex && 'ring-1 ring-current',
+            isActive(entry.blockIndex) &&
+              (props.compact
+                ? 'ring-2 ring-foreground ring-offset-1 ring-offset-background'
+                : 'ring-1 ring-current'),
           )
         "
       >

@@ -91,7 +91,7 @@ export function measureLineBounds(container: HTMLElement): LineBound[] {
   const bounds: LineBound[] = []
 
   const nodes = container.querySelectorAll<HTMLElement>(
-    '[data-testid="chart-section-card"] > h3, [data-testid="chart-lyrics"]',
+    '[data-testid="chart-section-card"] h3, [data-testid="chart-lyrics"]',
   )
 
   for (const node of nodes) {

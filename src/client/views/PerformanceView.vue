@@ -31,8 +31,10 @@ import {
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import LiveRegion from '@/components/LiveRegion.vue'
+import ChartSheetPager from '@/components/music/ChartSheetPager.vue'
 import ChartView from '@/components/music/ChartView.vue'
 import ChordDiagramPopover from '@/components/music/ChordDiagramPopover.vue'
+import SongMapRibbon from '@/components/music/SongMapRibbon.vue'
 import PerformanceDisplayDialog from '@/components/performance/PerformanceDisplayDialog.vue'
 import PerformanceKeyDialog from '@/components/performance/PerformanceKeyDialog.vue'
 import PerformancePedalDialog from '@/components/performance/PerformancePedalDialog.vue'
@@ -87,6 +89,10 @@ import { computePageTurnTarget, createPedalGate, measureLineBounds } from '@/per
 import { actionForPedalKey, normalizePedalKey, type PedalBindings } from '@/performance/pedals'
 import { PerformingLock } from '@/performance/performing-lock'
 import { TRANSPOSE_REFUSAL_COPY } from '@/performance/refusal-copy'
+import {
+  resolveSheetForSectionAnchor,
+  type SheetPaginationResult,
+} from '@/performance/sheet-paginate'
 import { createSwipeHandler } from '@/performance/swipe'
 import { WakeLockController, type WakeLockState } from '@/performance/wake-lock'
 import { missingArrangementName, useSetlistDetail } from '@/setlists/use-setlists'
@@ -201,11 +207,20 @@ const chordColor = usePreference('perf.chordColor')
 const contrast = usePreference('perf.contrast')
 const theme = usePreference('perf.theme')
 const displayMode = usePreference('perf.display')
+const perfLayout = usePreference('perf.layout')
 const scrollSpeed = usePreference('perf.scrollSpeed', { debounceMs: 250 })
 const swipeNav = usePreference('perf.swipeNav')
 const pedalBindings = usePreference('perf.pedalBindings')
 const songOverrides = usePreference('perf.songOverrides', { debounceMs: 250 })
 const tunerPreset = usePreference('perf.tunerPreset')
+
+const isSheetsLayout = computed(() => perfLayout.value.value === 'sheets')
+const isPrinting = ref(false)
+const activeSheetIndex = ref(0)
+const pendingSheetStart = ref<{ readonly entryId: string; readonly edge: 'last' } | null>(null)
+const anchorSectionBlockIndex = ref<number | null>(null)
+const sheetPagination = shallowRef<SheetPaginationResult | null>(null)
+const sheetCount = computed(() => Math.max(1, sheetPagination.value?.sheets.length ?? 1))
 
 const activeSongId = computed(() => currentSong.value?.id ?? null)
 const currentSongOverride = computed(() =>
@@ -265,6 +280,13 @@ watch(scrollAreaRef, (el) => {
   autoScroller.attach(el)
 })
 
+watch(isSheetsLayout, (sheets) => {
+  if (sheets) {
+    autoScroller.pause()
+    clearPendingScrollTargets()
+  }
+})
+
 // Lazy Music Engine ----------------------------------------------------------------------------
 const engine = shallowRef<MusicBundle | null>(null)
 const engineLoadFailed = ref(false)
@@ -310,13 +332,52 @@ function retryLock(): void {
   })
 }
 
+let printMediaQuery: MediaQueryList | null = null
+const onPrintMediaChange = (e: MediaQueryListEvent): void => {
+  isPrinting.value = e.matches
+}
+
 onMounted(() => {
   void loadEngine()
   acquireLock()
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    printMediaQuery = window.matchMedia('print')
+    isPrinting.value = printMediaQuery.matches
+    printMediaQuery.addEventListener('change', onPrintMediaChange)
+  }
 })
+
+useEventListener(window, 'beforeprint', () => {
+  isPrinting.value = true
+})
+useEventListener(window, 'afterprint', () => {
+  isPrinting.value = false
+})
+
+let scrollSectionSyncRaf: number | null = null
+
+function onScrollAreaScroll(): void {
+  if (isSheetsLayout.value || scrollSectionSyncRaf !== null) return
+  if (typeof requestAnimationFrame !== 'function') {
+    activeSectionBlockIndex.value = detectCurrentSectionBlockIndex()
+    return
+  }
+  scrollSectionSyncRaf = requestAnimationFrame(() => {
+    scrollSectionSyncRaf = null
+    if (!unmounted && !isSheetsLayout.value) {
+      activeSectionBlockIndex.value = detectCurrentSectionBlockIndex()
+    }
+  })
+}
 
 onBeforeUnmount(() => {
   unmounted = true
+  printMediaQuery?.removeEventListener('change', onPrintMediaChange)
+  printMediaQuery = null
+  if (scrollSectionSyncRaf !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(scrollSectionSyncRaf)
+    scrollSectionSyncRaf = null
+  }
   unsubWake()
   unsubScroll()
   unsubMetronome()
@@ -368,6 +429,11 @@ watch(activeSessionKey, () => {
   pedalGate.reset()
   autoScroller.reset()
   metronome.stop()
+  activeSheetIndex.value = 0
+  activeSectionBlockIndex.value = -1
+  anchorSectionBlockIndex.value = null
+  sheetPagination.value = null
+  lastPaginationSignature = null
   if (scrollAreaRef.value !== null) scrollAreaRef.value.scrollTop = 0
 })
 
@@ -617,6 +683,35 @@ function onOpenTuner(): void {
 
 const songMapEntries = computed(() =>
   layout.value === null ? [] : buildSongMap(layout.value.blocks),
+)
+
+const activeVisibleSectionIndices = computed<ReadonlySet<number>>(() => {
+  if (isSheetsLayout.value) {
+    const onSheet = sheetPagination.value?.sheetSections[activeSheetIndex.value]
+    if (onSheet !== undefined && onSheet.length > 0) return new Set(onSheet)
+  } else if (activeSectionBlockIndex.value >= 0) {
+    return new Set([activeSectionBlockIndex.value])
+  }
+  const first = songMapEntries.value[0]
+  return first === undefined ? new Set() : new Set([first.blockIndex])
+})
+
+const isSheetSurfaceActive = computed(
+  () =>
+    isSheetsLayout.value &&
+    !engineLoadFailed.value &&
+    readiness.library === 'complete' &&
+    lockState.value === 'granted' &&
+    !incomplete.value &&
+    !(isSetlistMode.value && currentSetlistEntry.value?.status === 'missing') &&
+    layout.value !== null,
+)
+
+const hasSheetLeadIn = computed(
+  () =>
+    currentSetlistEntry.value?.status === 'archived' ||
+    Boolean(currentSetlistEntry.value?.entry.notes) ||
+    resolvedDisplay.value?.modeMismatchFallback === true,
 )
 
 watch(
@@ -910,11 +1005,12 @@ const nextUpTempoBadge = computed(() => {
   return info.tempoIsBpm ? format('perform.tempoBpm', { bpm: info.tempo }) : info.tempo
 })
 
-function goToEntry(entryId: string): void {
+function goToEntry(entryId: string, options?: { readonly startAt?: 'first' | 'last' }): void {
   if (!isSetlistMode.value || incomplete.value || setlistId.value === '') return
   activeChord.value = null
   clearPendingScrollTargets()
   autoScroller.pause()
+  pendingSheetStart.value = options?.startAt === 'last' ? { entryId, edge: 'last' } : null
   void router.replace({
     name: 'perform-setlist',
     params: { setlistId: setlistId.value },
@@ -925,13 +1021,120 @@ function goToEntry(entryId: string): void {
 function goPrevious(): void {
   if (!canGoPrevious.value) return
   const prev = setlistEntries.value[currentEntryIndex.value - 1]
-  if (prev !== undefined) goToEntry(prev.entry.id)
+  if (prev !== undefined) goToEntry(prev.entry.id, { startAt: 'first' })
 }
 
 function goNext(): void {
   if (!canGoNext.value) return
   const next = setlistEntries.value[currentEntryIndex.value + 1]
-  if (next !== undefined) goToEntry(next.entry.id)
+  if (next !== undefined) goToEntry(next.entry.id, { startAt: 'first' })
+}
+
+function setSheetIndex(index: number): void {
+  const maxIndex = Math.max(0, sheetCount.value - 1)
+  const clamped = Math.max(0, Math.min(maxIndex, index))
+  const changed = clamped !== activeSheetIndex.value
+  activeChord.value = null
+  timingOpen.value = false
+  pendingSheetStart.value = null
+  activeSheetIndex.value = clamped
+  activeSectionBlockIndex.value = -1
+  const pagination = sheetPagination.value
+  const startingSection = pagination?.sheetSections[clamped]?.find(
+    (blockIdx) => pagination.sectionToSheet.get(blockIdx) === clamped,
+  )
+  anchorSectionBlockIndex.value = startingSection ?? null
+  if (changed) {
+    statusAnnouncement.value = format('perform.sheet.indicator', {
+      current: clamped + 1,
+      total: sheetCount.value,
+    })
+  }
+}
+
+function advanceSheetOrSong(): void {
+  activeChord.value = null
+  timingOpen.value = false
+  if (activeSheetIndex.value < sheetCount.value - 1) {
+    setSheetIndex(activeSheetIndex.value + 1)
+    return
+  }
+  if (canGoNext.value) {
+    goNext()
+  }
+}
+
+function retreatSheetOrSong(): void {
+  activeChord.value = null
+  timingOpen.value = false
+  if (activeSheetIndex.value > 0) {
+    setSheetIndex(activeSheetIndex.value - 1)
+    return
+  }
+  if (canGoPrevious.value) {
+    const prev = setlistEntries.value[currentEntryIndex.value - 1]
+    if (prev !== undefined) goToEntry(prev.entry.id, { startAt: 'last' })
+  }
+}
+
+const canRetreatSheet = computed(() => activeSheetIndex.value > 0 || canGoPrevious.value)
+const canAdvanceSheet = computed(
+  () => activeSheetIndex.value < sheetCount.value - 1 || canGoNext.value,
+)
+
+function paginationSignature(result: SheetPaginationResult, columnCount: 1 | 2): string {
+  const parts: string[] = [String(columnCount), String(result.sheets.length)]
+  for (const sheet of result.sheets) {
+    parts.push(
+      sheet.columns
+        .map((col) =>
+          col.map((f) => `${f.blockIndex}:${f.fragmentIndex}:${f.lines.length}`).join(','),
+        )
+        .join('|'),
+    )
+  }
+  return parts.join('/')
+}
+
+let lastPaginationSignature: string | null = null
+
+function onPaginationChange(payload: {
+  readonly result: SheetPaginationResult
+  readonly columnCount: 1 | 2
+  readonly measured: boolean
+}): void {
+  const nextSig = paginationSignature(payload.result, payload.columnCount)
+  const layoutChanged = lastPaginationSignature !== null && lastPaginationSignature !== nextSig
+  lastPaginationSignature = nextSig
+  sheetPagination.value = payload.result
+  const pending = pendingSheetStart.value
+  if (
+    pending !== null &&
+    payload.measured &&
+    activeSessionKey.value === pending.entryId &&
+    layout.value !== null
+  ) {
+    pendingSheetStart.value = null
+    const targetIndex = Math.max(0, payload.result.sheets.length - 1)
+    activeSheetIndex.value = targetIndex
+    activeSectionBlockIndex.value = -1
+    const startingSection = payload.result.sheetSections[targetIndex]?.find(
+      (blockIdx) => payload.result.sectionToSheet.get(blockIdx) === targetIndex,
+    )
+    anchorSectionBlockIndex.value = startingSection ?? null
+    return
+  }
+  if (layoutChanged) {
+    activeChord.value = null
+    activeSheetIndex.value = resolveSheetForSectionAnchor(
+      anchorSectionBlockIndex.value,
+      activeSheetIndex.value,
+      payload.result,
+    )
+  } else {
+    const maxIndex = Math.max(0, payload.result.sheets.length - 1)
+    if (activeSheetIndex.value > maxIndex) activeSheetIndex.value = maxIndex
+  }
 }
 
 function prefersReducedMotion(): boolean {
@@ -944,8 +1147,19 @@ function prefersReducedMotion(): boolean {
 
 function detectCurrentSectionBlockIndex(): number {
   const entries = songMapEntries.value
-  const container = scrollAreaRef.value
   if (entries.length === 0) return -1
+  if (isSheetsLayout.value) {
+    const onSheet = sheetPagination.value?.sheetSections[activeSheetIndex.value]
+    if (
+      activeSectionBlockIndex.value >= 0 &&
+      onSheet !== undefined &&
+      onSheet.includes(activeSectionBlockIndex.value)
+    ) {
+      return activeSectionBlockIndex.value
+    }
+    return onSheet?.[0] ?? entries[0]?.blockIndex ?? -1
+  }
+  const container = scrollAreaRef.value
   if (container === null) return entries[0]?.blockIndex ?? -1
   const containerTop = container.getBoundingClientRect().top + 32
   let current = entries[0]?.blockIndex ?? -1
@@ -969,6 +1183,23 @@ function openSectionsDrawer(): void {
 }
 
 function jumpToSection(blockIndex: number): boolean {
+  if (isSheetsLayout.value) {
+    const targetSheet = sheetPagination.value?.sectionToSheet.get(blockIndex)
+    if (targetSheet === undefined) return false
+    autoScroller.pause()
+    activeChord.value = null
+    timingOpen.value = false
+    pendingSheetStart.value = null
+    activeSectionBlockIndex.value = blockIndex
+    anchorSectionBlockIndex.value = blockIndex
+    activeSheetIndex.value = targetSheet
+    void nextTick(() => {
+      const sectionEl = document.getElementById(`${sectionIdPrefix}-${blockIndex}`)
+      const heading = sectionEl?.querySelector<HTMLElement>('h3')
+      heading?.focus({ preventScroll: true })
+    })
+    return true
+  }
   const container = scrollAreaRef.value
   const sectionEl = document.getElementById(`${sectionIdPrefix}-${blockIndex}`)
   if (container === null || sectionEl === null) return false
@@ -1071,9 +1302,18 @@ function toggleDurationScrollMode(): void {
 
 const swipe = createSwipeHandler({
   enabled: () =>
-    isSetlistMode.value && swipeNav.value.value && !anyDialogOpen.value && !readiness.resuming,
-  onPrevious: goPrevious,
-  onNext: goNext,
+    (isSheetsLayout.value || isSetlistMode.value) &&
+    swipeNav.value.value &&
+    !anyDialogOpen.value &&
+    !readiness.resuming,
+  onPrevious: () => {
+    if (isSheetsLayout.value) retreatSheetOrSong()
+    else goPrevious()
+  },
+  onNext: () => {
+    if (isSheetsLayout.value) advanceSheetOrSong()
+    else goNext()
+  },
 })
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -1119,10 +1359,12 @@ useEventListener(
     timingOpen.value = false
     switch (action) {
       case 'pageDown':
-        pageScroll(1)
+        if (isSheetsLayout.value) advanceSheetOrSong()
+        else pageScroll(1)
         break
       case 'pageUp':
-        pageScroll(-1)
+        if (isSheetsLayout.value) retreatSheetOrSong()
+        else pageScroll(-1)
         break
       case 'nextSong':
         goNext()
@@ -1131,7 +1373,7 @@ useEventListener(
         goPrevious()
         break
       case 'toggleAutoScroll':
-        autoScroller.toggle()
+        if (!isSheetsLayout.value) autoScroller.toggle()
         break
       case 'nextSection':
         jumpRelativeSection(1)
@@ -1155,6 +1397,7 @@ const missingEntryName = computed(() =>
   <div
     class="flex h-dvh flex-col overflow-hidden bg-background text-foreground"
     data-testid="performance-view"
+    :data-perf-layout="perfLayout.value.value"
     :data-perf-font="String(activeFontSize)"
     :data-perf-spacing="lineSpacing.value.value"
     :data-perf-chord-color="chordColor.value.value"
@@ -1286,6 +1529,23 @@ const missingEntryName = computed(() =>
       @open-tuner="onOpenTuner"
     />
 
+    <!-- Compact Inline Song Map Strip (jumps directly to section's sheet or scroll position) -->
+    <div
+      v-if="lockState === 'granted' && layout !== null && songMapEntries.length >= 2"
+      class="shrink-0 border-b bg-background/95 pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))] [@media(max-height:480px)]:hidden"
+      data-testid="perf-song-map"
+    >
+      <div class="mx-auto max-w-6xl">
+        <SongMapRibbon
+          :entries="songMapEntries"
+          :section-id-prefix="sectionIdPrefix"
+          :active-block-indices="activeVisibleSectionIndices"
+          compact
+          @select="jumpToSection"
+        />
+      </div>
+    </div>
+
     <!-- Non-disruptive Wake Lock Unavailable Banner (PERF-06, COPY.md) -->
     <div
       v-if="wakeLockState === 'unavailable' && !wakeLockDismissed"
@@ -1313,14 +1573,78 @@ const missingEntryName = computed(() =>
 
     <LiveRegion :text="statusAnnouncement" class="sr-only" />
 
-    <!-- Scrollable Chart Reading Surface -->
+    <!-- Paginated Two-Column Sheets Reading Surface (Default) -->
+    <template v-if="isSheetSurfaceActive && layout !== null">
+      <div
+        role="region"
+        :aria-label="chartTitle"
+        tabindex="0"
+        class="flex min-h-0 flex-1 flex-col overflow-hidden pt-3 pr-[max(1rem,env(safe-area-inset-right))] pb-1 pl-[max(1rem,env(safe-area-inset-left))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring print:hidden"
+        data-testid="perf-sheet-surface"
+        @touchstart.passive="swipe.onTouchStart"
+        @touchmove.passive="swipe.onTouchMove"
+        @touchend="swipe.onTouchEnd"
+        @touchcancel="swipe.onTouchCancel"
+      >
+        <ChartSheetPager
+          :key="activeSessionKey ?? 'none'"
+          :layout="layout"
+          :sheet-index="activeSheetIndex"
+          :font-size="activeFontSize"
+          :line-spacing="lineSpacing.value.value"
+          :section-id-prefix="sectionIdPrefix"
+          :song-lang="currentSong?.language ?? null"
+          :has-lead-in="hasSheetLeadIn"
+          interactive-chords
+          @select-chord="onSelectChord"
+          @update:sheet-index="setSheetIndex"
+          @pagination-change="onPaginationChange"
+        >
+          <template #lead-in>
+            <div
+              v-if="currentSetlistEntry?.status === 'archived'"
+              class="flex items-center gap-2"
+              data-testid="perf-archived-badge"
+            >
+              <Badge variant="outline">{{ t('setlist.archivedBadge') }}</Badge>
+              <span class="text-sm text-muted-foreground">{{ t('perform.archivedNotice') }}</span>
+            </div>
+
+            <p
+              v-if="currentSetlistEntry?.entry.notes"
+              class="rounded-lg border bg-card px-3 py-2 text-sm text-muted-foreground whitespace-pre-wrap"
+              data-testid="perf-entry-notes"
+            >
+              {{ currentSetlistEntry.entry.notes }}
+            </p>
+
+            <Alert
+              v-if="resolvedDisplay?.modeMismatchFallback"
+              role="status"
+              data-testid="perf-mode-mismatch"
+            >
+              <p>{{ t('perform.modeMismatchNotice') }}</p>
+            </Alert>
+          </template>
+        </ChartSheetPager>
+      </div>
+
+      <!-- Full-song print fallback mounted only while printing from Sheets mode -->
+      <div v-if="isPrinting" class="hidden print:block" data-testid="perf-print-fallback">
+        <ChartView :layout="layout" performance :song-lang="currentSong?.language ?? null" />
+      </div>
+    </template>
+
+    <!-- Scrollable Chart Reading Surface (Scroll Mode & Status Fallbacks) -->
     <div
+      v-else
       ref="scrollAreaRef"
       role="region"
       :aria-label="chartTitle"
       tabindex="0"
       class="min-h-0 flex-1 overflow-y-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] py-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       data-testid="perf-scroll-area"
+      @scroll.passive="onScrollAreaScroll"
       @wheel.passive="clearPendingScrollTargets()"
       @touchstart.passive="
         (e) => {
@@ -1608,117 +1932,173 @@ const missingEntryName = computed(() =>
           </Button>
         </div>
 
-        <!-- Auto-Scroll Controls -->
-        <div class="flex items-center gap-1" role="group" :aria-label="t('perform.autoScroll')">
-          <Button
-            type="button"
-            :variant="scrolling ? 'default' : 'outline'"
-            class="min-h-11 px-3"
-            :aria-pressed="scrolling ? 'true' : 'false'"
-            :aria-label="scrolling ? t('perform.autoScroll.pause') : t('perform.autoScroll.start')"
-            data-testid="perf-autoscroll-toggle"
-            @click="autoScroller.toggle()"
-          >
-            <Pause v-if="scrolling" aria-hidden="true" />
-            <Play v-else aria-hidden="true" />
-            <span class="hidden md:inline">
-              {{ scrolling ? t('perform.autoScroll.pause') : t('perform.autoScroll.start') }}
-            </span>
-          </Button>
+        <!-- Sheet Navigation Controls (Sheets Mode) -->
+        <div
+          v-if="isSheetsLayout"
+          class="ml-auto flex items-center gap-1.5"
+          role="group"
+          :aria-label="t('perform.sheet.pagination')"
+        >
           <Button
             type="button"
             variant="outline"
             size="icon"
             class="size-11"
-            :disabled="!isDurationScrollActive && activeScrollSpeed <= 1"
-            :aria-label="t('perform.autoScroll.slower')"
-            data-testid="perf-speed-down"
-            @click="stepSpeed(-1)"
-          >
-            <Minus aria-hidden="true" />
-          </Button>
-          <Button
-            v-if="formattedScrollDuration !== null"
-            type="button"
-            :variant="isDurationScrollActive ? 'secondary' : 'outline'"
-            class="min-h-11 min-w-11 px-2 text-xs font-medium tabular-nums"
-            :aria-pressed="isDurationScrollActive ? 'true' : 'false'"
+            :disabled="!canRetreatSheet"
             :aria-label="
-              isDurationScrollActive
-                ? format('perform.autoScroll.switchToManual', {
-                    duration: formattedScrollDuration,
-                  })
-                : format('perform.autoScroll.switchToTimed', {
-                    speed: activeScrollSpeed,
-                    duration: formattedScrollDuration,
-                  })
+              activeSheetIndex === 0 && canGoPrevious
+                ? t('perform.previous')
+                : t('perform.sheet.previous')
             "
-            data-testid="perf-scroll-mode"
-            @click="toggleDurationScrollMode"
+            data-testid="perf-prev-sheet"
+            @click="retreatSheetOrSong"
           >
-            <span v-if="isDurationScrollActive">
-              {{ format('perform.autoScroll.timed', { duration: formattedScrollDuration }) }}
-            </span>
-            <span v-else data-testid="perf-speed-value">{{ activeScrollSpeed }}</span>
+            <ChevronLeft aria-hidden="true" />
           </Button>
           <span
-            v-else
-            class="min-w-8 text-center text-sm font-medium tabular-nums"
-            :aria-label="format('perform.autoScroll.speedValue', { speed: activeScrollSpeed })"
-            data-testid="perf-speed-value"
+            class="min-w-20 text-center text-xs font-medium text-muted-foreground tabular-nums"
+            data-testid="perf-sheet-indicator"
           >
-            {{ activeScrollSpeed }}
+            {{
+              format('perform.sheet.indicator', {
+                current: activeSheetIndex + 1,
+                total: sheetCount,
+              })
+            }}
           </span>
           <Button
             type="button"
             variant="outline"
             size="icon"
             class="size-11"
-            :disabled="!isDurationScrollActive && activeScrollSpeed >= 10"
-            :aria-label="t('perform.autoScroll.faster')"
-            data-testid="perf-speed-up"
-            @click="stepSpeed(1)"
+            :disabled="!canAdvanceSheet"
+            :aria-label="
+              activeSheetIndex >= sheetCount - 1 && canGoNext
+                ? t('perform.next')
+                : t('perform.sheet.next')
+            "
+            data-testid="perf-next-sheet"
+            @click="advanceSheetOrSong"
           >
-            <Plus aria-hidden="true" />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            class="size-11"
-            :aria-label="t('perform.autoScroll.reset')"
-            data-testid="perf-autoscroll-reset"
-            @click="onResetAutoScroll"
-          >
-            <RotateCcw aria-hidden="true" />
+            <ChevronRight aria-hidden="true" />
           </Button>
         </div>
 
-        <!-- On-screen Page Up / Page Down -->
-        <div class="flex items-center gap-1">
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            class="size-11"
-            :aria-label="t('perform.pageUp')"
-            data-testid="perf-page-up"
-            @click="pageScroll(-1)"
-          >
-            <ChevronUp aria-hidden="true" />
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            class="size-11"
-            :aria-label="t('perform.pageDown')"
-            data-testid="perf-page-down"
-            @click="pageScroll(1)"
-          >
-            <ChevronDown aria-hidden="true" />
-          </Button>
-        </div>
+        <!-- Auto-Scroll & Overlap Page Controls (Scroll Mode) -->
+        <template v-else>
+          <div class="flex items-center gap-1" role="group" :aria-label="t('perform.autoScroll')">
+            <Button
+              type="button"
+              :variant="scrolling ? 'default' : 'outline'"
+              class="min-h-11 px-3"
+              :aria-pressed="scrolling ? 'true' : 'false'"
+              :aria-label="
+                scrolling ? t('perform.autoScroll.pause') : t('perform.autoScroll.start')
+              "
+              data-testid="perf-autoscroll-toggle"
+              @click="autoScroller.toggle()"
+            >
+              <Pause v-if="scrolling" aria-hidden="true" />
+              <Play v-else aria-hidden="true" />
+              <span class="hidden md:inline">
+                {{ scrolling ? t('perform.autoScroll.pause') : t('perform.autoScroll.start') }}
+              </span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              class="size-11"
+              :disabled="!isDurationScrollActive && activeScrollSpeed <= 1"
+              :aria-label="t('perform.autoScroll.slower')"
+              data-testid="perf-speed-down"
+              @click="stepSpeed(-1)"
+            >
+              <Minus aria-hidden="true" />
+            </Button>
+            <Button
+              v-if="formattedScrollDuration !== null"
+              type="button"
+              :variant="isDurationScrollActive ? 'secondary' : 'outline'"
+              class="min-h-11 min-w-11 px-2 text-xs font-medium tabular-nums"
+              :aria-pressed="isDurationScrollActive ? 'true' : 'false'"
+              :aria-label="
+                isDurationScrollActive
+                  ? format('perform.autoScroll.switchToManual', {
+                      duration: formattedScrollDuration,
+                    })
+                  : format('perform.autoScroll.switchToTimed', {
+                      speed: activeScrollSpeed,
+                      duration: formattedScrollDuration,
+                    })
+              "
+              data-testid="perf-scroll-mode"
+              @click="toggleDurationScrollMode"
+            >
+              <span v-if="isDurationScrollActive">
+                {{ format('perform.autoScroll.timed', { duration: formattedScrollDuration }) }}
+              </span>
+              <span v-else data-testid="perf-speed-value">{{ activeScrollSpeed }}</span>
+            </Button>
+            <span
+              v-else
+              class="min-w-8 text-center text-sm font-medium tabular-nums"
+              :aria-label="format('perform.autoScroll.speedValue', { speed: activeScrollSpeed })"
+              data-testid="perf-speed-value"
+            >
+              {{ activeScrollSpeed }}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              class="size-11"
+              :disabled="!isDurationScrollActive && activeScrollSpeed >= 10"
+              :aria-label="t('perform.autoScroll.faster')"
+              data-testid="perf-speed-up"
+              @click="stepSpeed(1)"
+            >
+              <Plus aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              class="size-11"
+              :aria-label="t('perform.autoScroll.reset')"
+              data-testid="perf-autoscroll-reset"
+              @click="onResetAutoScroll"
+            >
+              <RotateCcw aria-hidden="true" />
+            </Button>
+          </div>
+
+          <!-- On-screen Page Up / Page Down -->
+          <div class="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              class="size-11"
+              :aria-label="t('perform.pageUp')"
+              data-testid="perf-page-up"
+              @click="pageScroll(-1)"
+            >
+              <ChevronUp aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              class="size-11"
+              :aria-label="t('perform.pageDown')"
+              data-testid="perf-page-down"
+              @click="pageScroll(1)"
+            >
+              <ChevronDown aria-hidden="true" />
+            </Button>
+          </div>
+        </template>
       </div>
     </footer>
 
@@ -1736,6 +2116,7 @@ const missingEntryName = computed(() =>
       :contrast="contrast.value.value"
       :theme="theme.value.value"
       :display="displayMode.value.value"
+      :layout="perfLayout.value.value"
       :notation="notation.value.value"
       :swipe-nav="swipeNav.value.value"
       :has-setlist="isSetlistMode"
@@ -1749,6 +2130,7 @@ const missingEntryName = computed(() =>
       @update:contrast="(v) => void contrast.set(v)"
       @update:theme="(v) => void theme.set(v)"
       @update:display="(v) => void displayMode.set(v)"
+      @update:layout="(v) => void perfLayout.set(v)"
       @update:notation="(v) => void notation.set(v)"
       @update:swipe-nav="(v) => void swipeNav.set(v)"
     />
