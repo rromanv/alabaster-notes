@@ -22,6 +22,7 @@ import {
   type PerfContrast,
   type PerfDisplay,
   type PerfFontSize,
+  type PerfLayout,
   type PerfLineSpacing,
   type PerfTheme,
 } from '@/db/library/preferences'
@@ -44,6 +45,7 @@ const props = defineProps<{
   contrast: PerfContrast
   theme: PerfTheme
   display: PerfDisplay
+  layout: PerfLayout
   notation: NotationSystem
   swipeNav: boolean
   hasSetlist: boolean
@@ -61,6 +63,7 @@ const emit = defineEmits<{
   'update:contrast': [value: PerfContrast]
   'update:theme': [value: PerfTheme]
   'update:display': [value: PerfDisplay]
+  'update:layout': [value: PerfLayout]
   'update:notation': [value: NotationSystem]
   'update:swipeNav': [value: boolean]
 }>()
@@ -131,6 +134,11 @@ function onDisplay(val: unknown): void {
   if (val === 'chordsAndLyrics' || val === 'lyricsOnly') emit('update:display', val)
 }
 
+function onLayout(val: unknown): void {
+  if (readiness.resuming) return
+  if (val === 'sheets' || val === 'scroll') emit('update:layout', val)
+}
+
 function onNotation(val: unknown): void {
   if (readiness.resuming) return
   if (isNotationSystem(val)) emit('update:notation', val)
@@ -146,6 +154,27 @@ function onNotation(val: unknown): void {
       </DialogHeader>
 
       <div class="flex flex-col gap-5" :inert="readiness.resuming">
+        <div class="flex flex-col gap-2">
+          <span id="perf-layout-label" class="text-sm font-medium">{{ t('perform.layout') }}</span>
+          <ToggleGroup
+            type="single"
+            variant="filter"
+            :disabled="readiness.resuming"
+            :model-value="props.layout"
+            aria-labelledby="perf-layout-label"
+            class="grid w-full grid-cols-2"
+            data-testid="perf-layout-group"
+            @update:model-value="onLayout"
+          >
+            <ToggleGroupItem value="sheets" data-testid="perf-layout-sheets">
+              {{ t('perform.layout.sheets') }}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="scroll" data-testid="perf-layout-scroll">
+              {{ t('perform.layout.scroll') }}
+            </ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+
         <div class="flex flex-col gap-2">
           <div class="flex items-center justify-between gap-3">
             <span class="text-sm font-medium">{{ t('perform.fontSize') }}</span>
@@ -211,7 +240,7 @@ function onNotation(val: unknown): void {
           </p>
         </div>
 
-        <div class="flex items-center justify-between gap-3">
+        <div v-if="props.layout === 'scroll'" class="flex items-center justify-between gap-3">
           <span class="text-sm font-medium">{{ t('perform.defaultScrollSpeed') }}</span>
           <div class="flex items-center gap-2">
             <Button
@@ -394,7 +423,10 @@ function onNotation(val: unknown): void {
           </NativeSelect>
         </label>
 
-        <div v-if="props.hasSetlist" class="flex min-h-11 items-center gap-3 pt-1">
+        <div
+          v-if="props.hasSetlist || props.layout === 'sheets'"
+          class="flex min-h-11 items-center gap-3 pt-1"
+        >
           <Checkbox
             id="perf-swipe-nav"
             :disabled="readiness.resuming"
@@ -407,7 +439,7 @@ function onNotation(val: unknown): void {
             "
           />
           <Label for="perf-swipe-nav" class="flex min-h-11 items-center">
-            {{ t('perform.swipeNav') }}
+            {{ props.layout === 'sheets' ? t('perform.swipeNavSheets') : t('perform.swipeNav') }}
           </Label>
         </div>
 

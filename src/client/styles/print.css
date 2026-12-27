@@ -323,6 +323,8 @@
   /* Hide Performance Mode stage bars on direct Cmd+P without hiding chord buttons. */
   [data-testid='perf-header'],
   [data-testid='perf-timing-strip'],
+  [data-testid='perf-song-map'],
+  [data-testid='perf-sheet-dots'],
   [data-testid='perf-audio-fallback'],
   [data-testid='wake-lock-banner'],
   [data-testid='perf-footer'] {
@@ -334,7 +336,9 @@
   main#main,
   [data-testid='performance-view'],
   [data-testid='perf-scroll-area'],
-  [data-testid='perf-scroll-area'] > div {
+  [data-testid='perf-scroll-area'] > div,
+  [data-testid='perf-sheet-pager'],
+  [data-testid='perf-sheet-viewport'] {
     display: block !important;
     height: auto !important;
     min-height: 0 !important;

@@ -267,6 +267,17 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
       expect(app?.wrapper.findAll('button[data-chord-button]').length).toBeGreaterThan(0)
     })
 
+    // Switch from the default Sheets view to Scroll mode to test continuous scroll & page-turn behavior.
+    await app.wrapper.get('[data-testid="perf-open-display"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-layout-scroll"]')?.click()
+    await app.settle()
+    const closeDisplay = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent.trim() === t('action.done'),
+    )
+    closeDisplay?.click()
+    await app.settle()
+
     const scrollArea = app.wrapper.get('[data-testid="perf-scroll-area"]').element as HTMLElement
     mockScrollMetrics(scrollArea, { scrollHeight: 1600, clientHeight: 500, scrollTop: 0 })
 
@@ -403,6 +414,19 @@ describe('Slice E1: PerformanceView chord popover, Next Up, section drawer, per-
       `/perform/setlist/${SETLIST_1_ID}`,
       { shell: true },
     )
+    await vi.waitFor(() => {
+      expect(app?.wrapper.find('[data-testid="perf-open-display"]').exists()).toBe(true)
+    })
+    await app.wrapper.get('[data-testid="perf-open-display"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-layout-scroll"]')?.click()
+    await app.settle()
+    const doneDisplay = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent.trim() === t('action.done'),
+    )
+    doneDisplay?.click()
+    await app.settle()
+
     await vi.waitFor(() => {
       expect(app?.wrapper.find('[data-testid="perf-scroll-mode"]').exists()).toBe(true)
     })

@@ -44,6 +44,7 @@ export type PerfContrast = 'standard' | 'high'
 export type AppTheme = 'system' | 'light' | 'dark'
 export type PerfTheme = 'system' | 'light' | 'dark'
 export type PerfDisplay = 'chordsAndLyrics' | 'lyricsOnly'
+export type PerfLayout = 'sheets' | 'scroll'
 export type PerfSongScrollMode = 'manual' | 'duration'
 
 export interface SongStageOverride {
@@ -69,6 +70,7 @@ export interface PreferenceValues {
   'perf.contrast': PerfContrast
   'perf.theme': PerfTheme
   'perf.display': PerfDisplay
+  'perf.layout': PerfLayout
   'perf.scrollSpeed': number
   'perf.swipeNav': boolean
   /** Device-local Bluetooth HID pedal bindings (E1 PERF-10; excluded from backup ZIPs). */
@@ -103,6 +105,7 @@ export const BACKUP_PREFERENCE_KEYS = [
   'perf.contrast',
   'perf.theme',
   'perf.display',
+  'perf.layout',
   'perf.scrollSpeed',
   'perf.swipeNav',
 ] as const satisfies readonly Exclude<
@@ -242,6 +245,7 @@ export const PREFERENCE_SCHEMAS: {
   'perf.contrast': z.enum(['standard', 'high']),
   'perf.theme': z.enum(['system', 'light', 'dark']),
   'perf.display': z.enum(['chordsAndLyrics', 'lyricsOnly']),
+  'perf.layout': z.enum(['sheets', 'scroll']),
   'perf.scrollSpeed': ScrollSpeedSchema,
   'perf.swipeNav': z.boolean(),
   'perf.pedalBindings': PedalBindingsSchema,
@@ -263,6 +267,7 @@ export const PREFERENCE_DEFAULTS: Readonly<PreferenceValues> = {
   'perf.contrast': 'standard',
   'perf.theme': 'system',
   'perf.display': 'chordsAndLyrics',
+  'perf.layout': 'sheets',
   'perf.scrollSpeed': 3,
   'perf.swipeNav': true,
   'perf.pedalBindings': DEFAULT_PEDAL_BINDINGS,

@@ -788,16 +788,19 @@ html[data-perf-contrast='high'][data-perf-theme='system'][data-theme='dark'] {
 [data-perf-spacing='compact'] {
   --perf-line-height: 1.35;
   --perf-section-gap: 1rem;
+  --perf-sheet-section-gap: 0.75rem;
 }
 
 [data-perf-spacing='normal'] {
   --perf-line-height: 1.65;
   --perf-section-gap: 1.5rem;
+  --perf-sheet-section-gap: 1rem;
 }
 
 [data-perf-spacing='relaxed'] {
   --perf-line-height: 1.95;
   --perf-section-gap: 2rem;
+  --perf-sheet-section-gap: 1.25rem;
 }
 
 [data-perf-chord-color='default'] {
@@ -816,6 +819,14 @@ html[data-perf-contrast='high'][data-perf-theme='system'][data-theme='dark'] {
   font-size: var(--perf-font-size, 1.125rem);
   line-height: var(--perf-line-height, 1.65);
   gap: var(--perf-section-gap, 1.5rem);
+}
+
+[data-testid='perf-sheet-pager'] [data-perf-chart] {
+  gap: 1rem;
+}
+
+.perf-sheet-column {
+  gap: var(--perf-sheet-section-gap, 1rem);
 }
 
 [data-perf-chart] [data-testid='chart-chord']:not([data-chord-status='annotation']) {
