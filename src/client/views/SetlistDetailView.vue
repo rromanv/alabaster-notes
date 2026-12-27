@@ -1246,6 +1246,7 @@ function onExportDismiss(): void {
             :total="entries.length"
             :setlist-id="setlist.id"
             :show-capo="showCapo"
+            :instrument="instrument.value.value"
             :notation="notation.value.value"
             :busy="busy || held || readiness.resuming"
             @perform="requestStart($event, item.entry.id)"

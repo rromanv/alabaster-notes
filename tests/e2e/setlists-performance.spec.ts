@@ -1099,7 +1099,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await input.fill('Earlier')
     await expect(first.getByTestId('entry-notes-status')).toHaveText(t('save.saving'))
     await input.fill('Latest')
-    await first.getByTestId('entry-capo-select').selectOption('1')
+    await first.getByTestId('entry-capo-fret-1').click()
     await expect(input).toBeEditable()
     await page.getByTestId('start-performance').click()
     await page.getByTestId('start-performance').click()
@@ -1419,10 +1419,10 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(firstRow.getByTestId('entry-title')).toHaveText(title)
     await expect(firstRow.getByTestId('entry-key-badge')).toHaveText('G')
     await firstRow.getByTestId('entry-expand').click()
-    await firstRow.getByTestId('entry-key-select').selectOption('A')
+    await firstRow.getByTestId('entry-key-letter-A').click()
     await expect(firstRow.getByTestId('entry-key-badge')).toHaveText('A')
-    await firstRow.getByTestId('entry-capo-select').selectOption('2')
-    await expect(firstRow.getByTestId('entry-capo-badge')).toHaveText('Capo 2')
+    await firstRow.getByTestId('entry-capo-fret-2').click()
+    await expect(firstRow.getByTestId('entry-capo-badge')).toHaveText('Capo 2 (G)')
     await expect(firstRow.getByTestId('entry-override-note')).toHaveText(t('setlist.overrideNote'))
     await firstRow.getByTestId('entry-notes-input').fill('Acoustic opener')
     await firstRow.getByTestId('entry-save-notes').click()
@@ -1529,17 +1529,18 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByTestId('perf-prev-song').click()
     await expect(page.getByTestId('perf-position')).toContainText('1 of 2')
 
-    // Adjust Display Preferences: larger font, Dark + High Contrast theme, Lyrics only -> check dark dialog axe
-    await page.getByTestId('perf-open-display').click()
+    // Adjust Display Preferences: larger font, Dark + High Contrast theme, Lyrics only -> check dark popover axe
+    await page.getByTestId('perf-open-settings').click()
+    await page.getByTestId('perf-tab-display').click()
     await page.getByTestId('perf-font-increase').click()
     await page.getByTestId('perf-theme-dark').click()
     await page.getByTestId('perf-contrast-high').click()
     await expect(page.locator('html')).toHaveAttribute('data-perf-theme', 'dark')
     await expect(page.locator('html')).toHaveAttribute('data-perf-contrast', 'high')
-    // Dark high-contrast axe check WITH portaled dialog open!
+    // Dark high-contrast axe check WITH portaled popover open!
     expect(await seriousAxeViolations(page, 'perf-dark-dialog')).toEqual([])
     await page.getByTestId('perf-mode-lyrics').click()
-    await page.getByRole('button', { name: t('action.done') }).click()
+    await page.getByTestId('perf-settings-done').click()
     await expect(page.getByTestId('chart-chord')).toHaveCount(0)
 
     // Reload offline -> display preferences persist!
@@ -1548,12 +1549,12 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(page.getByTestId('performance-view')).toHaveAttribute('data-perf-font', '20')
 
     // Switch back to chords and switch to Scroll mode to test continuous auto-scroll controls
-    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-open-settings').click()
+    await page.getByTestId('perf-tab-display').click()
     await page.getByTestId('perf-mode-chords').click()
     await page.getByTestId('perf-layout-scroll').click()
-    await page.getByRole('button', { name: t('action.done') }).click()
 
-    await page.getByTestId('perf-open-key').click()
+    await page.getByTestId('perf-tab-chart').click()
     // Seeded song is keyless -> Save to This Setlist Entry is hidden per PLAN.md §4.
     await expect(page.getByTestId('perf-apply-setlist')).toHaveCount(0)
     await page.getByTestId('perf-transpose-up').click()
@@ -1700,17 +1701,17 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
 
     const row1 = page.getByTestId('setlist-entry-row').nth(0)
     await row1.getByTestId('entry-expand').click()
-    await row1.getByTestId('entry-key-select').selectOption('A')
+    await row1.getByTestId('entry-key-letter-A').click()
     await expect(row1.getByTestId('entry-key-badge')).toHaveText('A')
-    await row1.getByTestId('entry-capo-select').selectOption('2')
-    await expect(row1.getByTestId('entry-capo-badge')).toHaveText('Capo 2')
+    await row1.getByTestId('entry-capo-fret-2').click()
+    await expect(row1.getByTestId('entry-capo-badge')).toHaveText('Capo 2 (G)')
 
     const row2 = page.getByTestId('setlist-entry-row').nth(1)
     await row2.getByTestId('entry-expand').click()
-    await row2.getByTestId('entry-key-select').selectOption('E')
+    await row2.getByTestId('entry-key-letter-E').click()
     await expect(row2.getByTestId('entry-key-badge')).toHaveText('E')
-    await row2.getByTestId('entry-capo-select').selectOption('2')
-    await expect(row2.getByTestId('entry-capo-badge')).toHaveText('Capo 2')
+    await row2.getByTestId('entry-capo-fret-2').click()
+    await expect(row2.getByTestId('entry-capo-badge')).toHaveText('Capo 2 (D)')
     await row2.getByTestId('entry-notes-input').fill('Keys pad swell')
     await row2.getByTestId('entry-save-notes').click()
     await expect(row2.getByTestId('entry-notes-preview')).toHaveText('Keys pad swell')
@@ -1740,13 +1741,14 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByRole('button', { name: t('action.done') }).click()
 
     // Chord popover honors transpose + capo, dark high-contrast axe clean with popover open
-    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-open-settings').click()
+    await page.getByTestId('perf-tab-display').click()
     await page.getByTestId('perf-layout-scroll').click()
     await page.getByTestId('perf-theme-dark').click()
     await page.getByTestId('perf-contrast-high').click()
     // Per-song zoom on Song 1 -> 20px (isolated from Song 2)
     await page.getByTestId('perf-font-increase').click()
-    await page.getByRole('button', { name: t('action.done') }).click()
+    await page.getByTestId('perf-settings-done').click()
     await expect(page.getByTestId('performance-view')).toHaveAttribute('data-perf-font', '20')
 
     await page.locator('button[data-chord-button]').first().click()
@@ -1785,8 +1787,9 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByTestId('perf-scroll-mode').click()
     await expect(page.getByTestId('perf-scroll-mode')).toHaveAttribute('aria-pressed', 'false')
 
-    // Configure pedal bindings via Display -> Foot pedal & keys (Up & Down Arrows preset)
-    await page.getByTestId('perf-open-display').click()
+    // Configure pedal bindings via Settings -> Display -> Foot pedal & keys (Up & Down Arrows preset)
+    await page.getByTestId('perf-open-settings').click()
+    await page.getByTestId('perf-tab-display').click()
     await page.getByTestId('perf-open-pedals').click()
     await page.getByTestId('pedal-preset-select').selectOption('arrowsVertical')
     await page.getByRole('button', { name: t('action.done') }).click()
@@ -1984,9 +1987,10 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await expect(page.getByTestId('perf-sheet-pager')).toHaveAttribute('data-sheet-index', '0')
 
     // Switch to Scroll view via Display settings and verify scroll view works & persists on reload
-    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-open-settings').click()
+    await page.getByTestId('perf-tab-display').click()
     await page.getByTestId('perf-layout-scroll').click()
-    await page.getByRole('button', { name: t('action.done') }).click()
+    await page.getByTestId('perf-settings-done').click()
     await expect(page.getByTestId('performance-view')).toHaveAttribute('data-perf-layout', 'scroll')
     await expect(page.getByTestId('perf-scroll-area')).toBeVisible()
     await expect(page.getByTestId('perf-autoscroll-toggle')).toBeVisible()
@@ -2197,10 +2201,11 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     expect(stoppedCount).toBeGreaterThanOrEqual(1)
 
     // Dark high-contrast axe scan with timing strip active
-    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-open-settings').click()
+    await page.getByTestId('perf-tab-display').click()
     await page.getByTestId('perf-theme-dark').click()
     await page.getByTestId('perf-contrast-high').click()
-    await page.getByRole('button', { name: t('action.done') }).click()
+    await page.getByTestId('perf-settings-done').click()
     expect(await seriousAxeViolations(page, 'e2-timing-dark-high-contrast')).toEqual([])
 
     // Standalone Tools tab offline: Metronome + Tuner without any song selected & /drafts redirect
@@ -2808,13 +2813,14 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     )
     await page.keyboard.press('Escape')
 
-    // Open Performance Mode -> verify Display Dialog notation switch + untouched canonical Dexie source
+    // Open Performance Mode -> verify Display tab notation switch + untouched canonical Dexie source
     await page.getByTestId('perform-song').click()
     await expect(page.getByTestId('performance-view')).toBeVisible()
     expect(await page.getByTestId('chart-chord').allTextContents()).toContain('V/7')
-    await page.getByTestId('perf-open-display').click()
+    await page.getByTestId('perf-open-settings').click()
+    await page.getByTestId('perf-tab-display').click()
     await page.getByTestId('perf-notation').selectOption('english')
-    await page.getByRole('button', { name: t('action.done') }).click()
+    await page.getByTestId('perf-settings-done').click()
     expect(await page.getByTestId('chart-chord').allTextContents()).toContain('D/F#')
 
     const storedAfter = await page.evaluate(
@@ -2869,7 +2875,7 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     await page.getByTestId('song-picker-select').first().click()
     await page.getByRole('button', { name: t('action.done') }).click()
     await page.getByTestId('entry-expand').first().click()
-    await page.getByTestId('entry-capo-select').first().selectOption('2')
+    await page.getByTestId('entry-capo-fret-2').first().click()
     await expect(page.getByTestId('entry-capo-badge').first()).toContainText('Capo 2')
 
     // Switch Settings -> Instrument to Ukulele: persists in IndexedDB and keeps capo controls visible
@@ -2944,8 +2950,8 @@ test.describe('Slice C1: offline setlists & performance mode', () => {
     expect(await seriousAxeViolations(page, 'e5-popover')).toEqual([])
     await page.keyboard.press('Escape')
 
-    // Open Performance Key Dialog -> switch to Bass hides Capo field immediately
-    await page.getByTestId('perf-open-key').click()
+    // Open Performance Settings -> Chart tab -> switch to Bass hides Capo field immediately
+    await page.getByTestId('perf-open-settings').click()
     await expect(page.getByTestId('perf-capo-field')).toBeVisible()
     await page.getByTestId('perf-instrument-bass').click()
     await expect(page.getByTestId('perf-capo-field')).toHaveCount(0)

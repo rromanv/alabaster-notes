@@ -64,6 +64,22 @@ export {
 } from './source/notation-types'
 export { normalizeSolfegeKey } from './source/key-grammar'
 export {
+  canApplyAccidental,
+  canonicalKeyForChroma,
+  formatNaturalLetterInNotation,
+  formatShapeKeyForCapo,
+  NATURAL_LETTERS,
+  parseLightKey,
+  resolveKeyFromLetterAndAccidental,
+  shapeKeyLabelForCapo,
+  smartCapoOptions,
+  type AccidentalMark,
+  type LightKey,
+  type LightKeyMode,
+  type NaturalLetter,
+  type SmartCapoOption,
+} from './source/key-capo-picker'
+export {
   parseCommentSectionHeading,
   SECTION_COMMENT_RE,
   type CommentHeadingLineLike,

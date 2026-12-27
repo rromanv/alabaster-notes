@@ -149,8 +149,10 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
     try {
       expect(wrapper.get('[data-testid="entry-key-badge"]').text()).toBe('E')
       await wrapper.get('[data-testid="entry-expand"]').trigger('click')
-      const select = wrapper.get<HTMLSelectElement>('[data-testid="entry-key-select"]')
-      expect(select.element.value).toBe('Em')
+      expect(wrapper.get('[data-testid="entry-key-letter-E"]').attributes('aria-pressed')).toBe(
+        'true',
+      )
+      expect(wrapper.get('[data-testid="entry-key-letter-E"]').text()).toBe('Em')
       if (!item.arrangement) throw new Error('missing test arrangement')
       await wrapper.setProps({
         item: {
@@ -160,7 +162,10 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
         },
       })
       expect(wrapper.find('[data-testid="entry-key-badge"]').exists()).toBe(false)
-      expect(select.element.value).toBe('C#')
+      expect(wrapper.get('[data-testid="entry-key-letter-C"]').attributes('aria-pressed')).toBe(
+        'true',
+      )
+      expect(wrapper.get('[data-testid="entry-key-sharp"]').attributes('aria-pressed')).toBe('true')
       expect(wrapper.find('[data-testid="entry-archived-notice"]').exists()).toBe(true)
       expect(wrapper.find('[data-testid="entry-remove"]').exists()).toBe(false)
       expect(wrapper.emitted('updateEntry')).toBeUndefined()
@@ -286,7 +291,9 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
     })
     await guitarRow.get('[data-testid="entry-expand"]').trigger('click')
-    expect(guitarRow.find('[data-testid="entry-capo-select"]').exists()).toBe(true)
+    expect(guitarRow.find('[data-testid="entry-capo-field"]').exists()).toBe(true)
+    expect(guitarRow.get('[data-testid="entry-capo-shape-2"]').text()).toBe('(G)')
+    expect(guitarRow.get('[data-testid="entry-capo-badge"]').text()).toBe('Capo 2 (G)')
     expect(guitarRow.get('[data-testid="entry-override-note"]').text()).toBe(
       t('setlist.overrideNote'),
     )
@@ -322,7 +329,7 @@ describe('SetlistEntryRow SET-04 & MUS-07 capo gating', () => {
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
     })
     await pianoRow.get('[data-testid="entry-expand"]').trigger('click')
-    expect(pianoRow.find('[data-testid="entry-capo-select"]').exists()).toBe(false)
+    expect(pianoRow.find('[data-testid="entry-capo-field"]').exists()).toBe(false)
     pianoRow.unmount()
   })
 })
