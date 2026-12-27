@@ -108,7 +108,7 @@ const clampedSheetIndex = computed(() =>
 
 const activeSheet = computed(() => result.value.sheets[clampedSheetIndex.value] ?? null)
 
-const MAX_VISIBLE_DOTS = 12
+const MAX_VISIBLE_DOTS = 7
 
 const visibleDotIndices = computed<readonly number[]>(() => {
   const total = sheetCount.value
@@ -134,30 +134,6 @@ function onSelectDot(index: number): void {
     :data-sheet-index="String(clampedSheetIndex)"
     :data-sheet-count="String(sheetCount)"
   >
-    <!-- Hidden single-column probe matching exact rendered column width & stage typography -->
-    <div
-      ref="probeRef"
-      aria-hidden="true"
-      inert
-      data-perf-chart=""
-      class="pointer-events-none invisible absolute top-0 left-0 -z-10 flex flex-col text-base leading-relaxed"
-      :style="{ width: `${columnWidthPx}px` }"
-    >
-      <ChartSectionCard
-        v-for="rb in renderBlocks"
-        :key="`probe-${rb.blockIndex}`"
-        :block="rb.block"
-        :block-index="rb.blockIndex"
-        :label="rb.label"
-        :short-code="rb.shortCode"
-        :tone="rb.tone"
-        performance
-        probe
-        :highlight-as-written="highlightAsWritten"
-        :song-lang="props.songLang"
-      />
-    </div>
-
     <!-- Non-scrolling Sheet Viewport -->
     <div
       ref="viewportRef"
@@ -227,14 +203,14 @@ function onSelectDot(index: number): void {
     <!-- Bottom Sheet Pagination Dots -->
     <nav
       :aria-label="t('perform.sheet.pagination')"
-      class="flex shrink-0 items-center justify-center gap-0.5 pt-1"
+      class="flex shrink-0 items-center justify-center overflow-x-auto pt-1"
       data-testid="perf-sheet-dots"
     >
       <button
         v-for="idx in visibleDotIndices"
         :key="`dot-${idx}`"
         type="button"
-        class="inline-flex min-h-11 min-w-7 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        class="inline-flex size-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         :aria-label="format('perform.sheet.goTo', { number: idx + 1, total: sheetCount })"
         :aria-current="idx === clampedSheetIndex ? 'page' : undefined"
         :data-sheet-dot="String(idx)"
@@ -261,5 +237,29 @@ function onSelectDot(index: number): void {
         {{ clampedSheetIndex + 1 }} / {{ sheetCount }}
       </span>
     </nav>
+
+    <!-- Hidden single-column probe matching exact rendered column width & stage typography -->
+    <div
+      ref="probeRef"
+      aria-hidden="true"
+      inert
+      data-perf-chart=""
+      class="pointer-events-none invisible absolute top-0 left-0 -z-10 flex flex-col text-base leading-relaxed"
+      :style="{ width: `${columnWidthPx}px` }"
+    >
+      <ChartSectionCard
+        v-for="rb in renderBlocks"
+        :key="`probe-${rb.blockIndex}`"
+        :block="rb.block"
+        :block-index="rb.blockIndex"
+        :label="rb.label"
+        :short-code="rb.shortCode"
+        :tone="rb.tone"
+        performance
+        probe
+        :highlight-as-written="highlightAsWritten"
+        :song-lang="props.songLang"
+      />
+    </div>
   </div>
 </template>

@@ -183,6 +183,7 @@ const cardBorderClasses = computed(() => {
         :items="line.items"
         :interactive-chords="props.probe ? false : props.interactiveChords"
         :highlight-as-written="props.highlightAsWritten"
+        :probe="props.probe"
         @select-chord="(payload) => emit('selectChord', payload)"
       />
       <aside
@@ -202,6 +203,7 @@ const cardBorderClasses = computed(() => {
             :items="cueLine.items"
             :interactive-chords="props.probe ? false : props.interactiveChords"
             :highlight-as-written="props.highlightAsWritten"
+            :probe="props.probe"
             @select-chord="(payload) => emit('selectChord', payload)"
           />
           <p v-else-if="cueLine.kind === 'comment'" :class="COMMENT_CLASSES[cueLine.style]">

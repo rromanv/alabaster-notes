@@ -8,6 +8,8 @@ const props = defineProps<{
   items: readonly (Unit | Gap)[]
   interactiveChords?: boolean
   highlightAsWritten?: boolean
+  /** Suppresses test IDs when rendered inside the hidden sheet-measurement probe. */
+  probe?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -35,12 +37,19 @@ function onChordClick(mark: DisplayChord, event: MouseEvent): void {
 </script>
 
 <template>
-  <p class="flex flex-wrap items-end" data-testid="chart-lyrics">
+  <p class="flex flex-wrap items-end" :data-testid="props.probe ? undefined : 'chart-lyrics'">
     <template v-for="(item, itemIndex) in props.items" :key="`item-${itemIndex}`">
-      <span v-if="item.kind === 'gap'" class="whitespace-pre" data-testid="chart-gap">{{
-        item.text
-      }}</span>
-      <span v-else class="inline-flex whitespace-nowrap" data-testid="chart-unit">
+      <span
+        v-if="item.kind === 'gap'"
+        class="whitespace-pre"
+        :data-testid="props.probe ? undefined : 'chart-gap'"
+        >{{ item.text }}</span
+      >
+      <span
+        v-else
+        class="inline-flex whitespace-nowrap"
+        :data-testid="props.probe ? undefined : 'chart-unit'"
+      >
         <span
           v-for="(segment, segmentIndex) in item.segments"
           :key="`segment-${segmentIndex}`"
@@ -58,7 +67,7 @@ function onChordClick(mark: DisplayChord, event: MouseEvent): void {
             aria-haspopup="dialog"
             :data-chord-status="segment.mark.status"
             data-chord-button=""
-            data-testid="chart-chord"
+            :data-testid="props.probe ? undefined : 'chart-chord'"
             @click="onChordClick(segment.mark, $event)"
           >
             {{ segment.mark.text }}
@@ -76,7 +85,7 @@ function onChordClick(mark: DisplayChord, event: MouseEvent): void {
               },
             ]"
             :data-chord-status="segment.mark?.status ?? undefined"
-            data-testid="chart-chord"
+            :data-testid="props.probe ? undefined : 'chart-chord'"
             >{{ segment.mark?.text ?? '' }}</span
           >
           <span
@@ -87,7 +96,7 @@ function onChordClick(mark: DisplayChord, event: MouseEvent): void {
                 : undefined
             "
             :data-highlighted="segment.highlighted === true ? 'true' : undefined"
-            data-testid="chart-text"
+            :data-testid="props.probe ? undefined : 'chart-text'"
             >{{ segment.text }}</span
           >
         </span>
