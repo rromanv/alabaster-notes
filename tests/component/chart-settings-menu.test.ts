@@ -214,4 +214,77 @@ describe('PerformanceView unified ChartBuilder-inspired Settings popover', () =>
     expect(document.body.querySelector('[data-testid="perf-settings-popover"]')).toBeNull()
     expect(t('perform.settings')).toBe('Settings')
   })
+
+  it('returns to enharmonically spelled original keys (e.g. Gb) cleanly and resets timing/sheet state on arrangement switch', async () => {
+    const gbSource = [
+      '{title: Enharmonic Song}',
+      '{key: Gb}',
+      '{tempo: 70}',
+      '{sov: Verse 1}',
+      '[Gb]Grace [Db]and [Ebm]peace',
+      '{eov}',
+    ].join('\n')
+    const keylessSource = [
+      '{title: Enharmonic Song}',
+      '{tempo: 88}',
+      '{sov: Verse 1}',
+      '[G]Keyless [C]acoustic [D]arrangement',
+      '{eov}',
+    ].join('\n')
+
+    app = await libraryApp(
+      [
+        song(1, { title: 'Enharmonic Song' }),
+        chart(1, 1, gbSource, 'Piano Gb'),
+        chart(2, 1, keylessSource, 'Keyless Acoustic'),
+        setlist(1, 'Evening Service'),
+        setlistEntry(1, 1, 1, 0),
+      ],
+      `/perform/setlist/${SETLIST_1_ID}`,
+      { shell: true },
+    )
+
+    await vi.waitFor(() => {
+      expect(app?.wrapper.find('[data-testid="perf-key-summary"]').exists()).toBe(true)
+    })
+
+    // Nudge BPM in StagePulseStrip, then switch away from Gb to A and back to Gb via G + flat
+    await app.wrapper.get('[data-testid="perf-timing-trigger"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-bpm-+5"]')?.click()
+    await app.settle()
+    expect(app.wrapper.get('[data-testid="perf-timing-trigger"]').text()).toContain('75')
+
+    await app.wrapper.get('[data-testid="perf-key-summary"]').trigger('click')
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-key-letter-A"]')?.click()
+    await app.settle()
+    expect(document.body.querySelector('[data-testid="perf-reset-key"]')).not.toBeNull()
+
+    // Tap G then flat -> matches original Gb by pitch+mode, restoring original Gb without fake override
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-key-letter-G"]')?.click()
+    await app.settle()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-key-flat"]')?.click()
+    await app.settle()
+    expect(app.wrapper.get('[data-testid="perf-key-summary"]').text()).toBe('Gb')
+    expect(document.body.querySelector('[data-testid="perf-reset-key"]')).toBeNull()
+
+    // Switch to the keyless arrangement in Setlist Mode -> BPM resets to 88 (no stale 75 BPM)
+    const arrSelect = document.body.querySelector<HTMLSelectElement>(
+      '[data-testid="perf-arrangement-select"]',
+    )
+    expect(arrSelect).not.toBeNull()
+    if (arrSelect) {
+      arrSelect.value = arrSelect.options[1]?.value ?? ''
+      arrSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await app.settle()
+    expect(app.wrapper.get('[data-testid="perf-timing-trigger"]').text()).toContain('88')
+    expect(document.body.querySelector('[data-testid="perf-apply-setlist"]')).not.toBeNull()
+
+    // Transposing a keyless arrangement hides Save to This Setlist Entry (cannot persist nameless shift)
+    document.body.querySelector<HTMLButtonElement>('[data-testid="perf-transpose-up"]')?.click()
+    await app.settle()
+    expect(document.body.querySelector('[data-testid="perf-apply-setlist"]')).toBeNull()
+  })
 })

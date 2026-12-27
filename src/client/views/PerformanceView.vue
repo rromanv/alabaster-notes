@@ -66,6 +66,7 @@ import {
   formatDuration,
   instrumentSupportsCapo,
   parseDurationSeconds,
+  parseLightKey,
   readHeader,
   resolveChartTiming,
   type TimeSignature,
@@ -429,14 +430,12 @@ const controlsLocked = computed(
 const applyMessage = ref<string | null>(null)
 const statusAnnouncement = ref<string | null>(null)
 
-watch(activeSessionKey, () => {
-  sessionArrangementId.value = null
+function resetChartViewState(): void {
   sessionKey.value = undefined
   sessionSemitones.value = 0
   sessionCapo.value = null
   sessionBpm.value = null
   sessionTimeSignature.value = null
-  pendingRebase.value = null
   applyMessage.value = null
   activeChord.value = null
   timingOpen.value = false
@@ -451,6 +450,12 @@ watch(activeSessionKey, () => {
   sheetPagination.value = null
   lastPaginationSignature = null
   if (scrollAreaRef.value !== null) scrollAreaRef.value.scrollTop = 0
+}
+
+watch(activeSessionKey, () => {
+  sessionArrangementId.value = null
+  pendingRebase.value = null
+  resetChartViewState()
 })
 
 watch(currentSetlistEntry, (item) => {
@@ -863,10 +868,7 @@ function onSelectArrangement(arrangementId: string): void {
   if (isSetlistMode.value) {
     const entryArrId = currentSetlistEntry.value?.entry.arrangementId ?? null
     sessionArrangementId.value = arrangementId === entryArrId ? null : arrangementId
-    sessionKey.value = undefined
-    sessionSemitones.value = 0
-    sessionCapo.value = null
-    applyMessage.value = null
+    resetChartViewState()
     return
   }
   void router.replace({ query: { ...route.query, arrangement: arrangementId } })
@@ -905,7 +907,9 @@ async function onApplyToSetlist(): Promise<void> {
   if (controlsLocked.value) return
   const item = currentSetlistEntry.value
   const openingKeyLabel = resolvedDisplay.value?.openingKeyLabel ?? null
+  const soundingSemitones = resolvedDisplay.value?.soundingSemitones ?? 0
   if (item === null || setlistId.value === '') return
+  if (openingKeyLabel === null && soundingSemitones !== 0) return
   if (openingKeyLabel === null && sessionArrangementId.value === null) return
   const deps = owner.deps()
   if (deps === null) {
@@ -921,7 +925,14 @@ async function onApplyToSetlist(): Promise<void> {
     patch.arrangementId = sessionArrangementId.value
   }
   if (openingKeyLabel !== null && soundingKeyLabel.value !== null) {
-    patch.keyOverride = soundingKeyLabel.value === openingKeyLabel ? null : soundingKeyLabel.value
+    const orig = parseLightKey(openingKeyLabel)
+    const sounding = parseLightKey(soundingKeyLabel.value)
+    const isSamePitchAndMode =
+      orig !== null &&
+      sounding !== null &&
+      orig.chroma === sounding.chroma &&
+      orig.mode === sounding.mode
+    patch.keyOverride = isSamePitchAndMode ? null : soundingKeyLabel.value
   }
   if (capoApplicable.value) {
     patch.capoOverride = effectiveCapo.value === 0 ? null : effectiveCapo.value

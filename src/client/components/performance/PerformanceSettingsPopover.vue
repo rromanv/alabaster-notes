@@ -28,6 +28,7 @@ import {
   formatKeyLabelInNotation,
   isInstrumentId,
   isNotationSystem,
+  parseLightKey,
   type InstrumentId,
   type NotationSystem,
 } from '@/music/light'
@@ -121,8 +122,14 @@ const currentTab = computed<'chart' | 'display'>(() =>
 )
 
 const canSaveTransposed = computed(() => props.soundingSemitones !== 0)
+const hasUnpersistableKeylessShift = computed(
+  () => props.openingKeyLabel === null && props.soundingSemitones !== 0,
+)
 const canApplyToSetlist = computed(
-  () => props.inSetlist && (props.openingKeyLabel !== null || props.hasArrangementChange),
+  () =>
+    props.inSetlist &&
+    !hasUnpersistableKeylessShift.value &&
+    (props.openingKeyLabel !== null || props.hasArrangementChange),
 )
 
 const openingKeyDisplay = computed(() =>
@@ -184,7 +191,14 @@ function onArrangementChange(val: unknown): void {
 
 function onKeyPicked(next: string): void {
   if (readiness.resuming || props.applying) return
-  if (props.openingKeyLabel !== null && next === props.openingKeyLabel) {
+  const orig = parseLightKey(props.openingKeyLabel)
+  const picked = parseLightKey(next)
+  if (
+    orig !== null &&
+    picked !== null &&
+    orig.chroma === picked.chroma &&
+    orig.mode === picked.mode
+  ) {
     emit('selectKey', null)
   } else {
     emit('selectKey', next)
